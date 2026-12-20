@@ -4,9 +4,12 @@ import 'dart:io';
 
 import 'package:acp/acp.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:polyglot_core/polyglot_core.dart';
+
+import 'local_linux_container.dart';
 
 /// Stable node identifier for the embedded on-device `polyglot-acpd` engine.
 const String kLocalPhoneNodeId = 'android-local';
@@ -238,6 +241,8 @@ typedef LocalProcessRunner =
 final class LocalAcpdService {
   LocalAcpdService({
     Future<Directory> Function()? supportDirProvider,
+    Future<String> Function()? nativeLibDirProvider,
+    LocalLinuxContainer? linuxContainer,
     this.onChanged,
     this.onEnvelope,
     @visibleForTesting this.testEnvelopeSender,
@@ -247,7 +252,14 @@ final class LocalAcpdService {
     @visibleForTesting LocalProcessRunner? processRunner,
   }) : _supportDirProvider =
            supportDirProvider ?? getApplicationSupportDirectory,
+       _nativeLibDirProvider =
+           nativeLibDirProvider ?? _defaultNativeLibDirProvider,
        _processRunner = processRunner ?? _defaultProcessRunner,
+       _linuxContainer =
+           linuxContainer ??
+           LocalLinuxContainer(
+             processRunner: processRunner ?? _defaultProcessRunner,
+           ),
        _localNode = initialLocalNode,
        _diagnostics = initialDiagnostics ?? const LocalRuntimeDiagnostics() {
     if (_diagnostics.runtimeDir.isNotEmpty) {
@@ -259,6 +271,21 @@ final class LocalAcpdService {
   }
 
   static const String _providersFileName = 'local_providers.json';
+  static const MethodChannel _platformChannel = MethodChannel(
+    'dev.polyglot.polyglot_mobile/browser',
+  );
+
+  static Future<String> _defaultNativeLibDirProvider() async {
+    if (kIsWeb || !Platform.isAndroid) return '';
+    try {
+      final path = await _platformChannel.invokeMethod<String>(
+        'getNativeLibraryDir',
+      );
+      return path?.trim() ?? '';
+    } catch (_) {
+      return '';
+    }
+  }
 
   static Future<ProcessResult> _defaultProcessRunner(
     String executable,
@@ -273,6 +300,8 @@ final class LocalAcpdService {
   );
 
   final Future<Directory> Function() _supportDirProvider;
+  final Future<String> Function() _nativeLibDirProvider;
+  final LocalLinuxContainer _linuxContainer;
   final void Function()? onChanged;
   final void Function(HubEnvelope envelope)? onEnvelope;
   @visibleForTesting
@@ -298,19 +327,129 @@ final class LocalAcpdService {
   HubNodeInfo? _localNode;
   LocalRuntimeDiagnostics _diagnostics;
   LocalRuntimeStatus _runtimeStatus = const LocalRuntimeStatus();
+  LocalLinuxContainerStatus _linuxContainerStatus =
+      const LocalLinuxContainerStatus();
   List<LocalProviderConfig> _savedProviders = const <LocalProviderConfig>[];
   String _supportDirPath = '';
+  String _rootfsDir = '';
+  String _nativeLibDir = '';
   bool _initialized = false;
   bool _disposed = false;
   int _shellEntrySeq = 0;
 
   LocalRuntimeDiagnostics get diagnostics => _diagnostics;
   LocalRuntimeStatus get runtimeStatus => _runtimeStatus;
+  LocalLinuxContainerStatus get linuxContainerStatus => _linuxContainerStatus;
   HubNodeInfo? get localNode => _localNode;
   List<LocalProviderConfig> get savedProviders => _savedProviders;
   String get runtimeDir => _diagnostics.runtimeDir;
   String get workspacesDir => _diagnostics.workspacesDir;
   String get supportDirPath => _supportDirPath;
+  String get rootfsDir => _rootfsDir;
+  String get nativeLibDir => _nativeLibDir;
+  bool get prootDisableSeccomp {
+    final rtDir = _diagnostics.runtimeDir.trim();
+    if (rtDir.isEmpty) return false;
+    return File(p.join(rtDir, '.proot_no_seccomp')).existsSync();
+  }
+
+  /// Toggles `PROOT_NO_SECCOMP=1` for both interactive Terminal invocations and
+  /// AGY's container `bash` shim (useful if an OEM kernel restricts seccomp).
+  void setProotDisableSeccomp(bool disabled) {
+    final rtDir = _diagnostics.runtimeDir.trim();
+    if (rtDir.isEmpty) return;
+    final flagFile = File(p.join(rtDir, '.proot_no_seccomp'));
+    try {
+      if (disabled) {
+        flagFile
+          ..createSync(recursive: true)
+          ..writeAsStringSync('1\n', flush: true);
+      } else if (flagFile.existsSync()) {
+        flagFile.deleteSync();
+      }
+    } catch (_) {
+      // Best-effort toggle.
+    }
+    _notify();
+  }
+
+  /// Re-inspects bundled `libproot.so`, `libproot_loader.so`, Ubuntu rootfs,
+  /// and installed developer tools (`git`, `gh`, `python3`, `node`).
+  LocalLinuxContainerStatus refreshLinuxContainerStatus() {
+    _linuxContainerStatus = LocalLinuxContainerStatus.inspect(
+      rootfsDir: _rootfsDir,
+      nativeLibDir: _nativeLibDir,
+      runtimeDir: _diagnostics.runtimeDir,
+    );
+    _notify();
+    return _linuxContainerStatus;
+  }
+
+  /// Builds a [ProotLaunchSpec] targeting the embedded Ubuntu 24.04 container.
+  ProotLaunchSpec buildLinuxContainerLaunchSpec({
+    required List<String> command,
+    String workingDirectory = '/workspace',
+    bool? disableSeccomp,
+  }) => LocalLinuxContainer.buildLaunchSpec(
+    status: _linuxContainerStatus,
+    runtimeDir: _diagnostics.runtimeDir,
+    workspacesDir: _diagnostics.workspacesDir,
+    command: command,
+    workingDirectory: workingDirectory,
+    disableSeccomp: disableSeccomp ?? prootDisableSeccomp,
+  );
+
+  /// Downloads, verifies (SHA-256), extracts, and provisions the embedded
+  /// Ubuntu 24.04 LTS ARM64 container, then upgrades `files/runtime/bin/bash`
+  /// so AGY and local shell commands automatically execute inside Ubuntu.
+  Future<LocalLinuxContainerStatus> installLinuxContainer({
+    String url = kDefaultUbuntuRootfsUrl,
+    String? expectedSha256 = kDefaultUbuntuRootfsSha256,
+    void Function(int receivedBytes, int? totalBytes)? onProgress,
+    void Function(String line)? onLog,
+  }) async {
+    final rtDir = _diagnostics.runtimeDir.trim();
+    if (_rootfsDir.isEmpty || rtDir.isEmpty) {
+      throw StateError('Local sandbox directories are not initialized yet.');
+    }
+    if (!kIsWeb && Platform.isAndroid && testEnvelopeSender == null) {
+      try {
+        await _platformChannel.invokeMethod<bool>('startKeepAlive', <String, Object>{
+          'reason': 'Installing embedded Ubuntu 24.04 Linux container',
+        });
+      } catch (_) {}
+    }
+    try {
+      final status = await _linuxContainer.installRootfs(
+        rootfsDir: _rootfsDir,
+        runtimeDir: rtDir,
+        workspacesDir: _diagnostics.workspacesDir,
+        nativeLibDir: _nativeLibDir,
+        url: url,
+        expectedSha256: expectedSha256,
+        onProgress: onProgress,
+        onLog: onLog,
+      );
+      _linuxContainerStatus = status;
+      await _ensureSandboxShims(rtDir);
+      _notify();
+      return status;
+    } finally {
+      if (!kIsWeb && Platform.isAndroid && testEnvelopeSender == null) {
+        try {
+          await _platformChannel.invokeMethod<bool>('stopKeepAlive');
+        } catch (_) {}
+      }
+    }
+  }
+
+  /// Runs a fast PRoot + Ubuntu self-test (`uname -m` + `/etc/os-release`).
+  Future<ProcessResult> selfTestLinuxContainer() => _linuxContainer.selfTest(
+    status: _linuxContainerStatus,
+    runtimeDir: _diagnostics.runtimeDir,
+    workspacesDir: _diagnostics.workspacesDir,
+    disableSeccomp: prootDisableSeccomp,
+  );
   bool get isAvailable =>
       !_disposed &&
       ((_runtime != null && !_runtime!.isDisposed) ||
@@ -518,6 +657,13 @@ final class LocalAcpdService {
     _diagnostics = _diagnostics.copyWith(
       runtimeDir: runtimeDir,
       workspacesDir: workspacesDir,
+    );
+    _rootfsDir = p.join(_supportDirPath, 'rootfs');
+    _nativeLibDir = await _nativeLibDirProvider();
+    _linuxContainerStatus = LocalLinuxContainerStatus.inspect(
+      rootfsDir: _rootfsDir,
+      nativeLibDir: _nativeLibDir,
+      runtimeDir: runtimeDir,
     );
     await _ensureSandboxShims(runtimeDir);
     if (!isTestInjected && !kIsWeb) {
@@ -1445,6 +1591,12 @@ final class LocalAcpdService {
     final rtDir = _diagnostics.runtimeDir.trim();
     if (!kIsWeb && Platform.isAndroid) {
       if (rtDir.isNotEmpty) {
+        if (_linuxContainerStatus.isReady) {
+          final rtBash = p.join(rtDir, 'bin', 'bash');
+          if (File(rtBash).existsSync()) {
+            return (executable: rtBash, arguments: <String>['-lc', command]);
+          }
+        }
         final rtSh = p.join(rtDir, 'bin', 'sh');
         if (File(rtSh).existsSync()) {
           return (executable: rtSh, arguments: <String>['-c', command]);
@@ -1638,17 +1790,56 @@ final class LocalAcpdService {
         }
       }
       if (writeBashShim) {
-        const bashScript =
-            '#!/system/bin/sh\n'
-            '# polyglot-bash-shim\n'
-            'while [ \$# -gt 0 ]; do\n'
-            '  case "\$1" in\n'
-            '    --login|--noprofile|--norc|-l) shift ;;\n'
-            '    -lc) shift; exec /system/bin/sh -c "\$@" ;;\n'
-            '    *) break ;;\n'
-            '  esac\n'
-            'done\n'
-            'exec /system/bin/sh "\$@"\n';
+        final container = _linuxContainerStatus;
+        final wsDir = _diagnostics.workspacesDir.trim();
+        final bashScript = container.isReady
+            ? '#!/system/bin/sh\n'
+                  '# polyglot-bash-shim\n'
+                  'PROOT="${container.prootPath}"\n'
+                  'ROOTFS="${container.rootfsDir}"\n'
+                  'LOADER="${container.loaderPath}"\n'
+                  'WS="$wsDir"\n'
+                  'RT="$rtDir"\n'
+                  'if [ -x "\$PROOT" ] && [ -e "\$ROOTFS/bin/bash" ]; then\n'
+                  '  unset LD_LIBRARY_PATH OPENSSL_CONF OPENSSL_MODULES SSL_CERT_FILE NODE_EXTRA_CA_CERTS\n'
+                  '  export PROOT_TMP_DIR="\$RT/tmp"\n'
+                  '  if [ -n "\$LOADER" ]; then export PROOT_LOADER="\$LOADER"; fi\n'
+                  '  if [ -f "\$RT/.proot_no_seccomp" ]; then export PROOT_NO_SECCOMP=1; fi\n'
+                  '  CWD="\$(pwd 2>/dev/null || echo /workspace)"\n'
+                  '  case "\$CWD" in\n'
+                  '    "\$WS"|"\$WS"/*) WORK="\$CWD" ;;\n'
+                  '    *) WORK="/workspace" ;;\n'
+                  '  esac\n'
+                  '  exec "\$PROOT" -0 --link2symlink -r "\$ROOTFS" \\\n'
+                  '    -b /dev -b /proc -b /sys \\\n'
+                  '    -b "\$WS:/workspace" -b "\$WS:\$WS" -b "\$RT:/opt/polyglot-runtime" \\\n'
+                  '    -w "\$WORK" \\\n'
+                  '    /usr/bin/env -i \\\n'
+                  '      HOME=/root USER=root TERM=xterm-256color LANG=C.UTF-8 \\\n'
+                  '      DEBIAN_FRONTEND=noninteractive \\\n'
+                  '      PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/polyglot-runtime/bin \\\n'
+                  '      BROWSER=/opt/polyglot-runtime/bin/xdg-open \\\n'
+                  '      POLYGLOT_OPEN_URL_FILE=/opt/polyglot-runtime/.ipc/open_url.txt \\\n'
+                  '      /bin/bash "\$@"\n'
+                  'fi\n'
+                  'while [ \$# -gt 0 ]; do\n'
+                  '  case "\$1" in\n'
+                  '    --login|--noprofile|--norc|-l) shift ;;\n'
+                  '    -lc) shift; exec /system/bin/sh -c "\$@" ;;\n'
+                  '    *) break ;;\n'
+                  '  esac\n'
+                  'done\n'
+                  'exec /system/bin/sh "\$@"\n'
+            : '#!/system/bin/sh\n'
+                  '# polyglot-bash-shim\n'
+                  'while [ \$# -gt 0 ]; do\n'
+                  '  case "\$1" in\n'
+                  '    --login|--noprofile|--norc|-l) shift ;;\n'
+                  '    -lc) shift; exec /system/bin/sh -c "\$@" ;;\n'
+                  '    *) break ;;\n'
+                  '  esac\n'
+                  'done\n'
+                  'exec /system/bin/sh "\$@"\n';
         bashFile.writeAsStringSync(bashScript, flush: true);
       }
 

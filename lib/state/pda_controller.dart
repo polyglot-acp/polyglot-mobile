@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 
 import 'local_acpd_service.dart';
+import 'local_linux_container.dart';
 import 'local_runtime_installer.dart';
 import 'pda_session_mirror.dart';
 import 'pda_settings_store.dart';
@@ -162,6 +164,9 @@ final class PdaController extends ChangeNotifier {
       _localAcpd?.diagnostics ?? const LocalRuntimeDiagnostics();
   LocalRuntimeStatus get localRuntimeStatus =>
       _localAcpd?.runtimeStatus ?? const LocalRuntimeStatus();
+  LocalLinuxContainerStatus get localLinuxContainerStatus =>
+      _localAcpd?.linuxContainerStatus ?? const LocalLinuxContainerStatus();
+  bool get prootDisableSeccomp => _localAcpd?.prootDisableSeccomp ?? false;
   LocalRuntimeInstaller get localRuntimeInstaller => _localRuntimeInstaller;
   List<LocalProviderConfig> get localSavedProviders =>
       _localAcpd?.savedProviders ?? const <LocalProviderConfig>[];
@@ -193,6 +198,39 @@ final class PdaController extends ChangeNotifier {
 
   LocalRuntimeStatus refreshLocalRuntimeStatus() =>
       _localAcpd?.refreshRuntimeStatus() ?? const LocalRuntimeStatus();
+
+  LocalLinuxContainerStatus refreshLocalLinuxContainerStatus() =>
+      _localAcpd?.refreshLinuxContainerStatus() ??
+      const LocalLinuxContainerStatus();
+
+  void setProotDisableSeccomp(bool disabled) {
+    _localAcpd?.setProotDisableSeccomp(disabled);
+  }
+
+  Future<LocalLinuxContainerStatus> installLocalLinuxContainer({
+    String url = kDefaultUbuntuRootfsUrl,
+    String? expectedSha256 = kDefaultUbuntuRootfsSha256,
+    void Function(int receivedBytes, int? totalBytes)? onProgress,
+    void Function(String line)? onLog,
+  }) => _requireLocalAcpd().installLinuxContainer(
+    url: url,
+    expectedSha256: expectedSha256,
+    onProgress: onProgress,
+    onLog: onLog,
+  );
+
+  Future<ProcessResult> selfTestLocalLinuxContainer() =>
+      _requireLocalAcpd().selfTestLinuxContainer();
+
+  ProotLaunchSpec buildLocalLinuxContainerLaunchSpec({
+    required List<String> command,
+    String workingDirectory = '/workspace',
+    bool? disableSeccomp,
+  }) => _requireLocalAcpd().buildLinuxContainerLaunchSpec(
+    command: command,
+    workingDirectory: workingDirectory,
+    disableSeccomp: disableSeccomp,
+  );
 
   LocalAcpdService _requireLocalAcpd() {
     final local = _localAcpd;

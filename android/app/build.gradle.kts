@@ -39,6 +39,15 @@ android {
         disable += "ExpiredTargetSdkVersion"
     }
 
+    packaging {
+        jniLibs {
+            // Keep legacy packaging enabled so Android unpacks libproot.so and
+            // libproot_loader.so into applicationInfo.nativeLibraryDir on disk
+            // for direct execve() by the embedded Linux container runtime.
+            useLegacyPackaging = true
+        }
+    }
+
     buildTypes {
         release {
             // TODO: Add your own signing config for the release build.

@@ -52,6 +52,9 @@ class MainActivity : FlutterActivity() {
                     LocalKeepAliveService.stop(this)
                     result.success(true)
                 }
+                "getNativeLibraryDir" -> {
+                    result.success(applicationInfo.nativeLibraryDir ?: "")
+                }
                 else -> result.notImplemented()
             }
         }

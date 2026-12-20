@@ -10,6 +10,7 @@ import 'chat_screen.dart';
 import 'project_folder_groups.dart';
 import 'sheets/local_providers_sheet.dart';
 import 'sheets/settings_sheet.dart';
+import 'terminal_screen.dart';
 import 'widgets/aerospace_controls.dart';
 
 /// Main Mission Control screen listing online Cloud Sandbox and Desktop Nodes
@@ -354,6 +355,52 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
                   const SizedBox(width: 8),
                 ],
                 if (isLocal) ...[
+                  Material(
+                    color: _controller.localLinuxContainerStatus.isReady
+                        ? colors.bgAccentSubtle
+                        : colors.bgSubtle,
+                    borderRadius: BorderRadius.circular(8),
+                    child: Tooltip(
+                      message: 'Linux Terminal',
+                      child: InkWell(
+                        key: const ValueKey<String>('local-terminal-button'),
+                        borderRadius: BorderRadius.circular(8),
+                        splashColor:
+                            colors.accentPrimary.withValues(alpha: 0.12),
+                        onTap: () => unawaited(
+                          Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) =>
+                                  TerminalScreen(controller: _controller),
+                            ),
+                          ),
+                        ),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color:
+                                  _controller.localLinuxContainerStatus.isReady
+                                  ? colors.accentPrimary.withValues(alpha: 0.5)
+                                  : colors.borderStrong,
+                            ),
+                          ),
+                          child: Icon(
+                            Icons.terminal_rounded,
+                            size: 14,
+                            color: _controller.localLinuxContainerStatus.isReady
+                                ? colors.accentPrimary
+                                : colors.textSecondary,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
                   Material(
                     color: colors.bgSubtle,
                     borderRadius: BorderRadius.circular(8),
