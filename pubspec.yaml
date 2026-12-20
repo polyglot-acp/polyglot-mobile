@@ -25,6 +25,7 @@ dependencies:
       url: https://github.com/polyglot-acp/polyglot-client.git
       ref: 31c8176f0d07253d26320667eb43f2e2c71943fd
       path: packages/polyglot_ui_kit
+  crypto: ^3.0.6
   material_ui: ^1.1.0
   meta: ^1.16.0
   path: ^1.9.1

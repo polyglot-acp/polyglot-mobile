@@ -98,6 +98,14 @@ final class PdaSessionMirrorStore {
     onChanged?.call();
   }
 
+  static const Set<String> _streamableTextEntryTypes = <String>{
+    'assistant',
+    'assistant_message',
+    'agent_message',
+    'thought',
+    'agent_thought',
+  };
+
   /// Keeps mirror headers synchronized with `node.inventory` broadcasts.
   void syncHeadersFromInventory(
     String nodeId,
@@ -113,15 +121,35 @@ final class PdaSessionMirrorStore {
       final incoming = byId[mirror.sessionId];
       if (incoming == null) continue;
       final prev = mirror.header;
-      if (prev != null &&
+      final shouldSettle =
+          (incoming.status == 'idle' || incoming.status == 'error') &&
+          mirror.entries.any(
+            (e) =>
+                e.isStreaming ||
+                (e.type == 'local_shell' && e.isRunning) ||
+                (e.type == 'tool_call' &&
+                    (e.status == 'in_progress' || e.status == 'pending')),
+          );
+      final headerUnchanged =
+          prev != null &&
           prev.title == incoming.title &&
           prev.status == incoming.status &&
           prev.workspacePath == incoming.workspacePath &&
           prev.agentId == incoming.agentId &&
-          prev.currentModelLabel == incoming.currentModelLabel) {
+          prev.currentModelLabel == incoming.currentModelLabel;
+      if (headerUnchanged && !shouldSettle) {
         continue;
       }
-      _mirrors[entry.key] = mirror.copyWith(header: incoming);
+      if (shouldSettle) {
+        final entries = List<HubRemoteTranscriptEntry>.of(mirror.entries);
+        _settleOpenEntries(entries, failed: incoming.status == 'error');
+        _mirrors[entry.key] = mirror.copyWith(
+          header: incoming,
+          entries: List<HubRemoteTranscriptEntry>.unmodifiable(entries),
+        );
+      } else {
+        _mirrors[entry.key] = mirror.copyWith(header: incoming);
+      }
       changed = true;
     }
     if (changed) {
@@ -314,6 +342,13 @@ final class PdaSessionMirrorStore {
             if (existingIdx >= 0) {
               entries[existingIdx] = parsed;
             } else {
+              for (var i = 0; i < entries.length; i++) {
+                final prev = entries[i];
+                if (prev.isStreaming &&
+                    _streamableTextEntryTypes.contains(prev.type)) {
+                  entries[i] = prev.copyWith(isStreaming: false);
+                }
+              }
               entries.add(parsed);
             }
           }

@@ -8,6 +8,7 @@ import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 import '../../state/local_acpd_service.dart';
 import '../../state/pda_controller.dart';
 import '../widgets/aerospace_controls.dart';
+import 'local_runtime_section.dart';
 
 /// Opens the Aerospace modal bottom sheet for inspecting on-device runtime
 /// readiness and managing local ACP providers on `This Phone (Local)`.
@@ -81,10 +82,7 @@ final class _LocalProvidersSheetState extends State<LocalProvidersSheet> {
       });
     });
     _applyPreset('node', notify: false);
-    final hasAnyProvider =
-        (widget.controller.localNode?.agents.isNotEmpty ?? false) ||
-        widget.controller.localSavedProviders.isNotEmpty;
-    _showAddForm = !hasAnyProvider;
+    _showAddForm = false;
   }
 
   @override
@@ -347,7 +345,6 @@ final class _LocalProvidersSheetState extends State<LocalProvidersSheet> {
     final savedById = <String, LocalProviderConfig>{
       for (final cfg in ctrl.localSavedProviders) cfg.id: cfg,
     };
-    final runtimeStatus = ctrl.localRuntimeStatus;
 
     final mergedIds = <String>[
       for (final a in agents) a.id,
@@ -431,9 +428,7 @@ final class _LocalProvidersSheetState extends State<LocalProvidersSheet> {
                 ],
               ),
               const SizedBox(height: 14),
-              _buildRuntimeStatusCard(c, runtimeStatus),
               if (_statusMessage != null) ...[
-                const SizedBox(height: 10),
                 Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 10,
@@ -451,9 +446,9 @@ final class _LocalProvidersSheetState extends State<LocalProvidersSheet> {
                     style: PolyglotTypography.uiLabel(c.statusOk, size: 12),
                   ),
                 ),
+                const SizedBox(height: 10),
               ],
               if (_errorMessage != null) ...[
-                const SizedBox(height: 10),
                 Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 10,
@@ -471,7 +466,35 @@ final class _LocalProvidersSheetState extends State<LocalProvidersSheet> {
                     style: PolyglotTypography.uiLabel(c.statusDanger, size: 12),
                   ),
                 ),
+                const SizedBox(height: 10),
               ],
+              if (_showAddForm) ...[
+                _buildAddProviderForm(c),
+                const SizedBox(height: 14),
+              ],
+              LocalSandboxRuntimeCard(
+                controller: ctrl,
+                onStatusMessage: (msg) => setState(() {
+                  _statusMessage = msg;
+                  _errorMessage = null;
+                }),
+                onErrorMessage: (msg) => setState(() {
+                  _errorMessage = msg;
+                  _statusMessage = null;
+                }),
+              ),
+              const SizedBox(height: 14),
+              LocalAgentCatalogSection(
+                controller: ctrl,
+                onStatusMessage: (msg) => setState(() {
+                  _statusMessage = msg;
+                  _errorMessage = null;
+                }),
+                onErrorMessage: (msg) => setState(() {
+                  _errorMessage = msg;
+                  _statusMessage = null;
+                }),
+              ),
               if (_authingProviderId != null ||
                   _authStderrBuffer.isNotEmpty) ...[
                 const SizedBox(height: 12),
@@ -491,7 +514,7 @@ final class _LocalProvidersSheetState extends State<LocalProvidersSheet> {
                     border: Border.all(color: c.borderSubtle),
                   ),
                   child: Text(
-                    'No local ACP providers configured yet. Add one below to start on-device sessions.',
+                    'No local ACP providers configured yet. Install one above or tap Add to configure a custom CLI.',
                     style: PolyglotTypography.uiLabel(c.textMuted, size: 12.5),
                   ),
                 )
@@ -505,108 +528,9 @@ final class _LocalProvidersSheetState extends State<LocalProvidersSheet> {
                   ),
                   const SizedBox(height: 10),
                 ],
-              if (_showAddForm) ...[
-                const SizedBox(height: 8),
-                _buildAddProviderForm(c),
-              ],
             ],
           ),
         ),
-      ),
-    );
-  }
-
-  Widget _buildRuntimeStatusCard(
-    PolyglotColors c,
-    LocalRuntimeStatus status,
-  ) {
-    Widget chip(String label, bool ready) => Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      decoration: BoxDecoration(
-        color: ready ? c.statusOkSubtle : c.bgElevated,
-        borderRadius: BorderRadius.circular(7),
-        border: Border.all(
-          color: ready
-              ? c.statusOk.withValues(alpha: 0.45)
-              : c.borderSubtle,
-        ),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          StatusDot(
-            color: ready ? c.statusOk : c.textMuted,
-            size: 5.5,
-            glow: false,
-          ),
-          const SizedBox(width: 5),
-          Text(
-            label,
-            style: PolyglotTypography.monoBadge(
-              ready ? c.statusOk : c.textMuted,
-              size: 10.5,
-            ),
-          ),
-        ],
-      ),
-    );
-
-    return Container(
-      padding: const EdgeInsets.all(11),
-      decoration: BoxDecoration(
-        color: c.bgSubtle,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: c.borderSubtle),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(Icons.terminal_rounded, size: 14, color: c.accentPrimary),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  'Sandbox Runtime',
-                  style: PolyglotTypography.uiLabel(
-                    c.textPrimary,
-                    size: 12,
-                    weight: FontWeight.w600,
-                  ),
-                ),
-              ),
-              InkWell(
-                borderRadius: BorderRadius.circular(6),
-                onTap: () => widget.controller.refreshLocalRuntimeStatus(),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 2,
-                  ),
-                  child: Text(
-                    'Inspect',
-                    style: PolyglotTypography.monoBadge(
-                      c.accentPrimary,
-                      size: 10.5,
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              chip('node', status.hasNode),
-              chip('busybox', status.hasBusybox),
-              chip('linker', status.hasLinker),
-              chip('git', status.hasGit),
-              chip('tls certs', status.hasCerts),
-            ],
-          ),
-        ],
       ),
     );
   }

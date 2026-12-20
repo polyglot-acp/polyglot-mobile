@@ -1,0 +1,78 @@
+name: Build Android ARM64 Runtime
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Release tag to publish the runtime archive under
+        required: true
+        default: runtime-arm64-v1
+      publish_release:
+        description: Publish polyglot-runtime-arm64.tar.gz to GitHub Releases
+        type: boolean
+        default: true
+  push:
+    tags:
+      - 'runtime-arm64-*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-runtime:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Build relocatable ARM64 Bionic runtime archive
+        run: |
+          mkdir -p dist
+          python3 scripts/build_android_runtime.py \
+            --output dist/polyglot-runtime-arm64.tar.gz
+          (cd dist && sha256sum polyglot-runtime-arm64.tar.gz > SHA256SUMS.txt)
+          ls -lh dist/
+          cat dist/SHA256SUMS.txt
+
+      - name: Verify archive structure and wrapper shims
+        run: |
+          tar -tzf dist/polyglot-runtime-arm64.tar.gz | grep -E '^(bin/node|bin/node\.bin|bin/npm|bin/npx|bin/busybox|bin/sh|etc/tls/cert\.pem|etc/tls/openssl\.cnf|runtime-manifest\.json)$' | sort -u
+          for f in bin/node bin/npm bin/npx bin/busybox bin/sh; do
+            tar -xOf dist/polyglot-runtime-arm64.tar.gz "$f" | head -n 1 | grep -q '^#!/system/bin/sh$'
+          done
+          echo "Runtime archive verification passed."
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: polyglot-runtime-arm64
+          path: |
+            dist/polyglot-runtime-arm64.tar.gz
+            dist/SHA256SUMS.txt
+          retention-days: 14
+
+      - name: Publish GitHub Release asset
+        if: >-
+          startsWith(github.ref, 'refs/tags/runtime-arm64-') ||
+          (github.event_name == 'workflow_dispatch' && inputs.publish_release == true)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.release_tag }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              dist/polyglot-runtime-arm64.tar.gz \
+              dist/SHA256SUMS.txt \
+              --clobber
+          else
+            gh release create "$TAG" \
+              dist/polyglot-runtime-arm64.tar.gz \
+              dist/SHA256SUMS.txt \
+              --title "Android ARM64 Runtime ($TAG)" \
+              --notes "Relocatable aarch64 Android Bionic runtime bundle (Node.js LTS, npm, BusyBox, OpenSSL/CA certs, and POSIX shims) for Polyglot PDA on-device ACP agents."
+          fi

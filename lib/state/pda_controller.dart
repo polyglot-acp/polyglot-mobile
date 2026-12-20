@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 
 import 'local_acpd_service.dart';
+import 'local_runtime_installer.dart';
 import 'pda_session_mirror.dart';
 import 'pda_settings_store.dart';
 
@@ -18,6 +19,7 @@ final class PdaController extends ChangeNotifier {
     PdaSettingsStore? settingsStore,
     HubRelayClient? relayClient,
     LocalAcpdService? localAcpdService,
+    LocalRuntimeInstaller? localRuntimeInstaller,
     bool autoReconnect = true,
     bool enableLocalAcpd = true,
   }) : _settingsStore = settingsStore ?? FilePdaSettingsStore() {
@@ -28,6 +30,14 @@ final class PdaController extends ChangeNotifier {
       });
       _localEnvelopeSub = _localAcpd!.envelopeStream.listen(_handleEnvelope);
     }
+    if (localRuntimeInstaller != null) {
+      _localRuntimeInstaller = localRuntimeInstaller;
+      _ownsLocalRuntimeInstaller = false;
+    } else {
+      _localRuntimeInstaller = LocalRuntimeInstaller(localAcpd: _localAcpd);
+      _ownsLocalRuntimeInstaller = true;
+    }
+    _localRuntimeInstaller.addListener(_notifyIfAlive);
     _mirrors = PdaSessionMirrorStore(
       findKnownSessionHeader: (nodeId, sessionId) {
         if (isLocalNode(nodeId)) {
@@ -97,6 +107,8 @@ final class PdaController extends ChangeNotifier {
 
   final PdaSettingsStore _settingsStore;
   LocalAcpdService? _localAcpd;
+  late final LocalRuntimeInstaller _localRuntimeInstaller;
+  late final bool _ownsLocalRuntimeInstaller;
   StreamSubscription<void>? _localChangeSub;
   StreamSubscription<HubEnvelope>? _localEnvelopeSub;
   late final HubClientTransport _transport;
@@ -150,6 +162,7 @@ final class PdaController extends ChangeNotifier {
       _localAcpd?.diagnostics ?? const LocalRuntimeDiagnostics();
   LocalRuntimeStatus get localRuntimeStatus =>
       _localAcpd?.runtimeStatus ?? const LocalRuntimeStatus();
+  LocalRuntimeInstaller get localRuntimeInstaller => _localRuntimeInstaller;
   List<LocalProviderConfig> get localSavedProviders =>
       _localAcpd?.savedProviders ?? const <LocalProviderConfig>[];
   Stream<({String providerId, String line})> get localAuthStderrLines =>
@@ -692,6 +705,10 @@ final class PdaController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _localRuntimeInstaller.removeListener(_notifyIfAlive);
+    if (_ownsLocalRuntimeInstaller) {
+      _localRuntimeInstaller.dispose();
+    }
     unawaited(_localChangeSub?.cancel());
     unawaited(_localEnvelopeSub?.cancel());
     _localAcpd?.dispose();

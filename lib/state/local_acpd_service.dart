@@ -62,10 +62,14 @@ final class LocalRuntimeStatus {
       hasBusybox: existsAny(const <String>['bin/busybox', 'busybox']),
       hasNode: existsAny(const <String>['bin/node', 'node']),
       hasNpm: existsAny(const <String>['bin/npm', 'npm-global/bin/npm']),
-      hasLinker: existsAny(const <String>[
-        'lib/ld-linux-aarch64.so.1',
-        'ld-linux-aarch64.so.1',
-      ]),
+      hasLinker:
+          (!kIsWeb &&
+              Platform.isAndroid &&
+              File('/system/bin/linker64').existsSync()) ||
+          existsAny(const <String>[
+            'lib/ld-linux-aarch64.so.1',
+            'ld-linux-aarch64.so.1',
+          ]),
       hasGit: existsAny(const <String>['bin/git', 'git']),
       hasCerts: existsAny(const <String>[
         'etc/tls/cert.pem',
@@ -84,7 +88,8 @@ final class LocalRuntimeStatus {
   final bool hasCerts;
   final bool hasOpenSslConf;
 
-  bool get hasAnyTool => hasBusybox || hasNode || hasLinker || hasGit;
+  bool get hasAnyTool =>
+      hasBusybox || hasNode || hasNpm || hasLinker || hasGit;
 }
 
 /// Persisted user-configured local ACP provider profile stored in
@@ -301,6 +306,7 @@ final class LocalAcpdService {
   List<LocalProviderConfig> get savedProviders => _savedProviders;
   String get runtimeDir => _diagnostics.runtimeDir;
   String get workspacesDir => _diagnostics.workspacesDir;
+  String get supportDirPath => _supportDirPath;
   bool get isAvailable =>
       !_disposed &&
       ((_runtime != null && !_runtime!.isDisposed) ||
@@ -416,6 +422,7 @@ final class LocalAcpdService {
       'OPENSSL_MODULES': '$rtDir/lib/ossl-modules',
       'SSL_CERT_FILE': certPath,
       'NODE_EXTRA_CA_CERTS': certPath,
+      'TERMUX_VERSION': '0.118.0-polyglot',
       'NPM_CONFIG_PREFIX': '$rtDir/npm-global',
       'NPM_CONFIG_CACHE': '$rtDir/tmp/npm-cache',
       'HOME': '$rtDir/home',
