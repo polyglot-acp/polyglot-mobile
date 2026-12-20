@@ -71,6 +71,7 @@ final class PdaController extends ChangeNotifier {
   late final PdaSessionMirrorStore _mirrors;
 
   PdaSettings _settings = const PdaSettings();
+  List<HubNodeInfo>? _nodesOverride;
   bool _initialized = false;
   bool _pairingInFlight = false;
   bool _healthCheckInFlight = false;
@@ -88,17 +89,34 @@ final class PdaController extends ChangeNotifier {
   bool get isConnected => _transport.isConnected;
   String? get connectionError => _transport.lastError;
   HubHealthInfo? get lastHealth => _transport.lastHealth;
-  List<HubNodeInfo> get nodes => _transport.allNodes;
+  List<HubNodeInfo> get nodes => _nodesOverride ?? _transport.allNodes;
   PdaSessionMirrorStore get mirrorStore => _mirrors;
 
   RemoteSessionMirror? mirrorFor(String nodeId, String sessionId) =>
       _mirrors.mirrorFor(nodeId, sessionId);
 
-  HubNodeInfo? nodeById(String nodeId) => _transport.nodeById(nodeId);
+  HubNodeInfo? nodeById(String nodeId) {
+    final override = _nodesOverride;
+    if (override != null) {
+      for (final node in override) {
+        if (node.nodeId == nodeId) return node;
+      }
+      return null;
+    }
+    return _transport.nodeById(nodeId);
+  }
+
+  /// Replaces the visible node inventory in deterministic widget tests and
+  /// notifies listeners (simulating `node.inventory` / heartbeat updates).
+  @visibleForTesting
+  void setNodesForTesting(List<HubNodeInfo>? nodes) {
+    _nodesOverride = nodes == null ? null : List<HubNodeInfo>.unmodifiable(nodes);
+    _notifyIfAlive();
+  }
 
   int get totalPendingApprovals {
     var count = 0;
-    for (final node in _transport.allNodes) {
+    for (final node in nodes) {
       count += node.pendingApprovalCount;
     }
     return count;
