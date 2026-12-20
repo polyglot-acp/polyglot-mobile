@@ -5,9 +5,25 @@ import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../state/pda_controller.dart';
+import 'widgets/aerospace_controls.dart';
 import 'widgets/approval_sheet_card.dart';
 import 'widgets/code_quick_bar.dart';
 import 'widgets/transcript_entry_card.dart';
+
+/// Display row inside the bottom-anchored mobile transcript list.
+sealed class _TranscriptRow {
+  const _TranscriptRow();
+}
+
+final class _SingleEntryRow extends _TranscriptRow {
+  const _SingleEntryRow(this.entry);
+  final HubRemoteTranscriptEntry entry;
+}
+
+final class _ActivityGroupRow extends _TranscriptRow {
+  const _ActivityGroupRow(this.entries);
+  final List<HubRemoteTranscriptEntry> entries;
+}
 
 /// Full-screen Aerospace streaming session screen for Polyglot PDA.
 final class ChatScreen extends StatefulWidget {
@@ -31,21 +47,20 @@ final class _ChatScreenState extends State<ChatScreen> {
   final ScrollController _scrollController = ScrollController();
   final FocusNode _composerFocusNode = FocusNode();
 
-  bool _stickToBottom = true;
+  bool _atBottom = true;
   bool _sending = false;
-  int _lastEntryCount = 0;
+  bool _composerFocused = false;
 
   @override
   void initState() {
     super.initState();
     _scrollController.addListener(_onScroll);
-    widget.controller.addListener(_onControllerUpdated);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
+    _composerFocusNode.addListener(_onFocusChanged);
   }
 
   @override
   void dispose() {
-    widget.controller.removeListener(_onControllerUpdated);
+    _composerFocusNode.removeListener(_onFocusChanged);
     _scrollController.removeListener(_onScroll);
     _scrollController.dispose();
     _composerController.dispose();
@@ -53,41 +68,33 @@ final class _ChatScreenState extends State<ChatScreen> {
     super.dispose();
   }
 
+  void _onFocusChanged() {
+    if (_composerFocusNode.hasFocus != _composerFocused) {
+      setState(() => _composerFocused = _composerFocusNode.hasFocus);
+    }
+  }
+
   void _onScroll() {
     if (!_scrollController.hasClients) return;
-    final pos = _scrollController.position;
-    final nearBottom = (pos.maxScrollExtent - pos.pixels) < 72;
-    if (nearBottom != _stickToBottom) {
-      setState(() => _stickToBottom = nearBottom);
+    // ListView is reverse: true, so offset 0 is the latest message at bottom.
+    final nearBottom = _scrollController.offset < 72;
+    if (nearBottom != _atBottom) {
+      setState(() => _atBottom = nearBottom);
     }
   }
 
-  void _onControllerUpdated() {
-    final mirror = widget.controller.mirrorFor(widget.nodeId, widget.sessionId);
-    final count = mirror?.entries.length ?? 0;
-    final isStreaming =
-        mirror?.entries.any((e) => e.isStreaming) ?? false;
-    if ((count != _lastEntryCount || isStreaming) && _stickToBottom) {
-      _lastEntryCount = count;
-      WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
-    } else {
-      _lastEntryCount = count;
-    }
-  }
-
-  void _scrollToBottom({bool animated = false}) {
+  void _scrollToBottom({bool animated = true}) {
     if (!_scrollController.hasClients) return;
-    final target = _scrollController.position.maxScrollExtent;
     if (animated) {
       unawaited(
         _scrollController.animateTo(
-          target,
+          0,
           duration: const Duration(milliseconds: 180),
           curve: Curves.easeOutCubic,
         ),
       );
     } else {
-      _scrollController.jumpTo(target);
+      _scrollController.jumpTo(0);
     }
   }
 
@@ -95,7 +102,6 @@ final class _ChatScreenState extends State<ChatScreen> {
     final text = _composerController.text.trim();
     if (text.isEmpty || _sending) return;
     setState(() => _sending = true);
-    _stickToBottom = true;
     try {
       await widget.controller.sendMessage(
         nodeId: widget.nodeId,
@@ -104,6 +110,7 @@ final class _ChatScreenState extends State<ChatScreen> {
       );
       if (mounted) {
         _composerController.clear();
+        _scrollToBottom();
       }
     } catch (err) {
       if (mounted) {
@@ -152,6 +159,39 @@ final class _ChatScreenState extends State<ChatScreen> {
     _composerFocusNode.requestFocus();
   }
 
+  static bool _isActivityStep(HubRemoteTranscriptEntry entry) =>
+      entry.type == 'thought' ||
+      entry.type == 'agent_thought' ||
+      entry.type == 'tool_call';
+
+  static List<_TranscriptRow> _groupEntries(
+    List<HubRemoteTranscriptEntry> entries,
+  ) {
+    final rows = <_TranscriptRow>[];
+    final pendingSteps = <HubRemoteTranscriptEntry>[];
+
+    void flushSteps() {
+      if (pendingSteps.isEmpty) return;
+      rows.add(
+        _ActivityGroupRow(
+          List<HubRemoteTranscriptEntry>.unmodifiable(pendingSteps),
+        ),
+      );
+      pendingSteps.clear();
+    }
+
+    for (final entry in entries) {
+      if (_isActivityStep(entry)) {
+        pendingSteps.add(entry);
+      } else {
+        flushSteps();
+        rows.add(_SingleEntryRow(entry));
+      }
+    }
+    flushSteps();
+    return rows;
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -172,13 +212,21 @@ final class _ChatScreenState extends State<ChatScreen> {
         final pendingApprovals =
             mirror?.pendingApprovals ?? const <HubRemoteApprovalRequest>[];
         final entries = mirror?.entries ?? const <HubRemoteTranscriptEntry>[];
+        final rows = _groupEntries(entries);
+        final hasLoadMore = mirror?.hasMoreBefore ?? false;
+
+        // Prioritize model name first so narrow mobile AppBars never clip it.
         final subtitleParts = <String>[
-          if (node != null && node.name.isNotEmpty) node.name,
-          if (header?.agentId.isNotEmpty ?? false) header!.agentId,
           if (header?.currentModelLabel != null &&
               header!.currentModelLabel!.isNotEmpty)
-            header.currentModelLabel!,
+            header.currentModelLabel!
+          else if (header?.agentId.isNotEmpty ?? false)
+            header!.agentId,
+          if (node != null && node.name.isNotEmpty) node.name,
         ];
+
+        final showQuickBar =
+            _composerFocused || MediaQuery.viewInsetsOf(context).bottom > 80;
 
         return Scaffold(
           backgroundColor: colors.bgCanvas,
@@ -200,6 +248,7 @@ final class _ChatScreenState extends State<ChatScreen> {
                     weight: FontWeight.w600,
                   ),
                 ),
+                const SizedBox(height: 1),
                 Row(
                   children: [
                     StatusDot(
@@ -233,13 +282,21 @@ final class _ChatScreenState extends State<ChatScreen> {
               if (mirror != null && mirror.configOptions.isNotEmpty)
                 IconButton(
                   tooltip: 'Session options',
-                  icon: Icon(Icons.tune_rounded, color: colors.textSecondary),
+                  icon: Icon(
+                    Icons.tune_rounded,
+                    size: 20,
+                    color: colors.textSecondary,
+                  ),
                   onPressed: () =>
                       _showConfigOptionsSheet(context, mirror.configOptions),
                 ),
               IconButton(
                 tooltip: 'Resync session',
-                icon: Icon(Icons.sync_rounded, color: colors.textSecondary),
+                icon: Icon(
+                  Icons.sync_rounded,
+                  size: 20,
+                  color: colors.textSecondary,
+                ),
                 onPressed: () => unawaited(
                   widget.controller.forceResyncSession(
                     widget.nodeId,
@@ -247,65 +304,120 @@ final class _ChatScreenState extends State<ChatScreen> {
                   ),
                 ),
               ),
+              const SizedBox(width: 2),
             ],
+            bottom: PreferredSize(
+              preferredSize: const Size.fromHeight(1),
+              child: Divider(
+                height: 1,
+                thickness: 1,
+                color: colors.borderSubtle,
+              ),
+            ),
           ),
           body: SafeArea(
             top: false,
             child: Column(
               children: [
                 Expanded(
-                  child: Stack(
-                    children: [
-                      if (entries.isEmpty)
-                        Center(
-                          child: Padding(
-                            padding: const EdgeInsets.all(24),
-                            child: Text(
-                              mirror?.isSubscribed == true
-                                  ? 'Send a prompt, /compact, or !command to get started.'
-                                  : 'Subscribing to remote session…',
-                              textAlign: TextAlign.center,
-                              style: PolyglotTypography.body(
-                                colors.textMuted,
-                                size: 14,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.translucent,
+                    onTap: () => FocusScope.of(context).unfocus(),
+                    child: Stack(
+                      children: [
+                        if (rows.isEmpty)
+                          Center(
+                            child: Padding(
+                              padding: const EdgeInsets.all(24),
+                              child: (mirror == null ||
+                                      (mirror.lastSeq == 0 &&
+                                          (mirror.header?.entryCount ?? 0) > 0))
+                                  ? Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        SizedBox(
+                                          width: 20,
+                                          height: 20,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                            color: colors.accentPrimary,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 12),
+                                        Text(
+                                          'Loading transcript…',
+                                          style: PolyglotTypography.uiLabel(
+                                            colors.textMuted,
+                                            size: 12.5,
+                                          ),
+                                        ),
+                                      ],
+                                    )
+                                  : Text(
+                                      mirror.isSubscribed
+                                          ? 'Send a prompt, /compact, or !command to get started.'
+                                          : 'Subscribing to remote session…',
+                                      textAlign: TextAlign.center,
+                                      style: PolyglotTypography.body(
+                                        colors.textMuted,
+                                        size: 14,
+                                      ),
+                                    ),
+                            ),
+                          )
+                        else
+                          ListView.builder(
+                            controller: _scrollController,
+                            reverse: true,
+                            padding: const EdgeInsets.fromLTRB(14, 10, 14, 14),
+                            itemCount: rows.length + (hasLoadMore ? 1 : 0),
+                            itemBuilder: (context, reverseIndex) {
+                              if (hasLoadMore && reverseIndex == rows.length) {
+                                return _buildLoadEarlierButton(
+                                  context,
+                                  mirror!,
+                                );
+                              }
+                              final row = rows[rows.length - 1 - reverseIndex];
+                              return switch (row) {
+                                _SingleEntryRow(:final entry) =>
+                                  TranscriptEntryCard(
+                                    key: ValueKey(entry.id),
+                                    entry: entry,
+                                  ),
+                                _ActivityGroupRow(:final entries) =>
+                                  ActivityStepGroupCard(
+                                    key: ValueKey(
+                                      'grp_${entries.first.id}_${entries.length}',
+                                    ),
+                                    entries: entries,
+                                  ),
+                              };
+                            },
+                          ),
+                        if (!_atBottom && rows.isNotEmpty)
+                          Positioned(
+                            right: 14,
+                            bottom: 12,
+                            child: FloatingActionButton.small(
+                              elevation: 2,
+                              backgroundColor: colors.bgElevated,
+                              foregroundColor: colors.textPrimary,
+                              shape: CircleBorder(
+                                side: BorderSide(color: colors.borderStrong),
+                              ),
+                              onPressed: () {
+                                setState(() => _atBottom = true);
+                                _scrollToBottom();
+                              },
+                              child: const Icon(
+                                Icons.arrow_downward_rounded,
+                                size: 18,
                               ),
                             ),
                           ),
-                        )
-                      else
-                        ListView.builder(
-                          controller: _scrollController,
-                          padding: const EdgeInsets.fromLTRB(14, 8, 14, 18),
-                          itemCount:
-                              entries.length +
-                              ((mirror?.hasMoreBefore ?? false) ? 1 : 0),
-                          itemBuilder: (context, index) {
-                            final hasLoadMore = mirror?.hasMoreBefore ?? false;
-                            if (hasLoadMore && index == 0) {
-                              return _buildLoadEarlierButton(context, mirror!);
-                            }
-                            final entryIndex = hasLoadMore ? index - 1 : index;
-                            return TranscriptEntryCard(
-                              key: ValueKey(entries[entryIndex].id),
-                              entry: entries[entryIndex],
-                            );
-                          },
-                        ),
-                      if (!_stickToBottom && entries.isNotEmpty)
-                        Positioned(
-                          right: 14,
-                          bottom: 12,
-                          child: FloatingActionButton.small(
-                            backgroundColor: colors.bgElevated,
-                            foregroundColor: colors.textPrimary,
-                            onPressed: () {
-                              setState(() => _stickToBottom = true);
-                              _scrollToBottom(animated: true);
-                            },
-                            child: const Icon(Icons.arrow_downward_rounded),
-                          ),
-                        ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
                 if (pendingApprovals.isNotEmpty)
@@ -324,11 +436,16 @@ final class _ChatScreenState extends State<ChatScreen> {
                       }
                     },
                   ),
-                CodeQuickBar(
-                  onInsertToken: _insertToken,
-                  onCompact: () => unawaited(_handleCompact()),
+                AnimatedSize(
+                  duration: PolyglotMotion.fast(context),
+                  curve: PolyglotMotion.easeOut,
+                  child: showQuickBar
+                      ? CodeQuickBar(
+                          onInsertToken: _insertToken,
+                          onCompact: () => unawaited(_handleCompact()),
+                        )
+                      : const SizedBox.shrink(),
                 ),
-                const SizedBox(height: 6),
                 _buildComposer(context, isRunning: isRunning),
               ],
             ),
@@ -344,7 +461,7 @@ final class _ChatScreenState extends State<ChatScreen> {
   ) {
     final colors = context.colors;
     return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.only(top: 4, bottom: 12),
       child: Center(
         child: OutlinedButton(
           onPressed: mirror.loadingMoreBefore
@@ -358,6 +475,7 @@ final class _ChatScreenState extends State<ChatScreen> {
           style: OutlinedButton.styleFrom(
             foregroundColor: colors.textSecondary,
             side: BorderSide(color: colors.borderSubtle),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
           ),
           child: mirror.loadingMoreBefore
               ? SizedBox(
@@ -372,6 +490,10 @@ final class _ChatScreenState extends State<ChatScreen> {
                   mirror.loadMoreError != null
                       ? 'Retry loading earlier messages'
                       : 'Load earlier messages',
+                  style: PolyglotTypography.uiLabel(
+                    colors.textSecondary,
+                    size: 12,
+                  ),
                 ),
         ),
       ),
@@ -381,89 +503,104 @@ final class _ChatScreenState extends State<ChatScreen> {
   Widget _buildComposer(BuildContext context, {required bool isRunning}) {
     final colors = context.colors;
     return Container(
-      padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
       decoration: BoxDecoration(
         color: colors.bgCanvas,
         border: Border(top: BorderSide(color: colors.borderSubtle)),
       ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: [
-          Expanded(
-            child: TextField(
-              controller: _composerController,
-              focusNode: _composerFocusNode,
-              minLines: 1,
-              maxLines: 5,
-              textInputAction: TextInputAction.newline,
-              style: PolyglotTypography.body(colors.textPrimary, size: 14.5),
-              decoration: InputDecoration(
-                hintText: 'Message, /compact, or !command…',
-                hintStyle: PolyglotTypography.body(colors.textMuted, size: 14),
-                filled: true,
-                fillColor: colors.bgSubtle,
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 10,
-                ),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(14),
-                  borderSide: BorderSide(color: colors.borderSubtle),
-                ),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(14),
-                  borderSide: BorderSide(color: colors.borderSubtle),
-                ),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(14),
-                  borderSide: BorderSide(color: colors.accentPrimary),
-                ),
-              ),
-            ),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(14, 4, 6, 4),
+        decoration: BoxDecoration(
+          color: colors.bgSubtle,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: _composerFocused
+                ? colors.accentPrimary.withValues(alpha: 0.75)
+                : colors.borderSubtle,
           ),
-          const SizedBox(width: 8),
-          if (isRunning) ...[
-            SizedBox(
-              width: 44,
-              height: 44,
-              child: IconButton.filledTonal(
-                tooltip: 'Stop turn',
-                style: IconButton.styleFrom(
-                  backgroundColor: colors.statusDanger.withValues(alpha: 0.16),
-                  foregroundColor: colors.statusDanger,
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _composerController,
+                focusNode: _composerFocusNode,
+                minLines: 1,
+                maxLines: 5,
+                textInputAction: TextInputAction.newline,
+                style: PolyglotTypography.body(
+                  colors.textPrimary,
+                  size: 14,
+                ).copyWith(height: 1.45),
+                decoration: InputDecoration(
+                  hintText: 'Ask or type /compact, !cmd…',
+                  hintStyle: PolyglotTypography.body(
+                    colors.textMuted,
+                    size: 13.5,
+                  ).copyWith(height: 1.45),
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(vertical: 9),
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
                 ),
-                onPressed: () => widget.controller.cancelTurn(
-                  widget.nodeId,
-                  widget.sessionId,
-                ),
-                icon: const Icon(Icons.stop_rounded, size: 20),
               ),
             ),
-            const SizedBox(width: 6),
-          ],
-          SizedBox(
-            width: 44,
-            height: 44,
-            child: IconButton.filled(
-              tooltip: 'Send',
-              style: IconButton.styleFrom(
-                backgroundColor: colors.accentPrimary,
-                foregroundColor: colors.accentOnPrimary,
-              ),
-              onPressed: _sending ? null : _handleSend,
-              icon: _sending
-                  ? SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: colors.accentOnPrimary,
+            if (isRunning) ...[
+              const SizedBox(width: 4),
+              Padding(
+                padding: const EdgeInsets.only(bottom: 2),
+                child: SizedBox(
+                  width: 34,
+                  height: 34,
+                  child: IconButton(
+                    tooltip: 'Stop turn',
+                    padding: EdgeInsets.zero,
+                    style: IconButton.styleFrom(
+                      backgroundColor: colors.statusDanger.withValues(
+                        alpha: 0.16,
                       ),
-                    )
-                  : const Icon(Icons.arrow_upward_rounded, size: 20),
+                      foregroundColor: colors.statusDanger,
+                    ),
+                    onPressed: () => widget.controller.cancelTurn(
+                      widget.nodeId,
+                      widget.sessionId,
+                    ),
+                    icon: const Icon(Icons.stop_rounded, size: 17),
+                  ),
+                ),
+              ),
+            ],
+            const SizedBox(width: 4),
+            Padding(
+              padding: const EdgeInsets.only(bottom: 2),
+              child: SizedBox(
+                width: 34,
+                height: 34,
+                child: IconButton(
+                  tooltip: 'Send',
+                  padding: EdgeInsets.zero,
+                  style: IconButton.styleFrom(
+                    backgroundColor: colors.accentPrimary,
+                    foregroundColor: colors.accentOnPrimary,
+                  ),
+                  onPressed: _sending ? null : _handleSend,
+                  icon: _sending
+                      ? SizedBox(
+                          width: 15,
+                          height: 15,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: colors.accentOnPrimary,
+                          ),
+                        )
+                      : const Icon(Icons.arrow_upward_rounded, size: 18),
+                ),
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -476,38 +613,39 @@ final class _ChatScreenState extends State<ChatScreen> {
     unawaited(
       showModalBottomSheet<void>(
         context: context,
+        isScrollControlled: true,
         backgroundColor: colors.bgElevated,
         shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+          borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
         ),
         builder: (sheetCtx) => SafeArea(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(18, 16, 18, 22),
+            padding: const EdgeInsets.fromLTRB(18, 10, 18, 28),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                const AerospaceSheetHandle(),
                 Text(
                   'Session Configuration',
                   style: PolyglotTypography.displayTitle(colors.textPrimary),
                 ),
-                const SizedBox(height: 14),
+                const SizedBox(height: 16),
                 for (final opt in options) ...[
                   Text(
                     opt.name,
                     style: PolyglotTypography.uiLabel(colors.textSecondary),
                   ),
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 8),
                   Wrap(
                     spacing: 8,
                     runSpacing: 8,
                     children: [
                       for (final choice in opt.options)
-                        ChoiceChip(
-                          label: Text(choice.name),
+                        AerospacePillOption(
+                          label: choice.name,
                           selected: choice.value == opt.currentValue,
-                          selectedColor: colors.bgAccentSubtle,
-                          onSelected: (_) async {
+                          onTap: () async {
                             Navigator.of(sheetCtx).pop();
                             try {
                               await widget.controller.setSessionConfig(
@@ -531,7 +669,7 @@ final class _ChatScreenState extends State<ChatScreen> {
                         ),
                     ],
                   ),
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 16),
                 ],
               ],
             ),

@@ -1,12 +1,12 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
-import 'package:path/path.dart' as p;
 import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../state/pda_controller.dart';
 import 'chat_screen.dart';
+import 'widgets/aerospace_controls.dart';
 
 /// Main Mission Control screen listing online Cloud Sandbox and Desktop Nodes
 /// and their active remote sessions.
@@ -54,6 +54,7 @@ final class NodesSessionsScreen extends StatelessWidget {
               'Polyglot PDA',
               style: PolyglotTypography.displayTitle(colors.textPrimary),
             ),
+            const SizedBox(height: 1),
             Row(
               children: [
                 StatusDot(
@@ -76,16 +77,28 @@ final class NodesSessionsScreen extends StatelessWidget {
         actions: [
           IconButton(
             tooltip: 'Refresh nodes',
-            icon: Icon(Icons.refresh_rounded, color: colors.textSecondary),
+            icon: Icon(
+              Icons.refresh_rounded,
+              size: 20,
+              color: colors.textSecondary,
+            ),
             onPressed: () => unawaited(controller.refreshNodes()),
           ),
           IconButton(
             tooltip: 'Settings',
-            icon: Icon(Icons.tune_rounded, color: colors.textSecondary),
+            icon: Icon(
+              Icons.tune_rounded,
+              size: 20,
+              color: colors.textSecondary,
+            ),
             onPressed: () => _showSettingsSheet(context),
           ),
           const SizedBox(width: 4),
         ],
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(1),
+          child: Divider(height: 1, thickness: 1, color: colors.borderSubtle),
+        ),
       ),
       body: Column(
         children: [
@@ -106,7 +119,7 @@ final class NodesSessionsScreen extends StatelessWidget {
                   ? _buildEmptyState(context)
                   : ListView.builder(
                       physics: const AlwaysScrollableScrollPhysics(),
-                      padding: const EdgeInsets.fromLTRB(14, 6, 14, 24),
+                      padding: const EdgeInsets.fromLTRB(14, 12, 14, 28),
                       itemCount: nodes.length,
                       itemBuilder: (context, index) =>
                           _buildNodeSection(context, nodes[index]),
@@ -122,7 +135,7 @@ final class NodesSessionsScreen extends StatelessWidget {
     final colors = context.colors;
     final error = controller.connectionError;
     return Container(
-      margin: const EdgeInsets.fromLTRB(14, 4, 14, 8),
+      margin: const EdgeInsets.fromLTRB(14, 10, 14, 4),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
       decoration: BoxDecoration(
         color: colors.bgElevated,
@@ -195,12 +208,12 @@ final class NodesSessionsScreen extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 6),
+            padding: const EdgeInsets.fromLTRB(2, 2, 2, 10),
             child: Row(
               children: [
                 StatusDot(
                   color: node.online ? colors.statusOk : colors.textMuted,
-                  size: 7,
+                  size: 6.5,
                   glow: node.online,
                 ),
                 const SizedBox(width: 8),
@@ -214,7 +227,7 @@ final class NodesSessionsScreen extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                         style: PolyglotTypography.uiLabel(
                           colors.textPrimary,
-                          size: 14,
+                          size: 13.5,
                           weight: FontWeight.w600,
                         ),
                       ),
@@ -235,29 +248,50 @@ final class NodesSessionsScreen extends StatelessWidget {
                   ),
                   const SizedBox(width: 8),
                 ],
-                PolyglotChip(
-                  onTap: node.online
-                      ? () => _showCreateSessionSheet(context, node)
-                      : null,
-                  backgroundColor: colors.bgAccentSubtle,
-                  borderColor: colors.accentPrimary.withValues(alpha: 0.45),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 6,
-                  ),
-                  child: Text(
-                    '+ New',
-                    style: PolyglotTypography.monoBadge(
-                      colors.accentPrimary,
-                      size: 11,
-                      weight: FontWeight.w600,
+                Material(
+                  color: colors.bgAccentSubtle,
+                  borderRadius: BorderRadius.circular(8),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: node.online
+                        ? () => _showCreateSessionSheet(context, node)
+                        : null,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: colors.accentPrimary.withValues(alpha: 0.45),
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.add_rounded,
+                            size: 14,
+                            color: colors.accentPrimary,
+                          ),
+                          const SizedBox(width: 3),
+                          Text(
+                            'New',
+                            style: PolyglotTypography.uiLabel(
+                              colors.accentPrimary,
+                              size: 12,
+                              weight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
               ],
             ),
           ),
-          const SizedBox(height: 6),
           if (node.sessions.isEmpty)
             Container(
               width: double.infinity,
@@ -300,22 +334,30 @@ final class NodesSessionsScreen extends StatelessWidget {
         : session.status == 'error'
         ? colors.statusDanger
         : colors.statusOk;
-    final workspaceLabel = session.workspacePath.trim().isNotEmpty
-        ? p.basename(session.workspacePath.trim())
-        : null;
+    final workspaceLabel = formatCrossPlatformWorkspaceName(
+      session.workspacePath,
+    );
+    final metaParts = <String>[
+      if (session.currentModelLabel != null &&
+          session.currentModelLabel!.isNotEmpty)
+        session.currentModelLabel!
+      else if (session.agentId.isNotEmpty)
+        session.agentId,
+      if (workspaceLabel.isNotEmpty) workspaceLabel,
+    ];
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Material(
         color: colors.bgElevated,
-        borderRadius: BorderRadius.circular(13),
+        borderRadius: BorderRadius.circular(12),
         child: InkWell(
-          borderRadius: BorderRadius.circular(13),
+          borderRadius: BorderRadius.circular(12),
           onTap: () => _openSession(context, node.nodeId, session.id),
           child: Container(
-            padding: const EdgeInsets.all(14),
+            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(13),
+              borderRadius: BorderRadius.circular(12),
               border: Border.all(
                 color: needsAction ? colors.accentPrimary : colors.borderSubtle,
               ),
@@ -327,7 +369,7 @@ final class NodesSessionsScreen extends StatelessWidget {
                   children: [
                     StatusDot(
                       color: dotColor,
-                      size: 7,
+                      size: 6.5,
                       pulsing: isRunning || needsAction,
                       glow: isRunning || needsAction,
                     ),
@@ -341,33 +383,56 @@ final class NodesSessionsScreen extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                         style: PolyglotTypography.body(
                           colors.textPrimary,
-                          size: 14.5,
+                          size: 14,
                           weight: FontWeight.w600,
-                        ),
+                        ).copyWith(height: 1.3),
                       ),
                     ),
+                    const SizedBox(width: 8),
+                    Text(
+                      '${session.entryCount}',
+                      style: PolyglotTypography.monoBadge(
+                        colors.textMuted,
+                        size: 10.5,
+                      ),
+                    ),
+                    const SizedBox(width: 2),
                     Icon(
                       Icons.chevron_right_rounded,
-                      size: 18,
+                      size: 16,
                       color: colors.textMuted,
                     ),
                   ],
                 ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
+                const SizedBox(height: 5),
+                Row(
                   children: [
-                    if (session.agentId.isNotEmpty)
-                      KbdBadge(label: session.agentId),
-                    if (session.currentModelLabel != null &&
-                        session.currentModelLabel!.isNotEmpty)
-                      KbdBadge(label: session.currentModelLabel!),
-                    if (workspaceLabel != null && workspaceLabel.isNotEmpty)
-                      KbdBadge(label: workspaceLabel),
-                    if (needsAction)
+                    const SizedBox(width: 15.5),
+                    Expanded(
+                      child: Text(
+                        metaParts.join(' · '),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: PolyglotTypography.monoBadge(
+                          colors.textSecondary,
+                          size: 11,
+                        ),
+                      ),
+                    ),
+                    if (needsAction) ...[
+                      const SizedBox(width: 8),
                       const KbdBadge(label: 'Needs approval', highlight: true),
-                    KbdBadge(label: '${session.entryCount} msgs'),
+                    ] else if (isRunning) ...[
+                      const SizedBox(width: 8),
+                      Text(
+                        'Running',
+                        style: PolyglotTypography.monoBadge(
+                          colors.accentSecondary,
+                          size: 10.5,
+                          weight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ],
@@ -403,7 +468,7 @@ final class NodesSessionsScreen extends StatelessWidget {
       isScrollControlled: true,
       backgroundColor: colors.bgElevated,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (_) => _CreateSessionSheet(
         controller: controller,
@@ -423,25 +488,27 @@ final class NodesSessionsScreen extends StatelessWidget {
         isScrollControlled: true,
         backgroundColor: colors.bgElevated,
         shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+          borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
         ),
         builder: (sheetCtx) => ListenableBuilder(
           listenable: controller,
           builder: (sheetCtx, _) {
             final c = sheetCtx.colors;
+            final isDark = sheetCtx.isDark;
             final s = controller.settings;
             return SafeArea(
               child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(18, 16, 18, 18),
+                padding: const EdgeInsets.fromLTRB(18, 10, 18, 22),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    const AerospaceSheetHandle(),
                     Text(
                       'PDA Settings',
                       style: PolyglotTypography.displayTitle(c.textPrimary),
                     ),
-                    const SizedBox(height: 6),
+                    const SizedBox(height: 4),
                     Text(
                       '${s.deviceName} · ${s.serverUrl}',
                       maxLines: 1,
@@ -451,51 +518,70 @@ final class NodesSessionsScreen extends StatelessWidget {
                         size: 11,
                       ),
                     ),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: 18),
                     Text(
                       'Theme',
                       style: PolyglotTypography.uiLabel(c.textSecondary),
                     ),
                     const SizedBox(height: 8),
-                    SegmentedButton<String>(
-                      segments: const [
-                        ButtonSegment(value: 'dark', label: Text('Deep Field')),
-                        ButtonSegment(
-                          value: 'light',
-                          label: Text('Flight Manual'),
+                    AerospaceSegmentedControl<String>(
+                      selected: s.themeMode,
+                      options: const [
+                        (
+                          value: 'dark',
+                          label: 'Dark',
+                          icon: Icons.dark_mode_outlined,
                         ),
-                        ButtonSegment(value: 'system', label: Text('System')),
+                        (
+                          value: 'light',
+                          label: 'Light',
+                          icon: Icons.light_mode_outlined,
+                        ),
+                        (
+                          value: 'system',
+                          label: 'System',
+                          icon: Icons.brightness_auto_outlined,
+                        ),
                       ],
-                      selected: <String>{s.themeMode},
-                      onSelectionChanged: (values) {
-                        unawaited(controller.setThemeMode(values.first));
+                      onChanged: (mode) {
+                        unawaited(controller.setThemeMode(mode));
                       },
                     ),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: 18),
                     Text(
                       'Accent',
                       style: PolyglotTypography.uiLabel(c.textSecondary),
                     ),
                     const SizedBox(height: 8),
                     Wrap(
-                      spacing: 10,
+                      spacing: 8,
                       runSpacing: 8,
                       children: [
                         for (final preset in AccentPreset.all)
-                          ChoiceChip(
-                            label: Text(preset.name),
+                          AerospacePillOption(
+                            label: preset.name,
                             selected: s.accentId == preset.id,
-                            selectedColor: c.bgAccentSubtle,
-                            onSelected: (_) =>
+                            swatchColor: isDark
+                                ? preset.darkColor
+                                : preset.lightColor,
+                            onTap: () =>
                                 unawaited(controller.setAccentId(preset.id)),
                           ),
                       ],
                     ),
-                    const SizedBox(height: 18),
+                    const SizedBox(height: 20),
                     Row(
                       children: [
                         Expanded(
                           child: OutlinedButton(
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: c.textPrimary,
+                              side: BorderSide(color: c.borderStrong),
+                              minimumSize: const Size.fromHeight(44),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(11),
+                              ),
+                            ),
                             onPressed: () {
                               Navigator.of(sheetCtx).pop();
                               unawaited(controller.connect());
@@ -508,7 +594,13 @@ final class NodesSessionsScreen extends StatelessWidget {
                           child: OutlinedButton(
                             style: OutlinedButton.styleFrom(
                               foregroundColor: c.statusDanger,
-                              side: BorderSide(color: c.statusDanger),
+                              side: BorderSide(
+                                color: c.statusDanger.withValues(alpha: 0.7),
+                              ),
+                              minimumSize: const Size.fromHeight(44),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(11),
+                              ),
                             ),
                             onPressed: () {
                               Navigator.of(sheetCtx).pop();
@@ -611,66 +703,78 @@ final class _CreateSessionSheetState extends State<_CreateSessionSheet> {
     }
   }
 
+  InputDecoration _fieldDecoration(PolyglotColors colors, {String? hint}) =>
+      InputDecoration(
+        hintText: hint,
+        hintStyle: PolyglotTypography.body(colors.textMuted, size: 13.5),
+        filled: true,
+        fillColor: colors.bgSubtle,
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 12,
+          vertical: 12,
+        ),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(11),
+          borderSide: BorderSide(color: colors.borderSubtle),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(11),
+          borderSide: BorderSide(color: colors.borderSubtle),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(11),
+          borderSide: BorderSide(color: colors.accentPrimary),
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
     final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
     return SafeArea(
       child: SingleChildScrollView(
-        padding: EdgeInsets.fromLTRB(18, 16, 18, 20 + bottomInset),
+        padding: EdgeInsets.fromLTRB(18, 10, 18, 22 + bottomInset),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            const AerospaceSheetHandle(),
             Text(
               'New Session on ${widget.node.name}',
               style: PolyglotTypography.displayTitle(colors.textPrimary),
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 16),
             if (_agents.isNotEmpty) ...[
               Text(
                 'Agent',
                 style: PolyglotTypography.uiLabel(colors.textSecondary),
               ),
-              const SizedBox(height: 6),
+              const SizedBox(height: 8),
               Wrap(
                 spacing: 8,
                 runSpacing: 8,
                 children: [
                   for (final agent in _agents)
-                    ChoiceChip(
-                      label: Text(agent.name),
+                    AerospacePillOption(
+                      label: agent.name,
                       selected: _selectedAgentId == agent.id,
-                      selectedColor: colors.bgAccentSubtle,
-                      labelStyle: PolyglotTypography.uiLabel(
-                        _selectedAgentId == agent.id
-                            ? colors.accentPrimary
-                            : colors.textSecondary,
-                      ),
-                      onSelected: (_) =>
+                      onTap: () =>
                           setState(() => _selectedAgentId = agent.id),
                     ),
                 ],
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 16),
             ],
             if (widget.node.projects.isNotEmpty) ...[
               Text(
                 'Workspace',
                 style: PolyglotTypography.uiLabel(colors.textSecondary),
               ),
-              const SizedBox(height: 6),
+              const SizedBox(height: 8),
               DropdownButtonFormField<HubRemoteProject>(
                 initialValue: _selectedProject,
                 dropdownColor: colors.bgElevated,
-                decoration: InputDecoration(
-                  filled: true,
-                  fillColor: colors.bgSubtle,
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(10),
-                    borderSide: BorderSide(color: colors.borderSubtle),
-                  ),
-                ),
+                decoration: _fieldDecoration(colors),
                 items: [
                   for (final project in widget.node.projects)
                     DropdownMenuItem(
@@ -678,7 +782,9 @@ final class _CreateSessionSheetState extends State<_CreateSessionSheet> {
                       child: Text(
                         project.displayName.isNotEmpty
                             ? project.displayName
-                            : project.rootPath,
+                            : formatCrossPlatformWorkspaceName(
+                                project.rootPath,
+                              ),
                         overflow: TextOverflow.ellipsis,
                         style: PolyglotTypography.body(
                           colors.textPrimary,
@@ -689,21 +795,17 @@ final class _CreateSessionSheetState extends State<_CreateSessionSheet> {
                 ],
                 onChanged: (val) => setState(() => _selectedProject = val),
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 16),
             ],
+            Text(
+              'Session Title',
+              style: PolyglotTypography.uiLabel(colors.textSecondary),
+            ),
+            const SizedBox(height: 8),
             TextField(
               controller: _titleController,
               style: PolyglotTypography.body(colors.textPrimary, size: 14),
-              decoration: InputDecoration(
-                labelText: 'Session title (optional)',
-                labelStyle: PolyglotTypography.uiLabel(colors.textMuted),
-                filled: true,
-                fillColor: colors.bgSubtle,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
-                  borderSide: BorderSide(color: colors.borderSubtle),
-                ),
-              ),
+              decoration: _fieldDecoration(colors, hint: 'Optional title'),
             ),
             if (_submitError != null) ...[
               const SizedBox(height: 10),
@@ -715,7 +817,7 @@ final class _CreateSessionSheetState extends State<_CreateSessionSheet> {
                 ),
               ),
             ],
-            const SizedBox(height: 16),
+            const SizedBox(height: 18),
             FilledButton(
               onPressed: _submitting ? null : _submit,
               style: FilledButton.styleFrom(

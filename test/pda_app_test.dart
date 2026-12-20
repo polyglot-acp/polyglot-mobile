@@ -5,6 +5,7 @@ import 'package:polyglot_mobile/state/pda_controller.dart';
 import 'package:polyglot_mobile/state/pda_settings_store.dart';
 import 'package:polyglot_mobile/ui/chat_screen.dart';
 import 'package:polyglot_mobile/ui/pda_app.dart';
+import 'package:polyglot_mobile/ui/widgets/aerospace_controls.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 void main() {
@@ -171,6 +172,10 @@ void main() {
       expect(find.text('Permission Required'), findsOneWidget);
       expect(find.text('Allow once'), findsOneWidget);
       expect(find.text('Reject'), findsOneWidget);
+
+      // Focus composer to reveal the CodeQuickBar (/compact).
+      await tester.tap(find.byType(TextField));
+      await tester.pumpAndSettle();
       expect(find.text('/compact'), findsOneWidget);
 
       // Tapping an approval button while disconnected surfaces SnackBar instead of throwing.
@@ -181,4 +186,23 @@ void main() {
       controller.dispose();
     },
   );
+
+  test('cross-platform path and tool label helpers work on Android POSIX', () {
+    expect(
+      formatCrossPlatformWorkspaceName(
+        r'C:\Users\example\Documents\Code\polyglot',
+      ),
+      'polyglot',
+    );
+    expect(
+      formatCrossPlatformWorkspaceName(
+        r'C:\Users\example\AppData\Roaming\Polyglot\scratch_workspace',
+      ),
+      'Scratch',
+    );
+    expect(
+      formatToolStepLabel('File /C:/Users/example/lib/ui/pda_app.dart'),
+      'Read pda_app.dart',
+    );
+  });
 }

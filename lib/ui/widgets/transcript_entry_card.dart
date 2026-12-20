@@ -2,11 +2,164 @@ import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
+import 'aerospace_controls.dart';
+
+/// Compact collapsible Aerospace timeline grouping consecutive `thought` and
+/// `tool_call` entries into a single quiet bar so tool-heavy turns stay easy to
+/// scan on mobile screens.
+final class ActivityStepGroupCard extends StatefulWidget {
+  const ActivityStepGroupCard({super.key, required this.entries});
+
+  final List<HubRemoteTranscriptEntry> entries;
+
+  @override
+  State<ActivityStepGroupCard> createState() => _ActivityStepGroupCardState();
+}
+
+final class _ActivityStepGroupCardState extends State<ActivityStepGroupCard> {
+  bool _expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final entries = widget.entries;
+    final anyRunning = entries.any(
+      (e) =>
+          e.isStreaming ||
+          e.status == 'in_progress' ||
+          e.status == 'pending',
+    );
+    final anyFailed = entries.any(
+      (e) => e.status == 'failed' || e.status == 'error',
+    );
+    final dotColor = anyFailed
+        ? colors.statusDanger
+        : anyRunning
+        ? colors.accentPrimary
+        : colors.statusOk;
+
+    final thoughtCount = entries
+        .where((e) => e.type == 'thought' || e.type == 'agent_thought')
+        .length;
+    final toolCount = entries.length - thoughtCount;
+    final summary = _buildSummary(
+      entries: entries,
+      thoughtCount: thoughtCount,
+      toolCount: toolCount,
+      anyRunning: anyRunning,
+    );
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Container(
+        decoration: BoxDecoration(
+          color: colors.bgSubtle.withValues(alpha: 0.72),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: anyFailed
+                ? colors.statusDanger.withValues(alpha: 0.65)
+                : colors.borderSubtle,
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            InkWell(
+              borderRadius: BorderRadius.circular(10),
+              onTap: () => setState(() => _expanded = !_expanded),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 11,
+                  vertical: 8,
+                ),
+                child: Row(
+                  children: [
+                    StatusDot(
+                      color: dotColor,
+                      size: 5.5,
+                      pulsing: anyRunning,
+                      glow: anyRunning,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        summary,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: PolyglotTypography.uiLabel(
+                          colors.textSecondary,
+                          size: 12,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Icon(
+                      _expanded
+                          ? Icons.expand_more_rounded
+                          : Icons.chevron_right_rounded,
+                      size: 16,
+                      color: colors.textMuted,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            if (_expanded)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (final entry in entries)
+                      TranscriptEntryCard(
+                        key: ValueKey('step_${entry.id}'),
+                        entry: entry,
+                        compact: true,
+                      ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  String _buildSummary({
+    required List<HubRemoteTranscriptEntry> entries,
+    required int thoughtCount,
+    required int toolCount,
+    required bool anyRunning,
+  }) {
+    if (entries.length == 1) {
+      final only = entries.first;
+      if (only.type == 'thought' || only.type == 'agent_thought') {
+        return only.isStreaming ? 'Thinking…' : 'Thought';
+      }
+      return formatToolStepLabel(only.title ?? '', kind: only.kind);
+    }
+    final parts = <String>[];
+    if (toolCount > 0) {
+      parts.add('$toolCount tool call${toolCount == 1 ? '' : 's'}');
+    }
+    if (thoughtCount > 0) {
+      parts.add('$thoughtCount thought${thoughtCount == 1 ? '' : 's'}');
+    }
+    final prefix = anyRunning ? 'Working · ' : '';
+    return '$prefix${parts.join(' · ')}';
+  }
+}
+
 /// Aerospace mobile transcript entry renderer for [HubRemoteTranscriptEntry].
 final class TranscriptEntryCard extends StatefulWidget {
-  const TranscriptEntryCard({super.key, required this.entry});
+  const TranscriptEntryCard({
+    super.key,
+    required this.entry,
+    this.compact = false,
+  });
 
   final HubRemoteTranscriptEntry entry;
+  final bool compact;
 
   @override
   State<TranscriptEntryCard> createState() => _TranscriptEntryCardState();
@@ -34,15 +187,20 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
   Widget _buildUserCard(BuildContext context, HubRemoteTranscriptEntry entry) {
     final colors = context.colors;
     return Padding(
-      padding: const EdgeInsets.only(top: 12, bottom: 6, left: 28),
+      padding: const EdgeInsets.only(top: 12, bottom: 6, left: 32),
       child: Align(
         alignment: Alignment.centerRight,
         child: Container(
           constraints: const BoxConstraints(maxWidth: 640),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
           decoration: BoxDecoration(
             color: colors.bgUserCard,
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: const BorderRadius.only(
+              topLeft: Radius.circular(14),
+              topRight: Radius.circular(5),
+              bottomLeft: Radius.circular(14),
+              bottomRight: Radius.circular(14),
+            ),
             border: Border.all(color: colors.borderSubtle),
           ),
           child: Column(
@@ -52,7 +210,7 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
               if (entry.senderDeviceName != null &&
                   entry.senderDeviceName!.isNotEmpty)
                 Padding(
-                  padding: const EdgeInsets.only(bottom: 4),
+                  padding: const EdgeInsets.only(bottom: 3),
                   child: Text(
                     entry.senderDeviceName!,
                     style: PolyglotTypography.monoBadge(
@@ -63,7 +221,10 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
                 ),
               SelectableText(
                 entry.text,
-                style: PolyglotTypography.body(colors.textPrimary, size: 14.5),
+                style: PolyglotTypography.body(
+                  colors.textPrimary,
+                  size: 14,
+                ).copyWith(height: 1.55),
               ),
             ],
           ),
@@ -87,14 +248,14 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
         children: [
           if (hasHeader)
             Padding(
-              padding: const EdgeInsets.only(bottom: 6),
+              padding: const EdgeInsets.only(bottom: 5),
               child: Row(
                 children: [
                   StatusDot(
                     color: entry.isStreaming
                         ? colors.accentPrimary
                         : colors.textMuted,
-                    size: 6,
+                    size: 5.5,
                     pulsing: entry.isStreaming,
                     glow: entry.isStreaming,
                   ),
@@ -143,23 +304,23 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
   ) {
     final colors = context.colors;
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
+      padding: EdgeInsets.symmetric(vertical: widget.compact ? 2 : 4),
       child: Container(
         decoration: BoxDecoration(
-          color: colors.bgSubtle,
-          borderRadius: BorderRadius.circular(10),
+          color: widget.compact ? colors.bgElevated : colors.bgSubtle,
+          borderRadius: BorderRadius.circular(8),
           border: Border.all(color: colors.borderSubtle),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             InkWell(
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(8),
               onTap: () => setState(() => _expanded = !_expanded),
               child: Padding(
                 padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 9,
+                  horizontal: 10,
+                  vertical: 7,
                 ),
                 child: Row(
                   children: [
@@ -167,22 +328,22 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
                       _expanded
                           ? Icons.expand_more_rounded
                           : Icons.chevron_right_rounded,
-                      size: 16,
+                      size: 15,
                       color: colors.textMuted,
                     ),
-                    const SizedBox(width: 6),
+                    const SizedBox(width: 5),
                     Text(
                       entry.isStreaming ? 'Thinking…' : 'Thought',
                       style: PolyglotTypography.uiLabel(
                         colors.textSecondary,
-                        size: 12,
+                        size: 11.5,
                       ),
                     ),
                     if (entry.isStreaming) ...[
                       const SizedBox(width: 8),
                       StatusDot(
                         color: colors.accentSecondary,
-                        size: 5.5,
+                        size: 5,
                         pulsing: true,
                       ),
                     ],
@@ -192,13 +353,13 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
             ),
             if (_expanded && entry.text.trim().isNotEmpty)
               Padding(
-                padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+                padding: const EdgeInsets.fromLTRB(10, 0, 10, 9),
                 child: PolyglotSimpleMarkdown(
                   data: entry.text,
                   isStreaming: entry.isStreaming,
                   baseTextStyle: PolyglotTypography.body(
                     colors.textSecondary,
-                    size: 13.5,
+                    size: 13,
                   ),
                 ),
               ),
@@ -219,11 +380,7 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
         : isRunning
         ? colors.accentPrimary
         : colors.statusOk;
-    final label = (entry.title?.trim().isNotEmpty ?? false)
-        ? entry.title!.trim()
-        : (entry.kind?.trim().isNotEmpty ?? false)
-        ? entry.kind!.trim()
-        : 'Tool call';
+    final label = formatToolStepLabel(entry.title ?? '', kind: entry.kind);
     final hasDetails =
         (entry.command != null && entry.command!.trim().isNotEmpty) ||
         (entry.output != null && entry.output!.trim().isNotEmpty) ||
@@ -231,11 +388,11 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
         entry.diffs.isNotEmpty;
 
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
+      padding: EdgeInsets.symmetric(vertical: widget.compact ? 2 : 4),
       child: Container(
         decoration: BoxDecoration(
-          color: colors.bgSubtle,
-          borderRadius: BorderRadius.circular(10),
+          color: widget.compact ? colors.bgElevated : colors.bgSubtle,
+          borderRadius: BorderRadius.circular(8),
           border: Border.all(
             color: isFailed ? colors.statusDanger : colors.borderSubtle,
           ),
@@ -244,20 +401,20 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             InkWell(
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(8),
               onTap: hasDetails
                   ? () => setState(() => _expanded = !_expanded)
                   : null,
               child: Padding(
                 padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 9,
+                  horizontal: 10,
+                  vertical: 7,
                 ),
                 child: Row(
                   children: [
                     StatusDot(
                       color: dotColor,
-                      size: 6,
+                      size: 5.5,
                       pulsing: isRunning,
                       glow: isRunning,
                     ),
@@ -269,7 +426,7 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
                         overflow: TextOverflow.ellipsis,
                         style: PolyglotTypography.mono(
                           colors.textPrimary,
-                          size: 12,
+                          size: 11.5,
                           weight: FontWeight.w500,
                         ),
                       ),
@@ -287,7 +444,7 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
                         _expanded
                             ? Icons.expand_more_rounded
                             : Icons.chevron_right_rounded,
-                        size: 16,
+                        size: 15,
                         color: colors.textMuted,
                       ),
                     ],
@@ -297,7 +454,7 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
             ),
             if (_expanded && hasDetails)
               Padding(
-                padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+                padding: const EdgeInsets.fromLTRB(10, 0, 10, 9),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -329,7 +486,9 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
                           runSpacing: 6,
                           children: [
                             for (final file in entry.diffFiles)
-                              KbdBadge(label: file),
+                              KbdBadge(
+                                label: formatCrossPlatformWorkspaceName(file),
+                              ),
                           ],
                         ),
                       ),
@@ -350,7 +509,7 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                diff.path,
+                                formatCrossPlatformWorkspaceName(diff.path),
                                 style: PolyglotTypography.monoBadge(
                                   colors.accentPrimary,
                                   size: 11,

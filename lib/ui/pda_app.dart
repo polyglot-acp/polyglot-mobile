@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
@@ -102,6 +103,25 @@ final class _PdaAppState extends State<PdaApp> {
         themeMode: themeMode,
         theme: _lightTheme,
         darkTheme: _darkTheme,
+        builder: (context, child) {
+          final isDark = Theme.of(context).brightness == Brightness.dark;
+          final canvas = Theme.of(context).scaffoldBackgroundColor;
+          final overlay = SystemUiOverlayStyle(
+            statusBarColor: Colors.transparent,
+            statusBarIconBrightness: isDark
+                ? Brightness.light
+                : Brightness.dark,
+            statusBarBrightness: isDark ? Brightness.dark : Brightness.light,
+            systemNavigationBarColor: canvas,
+            systemNavigationBarIconBrightness: isDark
+                ? Brightness.light
+                : Brightness.dark,
+          );
+          return AnnotatedRegion<SystemUiOverlayStyle>(
+            value: overlay,
+            child: child ?? const SizedBox.shrink(),
+          );
+        },
         home: !_initialized
             ? const _BootSplash()
             : _isPaired
