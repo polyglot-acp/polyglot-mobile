@@ -374,7 +374,7 @@ final class LocalAcpdService {
     Directory(p.join(rtDir, 'home')).createSync(recursive: true);
     Directory(p.join(rtDir, 'tmp', 'npm-cache')).createSync(recursive: true);
     Directory(p.join(rtDir, 'npm-global', 'bin')).createSync(recursive: true);
-    await _ensureBrowserOpenShim(rtDir);
+    await _ensureSandboxShims(rtDir);
     final status = refreshRuntimeStatus();
     debugPrint(
       '[LocalAcpdService] Installed runtime archive from $archivePath '
@@ -433,6 +433,7 @@ final class LocalAcpdService {
       'SSL_CERT_FILE': certPath,
       'NODE_EXTRA_CA_CERTS': certPath,
       'TERMUX_VERSION': '0.118.0-polyglot',
+      'SHELL': '$rtDir/bin/bash',
       'BROWSER': '$rtDir/bin/xdg-open',
       'POLYGLOT_OPEN_URL_FILE': '$rtDir/.ipc/open_url.txt',
       'NPM_CONFIG_PREFIX': '$rtDir/npm-global',
@@ -518,7 +519,7 @@ final class LocalAcpdService {
       runtimeDir: runtimeDir,
       workspacesDir: workspacesDir,
     );
-    await _ensureBrowserOpenShim(runtimeDir);
+    await _ensureSandboxShims(runtimeDir);
     if (!isTestInjected && !kIsWeb) {
       _startOpenUrlWatcher(runtimeDir);
     }
@@ -828,6 +829,7 @@ final class LocalAcpdService {
     String? projectId,
     String? workspacePath,
     String? title,
+    bool bypassPermissions = false,
   }) async {
     final effectiveWorkspace =
         (workspacePath != null && workspacePath.trim().isNotEmpty)
@@ -847,6 +849,7 @@ final class LocalAcpdService {
           'projectId': projectId.trim(),
         'workspacePath': ?effectiveWorkspace,
         if (title != null && title.trim().isNotEmpty) 'title': title.trim(),
+        if (bypassPermissions) 'bypassPermissions': true,
       },
     );
 
@@ -1589,16 +1592,17 @@ final class LocalAcpdService {
     onChanged?.call();
   }
 
-  Future<void> _ensureBrowserOpenShim(String rtDir) async {
+  Future<void> _ensureSandboxShims(String rtDir) async {
     if (rtDir.trim().isEmpty) return;
     try {
       final binDir = Directory(p.join(rtDir, 'bin'));
       final ipcDir = Directory(p.join(rtDir, '.ipc'));
       if (!binDir.existsSync()) binDir.createSync(recursive: true);
       if (!ipcDir.existsSync()) ipcDir.createSync(recursive: true);
-      final shimFile = File(p.join(binDir.path, 'xdg-open'));
+
+      final xdgFile = File(p.join(binDir.path, 'xdg-open'));
       final escapedIpc = ipcDir.path.replaceAll("'", "'\\''");
-      final shimScript =
+      final xdgScript =
           '#!/system/bin/sh\n'
           "IPC_DIR='$escapedIpc'\n"
           'URL=""\n'
@@ -1615,15 +1619,48 @@ final class LocalAcpdService {
           '  printf \'%s\\n\' "\$URL" > "\$TMP" && /system/bin/mv "\$TMP" "\$OUT"\n'
           'fi\n'
           'exit 0\n';
-      shimFile.writeAsStringSync(shimScript, flush: true);
+      xdgFile.writeAsStringSync(xdgScript, flush: true);
+
+      // Provide a `bash` fallback shim delegating to Android `/system/bin/sh`
+      // (`mksh`, which supports `-c`, `-lc`, and `set -o pipefail`) when a real
+      // GNU `bash` binary is not installed, so ACP shell tools never fail with
+      // `exec: "bash": executable file not found in $PATH`.
+      final bashFile = File(p.join(binDir.path, 'bash'));
+      var writeBashShim = !bashFile.existsSync();
+      if (!writeBashShim) {
+        try {
+          final existing = bashFile.readAsStringSync();
+          if (existing.contains('# polyglot-bash-shim')) {
+            writeBashShim = true;
+          }
+        } catch (_) {
+          // Real ELF binary; keep intact.
+        }
+      }
+      if (writeBashShim) {
+        const bashScript =
+            '#!/system/bin/sh\n'
+            '# polyglot-bash-shim\n'
+            'while [ \$# -gt 0 ]; do\n'
+            '  case "\$1" in\n'
+            '    --login|--noprofile|--norc|-l) shift ;;\n'
+            '    -lc) shift; exec /system/bin/sh -c "\$@" ;;\n'
+            '    *) break ;;\n'
+            '  esac\n'
+            'done\n'
+            'exec /system/bin/sh "\$@"\n';
+        bashFile.writeAsStringSync(bashScript, flush: true);
+      }
+
       if (testEnvelopeSender == null && !kIsWeb && Platform.isAndroid) {
         await _processRunner('/system/bin/chmod', <String>[
           '0755',
-          shimFile.path,
+          xdgFile.path,
+          if (writeBashShim) bashFile.path,
         ]);
       }
     } catch (err) {
-      debugPrint('[LocalAcpdService] Failed creating xdg-open shim: $err');
+      debugPrint('[LocalAcpdService] Failed creating sandbox shims: $err');
     }
   }
 

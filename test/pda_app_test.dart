@@ -92,17 +92,23 @@ void main() {
                 'timestamp': '2026-12-20T12:00:00Z',
               },
               <String, Object?>{
-                'id': 'a1',
-                'type': 'agent_message',
-                'text': 'Running **verification** on *中文斜体* now.',
-                'modelLabel': 'Gemini Neon',
-                'timestamp': '2026-12-20T12:00:01Z',
+                'id': 'th1',
+                'type': 'thought',
+                'text': 'Checking test runner before executing.',
+                'timestamp': '2026-12-20T12:00:00Z',
               },
               <String, Object?>{
                 'id': 't1',
                 'type': 'tool_call',
                 'title': 'flutter test',
                 'status': 'completed',
+                'timestamp': '2026-12-20T12:00:01Z',
+              },
+              <String, Object?>{
+                'id': 'a1',
+                'type': 'agent_message',
+                'text': 'Running **verification** on *中文斜体* now.',
+                'modelLabel': 'Gemini Neon',
                 'timestamp': '2026-12-20T12:00:02Z',
               },
               <String, Object?>{
@@ -113,6 +119,34 @@ void main() {
                 'exitCode': 0,
                 'isRunning': false,
                 'timestamp': '2026-12-20T12:00:03Z',
+              },
+            ],
+            'configOptions': <Object?>[
+              <String, Object?>{
+                'id': 'model',
+                'name': 'Model',
+                'category': 'model',
+                'currentValue': 'gemini-neon',
+                'options': <Object?>[
+                  <String, Object?>{
+                    'value': 'gemini-neon',
+                    'name': 'Gemini Neon',
+                  },
+                  <String, Object?>{
+                    'value': 'gemini-flash',
+                    'name': 'Gemini Flash',
+                  },
+                ],
+              },
+              <String, Object?>{
+                'id': 'thought_level',
+                'name': 'Thinking',
+                'category': 'thought_level',
+                'currentValue': 'high',
+                'options': <Object?>[
+                  <String, Object?>{'value': 'low', 'name': 'Low'},
+                  <String, Object?>{'value': 'high', 'name': 'High'},
+                ],
               },
             ],
             'pendingApprovals': <Object?>[
@@ -167,11 +201,29 @@ void main() {
 
       expect(find.text('Mobile Stage 1 Verification'), findsOneWidget);
       expect(find.text('Run unit tests'), findsOneWidget);
+      expect(find.text('Thought'), findsOneWidget);
       expect(find.text('flutter test'), findsOneWidget);
       expect(find.text('\$ git status -s'), findsOneWidget);
       expect(find.text('Permission Required'), findsOneWidget);
       expect(find.text('Allow once'), findsOneWidget);
       expect(find.text('Reject'), findsOneWidget);
+
+      // Inline composer config pills (Model · Effort · Permission/Bypass).
+      expect(
+        find.byKey(const ValueKey<String>('composer-cfg-model')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('composer-cfg-thought_level')),
+        findsOneWidget,
+      );
+      final permPill = find.byKey(const ValueKey<String>('composer-cfg-mode'));
+      expect(permPill, findsOneWidget);
+      await tester.tap(permPill);
+      await tester.pumpAndSettle();
+      expect(find.text('Bypass Permissions'), findsOneWidget);
+      Navigator.of(tester.element(find.text('Bypass Permissions'))).pop();
+      await tester.pumpAndSettle();
 
       // Focus composer to reveal the CodeQuickBar (/compact).
       await tester.tap(find.byType(TextField));

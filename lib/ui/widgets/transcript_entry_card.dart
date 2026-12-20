@@ -156,10 +156,19 @@ final class TranscriptEntryCard extends StatefulWidget {
     super.key,
     required this.entry,
     this.compact = false,
+    this.showSpeakerHeader = true,
+    this.fallbackSpeakerLabel,
   });
 
   final HubRemoteTranscriptEntry entry;
   final bool compact;
+
+  /// Whether to render the assistant turn header (`● Model`) above this entry.
+  final bool showSpeakerHeader;
+
+  /// Fallback speaker label when an assistant turn begins with a `thought` or
+  /// `tool_call` entry that does not carry its own `modelLabel`.
+  final String? fallbackSpeakerLabel;
 
   @override
   State<TranscriptEntryCard> createState() => _TranscriptEntryCardState();
@@ -167,6 +176,53 @@ final class TranscriptEntryCard extends StatefulWidget {
 
 final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
   bool _expanded = false;
+
+  Widget _buildTurnHeader(
+    BuildContext context,
+    HubRemoteTranscriptEntry entry,
+  ) {
+    final colors = context.colors;
+    final label = (entry.modelLabel != null && entry.modelLabel!.isNotEmpty)
+        ? entry.modelLabel!
+        : (widget.fallbackSpeakerLabel?.trim() ?? '');
+    if (label.isEmpty && !entry.isStreaming) {
+      return const SizedBox.shrink();
+    }
+    return Padding(
+      padding: const EdgeInsets.only(top: 10, bottom: 5),
+      child: Row(
+        children: [
+          StatusDot(
+            color: entry.isStreaming ? colors.accentPrimary : colors.textMuted,
+            size: 5.5,
+            pulsing: entry.isStreaming,
+            glow: entry.isStreaming,
+          ),
+          const SizedBox(width: 7),
+          if (label.isNotEmpty)
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: PolyglotTypography.monoBadge(
+                  colors.textMuted,
+                  size: 10.5,
+                ),
+              ),
+            )
+          else
+            Text(
+              'Streaming…',
+              style: PolyglotTypography.monoBadge(
+                colors.accentPrimary,
+                size: 10.5,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -238,51 +294,12 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
     HubRemoteTranscriptEntry entry,
   ) {
     final colors = context.colors;
-    final hasHeader =
-        (entry.modelLabel != null && entry.modelLabel!.isNotEmpty) ||
-        entry.isStreaming;
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8),
+      padding: EdgeInsets.only(top: widget.showSpeakerHeader ? 2 : 4, bottom: 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (hasHeader)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 5),
-              child: Row(
-                children: [
-                  StatusDot(
-                    color: entry.isStreaming
-                        ? colors.accentPrimary
-                        : colors.textMuted,
-                    size: 5.5,
-                    pulsing: entry.isStreaming,
-                    glow: entry.isStreaming,
-                  ),
-                  const SizedBox(width: 7),
-                  if (entry.modelLabel != null && entry.modelLabel!.isNotEmpty)
-                    Flexible(
-                      child: Text(
-                        entry.modelLabel!,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: PolyglotTypography.monoBadge(
-                          colors.textMuted,
-                          size: 10.5,
-                        ),
-                      ),
-                    )
-                  else
-                    Text(
-                      'Streaming…',
-                      style: PolyglotTypography.monoBadge(
-                        colors.accentPrimary,
-                        size: 10.5,
-                      ),
-                    ),
-                ],
-              ),
-            ),
+          if (widget.showSpeakerHeader) _buildTurnHeader(context, entry),
           if (entry.text.trim().isNotEmpty)
             PolyglotSimpleMarkdown(
               data: entry.text,
@@ -303,27 +320,48 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
     HubRemoteTranscriptEntry entry,
   ) {
     final colors = context.colors;
+    final hasBody = entry.text.trim().isNotEmpty;
     return Padding(
-      padding: EdgeInsets.symmetric(vertical: widget.compact ? 2 : 4),
-      child: Container(
-        decoration: BoxDecoration(
-          color: widget.compact ? colors.bgElevated : colors.bgSubtle,
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: colors.borderSubtle),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            InkWell(
-              borderRadius: BorderRadius.circular(8),
-              onTap: () => setState(() => _expanded = !_expanded),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 7,
-                ),
-                child: Row(
-                  children: [
+      padding: EdgeInsets.symmetric(vertical: widget.compact ? 2 : 3),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (widget.showSpeakerHeader) _buildTurnHeader(context, entry),
+          InkWell(
+            borderRadius: BorderRadius.circular(6),
+            onTap: hasBody ? () => setState(() => _expanded = !_expanded) : null,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 3, horizontal: 2),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    '✦',
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: entry.isStreaming
+                          ? colors.accentPrimary
+                          : colors.accentSecondary,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    entry.isStreaming ? 'Thinking…' : 'Thought',
+                    style: PolyglotTypography.uiLabel(
+                      colors.textMuted,
+                      size: 12,
+                    ),
+                  ),
+                  if (entry.isStreaming) ...[
+                    const SizedBox(width: 7),
+                    StatusDot(
+                      color: colors.accentSecondary,
+                      size: 5,
+                      pulsing: true,
+                    ),
+                  ],
+                  if (hasBody) ...[
+                    const SizedBox(width: 3),
                     Icon(
                       _expanded
                           ? Icons.expand_more_rounded
@@ -331,40 +369,33 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
                       size: 15,
                       color: colors.textMuted,
                     ),
-                    const SizedBox(width: 5),
-                    Text(
-                      entry.isStreaming ? 'Thinking…' : 'Thought',
-                      style: PolyglotTypography.uiLabel(
-                        colors.textSecondary,
-                        size: 11.5,
-                      ),
-                    ),
-                    if (entry.isStreaming) ...[
-                      const SizedBox(width: 8),
-                      StatusDot(
-                        color: colors.accentSecondary,
-                        size: 5,
-                        pulsing: true,
-                      ),
-                    ],
                   ],
-                ),
+                ],
               ),
             ),
-            if (_expanded && entry.text.trim().isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(10, 0, 10, 9),
-                child: PolyglotSimpleMarkdown(
-                  data: entry.text,
-                  isStreaming: entry.isStreaming,
-                  baseTextStyle: PolyglotTypography.body(
-                    colors.textSecondary,
-                    size: 13,
+          ),
+          if (_expanded && hasBody)
+            Container(
+              margin: const EdgeInsets.only(left: 5, top: 3, bottom: 5),
+              padding: const EdgeInsets.only(left: 11, top: 2, bottom: 2),
+              decoration: BoxDecoration(
+                border: Border(
+                  left: BorderSide(
+                    color: colors.accentSecondary.withValues(alpha: 0.65),
+                    width: 2,
                   ),
                 ),
               ),
-          ],
-        ),
+              child: PolyglotSimpleMarkdown(
+                data: entry.text,
+                isStreaming: entry.isStreaming,
+                baseTextStyle: PolyglotTypography.body(
+                  colors.textSecondary,
+                  size: 12.5,
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }
@@ -388,86 +419,87 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
         entry.diffs.isNotEmpty;
 
     return Padding(
-      padding: EdgeInsets.symmetric(vertical: widget.compact ? 2 : 4),
-      child: Container(
-        decoration: BoxDecoration(
-          color: widget.compact ? colors.bgElevated : colors.bgSubtle,
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(
-            color: isFailed ? colors.statusDanger : colors.borderSubtle,
-          ),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            InkWell(
-              borderRadius: BorderRadius.circular(8),
-              onTap: hasDetails
-                  ? () => setState(() => _expanded = !_expanded)
-                  : null,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 7,
-                ),
-                child: Row(
-                  children: [
-                    StatusDot(
-                      color: dotColor,
-                      size: 5.5,
-                      pulsing: isRunning,
-                      glow: isRunning,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: PolyglotTypography.mono(
-                          colors.textPrimary,
-                          size: 11.5,
-                          weight: FontWeight.w500,
-                        ),
+      padding: EdgeInsets.symmetric(vertical: widget.compact ? 2 : 3),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (widget.showSpeakerHeader) _buildTurnHeader(context, entry),
+          InkWell(
+            borderRadius: BorderRadius.circular(7),
+            onTap: hasDetails
+                ? () => setState(() => _expanded = !_expanded)
+                : null,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
+              child: Row(
+                children: [
+                  StatusDot(
+                    color: dotColor,
+                    size: 5.5,
+                    pulsing: isRunning,
+                    glow: isRunning,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: PolyglotTypography.mono(
+                        isFailed ? colors.statusDanger : colors.textSecondary,
+                        size: 11.5,
+                        weight: FontWeight.w500,
                       ),
                     ),
-                    if (entry.diffFiles.isNotEmpty) ...[
-                      const SizedBox(width: 6),
-                      KbdBadge(
-                        label:
-                            '${entry.diffFiles.length} file${entry.diffFiles.length == 1 ? '' : 's'}',
-                      ),
-                    ],
-                    if (hasDetails) ...[
-                      const SizedBox(width: 4),
-                      Icon(
-                        _expanded
-                            ? Icons.expand_more_rounded
-                            : Icons.chevron_right_rounded,
-                        size: 15,
-                        color: colors.textMuted,
-                      ),
-                    ],
+                  ),
+                  if (entry.diffFiles.isNotEmpty) ...[
+                    const SizedBox(width: 6),
+                    KbdBadge(
+                      label:
+                          '${entry.diffFiles.length} file${entry.diffFiles.length == 1 ? '' : 's'}',
+                    ),
                   ],
-                ),
+                  if (hasDetails) ...[
+                    const SizedBox(width: 4),
+                    Icon(
+                      _expanded
+                          ? Icons.expand_more_rounded
+                          : Icons.chevron_right_rounded,
+                      size: 15,
+                      color: colors.textMuted,
+                    ),
+                  ],
+                ],
               ),
             ),
-            if (_expanded && hasDetails)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(10, 0, 10, 9),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (entry.command != null &&
-                        entry.command!.trim().isNotEmpty)
-                      Container(
-                        width: double.infinity,
-                        margin: const EdgeInsets.only(bottom: 8),
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: PolyglotTypography.codeBlockCanvas(
-                            isDark: context.isDark,
-                          ),
+          ),
+          if (_expanded && hasDetails)
+            Container(
+              margin: const EdgeInsets.only(left: 5, top: 3, bottom: 6),
+              padding: const EdgeInsets.only(left: 11, top: 2, bottom: 2),
+              decoration: BoxDecoration(
+                border: Border(
+                  left: BorderSide(
+                    color: isFailed
+                        ? colors.statusDanger.withValues(alpha: 0.65)
+                        : colors.borderStrong,
+                    width: 2,
+                  ),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (entry.command != null &&
+                      entry.command!.trim().isNotEmpty)
+                    Container(
+                      width: double.infinity,
+                      margin: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: PolyglotTypography.codeBlockCanvas(
+                          isDark: context.isDark,
+                        ),
                           borderRadius: BorderRadius.circular(7),
                         ),
                         child: SelectableText(
@@ -561,7 +593,6 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
               ),
           ],
         ),
-      ),
     );
   }
 

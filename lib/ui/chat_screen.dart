@@ -11,18 +11,14 @@ import 'widgets/code_quick_bar.dart';
 import 'widgets/transcript_entry_card.dart';
 
 /// Display row inside the bottom-anchored mobile transcript list.
-sealed class _TranscriptRow {
-  const _TranscriptRow();
-}
+final class _TranscriptRow {
+  const _TranscriptRow({
+    required this.entry,
+    required this.showSpeakerHeader,
+  });
 
-final class _SingleEntryRow extends _TranscriptRow {
-  const _SingleEntryRow(this.entry);
   final HubRemoteTranscriptEntry entry;
-}
-
-final class _ActivityGroupRow extends _TranscriptRow {
-  const _ActivityGroupRow(this.entries);
-  final List<HubRemoteTranscriptEntry> entries;
+  final bool showSpeakerHeader;
 }
 
 /// Full-screen Aerospace streaming session screen for Polyglot PDA.
@@ -47,9 +43,12 @@ final class _ChatScreenState extends State<ChatScreen> {
   final ScrollController _scrollController = ScrollController();
   final FocusNode _composerFocusNode = FocusNode();
 
+  static const String _kBypassPermissionsValue = 'bypass-permissions';
+
   bool _atBottom = true;
   bool _sending = false;
   bool _composerFocused = false;
+  final Map<String, String> _optimisticConfigValues = <String, String>{};
 
   @override
   void initState() {
@@ -159,37 +158,192 @@ final class _ChatScreenState extends State<ChatScreen> {
     _composerFocusNode.requestFocus();
   }
 
-  static bool _isActivityStep(HubRemoteTranscriptEntry entry) =>
+  static bool _isAssistantSideEntry(HubRemoteTranscriptEntry entry) =>
+      entry.type == 'agent_message' ||
       entry.type == 'thought' ||
       entry.type == 'agent_thought' ||
       entry.type == 'tool_call';
 
-  static List<_TranscriptRow> _groupEntries(
+  static List<_TranscriptRow> _buildRows(
     List<HubRemoteTranscriptEntry> entries,
   ) {
     final rows = <_TranscriptRow>[];
-    final pendingSteps = <HubRemoteTranscriptEntry>[];
-
-    void flushSteps() {
-      if (pendingSteps.isEmpty) return;
-      rows.add(
-        _ActivityGroupRow(
-          List<HubRemoteTranscriptEntry>.unmodifiable(pendingSteps),
-        ),
-      );
-      pendingSteps.clear();
-    }
-
+    var inAssistantTurn = false;
     for (final entry in entries) {
-      if (_isActivityStep(entry)) {
-        pendingSteps.add(entry);
+      if (_isAssistantSideEntry(entry)) {
+        rows.add(
+          _TranscriptRow(
+            entry: entry,
+            showSpeakerHeader: !inAssistantTurn,
+          ),
+        );
+        inAssistantTurn = true;
       } else {
-        flushSteps();
-        rows.add(_SingleEntryRow(entry));
+        inAssistantTurn = false;
+        rows.add(_TranscriptRow(entry: entry, showSpeakerHeader: false));
       }
     }
-    flushSteps();
     return rows;
+  }
+
+  static bool _isModelOption(HubRemoteConfigOption opt) =>
+      opt.category == 'model' || opt.id == 'model';
+
+  static bool _isThoughtOption(HubRemoteConfigOption opt) {
+    final id = opt.id.toLowerCase();
+    return opt.category == 'thought_level' ||
+        id.contains('thought') ||
+        id.contains('reason') ||
+        id.contains('effort');
+  }
+
+  static bool _isModeOption(HubRemoteConfigOption opt) {
+    if (_isModelOption(opt)) return false;
+    final id = opt.id.toLowerCase();
+    return opt.category == 'mode' ||
+        id == 'mode' ||
+        id == 'permission_mode' ||
+        id.contains('permission');
+  }
+
+  static int _optionSortRank(HubRemoteConfigOption opt) {
+    if (_isModelOption(opt)) return 0;
+    if (_isThoughtOption(opt)) return 1;
+    if (_isModeOption(opt)) return 2;
+    return 3;
+  }
+
+  List<HubRemoteConfigOption> _effectiveConfigOptions(
+    RemoteSessionMirror? mirror,
+  ) {
+    final raw = mirror?.configOptions ?? const <HubRemoteConfigOption>[];
+    final headerIsBypass =
+        mirror?.header?.currentModeId == _kBypassPermissionsValue;
+    final result = <HubRemoteConfigOption>[];
+    var hasMode = false;
+
+    for (final opt in raw) {
+      final optimistic = _optimisticConfigValues[opt.id];
+      if (_isModeOption(opt)) {
+        hasMode = true;
+        final hasBypassChoice = opt.options.any(
+          (c) => c.value == _kBypassPermissionsValue,
+        );
+        final choices = hasBypassChoice
+            ? opt.options
+            : <HubRemoteConfigChoice>[
+                ...opt.options,
+                const HubRemoteConfigChoice(
+                  value: _kBypassPermissionsValue,
+                  name: 'Bypass Permissions',
+                  description:
+                      'Auto-approve all permission requests in this session',
+                ),
+              ];
+        final effectiveValue = optimistic ??
+            (headerIsBypass ? _kBypassPermissionsValue : opt.currentValue);
+        result.add(
+          HubRemoteConfigOption(
+            id: opt.id,
+            name: opt.name,
+            category: opt.category ?? 'mode',
+            description: opt.description,
+            currentValue: effectiveValue,
+            options: choices,
+          ),
+        );
+      } else {
+        result.add(
+          optimistic != null && optimistic != opt.currentValue
+              ? HubRemoteConfigOption(
+                  id: opt.id,
+                  name: opt.name,
+                  category: opt.category,
+                  description: opt.description,
+                  currentValue: optimistic,
+                  options: opt.options,
+                )
+              : opt,
+        );
+      }
+    }
+
+    if (!hasMode) {
+      final modeValue = _optimisticConfigValues['mode'] ??
+          (headerIsBypass ? _kBypassPermissionsValue : 'default');
+      result.add(
+        HubRemoteConfigOption(
+          id: 'mode',
+          name: 'Permission',
+          category: 'mode',
+          currentValue: modeValue,
+          options: const <HubRemoteConfigChoice>[
+            HubRemoteConfigChoice(
+              value: 'default',
+              name: 'Ask Permissions',
+              description: 'Prompt before risky tool calls',
+            ),
+            HubRemoteConfigChoice(
+              value: _kBypassPermissionsValue,
+              name: 'Bypass Permissions',
+              description:
+                  'Auto-approve all permission requests in this session',
+            ),
+          ],
+        ),
+      );
+    }
+
+    result.sort((a, b) => _optionSortRank(a).compareTo(_optionSortRank(b)));
+    return result;
+  }
+
+  Future<void> _applyConfigOption(
+    HubRemoteConfigOption opt,
+    String value,
+  ) async {
+    setState(() => _optimisticConfigValues[opt.id] = value);
+    try {
+      await widget.controller.setSessionConfig(
+        nodeId: widget.nodeId,
+        sessionId: widget.sessionId,
+        configId: opt.id,
+        value: value,
+      );
+    } catch (err) {
+      if (mounted) {
+        setState(() => _optimisticConfigValues.remove(opt.id));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to update ${opt.name}: $err')),
+        );
+      }
+    }
+  }
+
+  String _pillLabelForOption(HubRemoteConfigOption opt) {
+    if (_isModeOption(opt) && opt.currentValue == _kBypassPermissionsValue) {
+      return 'Bypass';
+    }
+    for (final choice in opt.options) {
+      if (choice.value == opt.currentValue) {
+        if (_isModeOption(opt) && choice.value == 'default') {
+          return 'Ask';
+        }
+        return choice.name;
+      }
+    }
+    return opt.currentValue.isNotEmpty ? opt.currentValue : opt.name;
+  }
+
+  IconData _pillIconForOption(HubRemoteConfigOption opt) {
+    if (_isModelOption(opt)) return Icons.auto_awesome_outlined;
+    if (_isThoughtOption(opt)) return Icons.psychology_alt_outlined;
+    if (_isModeOption(opt)) {
+      return opt.currentValue == _kBypassPermissionsValue
+          ? Icons.bolt_rounded
+          : Icons.shield_outlined;
+    }
+    return Icons.tune_rounded;
   }
 
   @override
@@ -212,8 +366,14 @@ final class _ChatScreenState extends State<ChatScreen> {
         final pendingApprovals =
             mirror?.pendingApprovals ?? const <HubRemoteApprovalRequest>[];
         final entries = mirror?.entries ?? const <HubRemoteTranscriptEntry>[];
-        final rows = _groupEntries(entries);
+        final rows = _buildRows(entries);
         final hasLoadMore = mirror?.hasMoreBefore ?? false;
+        final effectiveOptions = _effectiveConfigOptions(mirror);
+        final fallbackSpeakerLabel =
+            (header?.currentModelLabel != null &&
+                header!.currentModelLabel!.isNotEmpty)
+            ? header.currentModelLabel!
+            : (header?.agentId.isNotEmpty ?? false ? header!.agentId : null);
 
         // Prioritize model name first so narrow mobile AppBars never clip it.
         final subtitleParts = <String>[
@@ -279,7 +439,7 @@ final class _ChatScreenState extends State<ChatScreen> {
               ],
             ),
             actions: [
-              if (mirror != null && mirror.configOptions.isNotEmpty)
+              if (effectiveOptions.isNotEmpty)
                 IconButton(
                   tooltip: 'Session options',
                   icon: Icon(
@@ -288,7 +448,7 @@ final class _ChatScreenState extends State<ChatScreen> {
                     color: colors.textSecondary,
                   ),
                   onPressed: () =>
-                      _showConfigOptionsSheet(context, mirror.configOptions),
+                      _showConfigOptionsSheet(context, effectiveOptions),
                 ),
               IconButton(
                 tooltip: 'Resync session',
@@ -355,7 +515,7 @@ final class _ChatScreenState extends State<ChatScreen> {
                                     )
                                   : Text(
                                       mirror.isSubscribed
-                                          ? 'Send a prompt, /compact, or !command to get started.'
+                                          ? 'Choose model, effort, or permissions below and start typing.'
                                           : 'Subscribing to remote session…',
                                       textAlign: TextAlign.center,
                                       style: PolyglotTypography.body(
@@ -379,20 +539,12 @@ final class _ChatScreenState extends State<ChatScreen> {
                                 );
                               }
                               final row = rows[rows.length - 1 - reverseIndex];
-                              return switch (row) {
-                                _SingleEntryRow(:final entry) =>
-                                  TranscriptEntryCard(
-                                    key: ValueKey(entry.id),
-                                    entry: entry,
-                                  ),
-                                _ActivityGroupRow(:final entries) =>
-                                  ActivityStepGroupCard(
-                                    key: ValueKey(
-                                      'grp_${entries.first.id}_${entries.length}',
-                                    ),
-                                    entries: entries,
-                                  ),
-                              };
+                              return TranscriptEntryCard(
+                                key: ValueKey(row.entry.id),
+                                entry: row.entry,
+                                showSpeakerHeader: row.showSpeakerHeader,
+                                fallbackSpeakerLabel: fallbackSpeakerLabel,
+                              );
                             },
                           ),
                         if (!_atBottom && rows.isNotEmpty)
@@ -446,7 +598,11 @@ final class _ChatScreenState extends State<ChatScreen> {
                         )
                       : const SizedBox.shrink(),
                 ),
-                _buildComposer(context, isRunning: isRunning),
+                _buildComposer(
+                  context,
+                  isRunning: isRunning,
+                  configOptions: effectiveOptions,
+                ),
               ],
             ),
           ),
@@ -500,106 +656,315 @@ final class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
-  Widget _buildComposer(BuildContext context, {required bool isRunning}) {
+  Widget _buildComposer(
+    BuildContext context, {
+    required bool isRunning,
+    required List<HubRemoteConfigOption> configOptions,
+  }) {
     final colors = context.colors;
     return Container(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+      padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
       decoration: BoxDecoration(
         color: colors.bgCanvas,
         border: Border(top: BorderSide(color: colors.borderSubtle)),
       ),
-      child: Container(
-        padding: const EdgeInsets.fromLTRB(14, 4, 6, 4),
-        decoration: BoxDecoration(
-          color: colors.bgSubtle,
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(
-            color: _composerFocused
-                ? colors.accentPrimary.withValues(alpha: 0.75)
-                : colors.borderSubtle,
-          ),
-        ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            Expanded(
-              child: TextField(
-                controller: _composerController,
-                focusNode: _composerFocusNode,
-                minLines: 1,
-                maxLines: 5,
-                textInputAction: TextInputAction.newline,
-                style: PolyglotTypography.body(
-                  colors.textPrimary,
-                  size: 14,
-                ).copyWith(height: 1.45),
-                decoration: InputDecoration(
-                  hintText: 'Ask or type /compact, !cmd…',
-                  hintStyle: PolyglotTypography.body(
-                    colors.textMuted,
-                    size: 13.5,
-                  ).copyWith(height: 1.45),
-                  isDense: true,
-                  contentPadding: const EdgeInsets.symmetric(vertical: 9),
-                  border: InputBorder.none,
-                  enabledBorder: InputBorder.none,
-                  focusedBorder: InputBorder.none,
-                ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (configOptions.isNotEmpty) ...[
+            _buildComposerConfigBar(context, configOptions),
+            const SizedBox(height: 6),
+          ],
+          Container(
+            padding: const EdgeInsets.fromLTRB(14, 4, 6, 4),
+            decoration: BoxDecoration(
+              color: colors.bgSubtle,
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(
+                color: _composerFocused
+                    ? colors.accentPrimary.withValues(alpha: 0.75)
+                    : colors.borderSubtle,
               ),
             ),
-            if (isRunning) ...[
-              const SizedBox(width: 4),
-              Padding(
-                padding: const EdgeInsets.only(bottom: 2),
-                child: SizedBox(
-                  width: 34,
-                  height: 34,
-                  child: IconButton(
-                    tooltip: 'Stop turn',
-                    padding: EdgeInsets.zero,
-                    style: IconButton.styleFrom(
-                      backgroundColor: colors.statusDanger.withValues(
-                        alpha: 0.16,
-                      ),
-                      foregroundColor: colors.statusDanger,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _composerController,
+                    focusNode: _composerFocusNode,
+                    minLines: 1,
+                    maxLines: 5,
+                    textInputAction: TextInputAction.newline,
+                    style: PolyglotTypography.body(
+                      colors.textPrimary,
+                      size: 14,
+                    ).copyWith(height: 1.45),
+                    decoration: InputDecoration(
+                      hintText: 'Ask or type /compact, !cmd…',
+                      hintStyle: PolyglotTypography.body(
+                        colors.textMuted,
+                        size: 13.5,
+                      ).copyWith(height: 1.45),
+                      isDense: true,
+                      contentPadding: const EdgeInsets.symmetric(vertical: 9),
+                      border: InputBorder.none,
+                      enabledBorder: InputBorder.none,
+                      focusedBorder: InputBorder.none,
                     ),
-                    onPressed: () => widget.controller.cancelTurn(
-                      widget.nodeId,
-                      widget.sessionId,
-                    ),
-                    icon: const Icon(Icons.stop_rounded, size: 17),
                   ),
                 ),
+                if (isRunning) ...[
+                  const SizedBox(width: 4),
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 2),
+                    child: SizedBox(
+                      width: 34,
+                      height: 34,
+                      child: IconButton(
+                        tooltip: 'Stop turn',
+                        padding: EdgeInsets.zero,
+                        style: IconButton.styleFrom(
+                          backgroundColor: colors.statusDanger.withValues(
+                            alpha: 0.16,
+                          ),
+                          foregroundColor: colors.statusDanger,
+                        ),
+                        onPressed: () => widget.controller.cancelTurn(
+                          widget.nodeId,
+                          widget.sessionId,
+                        ),
+                        icon: const Icon(Icons.stop_rounded, size: 17),
+                      ),
+                    ),
+                  ),
+                ],
+                const SizedBox(width: 4),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 2),
+                  child: SizedBox(
+                    width: 34,
+                    height: 34,
+                    child: IconButton(
+                      tooltip: 'Send',
+                      padding: EdgeInsets.zero,
+                      style: IconButton.styleFrom(
+                        backgroundColor: colors.accentPrimary,
+                        foregroundColor: colors.accentOnPrimary,
+                      ),
+                      onPressed: _sending ? null : _handleSend,
+                      icon: _sending
+                          ? SizedBox(
+                              width: 15,
+                              height: 15,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: colors.accentOnPrimary,
+                              ),
+                            )
+                          : const Icon(Icons.arrow_upward_rounded, size: 18),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildComposerConfigBar(
+    BuildContext context,
+    List<HubRemoteConfigOption> options,
+  ) {
+    final colors = context.colors;
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          for (var i = 0; i < options.length; i++) ...[
+            if (i > 0) const SizedBox(width: 6),
+            _buildConfigPill(context, colors, options[i]),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildConfigPill(
+    BuildContext context,
+    PolyglotColors colors,
+    HubRemoteConfigOption opt,
+  ) {
+    final isBypass =
+        _isModeOption(opt) && opt.currentValue == _kBypassPermissionsValue;
+    final label = _pillLabelForOption(opt);
+    final icon = _pillIconForOption(opt);
+    final fg = isBypass ? colors.accentPrimary : colors.textSecondary;
+    final bg = isBypass ? colors.bgAccentSubtle : colors.bgSubtle;
+    final border = isBypass
+        ? colors.accentPrimary.withValues(alpha: 0.65)
+        : colors.borderSubtle;
+
+    return Material(
+      color: bg,
+      borderRadius: BorderRadius.circular(999),
+      child: InkWell(
+        key: ValueKey<String>('composer-cfg-${opt.id}'),
+        borderRadius: BorderRadius.circular(999),
+        splashColor: colors.accentPrimary.withValues(alpha: 0.14),
+        onTap: () => _showSingleConfigPicker(context, opt),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: border),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 12.5, color: fg),
+              const SizedBox(width: 5),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 140),
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: PolyglotTypography.uiLabel(
+                    fg,
+                    size: 11.5,
+                    weight: isBypass ? FontWeight.w600 : FontWeight.w500,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 2),
+              Icon(
+                Icons.keyboard_arrow_down_rounded,
+                size: 14,
+                color: fg.withValues(alpha: 0.78),
               ),
             ],
-            const SizedBox(width: 4),
-            Padding(
-              padding: const EdgeInsets.only(bottom: 2),
-              child: SizedBox(
-                width: 34,
-                height: 34,
-                child: IconButton(
-                  tooltip: 'Send',
-                  padding: EdgeInsets.zero,
-                  style: IconButton.styleFrom(
-                    backgroundColor: colors.accentPrimary,
-                    foregroundColor: colors.accentOnPrimary,
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showSingleConfigPicker(
+    BuildContext context,
+    HubRemoteConfigOption opt,
+  ) {
+    final colors = context.colors;
+    unawaited(
+      showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        backgroundColor: colors.bgElevated,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+        ),
+        builder: (sheetCtx) => SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(18, 10, 18, 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const AerospaceSheetHandle(),
+                Text(
+                  opt.name,
+                  style: PolyglotTypography.displayTitle(colors.textPrimary),
+                ),
+                const SizedBox(height: 12),
+                for (final choice in opt.options) ...[
+                  _buildChoiceTile(
+                    sheetCtx,
+                    colors,
+                    opt: opt,
+                    choice: choice,
                   ),
-                  onPressed: _sending ? null : _handleSend,
-                  icon: _sending
-                      ? SizedBox(
-                          width: 15,
-                          height: 15,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: colors.accentOnPrimary,
-                          ),
-                        )
-                      : const Icon(Icons.arrow_upward_rounded, size: 18),
+                  const SizedBox(height: 6),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildChoiceTile(
+    BuildContext sheetCtx,
+    PolyglotColors colors, {
+    required HubRemoteConfigOption opt,
+    required HubRemoteConfigChoice choice,
+  }) {
+    final selected = choice.value == opt.currentValue;
+    final isBypassChoice = choice.value == _kBypassPermissionsValue;
+    return Material(
+      color: selected ? colors.bgAccentSubtle : colors.bgSubtle,
+      borderRadius: BorderRadius.circular(11),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(11),
+        onTap: () {
+          Navigator.of(sheetCtx).pop();
+          unawaited(_applyConfigOption(opt, choice.value));
+        },
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(11),
+            border: Border.all(
+              color: selected ? colors.accentPrimary : colors.borderSubtle,
+            ),
+          ),
+          child: Row(
+            children: [
+              if (isBypassChoice) ...[
+                Icon(
+                  Icons.bolt_rounded,
+                  size: 15,
+                  color: selected ? colors.accentPrimary : colors.textSecondary,
+                ),
+                const SizedBox(width: 6),
+              ],
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      choice.name,
+                      style: PolyglotTypography.uiLabel(
+                        selected ? colors.accentPrimary : colors.textPrimary,
+                        size: 13,
+                        weight: selected ? FontWeight.w600 : FontWeight.w500,
+                      ),
+                    ),
+                    if (choice.description != null &&
+                        choice.description!.trim().isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        choice.description!.trim(),
+                        style: PolyglotTypography.uiLabel(
+                          colors.textMuted,
+                          size: 11.5,
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
               ),
-            ),
-          ],
+              if (selected)
+                Icon(
+                  Icons.check_rounded,
+                  size: 17,
+                  color: colors.accentPrimary,
+                ),
+            ],
+          ),
         ),
       ),
     );
@@ -643,28 +1008,13 @@ final class _ChatScreenState extends State<ChatScreen> {
                     children: [
                       for (final choice in opt.options)
                         AerospacePillOption(
-                          label: choice.name,
+                          label: choice.value == _kBypassPermissionsValue
+                              ? '⚡ ${choice.name}'
+                              : choice.name,
                           selected: choice.value == opt.currentValue,
-                          onTap: () async {
+                          onTap: () {
                             Navigator.of(sheetCtx).pop();
-                            try {
-                              await widget.controller.setSessionConfig(
-                                nodeId: widget.nodeId,
-                                sessionId: widget.sessionId,
-                                configId: opt.id,
-                                value: choice.value,
-                              );
-                            } catch (err) {
-                              if (context.mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    content: Text(
-                                      'Failed to update ${opt.name}: $err',
-                                    ),
-                                  ),
-                                );
-                              }
-                            }
+                            unawaited(_applyConfigOption(opt, choice.value));
                           },
                         ),
                     ],

@@ -454,6 +454,7 @@ final class PdaController extends ChangeNotifier {
     String? projectId,
     String? workspacePath,
     String? title,
+    bool bypassPermissions = false,
   }) async {
     if (isLocalNode(nodeId)) {
       final created = await _requireLocalAcpd().createSession(
@@ -461,6 +462,7 @@ final class PdaController extends ChangeNotifier {
         projectId: projectId,
         workspacePath: workspacePath,
         title: title,
+        bypassPermissions: bypassPermissions,
       );
       subscribeSession(nodeId, created.id);
       return created;
@@ -473,6 +475,18 @@ final class PdaController extends ChangeNotifier {
       title: title,
     );
     subscribeSession(nodeId, created.id);
+    if (bypassPermissions) {
+      unawaited(
+        setSessionConfig(
+          nodeId: nodeId,
+          sessionId: created.id,
+          configId: 'mode',
+          value: 'bypass-permissions',
+        ).catchError((Object err) {
+          debugPrint('[PdaController] Failed setting bypass-permissions: $err');
+        }),
+      );
+    }
     return created;
   }
 

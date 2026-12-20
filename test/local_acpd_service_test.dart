@@ -283,6 +283,7 @@ void main() {
     expect(env['NPM_CONFIG_PREFIX'], '$rtDir/npm-global');
     expect(env['NPM_CONFIG_CACHE'], '$rtDir/tmp/npm-cache');
     expect(env['BROWSER'], '$rtDir/bin/xdg-open');
+    expect(env['SHELL'], '$rtDir/bin/bash');
     expect(env['POLYGLOT_OPEN_URL_FILE'], '$rtDir/.ipc/open_url.txt');
     expect(env['HOME'], '$rtDir/home');
     expect(env['TMPDIR'], '$rtDir/tmp');
@@ -309,6 +310,21 @@ void main() {
       final shimBody = shimFile.readAsStringSync();
       expect(shimBody, contains('#!/system/bin/sh'));
       expect(shimBody, contains('/system/bin/mv'));
+
+      final bashShimFile = File(
+        p.join(harness.service.runtimeDir, 'bin', 'bash'),
+      );
+      expect(bashShimFile.existsSync(), isTrue);
+      final bashShimBody = bashShimFile.readAsStringSync();
+      expect(bashShimBody, contains('# polyglot-bash-shim'));
+      expect(bashShimBody, contains('exec /system/bin/sh'));
+
+      // Pre-existing real (non-shim) bash binary must never be overwritten.
+      bashShimFile.writeAsStringSync('ELF_REAL_BASH_MARKER');
+      final harness2 = _FakeLocalEngineHarness(supportDir: tmp);
+      addTearDown(harness2.dispose);
+      await harness2.service.init();
+      expect(bashShimFile.readAsStringSync(), 'ELF_REAL_BASH_MARKER');
 
       final received = <String>[];
       final sub = harness.service.openUrlRequests.listen(received.add);
@@ -501,13 +517,22 @@ void main() {
       expect(controller.isLocalNode(kLocalPhoneNodeId), isTrue);
       expect(controller.canUseLocalMode, isTrue);
 
-      // Create local session + subscribe + snapshot
+      // Create local session with bypassPermissions + subscribe + snapshot
       final created = await controller.createRemoteSession(
         nodeId: kLocalPhoneNodeId,
         agentId: 'demo-acp',
         title: 'Offline Mobile Session',
+        bypassPermissions: true,
       );
       expect(created.id, 'local-sess-1');
+      expect(
+        harness.sent.any(
+          (e) =>
+              e.type == HubMessageType.sessionCreate &&
+              e.payload['bypassPermissions'] == true,
+        ),
+        isTrue,
+      );
       await Future<void>.delayed(Duration.zero);
       expect(
         controller.mirrorFor(kLocalPhoneNodeId, 'local-sess-1'),

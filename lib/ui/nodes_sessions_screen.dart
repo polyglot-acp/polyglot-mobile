@@ -1168,11 +1168,11 @@ final class _CreateSessionSheet extends StatefulWidget {
 final class _CreateSessionSheetState extends State<_CreateSessionSheet> {
   static const String _generalOptionKey = '__general__';
 
-  final TextEditingController _titleController = TextEditingController();
   late final List<HubRemoteAgent> _agents;
   late final List<_WorkspaceOption> _workspaceOptions;
   String? _selectedAgentId;
   String? _selectedWorkspaceKey;
+  bool _bypassPermissions = false;
   bool _submitting = false;
   String? _submitError;
 
@@ -1252,12 +1252,6 @@ final class _CreateSessionSheetState extends State<_CreateSessionSheet> {
     }
   }
 
-  @override
-  void dispose() {
-    _titleController.dispose();
-    super.dispose();
-  }
-
   _WorkspaceOption? get _selectedWorkspace {
     final key = _selectedWorkspaceKey;
     if (key == null) return null;
@@ -1280,9 +1274,7 @@ final class _CreateSessionSheetState extends State<_CreateSessionSheet> {
         agentId: _selectedAgentId,
         projectId: workspace?.projectId,
         workspacePath: workspace?.workspacePath,
-        title: _titleController.text.trim().isEmpty
-            ? null
-            : _titleController.text.trim(),
+        bypassPermissions: _bypassPermissions,
       );
       if (mounted) {
         Navigator.of(context).pop(created);
@@ -1340,7 +1332,7 @@ final class _CreateSessionSheetState extends State<_CreateSessionSheet> {
             const SizedBox(height: 16),
             if (_agents.isNotEmpty) ...[
               Text(
-                'Agent',
+                'Provider',
                 style: PolyglotTypography.uiLabel(colors.textSecondary),
               ),
               const SizedBox(height: 8),
@@ -1359,6 +1351,35 @@ final class _CreateSessionSheetState extends State<_CreateSessionSheet> {
               ),
               const SizedBox(height: 16),
             ],
+            Text(
+              'Permission Mode',
+              style: PolyglotTypography.uiLabel(colors.textSecondary),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                AerospacePillOption(
+                  key: const ValueKey<String>('create-session-perm-ask'),
+                  label: 'Ask Permissions',
+                  selected: !_bypassPermissions,
+                  onTap: () => setState(() => _bypassPermissions = false),
+                ),
+                AerospacePillOption(
+                  key: const ValueKey<String>('create-session-perm-bypass'),
+                  label: '⚡ Bypass Permissions',
+                  selected: _bypassPermissions,
+                  onTap: () => setState(() => _bypassPermissions = true),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Switch model, reasoning effort, or permission mode anytime above the chat input.',
+              style: PolyglotTypography.uiLabel(colors.textMuted, size: 11.5),
+            ),
+            const SizedBox(height: 16),
             if (_workspaceOptions.isNotEmpty) ...[
               Text(
                 'Workspace',
@@ -1389,18 +1410,8 @@ final class _CreateSessionSheetState extends State<_CreateSessionSheet> {
               ),
               const SizedBox(height: 16),
             ],
-            Text(
-              'Session Title',
-              style: PolyglotTypography.uiLabel(colors.textSecondary),
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: _titleController,
-              style: PolyglotTypography.body(colors.textPrimary, size: 14),
-              decoration: _fieldDecoration(colors, hint: 'Optional title'),
-            ),
             if (_submitError != null) ...[
-              const SizedBox(height: 10),
+              const SizedBox(height: 6),
               Text(
                 _submitError!,
                 style: PolyglotTypography.uiLabel(
@@ -1409,7 +1420,7 @@ final class _CreateSessionSheetState extends State<_CreateSessionSheet> {
                 ),
               ),
             ],
-            const SizedBox(height: 18),
+            const SizedBox(height: 4),
             FilledButton(
               onPressed: _submitting ? null : _submit,
               style: FilledButton.styleFrom(
@@ -1429,7 +1440,7 @@ final class _CreateSessionSheetState extends State<_CreateSessionSheet> {
                         color: colors.accentOnPrimary,
                       ),
                     )
-                  : const Text('Start Session'),
+                  : const Text('Start Chat'),
             ),
           ],
         ),
