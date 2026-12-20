@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 
+import 'local_acpd_service.dart';
 import 'pda_session_mirror.dart';
 import 'pda_settings_store.dart';
 
@@ -15,8 +16,18 @@ final class PdaController extends ChangeNotifier {
   PdaController({
     PdaSettingsStore? settingsStore,
     HubRelayClient? relayClient,
+    LocalAcpdService? localAcpdService,
     bool autoReconnect = true,
+    bool enableLocalAcpd = true,
   }) : _settingsStore = settingsStore ?? FilePdaSettingsStore() {
+    if (enableLocalAcpd) {
+      _localAcpd =
+          localAcpdService ??
+          LocalAcpdService(
+            onChanged: _notifyIfAlive,
+            onEnvelope: _handleEnvelope,
+          );
+    }
     _mirrors = PdaSessionMirrorStore(
       findKnownSessionHeader: (nodeId, sessionId) =>
           _transport.findKnownSessionHeader(nodeId, sessionId),
@@ -67,6 +78,7 @@ final class PdaController extends ChangeNotifier {
   }
 
   final PdaSettingsStore _settingsStore;
+  LocalAcpdService? _localAcpd;
   late final HubClientTransport _transport;
   late final PdaSessionMirrorStore _mirrors;
 
@@ -89,8 +101,23 @@ final class PdaController extends ChangeNotifier {
   bool get isConnected => _transport.isConnected;
   String? get connectionError => _transport.lastError;
   HubHealthInfo? get lastHealth => _transport.lastHealth;
-  List<HubNodeInfo> get nodes => _nodesOverride ?? _transport.allNodes;
+  List<HubNodeInfo> get nodes {
+    final override = _nodesOverride;
+    if (override != null) return override;
+    final remote = _transport.allNodes;
+    final local = _localAcpd?.localNode;
+    if (local == null) return remote;
+    return <HubNodeInfo>[...remote, local];
+  }
+
+  HubNodeInfo? get localNode => _localAcpd?.localNode;
+  LocalRuntimeDiagnostics get localDiagnostics =>
+      _localAcpd?.diagnostics ?? const LocalRuntimeDiagnostics();
   PdaSessionMirrorStore get mirrorStore => _mirrors;
+
+  Future<void> runLocalExecProbe() async {
+    await _localAcpd?.runFilesDirExecProbe();
+  }
 
   RemoteSessionMirror? mirrorFor(String nodeId, String sessionId) =>
       _mirrors.mirrorFor(nodeId, sessionId);
@@ -103,6 +130,8 @@ final class PdaController extends ChangeNotifier {
       }
       return null;
     }
+    final local = _localAcpd?.localNode;
+    if (local != null && local.nodeId == nodeId) return local;
     return _transport.nodeById(nodeId);
   }
 
@@ -139,6 +168,9 @@ final class PdaController extends ChangeNotifier {
     _settings = await _settingsStore.load();
     _initialized = true;
     _notifyIfAlive();
+    if (_localAcpd != null) {
+      unawaited(_localAcpd!.init());
+    }
     if (autoConnect && _settings.isPaired) {
       unawaited(connect());
     }
@@ -438,6 +470,7 @@ final class PdaController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _localAcpd?.dispose();
     _transport.dispose();
     super.dispose();
   }

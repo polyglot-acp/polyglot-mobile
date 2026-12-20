@@ -4,9 +4,11 @@ import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
+import '../state/local_acpd_service.dart';
 import '../state/pda_controller.dart';
 import 'chat_screen.dart';
 import 'project_folder_groups.dart';
+import 'sheets/settings_sheet.dart';
 import 'widgets/aerospace_controls.dart';
 
 /// Main Mission Control screen listing online Cloud Sandbox and Desktop Nodes
@@ -282,7 +284,12 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
 
   Widget _buildNodeSection(BuildContext context, HubNodeInfo node) {
     final colors = context.colors;
-    final isCloud = node.kind.toLowerCase() == 'cloud';
+    final kindLower = node.kind.toLowerCase();
+    final isCloud = kindLower == 'cloud';
+    final isLocal = kindLower == 'local';
+    final nodeKindLabel = isLocal
+        ? 'Local Node'
+        : (isCloud ? 'Cloud Node' : 'Desktop Node');
     final folders = groupNodeSessionsIntoFolders(node);
     final folderLimit = _visibleFolderLimit(node.nodeId);
     final visibleFolders = folders.length > folderLimit
@@ -320,7 +327,9 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
                         ),
                       ),
                       Text(
-                        '${isCloud ? 'Cloud Node' : 'Desktop Node'}${node.platform.isNotEmpty ? ' · ${node.platform}' : ''}',
+                        '$nodeKindLabel'
+                        '${node.platform.isNotEmpty ? ' · ${node.platform}' : ''}'
+                        '${isLocal && node.arch.isNotEmpty ? ' · ${node.arch}' : ''}',
                         style: PolyglotTypography.monoBadge(
                           colors.textMuted,
                           size: 10.5,
@@ -336,49 +345,56 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
                   ),
                   const SizedBox(width: 8),
                 ],
-                Material(
-                  color: colors.bgAccentSubtle,
-                  borderRadius: BorderRadius.circular(8),
-                  child: InkWell(
+                if (isLocal && node.agents.isEmpty)
+                  KbdBadge(
+                    label:
+                        'FFI v${_controller.localDiagnostics.protocolVersion ?? 1}',
+                  )
+                else
+                  Material(
+                    color: colors.bgAccentSubtle,
                     borderRadius: BorderRadius.circular(8),
-                    splashColor: colors.accentPrimary.withValues(alpha: 0.14),
-                    highlightColor: colors.accentPrimary.withValues(alpha: 0.08),
-                    onTap: node.online
-                        ? () => _showCreateSessionSheet(context, node)
-                        : null,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 6,
-                      ),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(
-                          color: colors.accentPrimary.withValues(alpha: 0.45),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(8),
+                      splashColor: colors.accentPrimary.withValues(alpha: 0.14),
+                      highlightColor:
+                          colors.accentPrimary.withValues(alpha: 0.08),
+                      onTap: node.online
+                          ? () => _showCreateSessionSheet(context, node)
+                          : null,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
                         ),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.add_rounded,
-                            size: 14,
-                            color: colors.accentPrimary,
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: colors.accentPrimary.withValues(alpha: 0.45),
                           ),
-                          const SizedBox(width: 3),
-                          Text(
-                            'New',
-                            style: PolyglotTypography.uiLabel(
-                              colors.accentPrimary,
-                              size: 12,
-                              weight: FontWeight.w600,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.add_rounded,
+                              size: 14,
+                              color: colors.accentPrimary,
                             ),
-                          ),
-                        ],
+                            const SizedBox(width: 3),
+                            Text(
+                              'New',
+                              style: PolyglotTypography.uiLabel(
+                                colors.accentPrimary,
+                                size: 12,
+                                weight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
-                ),
               ],
             ),
           ),
@@ -391,10 +407,15 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(color: colors.borderSubtle),
               ),
-              child: Text(
-                'No active sessions on this node. Tap + New to start one.',
-                style: PolyglotTypography.uiLabel(colors.textMuted, size: 12.5),
-              ),
+              child: isLocal
+                  ? _buildLocalRuntimeStatusRow(context)
+                  : Text(
+                      'No active sessions on this node. Tap + New to start one.',
+                      style: PolyglotTypography.uiLabel(
+                        colors.textMuted,
+                        size: 12.5,
+                      ),
+                    ),
             )
           else ...[
             for (final folder in visibleFolders)
@@ -1025,161 +1046,50 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
     }
   }
 
-  void _showSettingsSheet(BuildContext context) {
+  Widget _buildLocalRuntimeStatusRow(BuildContext context) {
     final colors = context.colors;
-    unawaited(
-      showModalBottomSheet<void>(
-        context: context,
-        isScrollControlled: true,
-        backgroundColor: colors.bgElevated,
-        shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-        ),
-        builder: (sheetCtx) => ListenableBuilder(
-          listenable: _controller,
-          builder: (sheetCtx, _) {
-            final c = sheetCtx.colors;
-            final isDark = sheetCtx.isDark;
-            final s = _controller.settings;
-            return SafeArea(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(18, 10, 18, 22),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    const AerospaceSheetHandle(),
-                    Text(
-                      'PDA Settings',
-                      style: PolyglotTypography.displayTitle(c.textPrimary),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      '${s.deviceName} · ${s.serverUrl}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: PolyglotTypography.monoBadge(
-                        c.textMuted,
-                        size: 11,
-                      ),
-                    ),
-                    const SizedBox(height: 18),
-                    Text(
-                      'Theme',
-                      style: PolyglotTypography.uiLabel(c.textSecondary),
-                    ),
-                    const SizedBox(height: 8),
-                    AerospaceSegmentedControl<String>(
-                      selected: s.themeMode,
-                      options: const [
-                        (
-                          value: 'dark',
-                          label: 'Dark',
-                          icon: Icons.dark_mode_outlined,
-                        ),
-                        (
-                          value: 'light',
-                          label: 'Light',
-                          icon: Icons.light_mode_outlined,
-                        ),
-                        (
-                          value: 'system',
-                          label: 'System',
-                          icon: Icons.brightness_auto_outlined,
-                        ),
-                      ],
-                      onChanged: (mode) {
-                        unawaited(_controller.setThemeMode(mode));
-                      },
-                    ),
-                    const SizedBox(height: 18),
-                    Text(
-                      'Accent',
-                      style: PolyglotTypography.uiLabel(c.textSecondary),
-                    ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        for (final preset in AccentPreset.all)
-                          AerospacePillOption(
-                            label: preset.name,
-                            selected: s.accentId == preset.id,
-                            swatchColor: isDark
-                                ? preset.darkColor
-                                : preset.lightColor,
-                            onTap: () =>
-                                unawaited(_controller.setAccentId(preset.id)),
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: 20),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: OutlinedButton(
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: c.textPrimary,
-                              side: BorderSide(color: c.borderStrong),
-                              minimumSize: const Size.fromHeight(44),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(11),
-                              ),
-                            ),
-                            onPressed: () {
-                              Navigator.of(sheetCtx).pop();
-                              unawaited(_controller.connect());
-                            },
-                            child: const Text('Reconnect'),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: OutlinedButton(
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: c.statusDanger,
-                              side: BorderSide(
-                                color: c.statusDanger.withValues(alpha: 0.7),
-                              ),
-                              minimumSize: const Size.fromHeight(44),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(11),
-                              ),
-                            ),
-                            onPressed: () {
-                              Navigator.of(sheetCtx).pop();
-                              unawaited(_controller.unpair());
-                            },
-                            child: const Text('Unpair'),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    TextButton(
-                      onPressed: () {
-                        Navigator.of(sheetCtx).pop();
-                        showLicensePage(
-                          context: context,
-                          applicationName: 'Polyglot PDA',
-                          applicationVersion: '0.1.0',
-                        );
-                      },
-                      child: Text(
-                        'Open-source licenses',
-                        style: PolyglotTypography.uiLabel(c.textMuted),
-                      ),
-                    ),
-                  ],
+    final diag = _controller.localDiagnostics;
+    final execOk = diag.execProbeState == LocalExecProbeState.passed;
+    final execStatus = switch (diag.execProbeState) {
+      LocalExecProbeState.passed => 'filesDir execve OK',
+      LocalExecProbeState.failed => 'filesDir execve blocked',
+      LocalExecProbeState.untested => 'probing sandbox…',
+      LocalExecProbeState.unsupported => 'non-Android host',
+    };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            StatusDot(
+              color: diag.ffiLoaded && execOk
+                  ? colors.statusOk
+                  : colors.accentSecondary,
+              size: 6,
+            ),
+            const SizedBox(width: 7),
+            Expanded(
+              child: Text(
+                'acpd-ffi v${diag.protocolVersion ?? 1} · $execStatus',
+                style: PolyglotTypography.monoBadge(
+                  colors.textSecondary,
+                  size: 11,
                 ),
               ),
-            );
-          },
+            ),
+          ],
         ),
-      ),
+        const SizedBox(height: 5),
+        Text(
+          'Embedded on-device Rust engine ready. Tap Settings to inspect or re-test sandbox diagnostics.',
+          style: PolyglotTypography.uiLabel(colors.textMuted, size: 12),
+        ),
+      ],
     );
   }
+
+  void _showSettingsSheet(BuildContext context) =>
+      showPdaSettingsSheet(context, _controller);
 }
 
 final class _WorkspaceOption {

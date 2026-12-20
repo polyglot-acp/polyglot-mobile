@@ -1,6 +1,9 @@
 # Local co-development dependency overrides (ADR 0011)
 pubspec_overrides.yaml
 
+# Locally cross-compiled Android native FFI libraries (built via scripts/build_android_acpd_ffi.ps1)
+/android/app/src/main/jniLibs/**/*.so
+
 # Miscellaneous
 *.class
 *.log
