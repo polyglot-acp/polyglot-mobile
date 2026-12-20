@@ -249,6 +249,9 @@ final class PdaController extends ChangeNotifier {
   Future<void> cancelLocalProviderAuth(String providerId) =>
       _requireLocalAcpd().cancelProviderAuth(providerId);
 
+  Future<bool> submitLocalProviderAuthInput(String providerId, String input) =>
+      _requireLocalAcpd().submitProviderAuthInput(providerId, input);
+
   Future<void> addLocalProject({required String rootPath, String? name}) =>
       _requireLocalAcpd().addProject(rootPath: rootPath, name: name);
 

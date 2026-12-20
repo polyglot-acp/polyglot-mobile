@@ -281,6 +281,7 @@ final class LocalAcpdService {
 
   final Map<String, Completer<Map<String, Object?>>> _pendingRpcs =
       <String, Completer<Map<String, Object?>>>{};
+  final Map<String, Process> _activeAuthProcesses = <String, Process>{};
   final StreamController<HubEnvelope> _envelopeController =
       StreamController<HubEnvelope>.broadcast();
   final StreamController<void> _changeController =
@@ -1145,6 +1146,11 @@ final class LocalAcpdService {
 
   /// Starts an ACP `authenticate` flow for [providerId]. Live stderr lines
   /// (OAuth URLs / device codes) stream on [authStderrLines].
+  ///
+  /// For native Android `agy` (`oauth-personal`), uses `agy login --no-browser`
+  /// directly (lightweight `https://accounts.google.com/o/oauth2/auth` OAuth
+  /// URL + pasted callback code/URL) instead of `agy`'s 15.6 MB desktop
+  /// `/onboarding` web SPA, which freezes mobile Chrome.
   Future<Map<String, Object?>> authenticateProvider({
     required String providerId,
     required String methodId,
@@ -1152,17 +1158,41 @@ final class LocalAcpdService {
     Map<String, Object?>? meta,
     bool logoutFirst = false,
   }) async {
+    final cleanId = providerId.trim();
+    final cleanMethod = methodId.trim();
     final cwd = (workingDirectory != null && workingDirectory.trim().isNotEmpty)
         ? workingDirectory.trim()
         : (_diagnostics.workspacesDir.trim().isNotEmpty
               ? _diagnostics.workspacesDir.trim()
               : null);
+
+    if (testEnvelopeSender == null &&
+        cleanId == 'agy' &&
+        (cleanMethod == 'oauth-personal' || cleanMethod == 'oauth')) {
+      final savedCfg = _savedProviders
+          .where((cfg) => cfg.id == cleanId)
+          .firstOrNull;
+      final rawCmd = (savedCfg != null && savedCfg.command.trim().isNotEmpty)
+          ? savedCfg.command.trim()
+          : 'agy';
+      final candidateCmd = p.isAbsolute(rawCmd)
+          ? rawCmd
+          : (runtimeDir.isNotEmpty ? p.join(runtimeDir, 'bin', rawCmd) : '');
+      if (candidateCmd.isNotEmpty && File(candidateCmd).existsSync()) {
+        return _authenticateAgyViaCliLogin(
+          agyBin: candidateCmd,
+          savedEnv: savedCfg?.env ?? const <String, String>{},
+          cwd: cwd,
+        );
+      }
+    }
+
     final env = HubEnvelope(
       type: LocalHubMessageType.providerAuth,
       nodeId: kLocalPhoneNodeId,
       payload: <String, Object?>{
-        'providerId': providerId.trim(),
-        'methodId': methodId.trim(),
+        'providerId': cleanId,
+        'methodId': cleanMethod,
         'workingDirectory': ?cwd,
         if (meta != null && meta.isNotEmpty) 'meta': meta,
         if (logoutFirst) 'logoutFirst': true,
@@ -1171,12 +1201,116 @@ final class LocalAcpdService {
     return _sendCorrelated(env, timeout: const Duration(minutes: 5));
   }
 
+  Future<Map<String, Object?>> _authenticateAgyViaCliLogin({
+    required String agyBin,
+    required Map<String, String> savedEnv,
+    required String? cwd,
+  }) async {
+    final prior = _activeAuthProcesses.remove('agy');
+    prior?.kill();
+
+    final proc = await Process.start(
+      agyBin,
+      const <String>['login', '--no-browser'],
+      workingDirectory: cwd,
+      environment: envOverlay(userEnv: savedEnv),
+    );
+    _activeAuthProcesses['agy'] = proc;
+
+    final recentLines = <String>[];
+    final oauthUrlPattern = RegExp(r'https://accounts\.google\.com/[^\s<>")]+');
+    void recordLine(String line) {
+      final trimmed = line.trimRight();
+      if (trimmed.isEmpty) return;
+      recentLines.add(trimmed);
+      if (recentLines.length > 12) recentLines.removeAt(0);
+      if (!_authStderrController.isClosed) {
+        _authStderrController.add((providerId: 'agy', line: trimmed));
+      }
+      final match = oauthUrlPattern.firstMatch(trimmed);
+      final url = match?.group(0);
+      if (url != null && !_openUrlController.isClosed) {
+        _openUrlController.add(url);
+      }
+    }
+
+    final stdoutDone = proc.stdout
+        .transform(utf8.decoder)
+        .transform(const LineSplitter())
+        .listen(recordLine)
+        .asFuture<void>();
+    final stderrDone = proc.stderr
+        .transform(utf8.decoder)
+        .transform(const LineSplitter())
+        .listen(recordLine)
+        .asFuture<void>();
+
+    try {
+      final exitCode = await proc.exitCode.timeout(
+        const Duration(minutes: 5),
+        onTimeout: () {
+          proc.kill();
+          throw const HubRelayException(
+            'Antigravity sign-in timed out after 5 minutes.',
+            code: 'auth_timeout',
+          );
+        },
+      );
+      await Future.wait(<Future<void>>[
+        stdoutDone.catchError((_) {}),
+        stderrDone.catchError((_) {}),
+      ]);
+      if (exitCode != 0) {
+        final detail = recentLines.isNotEmpty
+            ? recentLines.last
+            : 'exit code $exitCode';
+        throw HubRelayException(
+          'Antigravity sign-in failed: $detail',
+          code: 'auth_failed',
+        );
+      }
+      unawaited(
+        probeProvider('agy').catchError((_) => const <String, Object?>{}),
+      );
+      return const <String, Object?>{'ok': true, 'method': 'agy_cli_login'};
+    } finally {
+      if (identical(_activeAuthProcesses['agy'], proc)) {
+        _activeAuthProcesses.remove('agy');
+      }
+    }
+  }
+
+  /// Sends an authorization code or callback URL to the stdin of an in-flight
+  /// CLI login process (such as `agy login --no-browser`).
+  Future<bool> submitProviderAuthInput(String providerId, String input) async {
+    final cleanId = providerId.trim();
+    final trimmed = input.trim();
+    final proc = _activeAuthProcesses[cleanId];
+    if (proc == null || trimmed.isEmpty) return false;
+    try {
+      proc.stdin.writeln(trimmed);
+      await proc.stdin.flush();
+      return true;
+    } catch (err) {
+      debugPrint(
+        '[LocalAcpdService] Failed writing auth input to "$cleanId": $err',
+      );
+      return false;
+    }
+  }
+
   /// Aborts an in-flight `provider.auth` flow for [providerId].
   Future<void> cancelProviderAuth(String providerId) async {
+    final cleanId = providerId.trim();
+    final activeProc = _activeAuthProcesses.remove(cleanId);
+    if (activeProc != null) {
+      activeProc.kill();
+      return;
+    }
     final env = HubEnvelope(
       type: LocalHubMessageType.providerAuthCancel,
       nodeId: kLocalPhoneNodeId,
-      payload: <String, Object?>{'providerId': providerId.trim()},
+      payload: <String, Object?>{'providerId': cleanId},
     );
     await _sendCorrelated(env, timeout: const Duration(seconds: 10));
   }
@@ -1555,6 +1689,10 @@ final class LocalAcpdService {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    for (final proc in _activeAuthProcesses.values) {
+      proc.kill();
+    }
+    _activeAuthProcesses.clear();
     for (final completer in _pendingRpcs.values) {
       if (!completer.isCompleted) {
         completer.completeError(StateError('LocalAcpdService disposed'));

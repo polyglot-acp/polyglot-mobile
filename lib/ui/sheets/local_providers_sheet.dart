@@ -50,6 +50,7 @@ final class _LocalProvidersSheetState extends State<LocalProvidersSheet> {
   final TextEditingController _commandController = TextEditingController();
   final TextEditingController _argsController = TextEditingController();
   final TextEditingController _envController = TextEditingController();
+  final TextEditingController _authCodeController = TextEditingController();
 
   StreamSubscription<({String providerId, String line})>? _authStderrSub;
   StreamSubscription<String>? _openUrlSub;
@@ -107,11 +108,15 @@ final class _LocalProvidersSheetState extends State<LocalProvidersSheet> {
   void dispose() {
     unawaited(_authStderrSub?.cancel());
     unawaited(_openUrlSub?.cancel());
+    if (_authingProviderId != null) {
+      unawaited(_stopKeepAlive());
+    }
     _idController.dispose();
     _nameController.dispose();
     _commandController.dispose();
     _argsController.dispose();
     _envController.dispose();
+    _authCodeController.dispose();
     super.dispose();
   }
 
@@ -280,6 +285,25 @@ final class _LocalProvidersSheetState extends State<LocalProvidersSheet> {
     }
   }
 
+  Future<void> _startKeepAlive(String reason) async {
+    try {
+      await _browserChannel.invokeMethod<bool>(
+        'startKeepAlive',
+        <String, Object?>{'reason': reason},
+      );
+    } catch (_) {
+      // Best-effort on Android; ignored on desktop/tests.
+    }
+  }
+
+  Future<void> _stopKeepAlive() async {
+    try {
+      await _browserChannel.invokeMethod<bool>('stopKeepAlive');
+    } catch (_) {
+      // Best-effort on Android; ignored on desktop/tests.
+    }
+  }
+
   Future<void> _handleSignIn(String providerId) async {
     final methods = _discoveredAuthMethods[providerId];
     final catalogMatch = kLocalAgentCatalog
@@ -291,10 +315,12 @@ final class _LocalProvidersSheetState extends State<LocalProvidersSheet> {
     setState(() {
       _authingProviderId = providerId;
       _lastAutoOpenedUrl = null;
+      _authCodeController.clear();
       _authStderrBuffer.clear();
       _errorMessage = null;
       _statusMessage = 'Signing in to "$providerId" ($methodId)…';
     });
+    await _startKeepAlive('Signing in to $providerId in browser');
     try {
       await widget.controller.authenticateLocalProvider(
         providerId: providerId,
@@ -312,6 +338,8 @@ final class _LocalProvidersSheetState extends State<LocalProvidersSheet> {
         _statusMessage = null;
         _errorMessage = 'Sign-in failed: $err';
       });
+    } finally {
+      await _stopKeepAlive();
     }
   }
 
@@ -321,6 +349,43 @@ final class _LocalProvidersSheetState extends State<LocalProvidersSheet> {
     } catch (_) {
       // Best-effort cancel.
     }
+  }
+
+  Future<void> _handleSubmitAuthCode(
+    String providerId, {
+    String? overrideCode,
+  }) async {
+    final code = (overrideCode ?? _authCodeController.text).trim();
+    if (code.isEmpty) return;
+    final ok = await widget.controller.submitLocalProviderAuthInput(
+      providerId,
+      code,
+    );
+    if (!mounted) return;
+    if (ok) {
+      _authCodeController.clear();
+      setState(() {
+        _statusMessage = 'Submitted authorization code to "$providerId"…';
+      });
+    } else {
+      setState(() {
+        _errorMessage = 'Could not submit code; sign-in process is not waiting.';
+      });
+    }
+  }
+
+  Future<void> _handlePasteAndSubmitAuthCode(String providerId) async {
+    final clip = await Clipboard.getData(Clipboard.kTextPlain);
+    final pasted = clip?.text?.trim() ?? '';
+    if (!mounted) return;
+    if (pasted.isEmpty) {
+      setState(() {
+        _errorMessage = 'Clipboard is empty. Copy the code from Chrome first.';
+      });
+      return;
+    }
+    _authCodeController.text = pasted;
+    await _handleSubmitAuthCode(providerId, overrideCode: pasted);
   }
 
   Future<void> _handleRemove(String providerId) async {
@@ -761,6 +826,49 @@ final class _LocalProvidersSheetState extends State<LocalProvidersSheet> {
                     onTap: () => unawaited(_copyText(url, 'OAuth URL')),
                   ),
                 ],
+              ],
+            ),
+          ],
+          if (activeId == 'agy') ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _authCodeController,
+                    style: PolyglotTypography.mono(c.textPrimary, size: 12),
+                    decoration: InputDecoration(
+                      isDense: true,
+                      hintText: 'Paste code or callback URL',
+                      hintStyle: PolyglotTypography.mono(
+                        c.textMuted,
+                        size: 11.5,
+                      ),
+                      filled: true,
+                      fillColor: c.bgElevated,
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 9,
+                      ),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(8),
+                        borderSide: BorderSide(color: c.borderSubtle),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(8),
+                        borderSide: BorderSide(color: c.borderSubtle),
+                      ),
+                    ),
+                    onSubmitted: (_) => unawaited(_handleSubmitAuthCode('agy')),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                _ActionChipButton(
+                  label: 'Paste & Submit',
+                  icon: Icons.content_paste_go_rounded,
+                  accent: true,
+                  onTap: () => unawaited(_handlePasteAndSubmitAuthCode('agy')),
+                ),
               ],
             ),
           ],
