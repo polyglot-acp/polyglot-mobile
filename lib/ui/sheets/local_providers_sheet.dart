@@ -6,6 +6,7 @@ import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../../state/local_acpd_service.dart';
+import '../../state/local_runtime_installer.dart';
 import '../../state/pda_controller.dart';
 import '../widgets/aerospace_controls.dart';
 import 'local_runtime_section.dart';
@@ -51,12 +52,14 @@ final class _LocalProvidersSheetState extends State<LocalProvidersSheet> {
   final TextEditingController _envController = TextEditingController();
 
   StreamSubscription<({String providerId, String line})>? _authStderrSub;
+  StreamSubscription<String>? _openUrlSub;
 
   String _selectedPreset = 'node';
   bool _showAddForm = false;
   bool _saving = false;
   String? _probingProviderId;
   String? _authingProviderId;
+  String? _lastAutoOpenedUrl;
   String? _statusMessage;
   String? _errorMessage;
 
@@ -81,6 +84,21 @@ final class _LocalProvidersSheetState extends State<LocalProvidersSheet> {
         }
       });
     });
+    _openUrlSub = widget.controller.localOpenUrlRequests.listen((url) {
+      if (!mounted) return;
+      if (!_authStderrBuffer.contains(url)) {
+        setState(() {
+          _authStderrBuffer.add(url);
+          if (_authStderrBuffer.length > 40) {
+            _authStderrBuffer.removeRange(0, _authStderrBuffer.length - 40);
+          }
+        });
+      }
+      if (_lastAutoOpenedUrl != url) {
+        _lastAutoOpenedUrl = url;
+        unawaited(_openBrowserUrl(url));
+      }
+    });
     _applyPreset('node', notify: false);
     _showAddForm = false;
   }
@@ -88,6 +106,7 @@ final class _LocalProvidersSheetState extends State<LocalProvidersSheet> {
   @override
   void dispose() {
     unawaited(_authStderrSub?.cancel());
+    unawaited(_openUrlSub?.cancel());
     _idController.dispose();
     _nameController.dispose();
     _commandController.dispose();
@@ -177,10 +196,13 @@ final class _LocalProvidersSheetState extends State<LocalProvidersSheet> {
       _statusMessage = null;
     });
     try {
+      final existing = widget.controller.localSavedProviders
+          .where((cfg) => cfg.id == id)
+          .firstOrNull;
       await widget.controller.upsertLocalProvider(
         id: id,
         name: name.isNotEmpty ? name : id,
-        providerKind: 'custom',
+        providerKind: existing?.providerKind ?? 'custom',
         command: command,
         args: _parseArgs(_argsController.text),
         env: _parseEnvLines(_envController.text),
@@ -239,13 +261,36 @@ final class _LocalProvidersSheetState extends State<LocalProvidersSheet> {
     }
   }
 
+  static const MethodChannel _browserChannel = MethodChannel(
+    'dev.polyglot.polyglot_mobile/browser',
+  );
+
+  Future<void> _openBrowserUrl(String url) async {
+    try {
+      await _browserChannel.invokeMethod<bool>('openUrl', <String, Object?>{
+        'url': url,
+      });
+    } catch (err) {
+      await Clipboard.setData(ClipboardData(text: url));
+      if (!mounted) return;
+      setState(() {
+        _statusMessage =
+            'Could not launch browser ($err); copied OAuth URL to clipboard.';
+      });
+    }
+  }
+
   Future<void> _handleSignIn(String providerId) async {
     final methods = _discoveredAuthMethods[providerId];
+    final catalogMatch = kLocalAgentCatalog
+        .where((item) => item.id == providerId)
+        .firstOrNull;
     final methodId = (methods != null && methods.isNotEmpty)
         ? methods.first
-        : 'oauth';
+        : (catalogMatch?.defaultAuthMethodId ?? 'oauth');
     setState(() {
       _authingProviderId = providerId;
+      _lastAutoOpenedUrl = null;
       _authStderrBuffer.clear();
       _errorMessage = null;
       _statusMessage = 'Signing in to "$providerId" ($methodId)…';
@@ -264,6 +309,7 @@ final class _LocalProvidersSheetState extends State<LocalProvidersSheet> {
       if (!mounted) return;
       setState(() {
         _authingProviderId = null;
+        _statusMessage = null;
         _errorMessage = 'Sign-in failed: $err';
       });
     }
@@ -702,13 +748,19 @@ final class _LocalProvidersSheetState extends State<LocalProvidersSheet> {
                     accent: true,
                     onTap: () => unawaited(_copyText(code, 'device code')),
                   ),
-                for (final url in extractedUrls)
+                for (final url in extractedUrls) ...[
+                  _ActionChipButton(
+                    label: 'Open in Browser',
+                    icon: Icons.open_in_browser_rounded,
+                    accent: true,
+                    onTap: () => unawaited(_openBrowserUrl(url)),
+                  ),
                   _ActionChipButton(
                     label: 'Copy OAuth URL',
                     icon: Icons.link_rounded,
-                    accent: true,
                     onTap: () => unawaited(_copyText(url, 'OAuth URL')),
                   ),
+                ],
               ],
             ),
           ],

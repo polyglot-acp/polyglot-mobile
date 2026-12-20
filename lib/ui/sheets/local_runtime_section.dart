@@ -484,7 +484,7 @@ final class _LocalAgentCatalogSectionState
         if (!runtimeReady) ...[
           const SizedBox(height: 6),
           Text(
-            'Install Sandbox Runtime first',
+            'Antigravity (AGY) installs natively; Node ACP agents require Sandbox Runtime above.',
             style: PolyglotTypography.uiLabel(c.textMuted, size: 11.5),
           ),
         ],
@@ -553,7 +553,7 @@ final class _LocalAgentCatalogSectionState
                       ),
                     ),
                     Text(
-                      item.npmPackage,
+                      item.sourceLabel,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: PolyglotTypography.monoBadge(
@@ -583,7 +583,7 @@ final class _LocalAgentCatalogSectionState
             children: [
               FilledButton.icon(
                 key: ValueKey<String>('install-agent-${item.id}'),
-                onPressed: (!runtimeReady || busy)
+                onPressed: ((item.requiresNodeRuntime && !runtimeReady) || busy)
                     ? null
                     : () => unawaited(_handleInstallAgent(item)),
                 style: FilledButton.styleFrom(
@@ -699,6 +699,34 @@ final class _LocalAgentCatalogSectionState
                 ),
             ],
           ),
+          if (progress.active &&
+              (progress.receivedBytes > 0 || progress.totalBytes != null)) ...[
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Expanded(
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(99),
+                    child: LinearProgressIndicator(
+                      value: progress.fraction,
+                      minHeight: 5,
+                      backgroundColor: c.bgElevated,
+                      color: c.accentPrimary,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  '${(progress.receivedBytes / (1024 * 1024)).toStringAsFixed(1)}'
+                  '${progress.totalBytes != null && progress.totalBytes! > 0 ? ' / ${(progress.totalBytes! / (1024 * 1024)).toStringAsFixed(1)}' : ''} MB',
+                  style: PolyglotTypography.monoBadge(
+                    c.accentPrimary,
+                    size: 10,
+                  ),
+                ),
+              ],
+            ),
+          ],
           if (progress.logLines.isNotEmpty) ...[
             const SizedBox(height: 6),
             ConstrainedBox(

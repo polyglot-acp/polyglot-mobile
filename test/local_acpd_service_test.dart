@@ -282,6 +282,8 @@ void main() {
     expect(env['NODE_EXTRA_CA_CERTS'], '$rtDir/etc/tls/cert.pem');
     expect(env['NPM_CONFIG_PREFIX'], '$rtDir/npm-global');
     expect(env['NPM_CONFIG_CACHE'], '$rtDir/tmp/npm-cache');
+    expect(env['BROWSER'], '$rtDir/bin/xdg-open');
+    expect(env['POLYGLOT_OPEN_URL_FILE'], '$rtDir/.ipc/open_url.txt');
     expect(env['HOME'], '$rtDir/home');
     expect(env['TMPDIR'], '$rtDir/tmp');
     expect(
@@ -290,6 +292,53 @@ void main() {
     );
     expect(env['CUSTOM_API_KEY'], 'example0001');
   });
+
+  test(
+    'LocalAcpdService writes xdg-open shim and drains open URL requests',
+    () async {
+      final tmp = Directory.systemTemp.createTempSync('polyglot_xdg_test_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      final harness = _FakeLocalEngineHarness(supportDir: tmp);
+      addTearDown(harness.dispose);
+
+      await harness.service.init();
+      final shimFile = File(
+        p.join(harness.service.runtimeDir, 'bin', 'xdg-open'),
+      );
+      expect(shimFile.existsSync(), isTrue);
+      final shimBody = shimFile.readAsStringSync();
+      expect(shimBody, contains('#!/system/bin/sh'));
+      expect(shimBody, contains('/system/bin/mv'));
+
+      final received = <String>[];
+      final sub = harness.service.openUrlRequests.listen(received.add);
+      addTearDown(sub.cancel);
+
+      final ipcDir = Directory(p.join(harness.service.runtimeDir, '.ipc'))
+        ..createSync(recursive: true);
+      File(
+        p.join(ipcDir.path, 'open_url_101.txt'),
+      ).writeAsStringSync('http://127.0.0.1:44947/onboarding?login=true\n');
+      File(
+        p.join(ipcDir.path, 'open_url_102.txt'),
+      ).writeAsStringSync('file:///etc/passwd\n');
+      File(
+        p.join(ipcDir.path, '.tmp.103'),
+      ).writeAsStringSync('https://example.com/ignored-temp\n');
+
+      harness.service.drainOpenUrlDirForTesting(ipcDir.path);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(received, <String>[
+        'http://127.0.0.1:44947/onboarding?login=true',
+      ]);
+      expect(
+        File(p.join(ipcDir.path, 'open_url_101.txt')).existsSync(),
+        isFalse,
+      );
+      expect(File(p.join(ipcDir.path, '.tmp.103')).existsSync(), isTrue);
+    },
+  );
 
   test(
     'LocalAcpdService.installRuntimeArchive unpacks archive and refreshes runtime status',

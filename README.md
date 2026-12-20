@@ -20,6 +20,7 @@ Polyglot PDA can also run ACP agents **100% on-device** with zero remote server 
 - **In-Process Rust Engine (`libacpd_ffi.so`)**: Embeds `polyglot-acpd` (`aarch64-linux-android`, 16 KB page aligned) directly via `dart:ffi`—no local TCP ports, no external Termux app IPC.
 - **Relocatable Bionic ARM64 Runtime**: Pins `targetSdk = 28` (while compiling with Android 16 SDK) for sideload distribution so an app-private `files/runtime/` sandbox (`Node.js LTS`, `npm`, `BusyBox`, `OpenSSL` + CA bundle, and relative `#!/system/bin/sh` wrapper shims) executes natively via Android `netd` DNS.
 - **One-Click Bootstrap & Agent Catalog**:
+  - Install **Antigravity (AGY)** directly as a first-party native Android ARM64 Bionic binary (SHA-512 verified, zero Node.js runtime required) with one-tap Android browser OAuth via the built-in sandbox `xdg-open` bridge.
   - Download `polyglot-runtime-arm64.tar.gz` directly inside **Local Providers → Sandbox Runtime** (built reproducibly via `scripts/build_android_runtime.py` and published by `.github/workflows/build-runtime.yml`), or stage it into the app's external files directory for offline unpacking.
   - Install supported Node ACP agents (such as **Gemini CLI** `@google/gemini-cli` and **Claude Agent ACP** `@agentclientprotocol/claude-agent-acp`) with one tap, optional npm mirror selection, automatic wrapper shim generation, API Key configuration, and in-app OAuth sign-in.
 

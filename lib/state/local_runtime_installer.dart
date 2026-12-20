@@ -19,54 +19,107 @@ const String kNpmOfficialRegistry = 'https://registry.npmjs.org';
 /// Mainland China npm mirror endpoint.
 const String kNpmMirrorCnRegistry = 'https://registry.npmmirror.com';
 
-/// Catalog descriptor for a one-click installable Node.js ACP agent CLI
-/// managed inside the on-device Android sandbox (`files/runtime/`).
+/// Official Google Antigravity CLI Android ARM64 Bionic release manifest URL
+/// (matches `https://antigravity.google/cli/install.sh`).
+const String kAntigravityAndroidManifestUrl =
+    'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/android_arm64.json';
+
+/// Distribution channel used by a [LocalAgentCatalogItem].
+enum LocalAgentInstallKind {
+  /// First-party native Android ARM64 Bionic binary distributed via a JSON
+  /// manifest (`version`, `url`, `sha512`) pointing to a `.tar.gz` archive.
+  nativeManifestTarGz,
+
+  /// Node.js ACP CLI installed globally into `files/runtime/npm-global/` via
+  /// `npm install -g` with a generated `#!/system/bin/sh` wrapper shim.
+  npmPackage,
+}
+
+/// Catalog descriptor for a one-click installable ACP agent CLI managed inside
+/// the on-device Android sandbox (`files/runtime/`).
 @immutable
 final class LocalAgentCatalogItem {
   const LocalAgentCatalogItem({
     required this.id,
     required this.name,
     required this.providerKind,
-    required this.npmPackage,
+    required this.installKind,
+    this.npmPackage = '',
+    this.manifestUrl = '',
+    this.archiveMemberName = '',
     required this.binName,
     this.args = const <String>[],
     required this.apiKeyEnv,
+    this.defaultAuthMethodId = 'oauth',
+    this.requiresNodeRuntime = true,
     required this.description,
   });
 
   final String id;
   final String name;
   final String providerKind;
+  final LocalAgentInstallKind installKind;
   final String npmPackage;
+  final String manifestUrl;
+  final String archiveMemberName;
   final String binName;
   final List<String> args;
   final String apiKeyEnv;
+  final String defaultAuthMethodId;
+  final bool requiresNodeRuntime;
   final String description;
+
+  /// Short subtitle rendered below the agent name in the catalog UI.
+  String get sourceLabel =>
+      installKind == LocalAgentInstallKind.nativeManifestTarGz
+      ? 'Native Android ARM64 · No Node required'
+      : npmPackage;
 }
 
-/// Curated catalog of verified Node.js ACP agents supported on Android ARM64.
+/// Curated catalog of verified ACP agents supported natively on Android ARM64.
 ///
-/// All generic stdio ACP CLIs use `providerKind: 'custom'` to match
-/// `acpd-core`'s Rust `ProviderKind` enum (`antigravity | codex | grok | custom`).
+/// Built-in first-class providers (`agy`) use their dedicated `acpd-core`
+/// `ProviderKind` (`antigravity`); generic stdio ACP CLIs use `custom`.
 const List<LocalAgentCatalogItem> kLocalAgentCatalog = <LocalAgentCatalogItem>[
+  LocalAgentCatalogItem(
+    id: 'agy',
+    name: 'Antigravity (AGY)',
+    providerKind: 'antigravity',
+    installKind: LocalAgentInstallKind.nativeManifestTarGz,
+    manifestUrl: kAntigravityAndroidManifestUrl,
+    archiveMemberName: 'antigravity',
+    binName: 'agy',
+    args: <String>['acp'],
+    apiKeyEnv: 'GEMINI_API_KEY',
+    defaultAuthMethodId: 'oauth-personal',
+    requiresNodeRuntime: false,
+    description:
+        'Official Google Antigravity CLI (native Android ARM64 Bionic binary)',
+  ),
   LocalAgentCatalogItem(
     id: 'gemini',
     name: 'Gemini CLI',
     providerKind: 'custom',
+    installKind: LocalAgentInstallKind.npmPackage,
     npmPackage: '@google/gemini-cli',
     binName: 'gemini',
     args: <String>['--experimental-acp'],
     apiKeyEnv: 'GEMINI_API_KEY',
+    defaultAuthMethodId: 'oauth-personal',
+    requiresNodeRuntime: true,
     description: 'Official Google Gemini CLI (Node ACP)',
   ),
   LocalAgentCatalogItem(
     id: 'claude',
     name: 'Claude Agent ACP',
     providerKind: 'custom',
+    installKind: LocalAgentInstallKind.npmPackage,
     npmPackage: '@agentclientprotocol/claude-agent-acp',
     binName: 'claude-agent-acp',
     args: <String>[],
     apiKeyEnv: 'ANTHROPIC_API_KEY',
+    defaultAuthMethodId: 'oauth',
+    requiresNodeRuntime: true,
     description: 'Anthropic Claude ACP adapter (Node ACP)',
   ),
 ];
@@ -144,19 +197,25 @@ typedef LocalStreamingProcessRunner =
       required void Function(String line) onOutputLine,
     });
 
+/// Injectable manifest JSON fetcher signature used for native binary installs.
+typedef LocalManifestFetcher = Future<Map<String, Object?>> Function(Uri url);
+
 /// Orchestrates downloading/verifying the Android Bionic sandbox runtime
-/// archive and one-click installation of Node.js ACP CLIs via `npm install -g`.
+/// archive, native ARM64 Bionic ACP binaries (`agy`), and Node.js ACP CLIs via
+/// `npm install -g`.
 ///
 /// Generates self-contained `#!/system/bin/sh` wrapper shims under
-/// `<runtimeDir>/bin/<binName>` so `acpd-core` can spawn installed CLIs
+/// `<runtimeDir>/bin/<binName>` for npm CLIs so `acpd-core` can spawn them
 /// directly without relying on `/usr/bin/env` (absent on stock Android).
 final class LocalRuntimeInstaller extends ChangeNotifier {
   LocalRuntimeInstaller({
     required this._localAcpd,
     LocalFileDownloader? downloader,
+    LocalManifestFetcher? manifestFetcher,
     LocalStreamingProcessRunner? streamingProcessRunner,
     @visibleForTesting this._chmodRunner,
   }) : _downloader = downloader ?? _defaultFileDownloader,
+       _manifestFetcher = manifestFetcher ?? _defaultManifestFetcher,
        _streamingProcessRunner =
            streamingProcessRunner ?? _defaultStreamingProcessRunner;
 
@@ -165,6 +224,7 @@ final class LocalRuntimeInstaller extends ChangeNotifier {
 
   final LocalAcpdService? _localAcpd;
   final LocalFileDownloader _downloader;
+  final LocalManifestFetcher _manifestFetcher;
   final LocalStreamingProcessRunner _streamingProcessRunner;
   final LocalProcessRunner? _chmodRunner;
 
@@ -311,14 +371,18 @@ final class LocalRuntimeInstaller extends ChangeNotifier {
     }
   }
 
-  /// Installs a catalog Node.js ACP CLI globally into the sandbox runtime,
-  /// writes a self-contained `#!/system/bin/sh` wrapper shim at
-  /// `<runtimeDir>/bin/<binName>`, and registers the provider in `AcpdEngine`.
+  /// Installs a catalog ACP agent (either a native Android ARM64 Bionic binary
+  /// via JSON manifest or a global Node.js npm package with wrapper shim) into
+  /// `<runtimeDir>/bin/<binName>` and registers the provider in `AcpdEngine`.
   Future<void> installCatalogAgent(
     LocalAgentCatalogItem item, {
     String? npmRegistry,
     String? apiKey,
   }) async {
+    if (item.installKind == LocalAgentInstallKind.nativeManifestTarGz) {
+      await _installNativeManifestAgent(item, apiKey: apiKey);
+      return;
+    }
     _ensureIdle();
     final service = _requireService();
     final rtDir = service.runtimeDir.trim();
@@ -434,6 +498,232 @@ final class LocalRuntimeInstaller extends ChangeNotifier {
     }
   }
 
+  /// Downloads, SHA-512 verifies, and installs a first-party native Android
+  /// ARM64 Bionic binary (such as Antigravity `agy`) directly from its JSON
+  /// release manifest—with zero Node.js runtime dependency.
+  Future<void> _installNativeManifestAgent(
+    LocalAgentCatalogItem item, {
+    String? apiKey,
+  }) async {
+    _ensureIdle();
+    final service = _requireService();
+    final rtDir = service.runtimeDir.trim();
+    final supportDir = service.supportDirPath.trim().isNotEmpty
+        ? service.supportDirPath.trim()
+        : (rtDir.isNotEmpty ? Directory(rtDir).parent.path : '');
+    if (rtDir.isEmpty || supportDir.isEmpty) {
+      throw StateError('Runtime directory is not initialized.');
+    }
+    if (!_safeBinNamePattern.hasMatch(item.binName)) {
+      throw ArgumentError.value(
+        item.binName,
+        'binName',
+        'Unsupported binary name.',
+      );
+    }
+
+    final manifestUri = Uri.tryParse(item.manifestUrl.trim());
+    if (manifestUri == null ||
+        !(manifestUri.scheme == 'https' || manifestUri.scheme == 'http') ||
+        manifestUri.host.isEmpty) {
+      throw ArgumentError.value(
+        item.manifestUrl,
+        'manifestUrl',
+        'Invalid manifest URL.',
+      );
+    }
+
+    final partPath = p.join(supportDir, '${item.id}-download.tar.gz.part');
+    final stageDirPath = p.join(supportDir, '${item.id}_stage');
+
+    _progress = LocalInstallProgress(
+      active: true,
+      taskLabel: 'Fetching ${item.name} manifest',
+      receivedBytes: 0,
+      totalBytes: null,
+      error: null,
+      completed: false,
+      logLines: _trimLogs(<String>['Querying $manifestUri']),
+    );
+    _notifyIfAlive();
+
+    try {
+      final manifest = await _manifestFetcher(manifestUri);
+      final version = (manifest['version'] as String?)?.trim() ?? '';
+      final rawDownloadUrl = (manifest['url'] as String?)?.trim() ?? '';
+      final expectedSha512 = (manifest['sha512'] as String?)?.trim().toLowerCase() ?? '';
+      final downloadUri = Uri.tryParse(rawDownloadUrl);
+      if (downloadUri == null ||
+          !(downloadUri.scheme == 'https' || downloadUri.scheme == 'http') ||
+          downloadUri.host.isEmpty) {
+        throw StateError('Release manifest missing valid download url.');
+      }
+
+      _appendLog(
+        version.isNotEmpty
+            ? 'Resolved ${item.name} v$version ($rawDownloadUrl)'
+            : 'Resolved package: $rawDownloadUrl',
+      );
+      _setTaskLabel(
+        version.isNotEmpty
+            ? 'Downloading ${item.name} v$version'
+            : 'Downloading ${item.name}',
+      );
+
+      final parentDir = Directory(supportDir);
+      if (!parentDir.existsSync()) {
+        parentDir.createSync(recursive: true);
+      }
+      final existingPart = File(partPath);
+      if (existingPart.existsSync()) {
+        existingPart.deleteSync();
+      }
+
+      await _downloader(
+        downloadUri,
+        partPath,
+        onProgress: (receivedBytes, totalBytes) {
+          _progress = _progress.copyWith(
+            receivedBytes: receivedBytes,
+            totalBytes: totalBytes,
+            clearTotalBytes: totalBytes == null,
+          );
+          _notifyIfAlive();
+        },
+      );
+
+      if (expectedSha512.isNotEmpty) {
+        _setTaskLabel('Verifying SHA-512 checksum');
+        _appendLog('Verifying SHA-512 checksum…');
+        final actual = (await sha512.bind(File(partPath).openRead()).first)
+            .toString()
+            .toLowerCase();
+        if (actual != expectedSha512) {
+          throw StateError(
+            '${item.name} SHA-512 mismatch: expected $expectedSha512, got $actual',
+          );
+        }
+        _appendLog('SHA-512 verified: ${actual.substring(0, 12)}…');
+      }
+
+      final stageDir = Directory(stageDirPath);
+      if (stageDir.existsSync()) {
+        stageDir.deleteSync(recursive: true);
+      }
+      stageDir.createSync(recursive: true);
+
+      final member = item.archiveMemberName.trim();
+      final tarExe = (!kIsWeb && Platform.isAndroid) ? '/system/bin/tar' : 'tar';
+      final tarArgs = <String>[
+        '-xzf',
+        partPath,
+        '-C',
+        stageDirPath,
+        if (member.isNotEmpty) member,
+      ];
+      _setTaskLabel('Extracting ${item.name}');
+      _appendLog('Extracting ${member.isNotEmpty ? member : item.binName}…');
+      final tarExit = await _streamingProcessRunner(
+        tarExe,
+        tarArgs,
+        workingDirectory: stageDirPath,
+        onOutputLine: _appendLog,
+      );
+      if (tarExit != 0) {
+        throw ProcessException(
+          tarExe,
+          tarArgs,
+          'tar extraction failed with exit code $tarExit',
+          tarExit,
+        );
+      }
+
+      final extractedName = member.isNotEmpty ? member : item.binName;
+      final extractedFile = File(p.join(stageDirPath, extractedName));
+      if (!extractedFile.existsSync()) {
+        throw FileSystemException(
+          'Extracted binary "$extractedName" not found in archive',
+          extractedFile.path,
+        );
+      }
+
+      final binDir = Directory(p.join(rtDir, 'bin'));
+      if (!binDir.existsSync()) {
+        binDir.createSync(recursive: true);
+      }
+      Directory(p.join(rtDir, 'home')).createSync(recursive: true);
+      Directory(p.join(rtDir, 'tmp')).createSync(recursive: true);
+
+      final targetPath = p.join(binDir.path, item.binName);
+      final targetFile = File(targetPath);
+      if (targetFile.existsSync()) {
+        targetFile.deleteSync();
+      }
+      try {
+        extractedFile.renameSync(targetPath);
+      } on FileSystemException {
+        extractedFile.copySync(targetPath);
+        extractedFile.deleteSync();
+      }
+      await _makeExecutable(targetPath);
+      _appendLog('Installed native binary: bin/${item.binName}');
+
+      final existing = service.savedProviders
+          .where((cfg) => cfg.id == item.id)
+          .firstOrNull;
+      final mergedEnv = <String, String>{...?existing?.env};
+      final trimmedKey = apiKey?.trim() ?? '';
+      if (trimmedKey.isNotEmpty) {
+        mergedEnv[item.apiKeyEnv] = trimmedKey;
+      }
+
+      _setTaskLabel('Registering ${item.name} provider');
+      await service.upsertProvider(
+        id: item.id,
+        name: item.name,
+        providerKind: item.providerKind,
+        command: item.binName,
+        args: item.args,
+        env: mergedEnv,
+        persist: true,
+      );
+      service.refreshRuntimeStatus();
+      _appendLog(
+        version.isNotEmpty
+            ? '${item.name} v$version installed and registered.'
+            : '${item.name} installed and registered.',
+      );
+      _progress = _progress.copyWith(
+        active: false,
+        completed: true,
+        clearError: true,
+      );
+      _notifyIfAlive();
+    } catch (err) {
+      _appendLog('Error: $err');
+      _progress = _progress.copyWith(
+        active: false,
+        completed: false,
+        error: err.toString(),
+      );
+      _notifyIfAlive();
+      rethrow;
+    } finally {
+      try {
+        final partFile = File(partPath);
+        if (partFile.existsSync()) {
+          partFile.deleteSync();
+        }
+      } catch (_) {}
+      try {
+        final stageDir = Directory(stageDirPath);
+        if (stageDir.existsSync()) {
+          stageDir.deleteSync(recursive: true);
+        }
+      } catch (_) {}
+    }
+  }
+
   /// Generates the LF-normalized `#!/system/bin/sh` wrapper shim that exports
   /// all sandbox Bionic/OpenSSL/TLS/Termux environment variables and execs
   /// `bin/node.bin` with `npm-global/bin/<binName>`.
@@ -530,6 +820,31 @@ final class LocalRuntimeInstaller extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     super.dispose();
+  }
+
+  static Future<Map<String, Object?>> _defaultManifestFetcher(Uri url) async {
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 20);
+    try {
+      final request = await client.getUrl(url);
+      request.followRedirects = true;
+      request.maxRedirects = 8;
+      final response = await request.close();
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw HttpException(
+          'HTTP ${response.statusCode} fetching manifest $url',
+          uri: url,
+        );
+      }
+      final body = await response.transform(const Utf8Decoder()).join();
+      final decoded = jsonDecode(body);
+      if (decoded is! Map) {
+        throw const FormatException('Release manifest must be a JSON object.');
+      }
+      return decoded.map((k, v) => MapEntry(k.toString(), v));
+    } finally {
+      client.close(force: true);
+    }
   }
 
   static Future<void> _defaultFileDownloader(

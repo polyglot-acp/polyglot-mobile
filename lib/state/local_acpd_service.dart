@@ -288,9 +288,12 @@ final class LocalAcpdService {
   final StreamController<({String providerId, String line})>
   _authStderrController =
       StreamController<({String providerId, String line})>.broadcast();
+  final StreamController<String> _openUrlController =
+      StreamController<String>.broadcast();
 
   AcpdFfiRuntime? _runtime;
   StreamSubscription<Map<String, Object?>>? _eventsSub;
+  StreamSubscription<FileSystemEvent>? _ipcWatchSub;
   HubNodeInfo? _localNode;
   LocalRuntimeDiagnostics _diagnostics;
   LocalRuntimeStatus _runtimeStatus = const LocalRuntimeStatus();
@@ -324,6 +327,11 @@ final class LocalAcpdService {
   /// (useful for surfacing OAuth URLs and device codes in the UI).
   Stream<({String providerId, String line})> get authStderrLines =>
       _authStderrController.stream;
+
+  /// Broadcast stream of `http://` / `https://` URLs requested by local ACP
+  /// providers via the sandbox `bin/xdg-open` / `$BROWSER` shim (used to open
+  /// the Android system browser during on-device OAuth sign-in).
+  Stream<String> get openUrlRequests => _openUrlController.stream;
 
   /// Re-inspects on-device runtime binaries and TLS assets under [runtimeDir].
   LocalRuntimeStatus refreshRuntimeStatus() {
@@ -365,6 +373,7 @@ final class LocalAcpdService {
     Directory(p.join(rtDir, 'home')).createSync(recursive: true);
     Directory(p.join(rtDir, 'tmp', 'npm-cache')).createSync(recursive: true);
     Directory(p.join(rtDir, 'npm-global', 'bin')).createSync(recursive: true);
+    await _ensureBrowserOpenShim(rtDir);
     final status = refreshRuntimeStatus();
     debugPrint(
       '[LocalAcpdService] Installed runtime archive from $archivePath '
@@ -423,6 +432,8 @@ final class LocalAcpdService {
       'SSL_CERT_FILE': certPath,
       'NODE_EXTRA_CA_CERTS': certPath,
       'TERMUX_VERSION': '0.118.0-polyglot',
+      'BROWSER': '$rtDir/bin/xdg-open',
+      'POLYGLOT_OPEN_URL_FILE': '$rtDir/.ipc/open_url.txt',
       'NPM_CONFIG_PREFIX': '$rtDir/npm-global',
       'NPM_CONFIG_CACHE': '$rtDir/tmp/npm-cache',
       'HOME': '$rtDir/home',
@@ -506,6 +517,10 @@ final class LocalAcpdService {
       runtimeDir: runtimeDir,
       workspacesDir: workspacesDir,
     );
+    await _ensureBrowserOpenShim(runtimeDir);
+    if (!isTestInjected && !kIsWeb) {
+      _startOpenUrlWatcher(runtimeDir);
+    }
     _runtimeStatus = LocalRuntimeStatus.inspect(runtimeDir);
     if (!isTestInjected && !kIsWeb && Platform.isAndroid && !_runtimeStatus.hasNode) {
       await installStagedRuntimeIfPresent();
@@ -1440,6 +1455,103 @@ final class LocalAcpdService {
     onChanged?.call();
   }
 
+  Future<void> _ensureBrowserOpenShim(String rtDir) async {
+    if (rtDir.trim().isEmpty) return;
+    try {
+      final binDir = Directory(p.join(rtDir, 'bin'));
+      final ipcDir = Directory(p.join(rtDir, '.ipc'));
+      if (!binDir.existsSync()) binDir.createSync(recursive: true);
+      if (!ipcDir.existsSync()) ipcDir.createSync(recursive: true);
+      final shimFile = File(p.join(binDir.path, 'xdg-open'));
+      final escapedIpc = ipcDir.path.replaceAll("'", "'\\''");
+      final shimScript =
+          '#!/system/bin/sh\n'
+          "IPC_DIR='$escapedIpc'\n"
+          'URL=""\n'
+          'for arg in "\$@"; do\n'
+          '  case "\$arg" in\n'
+          '    http://*|https://*) URL="\$arg"; break ;;\n'
+          '  esac\n'
+          'done\n'
+          'if [ -z "\$URL" ]; then URL="\$1"; fi\n'
+          'if [ -n "\$URL" ]; then\n'
+          '  printf \'%s\\n\' "\$URL" >&2\n'
+          '  TMP="\$IPC_DIR/.tmp.\$\$"\n'
+          '  OUT="\$IPC_DIR/open_url_\$\$.txt"\n'
+          '  printf \'%s\\n\' "\$URL" > "\$TMP" && /system/bin/mv "\$TMP" "\$OUT"\n'
+          'fi\n'
+          'exit 0\n';
+      shimFile.writeAsStringSync(shimScript, flush: true);
+      if (testEnvelopeSender == null && !kIsWeb && Platform.isAndroid) {
+        await _processRunner('/system/bin/chmod', <String>[
+          '0755',
+          shimFile.path,
+        ]);
+      }
+    } catch (err) {
+      debugPrint('[LocalAcpdService] Failed creating xdg-open shim: $err');
+    }
+  }
+
+  void _startOpenUrlWatcher(String rtDir) {
+    unawaited(_ipcWatchSub?.cancel());
+    _ipcWatchSub = null;
+    if (_disposed || rtDir.trim().isEmpty) return;
+    final ipcDir = Directory(p.join(rtDir, '.ipc'));
+    try {
+      if (!ipcDir.existsSync()) ipcDir.createSync(recursive: true);
+      _drainOpenUrlDir(ipcDir.path);
+      _ipcWatchSub = ipcDir
+          .watch(events: FileSystemEvent.all)
+          .listen(
+            (_) => _drainOpenUrlDir(ipcDir.path),
+            onError: (Object err) {
+              debugPrint('[LocalAcpdService] open_url watcher error: $err');
+            },
+          );
+    } catch (err) {
+      debugPrint('[LocalAcpdService] Failed starting open_url watcher: $err');
+    }
+  }
+
+  @visibleForTesting
+  void drainOpenUrlDirForTesting(String ipcDirPath) =>
+      _drainOpenUrlDir(ipcDirPath);
+
+  void _drainOpenUrlDir(String ipcDirPath) {
+    if (_disposed) return;
+    final dir = Directory(ipcDirPath);
+    if (!dir.existsSync()) return;
+    List<FileSystemEntity> entries;
+    try {
+      entries = dir.listSync(followLinks: false);
+    } catch (_) {
+      return;
+    }
+    for (final entity in entries) {
+      if (entity is! File) continue;
+      final name = p.basename(entity.path);
+      if (!name.startsWith('open_url_') || !name.endsWith('.txt')) continue;
+      String raw = '';
+      try {
+        raw = entity.readAsStringSync().trim();
+        entity.deleteSync();
+      } catch (_) {
+        continue;
+      }
+      if (raw.isEmpty) continue;
+      final firstLine = raw.split('\n').first.trim();
+      final parsed = Uri.tryParse(firstLine);
+      if (parsed == null ||
+          (parsed.scheme != 'http' && parsed.scheme != 'https')) {
+        continue;
+      }
+      if (!_openUrlController.isClosed) {
+        _openUrlController.add(firstLine);
+      }
+    }
+  }
+
   void dispose() {
     if (_disposed) return;
     _disposed = true;
@@ -1451,6 +1563,8 @@ final class LocalAcpdService {
     _pendingRpcs.clear();
     unawaited(_eventsSub?.cancel());
     _eventsSub = null;
+    unawaited(_ipcWatchSub?.cancel());
+    _ipcWatchSub = null;
     _runtime?.dispose();
     _runtime = null;
     if (!_envelopeController.isClosed) {
@@ -1461,6 +1575,9 @@ final class LocalAcpdService {
     }
     if (!_authStderrController.isClosed) {
       unawaited(_authStderrController.close());
+    }
+    if (!_openUrlController.isClosed) {
+      unawaited(_openUrlController.close());
     }
   }
 }

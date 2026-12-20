@@ -168,6 +168,8 @@ final class PdaController extends ChangeNotifier {
   Stream<({String providerId, String line})> get localAuthStderrLines =>
       _localAcpd?.authStderrLines ??
       const Stream<({String providerId, String line})>.empty();
+  Stream<String> get localOpenUrlRequests =>
+      _localAcpd?.openUrlRequests ?? const Stream<String>.empty();
   PdaSessionMirrorStore get mirrorStore => _mirrors;
 
   /// Enters offline / on-device Local Mode directly without pairing to a

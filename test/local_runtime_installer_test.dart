@@ -331,8 +331,11 @@ void main() {
         final installer = LocalRuntimeInstaller(localAcpd: engine.service);
         addTearDown(installer.dispose);
 
+        final nodeAgent = kLocalAgentCatalog.firstWhere(
+          (item) => item.requiresNodeRuntime,
+        );
         await expectLater(
-          installer.installCatalogAgent(kLocalAgentCatalog.first),
+          installer.installCatalogAgent(nodeAgent),
           throwsA(isA<StateError>()),
         );
       },
@@ -549,22 +552,37 @@ void main() {
       );
       expect(urlField.controller?.text, kDefaultAndroidRuntimeUrl);
 
-      // Supported ACP Agents catalog visible with hint before runtime install
+      // Supported ACP Agents catalog visible: AGY is natively enabled even before Node runtime
       expect(find.text('Supported ACP Agents'), findsOneWidget);
+      expect(find.text('Antigravity (AGY)'), findsOneWidget);
       expect(find.text('npm Official'), findsOneWidget);
       expect(find.text('npmmirror CN'), findsOneWidget);
       expect(find.text('Gemini CLI'), findsOneWidget);
       expect(find.text('Claude Agent ACP'), findsOneWidget);
-      expect(find.text('Install Sandbox Runtime first'), findsOneWidget);
+      expect(
+        find.text(
+          'Antigravity (AGY) installs natively; Node ACP agents require Sandbox Runtime above.',
+        ),
+        findsOneWidget,
+      );
+      final agyBtnBeforeRuntime = tester.widget<FilledButton>(
+        find.byKey(const ValueKey<String>('install-agent-agy')),
+      );
+      expect(agyBtnBeforeRuntime.onPressed, isNotNull);
 
-      // Tap Download Runtime -> extracts fake runtime and enables agent installs
+      // Tap Download Runtime -> extracts fake runtime and enables Node agent installs
       await tester.tap(
         find.byKey(const ValueKey<String>('download-runtime-button')),
       );
       await tester.pumpAndSettle();
 
       expect(find.text('Re-download'), findsOneWidget);
-      expect(find.text('Install Sandbox Runtime first'), findsNothing);
+      expect(
+        find.text(
+          'Antigravity (AGY) installs natively; Node ACP agents require Sandbox Runtime above.',
+        ),
+        findsNothing,
+      );
 
       // Switch to npmmirror CN and install Gemini CLI
       final cnPill = find.byKey(const ValueKey<String>('registry-cn-pill'));
@@ -593,4 +611,127 @@ void main() {
       engine.dispose();
     },
   );
+
+  group('Native Android ARM64 AGY manifest installer', () {
+    test(
+      'installs Antigravity (AGY) without Node runtime, verifies SHA-512, and registers providerKind antigravity',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync('polyglot_agy_native_');
+        addTearDown(() => tmp.deleteSync(recursive: true));
+
+        final engine = _FakeInstallerEngine(supportDir: tmp);
+        addTearDown(engine.dispose);
+        await engine.service.init();
+
+        final payload = <int>[0x1f, 0x8b, 0x08, 0x00, 0x41, 0x47, 0x59];
+        final expectedSha512 = sha512.convert(payload).toString();
+        final tarInvocations = <String>[];
+
+        final installer = LocalRuntimeInstaller(
+          localAcpd: engine.service,
+          chmodRunner: (exe, args, {workingDirectory, environment}) async =>
+              ProcessResult(1, 0, '', ''),
+          manifestFetcher: (uri) async {
+            expect(uri.toString(), kAntigravityAndroidManifestUrl);
+            return <String, Object?>{
+              'version': '1.6.1',
+              'url': 'https://example.com/cli_android_arm64.tar.gz',
+              'sha512': expectedSha512,
+            };
+          },
+          downloader: (uri, destPath, {required onProgress}) async {
+            expect(uri.toString(), 'https://example.com/cli_android_arm64.tar.gz');
+            File(destPath).writeAsBytesSync(payload, flush: true);
+            onProgress(payload.length, payload.length);
+          },
+          streamingProcessRunner:
+              (
+                exe,
+                args, {
+                workingDirectory,
+                environment,
+                required onOutputLine,
+              }) async {
+                tarInvocations.add('$exe ${args.join(' ')}');
+                File(p.join(workingDirectory!, 'antigravity'))
+                  ..createSync(recursive: true)
+                  ..writeAsBytesSync(const <int>[0x7f, 0x45, 0x4c, 0x46]);
+                return 0;
+              },
+        );
+        addTearDown(installer.dispose);
+
+        final agyItem = kLocalAgentCatalog.firstWhere((e) => e.id == 'agy');
+        expect(agyItem.requiresNodeRuntime, isFalse);
+        await installer.installCatalogAgent(agyItem);
+
+        expect(tarInvocations, hasLength(1));
+        expect(tarInvocations.single, contains('antigravity'));
+        expect(
+          File(p.join(engine.service.runtimeDir, 'bin', 'agy')).existsSync(),
+          isTrue,
+        );
+        expect(installer.isCatalogAgentInstalled(agyItem), isTrue);
+        expect(installer.progress.completed, isTrue);
+
+        final upsertEnv = engine.sent.lastWhere(
+          (e) => e.type == LocalHubMessageType.providersUpsert,
+        );
+        expect(upsertEnv.payload['id'], 'agy');
+        expect(upsertEnv.payload['providerKind'], 'antigravity');
+        expect(upsertEnv.payload['command'], 'agy');
+        expect(upsertEnv.payload['args'], const <String>['acp']);
+      },
+    );
+
+    test(
+      'rejects Antigravity (AGY) install on SHA-512 mismatch and cleans up temp file',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync('polyglot_agy_badsha_');
+        addTearDown(() => tmp.deleteSync(recursive: true));
+
+        final engine = _FakeInstallerEngine(supportDir: tmp);
+        addTearDown(engine.dispose);
+        await engine.service.init();
+
+        var tarRan = false;
+        final installer = LocalRuntimeInstaller(
+          localAcpd: engine.service,
+          manifestFetcher: (_) async => <String, Object?>{
+            'version': '1.6.1',
+            'url': 'https://example.com/cli_android_arm64.tar.gz',
+            'sha512': '0' * 128,
+          },
+          downloader: (uri, destPath, {required onProgress}) async {
+            File(destPath).writeAsBytesSync(const <int>[1, 2, 3], flush: true);
+            onProgress(3, 3);
+          },
+          streamingProcessRunner:
+              (
+                exe,
+                args, {
+                workingDirectory,
+                environment,
+                required onOutputLine,
+              }) async {
+                tarRan = true;
+                return 0;
+              },
+        );
+        addTearDown(installer.dispose);
+
+        final agyItem = kLocalAgentCatalog.firstWhere((e) => e.id == 'agy');
+        await expectLater(
+          installer.installCatalogAgent(agyItem),
+          throwsA(isA<StateError>()),
+        );
+        expect(tarRan, isFalse);
+        expect(installer.progress.error, contains('SHA-512 mismatch'));
+        expect(
+          File(p.join(tmp.path, 'agy-download.tar.gz.part')).existsSync(),
+          isFalse,
+        );
+      },
+    );
+  });
 }
