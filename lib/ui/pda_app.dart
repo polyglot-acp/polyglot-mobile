@@ -1,0 +1,138 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
+
+import '../state/pda_controller.dart';
+import 'nodes_sessions_screen.dart';
+import 'pairing_screen.dart';
+
+/// Root Aerospace Flutter application for Polyglot PDA (ADR 0011).
+///
+/// Rebuilds [MaterialApp] and caches [ThemeData] only when top-level routing or
+/// appearance preferences change, preventing streaming transcript deltas from
+/// triggering full application theme rebuilds.
+final class PdaApp extends StatefulWidget {
+  const PdaApp({super.key, required this.controller});
+
+  final PdaController controller;
+
+  @override
+  State<PdaApp> createState() => _PdaAppState();
+}
+
+final class _PdaAppState extends State<PdaApp> {
+  late bool _initialized;
+  late bool _isPaired;
+  late String _themeMode;
+  late String _accentId;
+  late ThemeData _lightTheme;
+  late ThemeData _darkTheme;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncFromController(rebuildThemes: true);
+    widget.controller.addListener(_onControllerChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant PdaApp oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller)) {
+      oldWidget.controller.removeListener(_onControllerChanged);
+      widget.controller.addListener(_onControllerChanged);
+      _syncFromController(rebuildThemes: true);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onControllerChanged);
+    super.dispose();
+  }
+
+  void _syncFromController({required bool rebuildThemes}) {
+    final ctrl = widget.controller;
+    final settings = ctrl.settings;
+    _initialized = ctrl.initialized;
+    _isPaired = ctrl.isPaired;
+    _themeMode = settings.themeMode;
+    _accentId = settings.accentId;
+    if (rebuildThemes) {
+      _lightTheme = buildPolyglotTheme(
+        brightness: Brightness.light,
+        accentId: _accentId,
+      );
+      _darkTheme = buildPolyglotTheme(
+        brightness: Brightness.dark,
+        accentId: _accentId,
+      );
+    }
+  }
+
+  void _onControllerChanged() {
+    final ctrl = widget.controller;
+    final settings = ctrl.settings;
+    final accentChanged = settings.accentId != _accentId;
+    final rootChanged =
+        ctrl.initialized != _initialized ||
+        ctrl.isPaired != _isPaired ||
+        settings.themeMode != _themeMode ||
+        accentChanged;
+    if (!rootChanged) return;
+    setState(() {
+      _syncFromController(rebuildThemes: accentChanged);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final themeMode = switch (_themeMode) {
+      'light' => ThemeMode.light,
+      'system' => ThemeMode.system,
+      _ => ThemeMode.dark,
+    };
+    return PolyglotWindowScope(
+      isWindowFocused: true,
+      glowEnabled: true,
+      fileIconThemeId: 'catppuccin',
+      accentId: _accentId,
+      child: MaterialApp(
+        title: 'Polyglot PDA',
+        debugShowCheckedModeBanner: false,
+        themeMode: themeMode,
+        theme: _lightTheme,
+        darkTheme: _darkTheme,
+        home: !_initialized
+            ? const _BootSplash()
+            : _isPaired
+            ? NodesSessionsScreen(controller: widget.controller)
+            : PairingScreen(controller: widget.controller),
+      ),
+    );
+  }
+}
+
+final class _BootSplash extends StatelessWidget {
+  const _BootSplash();
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return Scaffold(
+      backgroundColor: colors.bgCanvas,
+      body: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            StatusDot(color: colors.accentPrimary, size: 10, pulsing: true),
+            const SizedBox(height: 12),
+            Text(
+              'Polyglot PDA',
+              style: PolyglotTypography.displayTitle(colors.textPrimary),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

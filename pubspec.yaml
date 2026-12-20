@@ -1,0 +1,39 @@
+name: polyglot_mobile
+description: "Polyglot PDA — Android-first mobile companion for Polyglot ACP agents (ADR 0011)."
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.14.2
+  flutter: ">=3.24.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  acp:
+    git:
+      url: https://github.com/polyglot-acp/polyglot-client.git
+      ref: 31c8176f0d07253d26320667eb43f2e2c71943fd
+      path: packages/acp
+  polyglot_core:
+    git:
+      url: https://github.com/polyglot-acp/polyglot-client.git
+      ref: 31c8176f0d07253d26320667eb43f2e2c71943fd
+      path: packages/polyglot_core
+  polyglot_ui_kit:
+    git:
+      url: https://github.com/polyglot-acp/polyglot-client.git
+      ref: 31c8176f0d07253d26320667eb43f2e2c71943fd
+      path: packages/polyglot_ui_kit
+  material_ui: ^1.1.0
+  meta: ^1.16.0
+  path: ^1.9.1
+  path_provider: ^2.1.5
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true

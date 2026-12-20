@@ -1,0 +1,374 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:polyglot_core/polyglot_core.dart';
+import 'package:polyglot_mobile/state/pda_session_mirror.dart';
+import 'package:polyglot_mobile/state/pda_settings_store.dart';
+
+void main() {
+  group('PdaSessionMirrorStore', () {
+    test('applies snapshot, ordered deltas, and ignores duplicates', () {
+      var resyncCalls = 0;
+      final store = PdaSessionMirrorStore(
+        onRequestResync: (_, _, _) => resyncCalls++,
+      );
+
+      store.handleSessionSnapshot(
+        HubEnvelope(
+          type: HubMessageType.sessionSnapshot,
+          nodeId: 'node-cloud-1',
+          payload: <String, Object?>{
+            'sessionId': 'sess-1',
+            'seq': 10,
+            'header': <String, Object?>{
+              'id': 'sess-1',
+              'nodeId': 'node-cloud-1',
+              'title': 'Initial Task',
+              'agentId': 'agy',
+              'status': 'idle',
+              'entryCount': 1,
+            },
+            'entries': <Object?>[
+              <String, Object?>{
+                'id': 'e1',
+                'type': 'user_prompt',
+                'text': 'Hello cloud node',
+                'timestamp': '2026-12-20T12:00:00Z',
+              },
+            ],
+            'configOptions': <Object?>[
+              <String, Object?>{
+                'id': 'model',
+                'name': 'Model',
+                'currentValue': 'gemini-neon',
+                'options': <Object?>[
+                  <String, Object?>{
+                    'value': 'gemini-neon',
+                    'name': 'Gemini Neon',
+                  },
+                ],
+              },
+            ],
+          },
+        ),
+      );
+
+      var mirror = store.mirrorFor('node-cloud-1', 'sess-1')!;
+      expect(mirror.lastSeq, 10);
+      expect(mirror.entries, hasLength(1));
+      expect(mirror.configOptions, hasLength(1));
+      expect(mirror.header?.title, 'Initial Task');
+
+      // Duplicate seq <= 10 is ignored.
+      store.handleSessionDelta(
+        HubEnvelope(
+          type: HubMessageType.sessionDelta,
+          nodeId: 'node-cloud-1',
+          payload: <String, Object?>{
+            'nodeId': 'node-cloud-1',
+            'sessionId': 'sess-1',
+            'seq': 10,
+            'ops': <Object?>[
+              <String, Object?>{'op': 'title_update', 'title': 'Stale'},
+            ],
+          },
+        ),
+      );
+      expect(
+        store.mirrorFor('node-cloud-1', 'sess-1')!.header?.title,
+        'Initial Task',
+      );
+
+      // Contiguous seq 11 appends an assistant message and streams text.
+      store.handleSessionDelta(
+        HubEnvelope(
+          type: HubMessageType.sessionDelta,
+          nodeId: 'node-cloud-1',
+          payload: <String, Object?>{
+            'nodeId': 'node-cloud-1',
+            'sessionId': 'sess-1',
+            'seq': 11,
+            'ops': <Object?>[
+              <String, Object?>{
+                'op': 'entry_append',
+                'entry': <String, Object?>{
+                  'id': 'e2',
+                  'type': 'agent_message',
+                  'text': 'Hi ',
+                  'isStreaming': true,
+                  'timestamp': '2026-12-20T12:00:01Z',
+                },
+              },
+              <String, Object?>{
+                'op': 'text_append',
+                'entryId': 'e2',
+                'delta': 'from sandbox!',
+                'isStreaming': false,
+              },
+              <String, Object?>{'op': 'status_update', 'status': 'running'},
+            ],
+          },
+        ),
+      );
+
+      mirror = store.mirrorFor('node-cloud-1', 'sess-1')!;
+      expect(mirror.lastSeq, 11);
+      expect(mirror.entries, hasLength(2));
+      expect(mirror.entries.last.text, 'Hi from sandbox!');
+      expect(mirror.entries.last.isStreaming, isFalse);
+      expect(mirror.status, 'running');
+      expect(resyncCalls, 0);
+    });
+
+    test('detects sequence gap and triggers fromSeq resync', () {
+      int? requestedFromSeq;
+      final store = PdaSessionMirrorStore(
+        onRequestResync: (_, _, fromSeq) => requestedFromSeq = fromSeq,
+      );
+
+      store.handleSessionSnapshot(
+        HubEnvelope(
+          type: HubMessageType.sessionSnapshot,
+          nodeId: 'node-1',
+          payload: <String, Object?>{
+            'sessionId': 's-1',
+            'seq': 4,
+            'entries': const <Object?>[],
+          },
+        ),
+      );
+
+      // Sequence jump 4 -> 7 triggers a single resync at fromSeq=4.
+      store.handleSessionDelta(
+        HubEnvelope(
+          type: HubMessageType.sessionDelta,
+          nodeId: 'node-1',
+          payload: <String, Object?>{
+            'nodeId': 'node-1',
+            'sessionId': 's-1',
+            'seq': 7,
+            'ops': const <Object?>[],
+          },
+        ),
+      );
+
+      expect(requestedFromSeq, 4);
+      expect(store.mirrorFor('node-1', 's-1')!.lastSeq, 4);
+    });
+
+    test('tracks pending approvals and clears them on approval.resolved', () {
+      final store = PdaSessionMirrorStore();
+      store.handleApprovalRequested(
+        HubEnvelope(
+          type: HubMessageType.approvalRequested,
+          nodeId: 'node-1',
+          payload: <String, Object?>{
+            'approvalId': 'appr-1',
+            'nodeId': 'node-1',
+            'sessionId': 's-1',
+            'kind': 'permission',
+            'permission': <String, Object?>{
+              'toolName': 'run_command',
+              'title': 'Run flutter test',
+              'commandPreview': 'flutter test',
+              'options': <Object?>[
+                <String, Object?>{
+                  'optionId': 'allow_once',
+                  'name': 'Allow once',
+                  'kind': 'allow_once',
+                },
+              ],
+            },
+          },
+        ),
+      );
+
+      expect(
+        store.mirrorFor('node-1', 's-1')!.pendingApprovals.map(
+          (a) => a.approvalId,
+        ),
+        <String>['appr-1'],
+      );
+
+      store.handleApprovalResolved(
+        HubEnvelope(
+          type: HubMessageType.approvalResolved,
+          payload: <String, Object?>{'approvalId': 'appr-1'},
+        ),
+      );
+
+      expect(store.mirrorFor('node-1', 's-1')!.pendingApprovals, isEmpty);
+    });
+
+    test('prepends older paginated entries while deduplicating by id', () {
+      final store = PdaSessionMirrorStore();
+      store.handleSessionSnapshot(
+        HubEnvelope(
+          type: HubMessageType.sessionSnapshot,
+          nodeId: 'node-1',
+          payload: <String, Object?>{
+            'sessionId': 's-1',
+            'seq': 20,
+            'hasMoreBefore': true,
+            'oldestSeq': 15,
+            'entries': <Object?>[
+              <String, Object?>{
+                'id': 'e2',
+                'type': 'user_prompt',
+                'text': 'Second',
+                'timestamp': '2026-12-20T12:00:02Z',
+              },
+            ],
+          },
+        ),
+      );
+
+      store.prependOlderPage(
+        'node-1',
+        's-1',
+        RemoteSessionEntriesPage(
+          entries: <HubRemoteTranscriptEntry>[
+            HubRemoteTranscriptEntry(
+              id: 'e1',
+              type: 'user_prompt',
+              text: 'First',
+              timestamp: DateTime.utc(2026, 12, 20, 12, 0, 1),
+            ),
+            HubRemoteTranscriptEntry(
+              id: 'e2',
+              type: 'user_prompt',
+              text: 'Duplicate Second',
+              timestamp: DateTime.utc(2026, 12, 20, 12, 0, 2),
+            ),
+          ],
+          rawEntries: const <Map<String, Object?>>[],
+          hasMoreBefore: false,
+          oldestSeq: 1,
+          totalEntryCount: 2,
+        ),
+      );
+
+      final mirror = store.mirrorFor('node-1', 's-1')!;
+      expect(mirror.entries.map((e) => e.id).toList(), <String>['e1', 'e2']);
+      expect(mirror.hasMoreBefore, isFalse);
+      expect(mirror.oldestSeq, 1);
+    });
+
+    test(
+      'handles entry_finalize, tool_call_patch, config_options_replace, and status settle',
+      () {
+        final store = PdaSessionMirrorStore();
+        store.handleSessionSnapshot(
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: 'node-1',
+            payload: <String, Object?>{
+              'sessionId': 's-2',
+              'seq': 1,
+              'entries': <Object?>[
+                <String, Object?>{
+                  'id': 'm1',
+                  'type': 'assistant_message',
+                  'text': 'Hello',
+                  'isStreaming': true,
+                  'timestamp': '2026-12-20T12:00:00Z',
+                },
+                <String, Object?>{
+                  'id': 'sh1',
+                  'type': 'local_shell',
+                  'command': 'uname -a',
+                  'stdout': 'Linux',
+                  'isRunning': true,
+                  'timestamp': '2026-12-20T12:00:01Z',
+                },
+                <String, Object?>{
+                  'id': 'tc1',
+                  'type': 'tool_call',
+                  'toolCallId': 'call_1',
+                  'title': 'Running tests',
+                  'status': 'in_progress',
+                  'timestamp': '2026-12-20T12:00:02Z',
+                },
+              ],
+            },
+          ),
+        );
+
+        store.handleSessionDelta(
+          HubEnvelope(
+            type: HubMessageType.sessionDelta,
+            nodeId: 'node-1',
+            payload: <String, Object?>{
+              'nodeId': 'node-1',
+              'sessionId': 's-2',
+              'seq': 2,
+              'ops': <Object?>[
+                <String, Object?>{'op': 'entry_finalize', 'entryId': 'm1'},
+                <String, Object?>{
+                  'op': 'entry_finalize',
+                  'entryId': 'sh1',
+                  'exitCode': 0,
+                  'durationMs': 42,
+                },
+                <String, Object?>{
+                  'op': 'tool_call_patch',
+                  'toolCallId': 'call_1',
+                  'status': 'completed',
+                  'terminalOutputDelta': 'All green\n',
+                },
+                <String, Object?>{
+                  'op': 'config_options_replace',
+                  'configOptions': <Object?>[
+                    <String, Object?>{
+                      'id': 'model',
+                      'name': 'Model',
+                      'currentValue': 'gemini-pro',
+                      'options': <Object?>[
+                        <String, Object?>{
+                          'value': 'gemini-pro',
+                          'name': 'Gemini Pro',
+                        },
+                      ],
+                    },
+                  ],
+                },
+                <String, Object?>{'op': 'status_update', 'status': 'idle'},
+              ],
+            },
+          ),
+        );
+
+        final mirror = store.mirrorFor('node-1', 's-2')!;
+        expect(mirror.entries[0].isStreaming, isFalse);
+        expect(mirror.entries[1].isRunning, isFalse);
+        expect(mirror.entries[1].exitCode, 0);
+        expect(mirror.entries[1].durationMs, 42);
+        expect(mirror.entries[2].status, 'completed');
+        expect(mirror.entries[2].output, 'All green\n');
+        expect(mirror.configOptions.single.currentValue, 'gemini-pro');
+        expect(mirror.header?.status, 'idle');
+      },
+    );
+  });
+
+  group('PdaSettings', () {
+    test('round-trips JSON and clears pairing safely', () {
+      const original = PdaSettings(
+        serverUrl: 'https://hub.example.com',
+        token: 'tok_example0001',
+        deviceId: 'dev_01',
+        deviceName: 'Mobile Lab',
+        themeMode: 'light',
+        accentId: 'orbit',
+      );
+      final parsed = PdaSettings.fromJson(original.toJson());
+      expect(parsed.isPaired, isTrue);
+      expect(parsed.serverUrl, 'https://hub.example.com');
+      expect(parsed.themeMode, 'light');
+      expect(parsed.accentId, 'orbit');
+
+      final unpaired = parsed.clearPairing();
+      expect(unpaired.isPaired, isFalse);
+      expect(unpaired.serverUrl, 'https://hub.example.com');
+      expect(unpaired.token, isEmpty);
+    });
+  });
+}

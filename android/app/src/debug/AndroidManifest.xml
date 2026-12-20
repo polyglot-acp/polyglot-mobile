@@ -1,0 +1,10 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- The INTERNET permission is required for development. Specifically,
+         the Flutter tool needs it to communicate with the running application
+         to allow setting breakpoints, to provide hot reload, etc.
+    -->
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- Allow cleartext HTTP/WS to local LAN Relay Hub instances in debug builds only.
+         Release builds in main/AndroidManifest.xml remain HTTPS/WSS-strict. -->
+    <application android:usesCleartextTraffic="true"/>
+</manifest>
