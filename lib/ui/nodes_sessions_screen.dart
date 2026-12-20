@@ -8,6 +8,7 @@ import '../state/local_acpd_service.dart';
 import '../state/pda_controller.dart';
 import 'chat_screen.dart';
 import 'project_folder_groups.dart';
+import 'sheets/local_providers_sheet.dart';
 import 'sheets/settings_sheet.dart';
 import 'widgets/aerospace_controls.dart';
 
@@ -110,19 +111,24 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
   Widget _buildScaffold(BuildContext context) {
     final colors = context.colors;
     final state = _controller.connectionState;
+    final isLocalOnly = !_controller.isPaired && _controller.localOnlyMode;
     final nodes = _controller.nodes;
-    final statusColor = switch (state) {
-      HubRelayConnectionState.connected => colors.statusOk,
-      HubRelayConnectionState.connecting => colors.accentSecondary,
-      HubRelayConnectionState.error => colors.statusDanger,
-      HubRelayConnectionState.disconnected => colors.textMuted,
-    };
-    final statusLabel = switch (state) {
-      HubRelayConnectionState.connected => 'Connected',
-      HubRelayConnectionState.connecting => 'Connecting…',
-      HubRelayConnectionState.error => 'Reconnecting',
-      HubRelayConnectionState.disconnected => 'Offline',
-    };
+    final statusColor = isLocalOnly
+        ? colors.statusOk
+        : switch (state) {
+            HubRelayConnectionState.connected => colors.statusOk,
+            HubRelayConnectionState.connecting => colors.accentSecondary,
+            HubRelayConnectionState.error => colors.statusDanger,
+            HubRelayConnectionState.disconnected => colors.textMuted,
+          };
+    final statusLabel = isLocalOnly
+        ? 'Local Mode'
+        : switch (state) {
+            HubRelayConnectionState.connected => 'Connected',
+            HubRelayConnectionState.connecting => 'Connecting…',
+            HubRelayConnectionState.error => 'Reconnecting',
+            HubRelayConnectionState.disconnected => 'Offline',
+          };
 
     return Scaffold(
       backgroundColor: colors.bgCanvas,
@@ -186,14 +192,16 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
       ),
       body: Column(
         children: [
-          if (state != HubRelayConnectionState.connected)
+          if (!isLocalOnly && state != HubRelayConnectionState.connected)
             _buildConnectionBanner(context),
           Expanded(
             child: RefreshIndicator(
               color: colors.accentPrimary,
               backgroundColor: colors.bgElevated,
               onRefresh: () async {
-                if (!_controller.isConnected) {
+                if (!_controller.isPaired) {
+                  await _controller.refreshNodes();
+                } else if (!_controller.isConnected) {
                   await _controller.connect();
                 } else {
                   await _controller.refreshNodes();
@@ -344,6 +352,38 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
                     highlight: true,
                   ),
                   const SizedBox(width: 8),
+                ],
+                if (isLocal) ...[
+                  Material(
+                    color: colors.bgSubtle,
+                    borderRadius: BorderRadius.circular(8),
+                    child: InkWell(
+                      key: const ValueKey<String>('local-providers-button'),
+                      borderRadius: BorderRadius.circular(8),
+                      splashColor: colors.accentPrimary.withValues(alpha: 0.12),
+                      onTap: () =>
+                          showLocalProvidersSheet(context, _controller),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 9,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: colors.borderStrong),
+                        ),
+                        child: Text(
+                          'Providers',
+                          style: PolyglotTypography.uiLabel(
+                            colors.textSecondary,
+                            size: 11.5,
+                            weight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
                 ],
                 if (isLocal && node.agents.isEmpty)
                   KbdBadge(
@@ -1389,7 +1429,7 @@ final class _CreateSessionSheetState extends State<_CreateSessionSheet> {
                         color: colors.accentOnPrimary,
                       ),
                     )
-                  : const Text('Start Remote Session'),
+                  : const Text('Start Session'),
             ),
           ],
         ),

@@ -33,6 +33,12 @@ android {
         versionName = flutter.versionName
     }
 
+    lint {
+        // Sideload distribution (non-Play Store) intentionally pins targetSdk = 28
+        // for native execve() inside files/runtime/ (ADR 0011 Stage 1.5 Option 3A).
+        disable += "ExpiredTargetSdkVersion"
+    }
+
     buildTypes {
         release {
             // TODO: Add your own signing config for the release build.

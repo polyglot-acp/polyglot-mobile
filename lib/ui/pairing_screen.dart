@@ -312,6 +312,31 @@ final class _PairingScreenState extends State<PairingScreen> {
                                 )
                               : const Text('Pair & Connect'),
                         ),
+                        if (ctrl.canUseLocalMode) ...[
+                          const SizedBox(height: 10),
+                          OutlinedButton.icon(
+                            key: const ValueKey<String>(
+                              'continue-local-mode-button',
+                            ),
+                            onPressed: ctrl.pairingInFlight
+                                ? null
+                                : ctrl.enterLocalOnlyMode,
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: colors.textPrimary,
+                              side: BorderSide(color: colors.borderStrong),
+                              minimumSize: const Size.fromHeight(46),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                            ),
+                            icon: Icon(
+                              Icons.memory_rounded,
+                              size: 16,
+                              color: colors.accentPrimary,
+                            ),
+                            label: const Text('Continue in Local Mode'),
+                          ),
+                        ],
                       ],
                     ),
                   ),

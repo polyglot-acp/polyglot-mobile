@@ -23,6 +23,7 @@ final class PdaApp extends StatefulWidget {
 final class _PdaAppState extends State<PdaApp> {
   late bool _initialized;
   late bool _isPaired;
+  late bool _localOnlyMode;
   late String _themeMode;
   late String _accentId;
   late ThemeData _lightTheme;
@@ -56,6 +57,7 @@ final class _PdaAppState extends State<PdaApp> {
     final settings = ctrl.settings;
     _initialized = ctrl.initialized;
     _isPaired = ctrl.isPaired;
+    _localOnlyMode = ctrl.localOnlyMode;
     _themeMode = settings.themeMode;
     _accentId = settings.accentId;
     if (rebuildThemes) {
@@ -77,6 +79,7 @@ final class _PdaAppState extends State<PdaApp> {
     final rootChanged =
         ctrl.initialized != _initialized ||
         ctrl.isPaired != _isPaired ||
+        ctrl.localOnlyMode != _localOnlyMode ||
         settings.themeMode != _themeMode ||
         accentChanged;
     if (!rootChanged) return;
@@ -124,7 +127,7 @@ final class _PdaAppState extends State<PdaApp> {
         },
         home: !_initialized
             ? const _BootSplash()
-            : _isPaired
+            : (_isPaired || _localOnlyMode)
             ? NodesSessionsScreen(controller: widget.controller)
             : PairingScreen(controller: widget.controller),
       ),

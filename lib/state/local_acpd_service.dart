@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:acp/acp.dart';
@@ -13,8 +14,147 @@ const String kLocalPhoneNodeId = 'android-local';
 /// Default display name for the embedded on-device `polyglot-acpd` engine.
 const String kLocalPhoneNodeName = 'This Phone (Local)';
 
+/// Additional Hub Protocol v1 message types handled by embedded `AcpdEngine`
+/// for local provider management, project registration, and transcript appends.
+abstract final class LocalHubMessageType {
+  static const String providersUpsert = 'providers.upsert';
+  static const String providersRemove = 'providers.remove';
+  static const String providerProbe = 'provider.probe';
+  static const String providerAuth = 'provider.auth';
+  static const String providerAuthCancel = 'provider.auth.cancel';
+  static const String providerAuthStderr = 'provider.auth.stderr';
+  static const String projectsAdd = 'projects.add';
+  static const String sessionEntryAppend = 'session.entry.append';
+}
+
 /// Outcome of the in-process `execve()` verification inside `files/runtime/`.
 enum LocalExecProbeState { untested, passed, failed, unsupported }
+
+/// Snapshot of on-device binaries and TLS assets unpacked inside
+/// `files/runtime/`.
+@immutable
+final class LocalRuntimeStatus {
+  const LocalRuntimeStatus({
+    this.runtimeDir = '',
+    this.hasBusybox = false,
+    this.hasNode = false,
+    this.hasNpm = false,
+    this.hasLinker = false,
+    this.hasGit = false,
+    this.hasCerts = false,
+    this.hasOpenSslConf = false,
+  });
+
+  factory LocalRuntimeStatus.inspect(String runtimeDir) {
+    final trimmed = runtimeDir.trim();
+    if (trimmed.isEmpty) {
+      return const LocalRuntimeStatus();
+    }
+    bool existsAny(List<String> relPaths) {
+      for (final rel in relPaths) {
+        if (File(p.join(trimmed, rel)).existsSync()) return true;
+      }
+      return false;
+    }
+
+    return LocalRuntimeStatus(
+      runtimeDir: trimmed,
+      hasBusybox: existsAny(const <String>['bin/busybox', 'busybox']),
+      hasNode: existsAny(const <String>['bin/node', 'node']),
+      hasNpm: existsAny(const <String>['bin/npm', 'npm-global/bin/npm']),
+      hasLinker: existsAny(const <String>[
+        'lib/ld-linux-aarch64.so.1',
+        'ld-linux-aarch64.so.1',
+      ]),
+      hasGit: existsAny(const <String>['bin/git', 'git']),
+      hasCerts: existsAny(const <String>[
+        'etc/tls/cert.pem',
+        'etc/ssl/cert.pem',
+      ]),
+      hasOpenSslConf: existsAny(const <String>['etc/tls/openssl.cnf']),
+    );
+  }
+
+  final String runtimeDir;
+  final bool hasBusybox;
+  final bool hasNode;
+  final bool hasNpm;
+  final bool hasLinker;
+  final bool hasGit;
+  final bool hasCerts;
+  final bool hasOpenSslConf;
+
+  bool get hasAnyTool => hasBusybox || hasNode || hasLinker || hasGit;
+}
+
+/// Persisted user-configured local ACP provider profile stored in
+/// `<supportDir>/local_providers.json` and replayed into `AcpdEngine` on boot.
+@immutable
+final class LocalProviderConfig {
+  const LocalProviderConfig({
+    required this.id,
+    required this.name,
+    this.providerKind = 'custom',
+    required this.command,
+    this.args = const <String>[],
+    this.env = const <String, String>{},
+    this.fallbackSearchPaths = const <String>[],
+  });
+
+  factory LocalProviderConfig.fromJson(Map<String, Object?> json) {
+    final rawArgs = json['args'];
+    final args = rawArgs is List
+        ? rawArgs.whereType<Object>().map((e) => e.toString()).toList()
+        : const <String>[];
+    final rawEnv = json['env'];
+    final env = <String, String>{};
+    if (rawEnv is Map) {
+      for (final entry in rawEnv.entries) {
+        final k = entry.key.toString().trim();
+        if (k.isNotEmpty && entry.value != null) {
+          env[k] = entry.value.toString();
+        }
+      }
+    }
+    final rawFallbacks = json['fallbackSearchPaths'];
+    final fallbacks = rawFallbacks is List
+        ? rawFallbacks.whereType<Object>().map((e) => e.toString()).toList()
+        : const <String>[];
+
+    final id = (json['id'] as String?)?.trim() ?? '';
+    final name = (json['name'] as String?)?.trim() ?? '';
+    return LocalProviderConfig(
+      id: id,
+      name: name.isNotEmpty ? name : id,
+      providerKind:
+          ((json['providerKind'] as String?)?.trim().isNotEmpty ?? false)
+          ? (json['providerKind']! as String).trim()
+          : 'custom',
+      command: (json['command'] as String?)?.trim() ?? '',
+      args: List<String>.unmodifiable(args),
+      env: Map<String, String>.unmodifiable(env),
+      fallbackSearchPaths: List<String>.unmodifiable(fallbacks),
+    );
+  }
+
+  final String id;
+  final String name;
+  final String providerKind;
+  final String command;
+  final List<String> args;
+  final Map<String, String> env;
+  final List<String> fallbackSearchPaths;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'id': id,
+    'name': name,
+    'providerKind': providerKind,
+    'command': command,
+    'args': args,
+    'env': env,
+    'fallbackSearchPaths': fallbackSearchPaths,
+  };
+}
 
 /// Snapshot of the embedded Android `acpd-ffi` engine and local sandbox status
 /// (ADR 0011 Stage 1.5 Option 3A).
@@ -76,6 +216,15 @@ final class LocalRuntimeDiagnostics {
   }
 }
 
+/// Signature for executing a local shell process (injectable for unit tests).
+typedef LocalProcessRunner =
+    Future<ProcessResult> Function(
+      String executable,
+      List<String> arguments, {
+      String? workingDirectory,
+      Map<String, String>? environment,
+    });
+
 /// Manages the in-process Rust `libacpd_ffi.so` engine and private sandbox
 /// directories (`runtime/`, `providers/`, `workspaces/`) on Android devices.
 ///
@@ -86,31 +235,229 @@ final class LocalAcpdService {
     Future<Directory> Function()? supportDirProvider,
     this.onChanged,
     this.onEnvelope,
+    @visibleForTesting this.testEnvelopeSender,
+    @visibleForTesting Stream<Map<String, Object?>>? testEngineEvents,
+    @visibleForTesting HubNodeInfo? initialLocalNode,
+    @visibleForTesting LocalRuntimeDiagnostics? initialDiagnostics,
+    @visibleForTesting LocalProcessRunner? processRunner,
   }) : _supportDirProvider =
-           supportDirProvider ?? getApplicationSupportDirectory;
+           supportDirProvider ?? getApplicationSupportDirectory,
+       _processRunner = processRunner ?? _defaultProcessRunner,
+       _localNode = initialLocalNode,
+       _diagnostics = initialDiagnostics ?? const LocalRuntimeDiagnostics() {
+    if (_diagnostics.runtimeDir.isNotEmpty) {
+      _runtimeStatus = LocalRuntimeStatus.inspect(_diagnostics.runtimeDir);
+    }
+    if (testEngineEvents != null) {
+      _eventsSub = testEngineEvents.listen(_handleRawEngineEvent);
+    }
+  }
+
+  static const String _providersFileName = 'local_providers.json';
+
+  static Future<ProcessResult> _defaultProcessRunner(
+    String executable,
+    List<String> arguments, {
+    String? workingDirectory,
+    Map<String, String>? environment,
+  }) => Process.run(
+    executable,
+    arguments,
+    workingDirectory: workingDirectory,
+    environment: environment,
+  );
 
   final Future<Directory> Function() _supportDirProvider;
   final void Function()? onChanged;
   final void Function(HubEnvelope envelope)? onEnvelope;
+  @visibleForTesting
+  final void Function(HubEnvelope envelope)? testEnvelopeSender;
+  final LocalProcessRunner _processRunner;
+
+  final Map<String, Completer<Map<String, Object?>>> _pendingRpcs =
+      <String, Completer<Map<String, Object?>>>{};
+  final StreamController<HubEnvelope> _envelopeController =
+      StreamController<HubEnvelope>.broadcast();
+  final StreamController<void> _changeController =
+      StreamController<void>.broadcast();
+  final StreamController<({String providerId, String line})>
+  _authStderrController =
+      StreamController<({String providerId, String line})>.broadcast();
 
   AcpdFfiRuntime? _runtime;
   StreamSubscription<Map<String, Object?>>? _eventsSub;
   HubNodeInfo? _localNode;
-  LocalRuntimeDiagnostics _diagnostics = const LocalRuntimeDiagnostics();
+  LocalRuntimeDiagnostics _diagnostics;
+  LocalRuntimeStatus _runtimeStatus = const LocalRuntimeStatus();
+  List<LocalProviderConfig> _savedProviders = const <LocalProviderConfig>[];
+  String _supportDirPath = '';
   bool _initialized = false;
   bool _disposed = false;
+  int _shellEntrySeq = 0;
 
   LocalRuntimeDiagnostics get diagnostics => _diagnostics;
+  LocalRuntimeStatus get runtimeStatus => _runtimeStatus;
   HubNodeInfo? get localNode => _localNode;
-  bool get isAvailable => !_disposed && _runtime != null && !_runtime!.isDisposed;
+  List<LocalProviderConfig> get savedProviders => _savedProviders;
+  String get runtimeDir => _diagnostics.runtimeDir;
+  String get workspacesDir => _diagnostics.workspacesDir;
+  bool get isAvailable =>
+      !_disposed &&
+      ((_runtime != null && !_runtime!.isDisposed) ||
+          testEnvelopeSender != null);
 
-  /// Initializes local sandbox folders, attempts to open `libacpd_ffi.so`, and
-  /// runs the Android `filesDir` `execve()` verification probe.
+  /// Broadcast stream of every Hub Protocol v1 envelope emitted by the local
+  /// `AcpdEngine`.
+  Stream<HubEnvelope> get envelopeStream => _envelopeController.stream;
+
+  /// Broadcast stream fired whenever local diagnostics, node inventory, or
+  /// saved providers change.
+  Stream<void> get changeStream => _changeController.stream;
+
+  /// Broadcast stream of live stderr lines emitted during `provider.auth`
+  /// (useful for surfacing OAuth URLs and device codes in the UI).
+  Stream<({String providerId, String line})> get authStderrLines =>
+      _authStderrController.stream;
+
+  /// Re-inspects on-device runtime binaries and TLS assets under [runtimeDir].
+  LocalRuntimeStatus refreshRuntimeStatus() {
+    _runtimeStatus = LocalRuntimeStatus.inspect(_diagnostics.runtimeDir);
+    _notify();
+    return _runtimeStatus;
+  }
+
+  /// Extracts a relocatable `polyglot-runtime-arm64.tar.gz` archive into
+  /// [runtimeDir] using Android's built-in `/system/bin/tar` (preserving
+  /// symlinks and executable permissions without Dart heap spikes).
+  Future<LocalRuntimeStatus> installRuntimeArchive(String archivePath) async {
+    final rtDir = _diagnostics.runtimeDir.trim();
+    if (rtDir.isEmpty) {
+      throw StateError('Runtime directory is not initialized.');
+    }
+    final archive = File(archivePath);
+    if (!archive.existsSync()) {
+      throw FileSystemException('Runtime archive not found', archivePath);
+    }
+    final targetDir = Directory(rtDir);
+    if (!targetDir.existsSync()) {
+      targetDir.createSync(recursive: true);
+    }
+    final tarExe = (!kIsWeb && Platform.isAndroid) ? '/system/bin/tar' : 'tar';
+    final res = await _processRunner(
+      tarExe,
+      <String>['-xzf', archivePath, '-C', rtDir],
+      workingDirectory: rtDir,
+    );
+    if (res.exitCode != 0) {
+      throw ProcessException(
+        tarExe,
+        <String>['-xzf', archivePath, '-C', rtDir],
+        'tar extraction failed: ${res.stderr}'.trim(),
+        res.exitCode,
+      );
+    }
+    Directory(p.join(rtDir, 'home')).createSync(recursive: true);
+    Directory(p.join(rtDir, 'tmp', 'npm-cache')).createSync(recursive: true);
+    Directory(p.join(rtDir, 'npm-global', 'bin')).createSync(recursive: true);
+    final status = refreshRuntimeStatus();
+    debugPrint(
+      '[LocalAcpdService] Installed runtime archive from $archivePath '
+      '(node=${status.hasNode}, busybox=${status.hasBusybox}, certs=${status.hasCerts})',
+    );
+    return status;
+  }
+
+  /// Checks app-private external and internal staging locations for
+  /// `polyglot-runtime-arm64.tar.gz` and unpacks it into [runtimeDir] when
+  /// present. Returns `true` if a staged archive was installed.
+  Future<bool> installStagedRuntimeIfPresent() async {
+    const archiveName = 'polyglot-runtime-arm64.tar.gz';
+    final candidates = <String>[];
+    try {
+      final extDir = await getExternalStorageDirectory();
+      if (extDir != null) {
+        candidates.add(p.join(extDir.path, archiveName));
+      }
+    } catch (_) {}
+    if (_supportDirPath.isNotEmpty) {
+      candidates.add(p.join(_supportDirPath, archiveName));
+    }
+    for (final candidate in candidates) {
+      if (File(candidate).existsSync()) {
+        try {
+          await installRuntimeArchive(candidate);
+          return true;
+        } catch (err) {
+          debugPrint(
+            '[LocalAcpdService] Failed unpacking staged runtime $candidate: $err',
+          );
+        }
+      }
+    }
+    return false;
+  }
+
+  /// Builds the canonical Android sandbox environment overlay for child
+  /// processes (Node.js ACP providers, npm, BusyBox, OpenSSL TLS) under
+  /// `files/runtime/`, merging any user-supplied [userEnv] on top.
+  Map<String, String> envOverlay({
+    Map<String, String> userEnv = const <String, String>{},
+  }) {
+    final rtDir = _diagnostics.runtimeDir.trim();
+    if (rtDir.isEmpty) {
+      return Map<String, String>.of(userEnv);
+    }
+    final certPath = _resolveCaBundlePath(rtDir);
+    final runtimeBinPrefix = '$rtDir/bin:$rtDir/npm-global/bin';
+    final base = <String, String>{
+      'PATH': '$runtimeBinPrefix:/system/bin:/system/xbin',
+      'LD_LIBRARY_PATH': '$rtDir/lib',
+      'OPENSSL_CONF': '$rtDir/etc/tls/openssl.cnf',
+      'OPENSSL_MODULES': '$rtDir/lib/ossl-modules',
+      'SSL_CERT_FILE': certPath,
+      'NODE_EXTRA_CA_CERTS': certPath,
+      'NPM_CONFIG_PREFIX': '$rtDir/npm-global',
+      'NPM_CONFIG_CACHE': '$rtDir/tmp/npm-cache',
+      'HOME': '$rtDir/home',
+      'TMPDIR': '$rtDir/tmp',
+    };
+
+    final merged = <String, String>{...base};
+    for (final entry in userEnv.entries) {
+      final k = entry.key.trim();
+      if (k.isEmpty) continue;
+      if (k == 'PATH') {
+        final userPath = entry.value.trim();
+        if (userPath.isEmpty) continue;
+        if (userPath.contains('$rtDir/bin')) {
+          merged['PATH'] = userPath;
+        } else {
+          merged['PATH'] = '$runtimeBinPrefix:$userPath';
+        }
+      } else {
+        merged[k] = entry.value;
+      }
+    }
+    return merged;
+  }
+
+  static String _resolveCaBundlePath(String rtDir) {
+    final tlsCert = '$rtDir/etc/tls/cert.pem';
+    if (File(tlsCert).existsSync()) return tlsCert;
+    final sslCert = '$rtDir/etc/ssl/cert.pem';
+    if (File(sslCert).existsSync()) return sslCert;
+    return tlsCert;
+  }
+
+  /// Initializes local sandbox folders, attempts to open `libacpd_ffi.so`,
+  /// replays persisted local providers, and runs the Android `filesDir`
+  /// `execve()` verification probe.
   Future<void> init() async {
     if (_initialized || _disposed) return;
     _initialized = true;
 
-    if (kIsWeb || !Platform.isAndroid) {
+    final isTestInjected = testEnvelopeSender != null;
+    if (!isTestInjected && (kIsWeb || !Platform.isAndroid)) {
       _diagnostics = _diagnostics.copyWith(
         execProbeState: LocalExecProbeState.unsupported,
         execProbeDetail: 'On-device Android runtime is Android-only',
@@ -126,10 +473,16 @@ final class LocalAcpdService {
     try {
       final supportDir = await _supportDirProvider();
       rootDir = supportDir.path;
+      _supportDirPath = rootDir;
       runtimeDir = p.join(rootDir, 'runtime');
       providersDir = p.join(rootDir, 'providers');
       workspacesDir = p.join(rootDir, 'workspaces');
       await Directory(runtimeDir).create(recursive: true);
+      await Directory(p.join(runtimeDir, 'home')).create(recursive: true);
+      await Directory(
+        p.join(runtimeDir, 'tmp', 'npm-cache'),
+      ).create(recursive: true);
+      await Directory(p.join(runtimeDir, 'npm-global')).create(recursive: true);
       await Directory(providersDir).create(recursive: true);
       await Directory(workspacesDir).create(recursive: true);
     } catch (err) {
@@ -146,39 +499,136 @@ final class LocalAcpdService {
       runtimeDir: runtimeDir,
       workspacesDir: workspacesDir,
     );
+    _runtimeStatus = LocalRuntimeStatus.inspect(runtimeDir);
+    if (!isTestInjected && !kIsWeb && Platform.isAndroid && !_runtimeStatus.hasNode) {
+      await installStagedRuntimeIfPresent();
+    }
+    _savedProviders = await _loadSavedProviders();
 
-    try {
-      final rt = AcpdFfiRuntime.tryCreate(
-        nodeId: kLocalPhoneNodeId,
-        nodeName: kLocalPhoneNodeName,
-        providersDir: providersDir,
-        dataDir: rootDir,
-      );
-      if (rt == null) {
+    if (!isTestInjected) {
+      try {
+        final rt = AcpdFfiRuntime.tryCreate(
+          nodeId: kLocalPhoneNodeId,
+          nodeName: kLocalPhoneNodeName,
+          providersDir: providersDir,
+          dataDir: rootDir,
+        );
+        if (rt == null) {
+          _diagnostics = _diagnostics.copyWith(
+            ffiLoaded: false,
+            ffiError: 'libacpd_ffi.so not packaged in this APK',
+          );
+        } else {
+          _runtime = rt;
+          _eventsSub = rt.engineEvents.listen(_handleRawEngineEvent);
+          _hydrateFromRegisterEnvelope(rt);
+          debugPrint(
+            '[LocalAcpdService] Loaded libacpd_ffi.so '
+            '(protocol v${rt.protocolVersion}, '
+            'platform=${_diagnostics.platform}, arch=${_diagnostics.arch})',
+          );
+        }
+      } catch (err) {
         _diagnostics = _diagnostics.copyWith(
           ffiLoaded: false,
-          ffiError: 'libacpd_ffi.so not packaged in this APK',
+          ffiError: err.toString(),
         );
-      } else {
-        _runtime = rt;
-        _eventsSub = rt.engineEvents.listen(_handleRawEngineEvent);
-        _hydrateFromRegisterEnvelope(rt);
-        debugPrint(
-          '[LocalAcpdService] Loaded libacpd_ffi.so '
-          '(protocol v${rt.protocolVersion}, '
-          'platform=${_diagnostics.platform}, arch=${_diagnostics.arch})',
-        );
+        debugPrint('[LocalAcpdService] Failed to open libacpd_ffi.so: $err');
       }
-    } catch (err) {
-      _diagnostics = _diagnostics.copyWith(
-        ffiLoaded: false,
-        ffiError: err.toString(),
-      );
-      debugPrint('[LocalAcpdService] Failed to open libacpd_ffi.so: $err');
     }
 
     _notify();
-    await runFilesDirExecProbe();
+    if (isAvailable && _savedProviders.isNotEmpty) {
+      await _replaySavedProviders();
+    }
+    if (!isTestInjected) {
+      await runFilesDirExecProbe();
+    }
+  }
+
+  Future<void> _replaySavedProviders() async {
+    for (final cfg in _savedProviders) {
+      if (_disposed || !isAvailable) break;
+      try {
+        await upsertProvider(
+          id: cfg.id,
+          name: cfg.name,
+          providerKind: cfg.providerKind,
+          command: cfg.command,
+          args: cfg.args,
+          env: cfg.env,
+          fallbackSearchPaths: cfg.fallbackSearchPaths,
+          persist: false,
+        );
+      } catch (err) {
+        debugPrint(
+          '[LocalAcpdService] Failed to replay provider "${cfg.id}": $err',
+        );
+      }
+    }
+  }
+
+  Future<File?> _resolveProvidersFile() async {
+    var root = _supportDirPath;
+    if (root.isEmpty) {
+      try {
+        final dir = await _supportDirProvider();
+        root = dir.path;
+        _supportDirPath = root;
+      } catch (_) {
+        return null;
+      }
+    }
+    final dir = Directory(root);
+    if (!dir.existsSync()) {
+      dir.createSync(recursive: true);
+    }
+    return File(p.join(root, _providersFileName));
+  }
+
+  Future<List<LocalProviderConfig>> _loadSavedProviders() async {
+    try {
+      final file = await _resolveProvidersFile();
+      if (file == null || !file.existsSync()) {
+        return const <LocalProviderConfig>[];
+      }
+      final raw = file.readAsStringSync();
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const <LocalProviderConfig>[];
+      final parsed = <LocalProviderConfig>[];
+      for (final item in decoded) {
+        if (item is Map<Object?, Object?>) {
+          final cfg = LocalProviderConfig.fromJson(
+            item.map((k, v) => MapEntry(k.toString(), v)),
+          );
+          if (cfg.id.isNotEmpty && cfg.command.isNotEmpty) {
+            parsed.add(cfg);
+          }
+        }
+      }
+      return List<LocalProviderConfig>.unmodifiable(parsed);
+    } catch (err) {
+      debugPrint('[LocalAcpdService] Failed reading local_providers.json: $err');
+      return const <LocalProviderConfig>[];
+    }
+  }
+
+  Future<void> _persistSavedProviders() async {
+    final file = await _resolveProvidersFile();
+    if (file == null) return;
+    final tmp = File('${file.path}.tmp');
+    final encoded = const JsonEncoder.withIndent('  ').convert(
+      _savedProviders.map((e) => e.toJson()).toList(growable: false),
+    );
+    tmp.writeAsStringSync(encoded, flush: true);
+    try {
+      tmp.renameSync(file.path);
+    } on FileSystemException {
+      if (file.existsSync()) {
+        file.deleteSync();
+      }
+      tmp.renameSync(file.path);
+    }
   }
 
   void _hydrateFromRegisterEnvelope(AcpdFfiRuntime rt) {
@@ -214,11 +664,62 @@ final class LocalAcpdService {
     );
   }
 
+  @visibleForTesting
+  void handleRawEngineEventForTesting(Map<String, Object?> raw) =>
+      _handleRawEngineEvent(raw);
+
   void _handleRawEngineEvent(Map<String, Object?> raw) {
     if (_disposed) return;
     try {
-      final env = HubEnvelope.fromJson(raw);
-      if (env.type == HubMessageType.nodeInventory && _localNode != null) {
+      final parsed = HubEnvelope.fromJson(raw);
+      final env = (parsed.nodeId != null && parsed.nodeId!.isNotEmpty)
+          ? parsed
+          : HubEnvelope(
+              version: parsed.version,
+              id: parsed.id,
+              type: parsed.type,
+              timestamp: parsed.timestamp,
+              nodeId: kLocalPhoneNodeId,
+              correlationId: parsed.correlationId,
+              payload: parsed.payload,
+            );
+
+      final corrId = env.correlationId;
+      if (corrId != null && corrId.isNotEmpty) {
+        final pending = _pendingRpcs[corrId];
+        if (pending != null) {
+          if (env.type == HubMessageType.ack) {
+            _pendingRpcs.remove(corrId);
+            if (!pending.isCompleted) {
+              pending.complete(env.payload);
+            }
+          } else if (env.type == HubMessageType.error) {
+            _pendingRpcs.remove(corrId);
+            if (!pending.isCompleted) {
+              final code = (env.payload['code'] as String?)?.trim();
+              final msg =
+                  (env.payload['message'] as String?)?.trim() ??
+                  'Local engine RPC failed';
+              pending.completeError(
+                HubRelayException(
+                  msg.isNotEmpty ? msg : 'Local engine RPC failed',
+                  code: code,
+                ),
+              );
+            }
+          }
+        }
+      }
+
+      if (env.type == LocalHubMessageType.providerAuthStderr) {
+        final providerId = (env.payload['providerId'] as String?)?.trim() ?? '';
+        final line = (env.payload['line'] as String?) ?? '';
+        if (!_authStderrController.isClosed) {
+          _authStderrController.add((providerId: providerId, line: line));
+        }
+      }
+
+      if (env.type == HubMessageType.nodeInventory) {
         final payload = env.payload;
         final updated = HubNodeInfo.fromJson(<String, Object?>{
           ...payload,
@@ -235,10 +736,574 @@ final class LocalAcpdService {
         _localNode = updated;
         _notify();
       }
+
+      if (!_envelopeController.isClosed) {
+        _envelopeController.add(env);
+      }
       onEnvelope?.call(env);
     } catch (err) {
       debugPrint('[LocalAcpdService] Ignored malformed engine event: $err');
     }
+  }
+
+  /// Sends a Hub Protocol v1 envelope into the local `AcpdEngine` and awaits
+  /// its correlated `ack` (or rejects on `error` / timeout).
+  Future<Map<String, Object?>> sendCorrelated(
+    HubEnvelope envelope, {
+    Duration timeout = const Duration(seconds: 25),
+  }) => _sendCorrelated(envelope, timeout: timeout);
+
+  Future<Map<String, Object?>> _sendCorrelated(
+    HubEnvelope env, {
+    Duration timeout = const Duration(seconds: 25),
+  }) async {
+    if (!isAvailable) {
+      throw const HubRelayException(
+        'On-device acpd-ffi engine is not available.',
+        code: 'local_engine_unavailable',
+      );
+    }
+    final corrKey = (env.correlationId != null && env.correlationId!.isNotEmpty)
+        ? env.correlationId!
+        : env.id;
+    final completer = Completer<Map<String, Object?>>();
+    _pendingRpcs[corrKey] = completer;
+
+    final sent = sendEnvelope(env);
+    if (!sent) {
+      _pendingRpcs.remove(corrKey);
+      throw const HubRelayException(
+        'Failed to dispatch envelope to local acpd-ffi engine.',
+        code: 'local_send_failed',
+      );
+    }
+
+    try {
+      return await completer.future.timeout(
+        timeout,
+        onTimeout: () {
+          _pendingRpcs.remove(corrKey);
+          throw HubRelayException(
+            'Timed out waiting for local engine reply (${env.type}).',
+            code: 'timeout',
+          );
+        },
+      );
+    } catch (_) {
+      _pendingRpcs.remove(corrKey);
+      rethrow;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Typed Local AcpdEngine RPCs (Hub Protocol v1)
+  // ---------------------------------------------------------------------------
+
+  /// Creates a new session on the embedded on-device `AcpdEngine`.
+  Future<HubRemoteSession> createSession({
+    String? agentId,
+    String? projectId,
+    String? workspacePath,
+    String? title,
+  }) async {
+    final effectiveWorkspace =
+        (workspacePath != null && workspacePath.trim().isNotEmpty)
+        ? workspacePath.trim()
+        : (_diagnostics.workspacesDir.trim().isNotEmpty
+              ? _diagnostics.workspacesDir.trim()
+              : null);
+
+    final env = HubEnvelope(
+      type: HubMessageType.sessionCreate,
+      nodeId: kLocalPhoneNodeId,
+      payload: <String, Object?>{
+        'nodeId': kLocalPhoneNodeId,
+        if (agentId != null && agentId.trim().isNotEmpty)
+          'agentId': agentId.trim(),
+        if (projectId != null && projectId.trim().isNotEmpty)
+          'projectId': projectId.trim(),
+        'workspacePath': ?effectiveWorkspace,
+        if (title != null && title.trim().isNotEmpty) 'title': title.trim(),
+      },
+    );
+
+    final ack = await _sendCorrelated(env);
+    final rawSession = ack['session'];
+    HubRemoteSession? created;
+    if (rawSession is Map) {
+      created = HubRemoteSession.fromJson(
+        rawSession.map((k, v) => MapEntry(k.toString(), v)),
+        fallbackNodeId: kLocalPhoneNodeId,
+      );
+    } else {
+      final ackSessionId = (ack['sessionId'] as String?)?.trim() ?? '';
+      final knownSessions = _localNode?.sessions ?? const <HubRemoteSession>[];
+      if (ackSessionId.isNotEmpty) {
+        for (final s in knownSessions) {
+          if (s.id == ackSessionId) {
+            created = s;
+            break;
+          }
+        }
+        created ??= HubRemoteSession(
+          id: ackSessionId,
+          nodeId: kLocalPhoneNodeId,
+          title: (title != null && title.trim().isNotEmpty)
+              ? title.trim()
+              : 'Local Session',
+          agentId: agentId?.trim() ?? '',
+          status: 'idle',
+          workspacePath: effectiveWorkspace ?? '',
+          projectId: projectId,
+        );
+      }
+    }
+
+    if (created == null || created.id.isEmpty) {
+      throw const HubRelayException(
+        'Local engine did not return created session metadata.',
+        code: 'invalid_ack',
+      );
+    }
+
+    _upsertLocalNodeSession(created);
+    return created;
+  }
+
+  void _upsertLocalNodeSession(HubRemoteSession session) {
+    final cur = _localNode;
+    if (cur == null) return;
+    final next = List<HubRemoteSession>.of(cur.sessions);
+    final idx = next.indexWhere((s) => s.id == session.id);
+    if (idx >= 0) {
+      next[idx] = session;
+    } else {
+      next.insert(0, session);
+    }
+    _localNode = cur.copyWith(
+      sessions: List<HubRemoteSession>.unmodifiable(next),
+      activeSessionCount: next.length,
+    );
+    _notify();
+  }
+
+  /// Subscribes to live `session.snapshot` / `session.delta` frames for a local
+  /// session on `AcpdEngine`.
+  void subscribeSession(String sessionId, {int? fromSeq}) {
+    if (!isAvailable || sessionId.trim().isEmpty) return;
+    sendEnvelope(
+      HubEnvelope(
+        type: HubMessageType.sessionSubscribe,
+        nodeId: kLocalPhoneNodeId,
+        payload: <String, Object?>{
+          'nodeId': kLocalPhoneNodeId,
+          'sessionId': sessionId,
+          if (fromSeq != null && fromSeq > 0) 'fromSeq': fromSeq,
+        },
+      ),
+    );
+  }
+
+  /// Dispatches a user prompt to a local session.
+  Future<void> sendPrompt({
+    required String sessionId,
+    required String prompt,
+    String? senderDeviceName,
+  }) async {
+    final trimmed = prompt.trim();
+    if (trimmed.isEmpty) return;
+    final env = HubEnvelope(
+      type: HubMessageType.promptSend,
+      nodeId: kLocalPhoneNodeId,
+      payload: <String, Object?>{
+        'sessionId': sessionId,
+        'prompt': trimmed,
+        'dispatchMode': 'normal',
+        if (senderDeviceName != null && senderDeviceName.trim().isNotEmpty)
+          'senderDeviceName': senderDeviceName.trim(),
+      },
+    );
+    await _sendCorrelated(env);
+  }
+
+  /// Cancels an active turn on a local session.
+  void cancelTurn(String sessionId) {
+    if (!isAvailable || sessionId.trim().isEmpty) return;
+    sendEnvelope(
+      HubEnvelope(
+        type: HubMessageType.promptCancel,
+        nodeId: kLocalPhoneNodeId,
+        payload: <String, Object?>{
+          'nodeId': kLocalPhoneNodeId,
+          'sessionId': sessionId,
+        },
+      ),
+    );
+  }
+
+  /// Resolves a pending local tool/permission approval on `AcpdEngine`.
+  Future<void> decideApproval({
+    required String approvalId,
+    required String sessionId,
+    required HubApprovalOutcome outcome,
+  }) async {
+    final env = HubEnvelope(
+      type: HubMessageType.approvalDecide,
+      nodeId: kLocalPhoneNodeId,
+      payload: <String, Object?>{
+        'approvalId': approvalId,
+        'sessionId': sessionId,
+        'outcome': outcome.toJson(),
+      },
+    );
+    await _sendCorrelated(env);
+  }
+
+  /// Updates an ACP configuration option (`model`, `thought_level`, `mode`,
+  /// etc.) on a local session.
+  Future<void> setSessionConfig({
+    required String sessionId,
+    required String configId,
+    required String value,
+  }) async {
+    final env = HubEnvelope(
+      type: HubMessageType.sessionConfigSet,
+      nodeId: kLocalPhoneNodeId,
+      payload: <String, Object?>{
+        'nodeId': kLocalPhoneNodeId,
+        'sessionId': sessionId,
+        'configId': configId,
+        'value': value,
+      },
+    );
+    await _sendCorrelated(env);
+  }
+
+  /// Triggers provider compaction (`session.compact`) on a local session.
+  Future<void> compactSession({
+    required String sessionId,
+    String? instructions,
+    String trigger = 'manual',
+  }) async {
+    final trimmed = instructions?.trim();
+    final env = HubEnvelope(
+      type: HubMessageType.sessionCompact,
+      nodeId: kLocalPhoneNodeId,
+      payload: <String, Object?>{
+        'sessionId': sessionId,
+        if (trimmed != null && trimmed.isNotEmpty) 'instructions': trimmed,
+        'trigger': trigger,
+      },
+    );
+    await _sendCorrelated(env);
+  }
+
+  /// Registers or updates a local ACP provider manifest in `AcpdEngine`,
+  /// injecting the Android sandbox runtime environment overlay and optionally
+  /// persisting the user profile to `<supportDir>/local_providers.json`.
+  Future<void> upsertProvider({
+    required String id,
+    required String name,
+    String providerKind = 'custom',
+    required String command,
+    List<String> args = const <String>[],
+    Map<String, String> env = const <String, String>{},
+    List<String> fallbackSearchPaths = const <String>[],
+    bool persist = true,
+  }) async {
+    final cleanId = id.trim();
+    final cleanName = name.trim().isNotEmpty ? name.trim() : cleanId;
+    final cleanCommand = command.trim();
+    if (cleanId.isEmpty) {
+      throw ArgumentError.value(id, 'id', 'Provider ID cannot be empty.');
+    }
+    if (cleanCommand.isEmpty) {
+      throw ArgumentError.value(
+        command,
+        'command',
+        'Provider command cannot be empty.',
+      );
+    }
+
+    final rtDir = _diagnostics.runtimeDir.trim();
+    final effectiveFallbacks = <String>{
+      if (rtDir.isNotEmpty) '$rtDir/bin',
+      if (rtDir.isNotEmpty) '$rtDir/npm-global/bin',
+      for (final pathEntry in fallbackSearchPaths)
+        if (pathEntry.trim().isNotEmpty) pathEntry.trim(),
+    }.toList(growable: false);
+
+    final effectiveEnv = envOverlay(userEnv: env);
+
+    final wireEnv = HubEnvelope(
+      type: LocalHubMessageType.providersUpsert,
+      nodeId: kLocalPhoneNodeId,
+      payload: <String, Object?>{
+        'id': cleanId,
+        'name': cleanName,
+        'providerKind': providerKind.trim().isNotEmpty
+            ? providerKind.trim()
+            : 'custom',
+        'command': cleanCommand,
+        'args': args,
+        'env': effectiveEnv,
+        'fallbackSearchPaths': effectiveFallbacks,
+      },
+    );
+    await _sendCorrelated(wireEnv);
+
+    if (persist) {
+      final config = LocalProviderConfig(
+        id: cleanId,
+        name: cleanName,
+        providerKind: providerKind.trim().isNotEmpty
+            ? providerKind.trim()
+            : 'custom',
+        command: cleanCommand,
+        args: List<String>.unmodifiable(args),
+        env: Map<String, String>.unmodifiable(env),
+        fallbackSearchPaths: List<String>.unmodifiable(fallbackSearchPaths),
+      );
+      final next = List<LocalProviderConfig>.of(_savedProviders);
+      final idx = next.indexWhere((p) => p.id == cleanId);
+      if (idx >= 0) {
+        next[idx] = config;
+      } else {
+        next.add(config);
+      }
+      _savedProviders = List<LocalProviderConfig>.unmodifiable(next);
+      await _persistSavedProviders();
+      _notify();
+    }
+  }
+
+  /// Removes a local ACP provider from `AcpdEngine` and `<supportDir>/local_providers.json`.
+  Future<void> removeProvider(String providerId, {bool persist = true}) async {
+    final cleanId = providerId.trim();
+    if (cleanId.isEmpty) return;
+    final env = HubEnvelope(
+      type: LocalHubMessageType.providersRemove,
+      nodeId: kLocalPhoneNodeId,
+      payload: <String, Object?>{'providerId': cleanId},
+    );
+    await _sendCorrelated(env);
+    if (persist) {
+      _savedProviders = List<LocalProviderConfig>.unmodifiable(
+        _savedProviders.where((p) => p.id != cleanId),
+      );
+      await _persistSavedProviders();
+      _notify();
+    }
+  }
+
+  /// Runs an ACP `initialize` + optional `session/new` probe for [providerId].
+  Future<Map<String, Object?>> probeProvider(
+    String providerId, {
+    String? workingDirectory,
+    bool includeSessionProbe = true,
+    bool includeModelConfigProbe = false,
+  }) async {
+    final cwd = (workingDirectory != null && workingDirectory.trim().isNotEmpty)
+        ? workingDirectory.trim()
+        : (_diagnostics.workspacesDir.trim().isNotEmpty
+              ? _diagnostics.workspacesDir.trim()
+              : null);
+    final env = HubEnvelope(
+      type: LocalHubMessageType.providerProbe,
+      nodeId: kLocalPhoneNodeId,
+      payload: <String, Object?>{
+        'providerId': providerId.trim(),
+        'workingDirectory': ?cwd,
+        'includeSessionProbe': includeSessionProbe,
+        'includeModelConfigProbe': includeModelConfigProbe,
+      },
+    );
+    return _sendCorrelated(env, timeout: const Duration(seconds: 60));
+  }
+
+  /// Starts an ACP `authenticate` flow for [providerId]. Live stderr lines
+  /// (OAuth URLs / device codes) stream on [authStderrLines].
+  Future<Map<String, Object?>> authenticateProvider({
+    required String providerId,
+    required String methodId,
+    String? workingDirectory,
+    Map<String, Object?>? meta,
+    bool logoutFirst = false,
+  }) async {
+    final cwd = (workingDirectory != null && workingDirectory.trim().isNotEmpty)
+        ? workingDirectory.trim()
+        : (_diagnostics.workspacesDir.trim().isNotEmpty
+              ? _diagnostics.workspacesDir.trim()
+              : null);
+    final env = HubEnvelope(
+      type: LocalHubMessageType.providerAuth,
+      nodeId: kLocalPhoneNodeId,
+      payload: <String, Object?>{
+        'providerId': providerId.trim(),
+        'methodId': methodId.trim(),
+        'workingDirectory': ?cwd,
+        if (meta != null && meta.isNotEmpty) 'meta': meta,
+        if (logoutFirst) 'logoutFirst': true,
+      },
+    );
+    return _sendCorrelated(env, timeout: const Duration(minutes: 5));
+  }
+
+  /// Aborts an in-flight `provider.auth` flow for [providerId].
+  Future<void> cancelProviderAuth(String providerId) async {
+    final env = HubEnvelope(
+      type: LocalHubMessageType.providerAuthCancel,
+      nodeId: kLocalPhoneNodeId,
+      payload: <String, Object?>{'providerId': providerId.trim()},
+    );
+    await _sendCorrelated(env, timeout: const Duration(seconds: 10));
+  }
+
+  /// Registers a local workspace folder as a Project on `AcpdEngine`.
+  Future<void> addProject({required String rootPath, String? name}) async {
+    final env = HubEnvelope(
+      type: LocalHubMessageType.projectsAdd,
+      nodeId: kLocalPhoneNodeId,
+      payload: <String, Object?>{
+        'rootPath': rootPath.trim(),
+        if (name != null && name.trim().isNotEmpty) 'name': name.trim(),
+      },
+    );
+    await _sendCorrelated(env);
+  }
+
+  /// Executes an inline `!` / `!!` shell command directly on-device inside
+  /// [workspacePath] (falling back to [workspacesDir]) with [envOverlay] and
+  /// appends a `local_shell` transcript entry via `session.entry.append`.
+  Future<void> runLocalShellCommand({
+    required String sessionId,
+    required String command,
+    required bool sharedWithAgent,
+    String? workspacePath,
+  }) async {
+    final trimmed = command.trim();
+    if (trimmed.isEmpty) return;
+
+    final cwd = _resolveWorkingDirectory(workspacePath);
+    final overlay = envOverlay();
+    final shellSpec = _resolveShellExecutable(trimmed);
+
+    final stopwatch = Stopwatch()..start();
+    String stdoutText = '';
+    String stderrText = '';
+    int exitCode = 0;
+
+    try {
+      final result = await _processRunner(
+        shellSpec.executable,
+        shellSpec.arguments,
+        workingDirectory: cwd,
+        environment: overlay.isNotEmpty ? overlay : null,
+      );
+      stdoutText = result.stdout?.toString() ?? '';
+      stderrText = result.stderr?.toString() ?? '';
+      exitCode = result.exitCode;
+    } catch (err) {
+      stderrText = err.toString();
+      exitCode = -1;
+    } finally {
+      stopwatch.stop();
+    }
+
+    final entryId =
+        'local_shell_${DateTime.now().microsecondsSinceEpoch}_${++_shellEntrySeq}';
+    final timestamp = DateTime.now().toUtc().toIso8601String();
+    final entryJson = <String, Object?>{
+      'type': 'local_shell',
+      'id': entryId,
+      'timestamp': timestamp,
+      'command': trimmed,
+      'workingDirectory': cwd,
+      'stdout': stdoutText,
+      'stderr': stderrText,
+      'exitCode': exitCode,
+      'isRunning': false,
+      'sharedWithAgent': sharedWithAgent,
+      'contextDelivered': false,
+      'durationMs': stopwatch.elapsedMilliseconds,
+    };
+
+    if (isAvailable) {
+      try {
+        await _sendCorrelated(
+          HubEnvelope(
+            type: LocalHubMessageType.sessionEntryAppend,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'sessionId': sessionId,
+              'entry': entryJson,
+              'upsert': true,
+            },
+          ),
+          timeout: const Duration(seconds: 10),
+        );
+        return;
+      } catch (err) {
+        debugPrint(
+          '[LocalAcpdService] session.entry.append failed, falling back to local delta: $err',
+        );
+      }
+    }
+
+    // Fallback when running without an active AcpdEngine session (e.g. tests).
+    final fallbackDelta = HubEnvelope(
+      type: HubMessageType.sessionDelta,
+      nodeId: kLocalPhoneNodeId,
+      payload: <String, Object?>{
+        'nodeId': kLocalPhoneNodeId,
+        'sessionId': sessionId,
+        'ops': <Object?>[
+          <String, Object?>{'op': 'entry_append', 'entry': entryJson},
+        ],
+      },
+    );
+    if (!_envelopeController.isClosed) {
+      _envelopeController.add(fallbackDelta);
+    }
+    onEnvelope?.call(fallbackDelta);
+  }
+
+  String _resolveWorkingDirectory(String? requested) {
+    final trimmed = requested?.trim() ?? '';
+    if (trimmed.isNotEmpty && Directory(trimmed).existsSync()) {
+      return trimmed;
+    }
+    final ws = _diagnostics.workspacesDir.trim();
+    if (ws.isNotEmpty && Directory(ws).existsSync()) {
+      return ws;
+    }
+    return Directory.current.path;
+  }
+
+  ({String executable, List<String> arguments}) _resolveShellExecutable(
+    String command,
+  ) {
+    final rtDir = _diagnostics.runtimeDir.trim();
+    if (!kIsWeb && Platform.isAndroid) {
+      if (rtDir.isNotEmpty) {
+        final rtSh = p.join(rtDir, 'bin', 'sh');
+        if (File(rtSh).existsSync()) {
+          return (executable: rtSh, arguments: <String>['-c', command]);
+        }
+        final rtBusybox = p.join(rtDir, 'bin', 'busybox');
+        if (File(rtBusybox).existsSync()) {
+          return (
+            executable: rtBusybox,
+            arguments: <String>['sh', '-c', command],
+          );
+        }
+      }
+      return (executable: '/system/bin/sh', arguments: <String>['-c', command]);
+    }
+    if (!kIsWeb && Platform.isWindows) {
+      return (executable: 'cmd', arguments: <String>['/c', command]);
+    }
+    return (executable: '/bin/sh', arguments: <String>['-c', command]);
   }
 
   /// Copies a real AArch64 ELF binary (`/system/bin/echo`) into the app's
@@ -291,10 +1356,10 @@ final class LocalAcpdService {
       }
       await sourceEcho.copy(probeFile.path);
 
-      final chmodRes = await Process.run(
-        '/system/bin/chmod',
-        <String>['0700', probeFile.path],
-      );
+      final chmodRes = await Process.run('/system/bin/chmod', <String>[
+        '0700',
+        probeFile.path,
+      ]);
       if (chmodRes.exitCode != 0) {
         _diagnostics = _diagnostics.copyWith(
           execProbeState: LocalExecProbeState.failed,
@@ -348,24 +1413,47 @@ final class LocalAcpdService {
   /// Sends a raw Hub Protocol v1 envelope directly into the embedded Rust
   /// `AcpdEngine` over `dart:ffi`.
   bool sendEnvelope(HubEnvelope envelope) {
+    if (_disposed) return false;
+    final testSender = testEnvelopeSender;
+    if (testSender != null) {
+      testSender(envelope);
+      return true;
+    }
     final rt = _runtime;
-    if (_disposed || rt == null || rt.isDisposed) return false;
+    if (rt == null || rt.isDisposed) return false;
     rt.sendEngineEnvelope(envelope.toJson());
     return true;
   }
 
   void _notify() {
-    if (!_disposed) {
-      onChanged?.call();
+    if (_disposed) return;
+    if (!_changeController.isClosed) {
+      _changeController.add(null);
     }
+    onChanged?.call();
   }
 
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    for (final completer in _pendingRpcs.values) {
+      if (!completer.isCompleted) {
+        completer.completeError(StateError('LocalAcpdService disposed'));
+      }
+    }
+    _pendingRpcs.clear();
     unawaited(_eventsSub?.cancel());
     _eventsSub = null;
     _runtime?.dispose();
     _runtime = null;
+    if (!_envelopeController.isClosed) {
+      unawaited(_envelopeController.close());
+    }
+    if (!_changeController.isClosed) {
+      unawaited(_changeController.close());
+    }
+    if (!_authStderrController.isClosed) {
+      unawaited(_authStderrController.close());
+    }
   }
 }

@@ -6,6 +6,7 @@ import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 import '../../state/local_acpd_service.dart';
 import '../../state/pda_controller.dart';
 import '../widgets/aerospace_controls.dart';
+import 'local_providers_sheet.dart';
 
 /// Displays the Aerospace PDA Settings modal bottom sheet (theme, accent,
 /// on-device `acpd-ffi` runtime diagnostics, reconnect, and unpair controls).
@@ -41,7 +42,9 @@ void showPdaSettingsSheet(BuildContext context, PdaController controller) {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    '${s.deviceName} · ${s.serverUrl}',
+                    controller.isPaired
+                        ? '${s.deviceName} · ${s.serverUrl}'
+                        : '${s.deviceName} · Local Mode',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: PolyglotTypography.monoBadge(c.textMuted, size: 11),
@@ -50,6 +53,10 @@ void showPdaSettingsSheet(BuildContext context, PdaController controller) {
                   _LocalEngineDiagnosticsCard(
                     diagnostics: diag,
                     onProbe: () => unawaited(controller.runLocalExecProbe()),
+                    onManageProviders: () {
+                      Navigator.of(sheetCtx).pop();
+                      showLocalProvidersSheet(context, controller);
+                    },
                   ),
                   const SizedBox(height: 18),
                   Text(
@@ -103,47 +110,66 @@ void showPdaSettingsSheet(BuildContext context, PdaController controller) {
                     ],
                   ),
                   const SizedBox(height: 20),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton(
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: c.textPrimary,
-                            side: BorderSide(color: c.borderStrong),
-                            minimumSize: const Size.fromHeight(44),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(11),
+                  if (controller.isPaired)
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton(
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: c.textPrimary,
+                              side: BorderSide(color: c.borderStrong),
+                              minimumSize: const Size.fromHeight(44),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(11),
+                              ),
                             ),
+                            onPressed: () {
+                              Navigator.of(sheetCtx).pop();
+                              unawaited(controller.connect());
+                            },
+                            child: const Text('Reconnect'),
                           ),
-                          onPressed: () {
-                            Navigator.of(sheetCtx).pop();
-                            unawaited(controller.connect());
-                          },
-                          child: const Text('Reconnect'),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: OutlinedButton(
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: c.statusDanger,
+                              side: BorderSide(
+                                color: c.statusDanger.withValues(alpha: 0.7),
+                              ),
+                              minimumSize: const Size.fromHeight(44),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(11),
+                              ),
+                            ),
+                            onPressed: () {
+                              Navigator.of(sheetCtx).pop();
+                              unawaited(controller.unpair());
+                            },
+                            child: const Text('Unpair'),
+                          ),
+                        ),
+                      ],
+                    )
+                  else
+                    OutlinedButton(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: c.accentPrimary,
+                        side: BorderSide(
+                          color: c.accentPrimary.withValues(alpha: 0.65),
+                        ),
+                        minimumSize: const Size.fromHeight(44),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(11),
                         ),
                       ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: OutlinedButton(
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: c.statusDanger,
-                            side: BorderSide(
-                              color: c.statusDanger.withValues(alpha: 0.7),
-                            ),
-                            minimumSize: const Size.fromHeight(44),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(11),
-                            ),
-                          ),
-                          onPressed: () {
-                            Navigator.of(sheetCtx).pop();
-                            unawaited(controller.unpair());
-                          },
-                          child: const Text('Unpair'),
-                        ),
-                      ),
-                    ],
-                  ),
+                      onPressed: () {
+                        Navigator.of(sheetCtx).pop();
+                        controller.exitLocalOnlyMode();
+                      },
+                      child: const Text('Pair Relay Hub'),
+                    ),
                   const SizedBox(height: 6),
                   TextButton(
                     onPressed: () {
@@ -173,10 +199,12 @@ final class _LocalEngineDiagnosticsCard extends StatelessWidget {
   const _LocalEngineDiagnosticsCard({
     required this.diagnostics,
     required this.onProbe,
+    required this.onManageProviders,
   });
 
   final LocalRuntimeDiagnostics diagnostics;
   final VoidCallback onProbe;
+  final VoidCallback onManageProviders;
 
   @override
   Widget build(BuildContext context) {
@@ -224,6 +252,24 @@ final class _LocalEngineDiagnosticsCard extends StatelessWidget {
                   ),
                 ),
               ),
+              InkWell(
+                borderRadius: BorderRadius.circular(6),
+                onTap: onManageProviders,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 3,
+                  ),
+                  child: Text(
+                    'Providers',
+                    style: PolyglotTypography.monoBadge(
+                      c.accentPrimary,
+                      size: 10.5,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
               InkWell(
                 borderRadius: BorderRadius.circular(6),
                 onTap: onProbe,

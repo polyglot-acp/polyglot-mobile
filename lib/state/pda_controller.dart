@@ -10,6 +10,7 @@ import 'pda_settings_store.dart';
 /// Top-level application state coordinator for Polyglot PDA Stage 1 (ADR 0011).
 ///
 /// Connects [HubClientTransport] (pure-Dart WebSocket + REST Relay client),
+/// [LocalAcpdService] (in-process Rust `acpd-ffi` on-device engine),
 /// [PdaSessionMirrorStore] (sequenced session mirrors & approvals), and
 /// [PdaSettingsStore] (persisted pairing credentials & Aerospace theme prefs).
 final class PdaController extends ChangeNotifier {
@@ -20,18 +21,34 @@ final class PdaController extends ChangeNotifier {
     bool autoReconnect = true,
     bool enableLocalAcpd = true,
   }) : _settingsStore = settingsStore ?? FilePdaSettingsStore() {
-    if (enableLocalAcpd) {
-      _localAcpd =
-          localAcpdService ??
-          LocalAcpdService(
-            onChanged: _notifyIfAlive,
-            onEnvelope: _handleEnvelope,
-          );
+    if (enableLocalAcpd || localAcpdService != null) {
+      _localAcpd = localAcpdService ?? LocalAcpdService();
+      _localChangeSub = _localAcpd!.changeStream.listen((_) {
+        _notifyIfAlive();
+      });
+      _localEnvelopeSub = _localAcpd!.envelopeStream.listen(_handleEnvelope);
     }
     _mirrors = PdaSessionMirrorStore(
-      findKnownSessionHeader: (nodeId, sessionId) =>
-          _transport.findKnownSessionHeader(nodeId, sessionId),
+      findKnownSessionHeader: (nodeId, sessionId) {
+        if (isLocalNode(nodeId)) {
+          final sessions = _localAcpd?.localNode?.sessions;
+          if (sessions != null) {
+            for (final s in sessions) {
+              if (s.id == sessionId) return s;
+            }
+          }
+          return null;
+        }
+        return _transport.findKnownSessionHeader(nodeId, sessionId);
+      },
       onRequestResync: (nodeId, sessionId, fromSeq) {
+        if (isLocalNode(nodeId)) {
+          _localAcpd?.subscribeSession(
+            sessionId,
+            fromSeq: fromSeq > 0 ? fromSeq : null,
+          );
+          return;
+        }
         if (_transport.isConnected) {
           _transport.subscribeRemoteSession(
             nodeId,
@@ -64,6 +81,7 @@ final class PdaController extends ChangeNotifier {
       }) {
         if (!isAutoReconnect && !preserveMirrors) return;
         for (final target in _mirrors.resubscribeTargets()) {
+          if (isLocalNode(target.nodeId)) continue;
           if (_transport.isConnected) {
             _transport.subscribeRemoteSession(
               target.nodeId,
@@ -79,12 +97,15 @@ final class PdaController extends ChangeNotifier {
 
   final PdaSettingsStore _settingsStore;
   LocalAcpdService? _localAcpd;
+  StreamSubscription<void>? _localChangeSub;
+  StreamSubscription<HubEnvelope>? _localEnvelopeSub;
   late final HubClientTransport _transport;
   late final PdaSessionMirrorStore _mirrors;
 
   PdaSettings _settings = const PdaSettings();
   List<HubNodeInfo>? _nodesOverride;
   bool _initialized = false;
+  bool _localOnlyMode = false;
   bool _pairingInFlight = false;
   bool _healthCheckInFlight = false;
   bool _disposed = false;
@@ -93,14 +114,28 @@ final class PdaController extends ChangeNotifier {
   PdaSettings get settings => _settings;
   bool get initialized => _initialized;
   bool get isPaired => _settings.isPaired;
+  bool get localOnlyMode => _localOnlyMode;
   bool get pairingInFlight => _pairingInFlight;
   bool get healthCheckInFlight => _healthCheckInFlight;
   String? get actionError => _actionError;
+
+  /// Returns true when [nodeId] refers to the embedded on-device `acpd-ffi`
+  /// engine (`This Phone (Local)`).
+  bool isLocalNode(String nodeId) => nodeId == kLocalPhoneNodeId;
+
+  /// Returns true when the embedded on-device engine is loaded or injected and
+  /// ready to operate offline in Local Mode without a Relay Hub.
+  bool get canUseLocalMode =>
+      _localAcpd != null &&
+      (_localAcpd!.isAvailable ||
+          _localAcpd!.diagnostics.ffiLoaded ||
+          _localAcpd!.localNode != null);
 
   HubRelayConnectionState get connectionState => _transport.connectionState;
   bool get isConnected => _transport.isConnected;
   String? get connectionError => _transport.lastError;
   HubHealthInfo? get lastHealth => _transport.lastHealth;
+
   List<HubNodeInfo> get nodes {
     final override = _nodesOverride;
     if (override != null) return override;
@@ -113,11 +148,94 @@ final class PdaController extends ChangeNotifier {
   HubNodeInfo? get localNode => _localAcpd?.localNode;
   LocalRuntimeDiagnostics get localDiagnostics =>
       _localAcpd?.diagnostics ?? const LocalRuntimeDiagnostics();
+  LocalRuntimeStatus get localRuntimeStatus =>
+      _localAcpd?.runtimeStatus ?? const LocalRuntimeStatus();
+  List<LocalProviderConfig> get localSavedProviders =>
+      _localAcpd?.savedProviders ?? const <LocalProviderConfig>[];
+  Stream<({String providerId, String line})> get localAuthStderrLines =>
+      _localAcpd?.authStderrLines ??
+      const Stream<({String providerId, String line})>.empty();
   PdaSessionMirrorStore get mirrorStore => _mirrors;
+
+  /// Enters offline / on-device Local Mode directly without pairing to a
+  /// remote Relay Hub.
+  void enterLocalOnlyMode() {
+    if (_localOnlyMode) return;
+    _localOnlyMode = true;
+    _notifyIfAlive();
+  }
+
+  /// Exits Local Mode (returning unpaired users to the Relay Hub pairing screen).
+  void exitLocalOnlyMode() {
+    if (!_localOnlyMode) return;
+    _localOnlyMode = false;
+    _notifyIfAlive();
+  }
 
   Future<void> runLocalExecProbe() async {
     await _localAcpd?.runFilesDirExecProbe();
   }
+
+  LocalRuntimeStatus refreshLocalRuntimeStatus() =>
+      _localAcpd?.refreshRuntimeStatus() ?? const LocalRuntimeStatus();
+
+  LocalAcpdService _requireLocalAcpd() {
+    final local = _localAcpd;
+    if (local == null || !local.isAvailable) {
+      throw const HubRelayException(
+        'On-device acpd-ffi engine is not available.',
+        code: 'local_engine_unavailable',
+      );
+    }
+    return local;
+  }
+
+  Future<void> upsertLocalProvider({
+    required String id,
+    required String name,
+    String providerKind = 'custom',
+    required String command,
+    List<String> args = const <String>[],
+    Map<String, String> env = const <String, String>{},
+    List<String> fallbackSearchPaths = const <String>[],
+  }) => _requireLocalAcpd().upsertProvider(
+    id: id,
+    name: name,
+    providerKind: providerKind,
+    command: command,
+    args: args,
+    env: env,
+    fallbackSearchPaths: fallbackSearchPaths,
+  );
+
+  Future<void> removeLocalProvider(String providerId) =>
+      _requireLocalAcpd().removeProvider(providerId);
+
+  Future<Map<String, Object?>> probeLocalProvider(
+    String providerId, {
+    String? workingDirectory,
+  }) => _requireLocalAcpd().probeProvider(
+    providerId,
+    workingDirectory: workingDirectory,
+  );
+
+  Future<Map<String, Object?>> authenticateLocalProvider({
+    required String providerId,
+    required String methodId,
+    Map<String, Object?>? meta,
+    bool logoutFirst = false,
+  }) => _requireLocalAcpd().authenticateProvider(
+    providerId: providerId,
+    methodId: methodId,
+    meta: meta,
+    logoutFirst: logoutFirst,
+  );
+
+  Future<void> cancelLocalProviderAuth(String providerId) =>
+      _requireLocalAcpd().cancelProviderAuth(providerId);
+
+  Future<void> addLocalProject({required String rootPath, String? name}) =>
+      _requireLocalAcpd().addProject(rootPath: rootPath, name: name);
 
   RemoteSessionMirror? mirrorFor(String nodeId, String sessionId) =>
       _mirrors.mirrorFor(nodeId, sessionId);
@@ -224,6 +342,7 @@ final class PdaController extends ChangeNotifier {
             ? response.deviceName
             : cleanName,
       );
+      _localOnlyMode = false;
       await _settingsStore.save(_settings);
       await _transport.connect(config: _currentConnectionConfig());
       return true;
@@ -241,6 +360,7 @@ final class PdaController extends ChangeNotifier {
 
   Future<void> connect({bool preserveMirrors = true}) async {
     _actionError = null;
+    if (!_settings.isPaired) return;
     await _transport.connect(
       config: _currentConnectionConfig(),
       preserveMirrors: preserveMirrors,
@@ -257,13 +377,19 @@ final class PdaController extends ChangeNotifier {
     _transport.clearLastHealth();
     _mirrors.clear();
     _settings = _settings.clearPairing();
+    _localOnlyMode = false;
     _actionError = null;
     await _settingsStore.save(_settings);
     _notifyIfAlive();
   }
 
   Future<void> refreshNodes() async {
-    await _transport.refreshNodes(config: _currentConnectionConfig());
+    if (_localAcpd != null) {
+      _localAcpd!.refreshRuntimeStatus();
+    }
+    if (_settings.isPaired) {
+      await _transport.refreshNodes(config: _currentConnectionConfig());
+    }
   }
 
   /// Subscribes to live snapshots/deltas for `(nodeId, sessionId)`.
@@ -273,6 +399,13 @@ final class PdaController extends ChangeNotifier {
     bool forceFullSnapshot = false,
   }) {
     final fromSeq = _mirrors.markSubscribed(nodeId, sessionId);
+    if (isLocalNode(nodeId)) {
+      _localAcpd?.subscribeSession(
+        sessionId,
+        fromSeq: forceFullSnapshot ? null : fromSeq,
+      );
+      return;
+    }
     if (_transport.isConnected) {
       _transport.subscribeRemoteSession(
         nodeId,
@@ -282,15 +415,21 @@ final class PdaController extends ChangeNotifier {
     }
   }
 
-  /// Forces a fresh `session.snapshot` (reconnecting first if offline).
+  /// Forces a fresh `session.snapshot` (reconnecting first if offline on a
+  /// remote node).
   Future<void> forceResyncSession(String nodeId, String sessionId) async {
+    if (isLocalNode(nodeId)) {
+      subscribeSession(nodeId, sessionId, forceFullSnapshot: true);
+      return;
+    }
     if (!_transport.isConnected) {
       await connect(preserveMirrors: true);
     }
     subscribeSession(nodeId, sessionId, forceFullSnapshot: true);
   }
 
-  /// Creates a new remote session on [nodeId] and immediately subscribes.
+  /// Creates a new session on [nodeId] (local FFI or remote Relay Hub) and
+  /// immediately subscribes.
   Future<HubRemoteSession> createRemoteSession({
     required String nodeId,
     String? agentId,
@@ -298,6 +437,16 @@ final class PdaController extends ChangeNotifier {
     String? workspacePath,
     String? title,
   }) async {
+    if (isLocalNode(nodeId)) {
+      final created = await _requireLocalAcpd().createSession(
+        agentId: agentId,
+        projectId: projectId,
+        workspacePath: workspacePath,
+        title: title,
+      );
+      subscribeSession(nodeId, created.id);
+      return created;
+    }
     final created = await _transport.createRemoteSession(
       nodeId: nodeId,
       agentId: agentId,
@@ -309,7 +458,7 @@ final class PdaController extends ChangeNotifier {
     return created;
   }
 
-  /// Dispatches a user prompt, `/compact`, or inline `!` / `!!` remote shell
+  /// Dispatches a user prompt, `/compact`, or inline `!` / `!!` shell
   /// command to `(nodeId, sessionId)`.
   Future<void> sendMessage({
     required String nodeId,
@@ -323,6 +472,13 @@ final class PdaController extends ChangeNotifier {
       final instructions = trimmed.length > '/compact'.length
           ? trimmed.substring('/compact'.length).trim()
           : null;
+      if (isLocalNode(nodeId)) {
+        await _requireLocalAcpd().compactSession(
+          sessionId: sessionId,
+          instructions: instructions,
+        );
+        return;
+      }
       await _transport.compactRemoteSession(
         nodeId: nodeId,
         sessionId: sessionId,
@@ -335,17 +491,38 @@ final class PdaController extends ChangeNotifier {
       final isPrivate = trimmed.startsWith('!!');
       final cmd = trimmed.substring(isPrivate ? 2 : 1).trim();
       if (cmd.isEmpty) return;
-      final workspacePath =
-          _mirrors.mirrorFor(nodeId, sessionId)?.header?.workspacePath;
+      final workspacePath = _mirrors
+          .mirrorFor(nodeId, sessionId)
+          ?.header
+          ?.workspacePath;
+      if (isLocalNode(nodeId)) {
+        await _requireLocalAcpd().runLocalShellCommand(
+          sessionId: sessionId,
+          command: cmd,
+          sharedWithAgent: !isPrivate,
+          workspacePath: (workspacePath != null && workspacePath.isNotEmpty)
+              ? workspacePath
+              : null,
+        );
+        return;
+      }
       await _transport.runRemoteShellCommand(
         nodeId: nodeId,
         sessionId: sessionId,
         command: cmd,
         sharedWithAgent: !isPrivate,
-        workspacePath:
-            (workspacePath != null && workspacePath.isNotEmpty)
+        workspacePath: (workspacePath != null && workspacePath.isNotEmpty)
             ? workspacePath
             : null,
+      );
+      return;
+    }
+
+    if (isLocalNode(nodeId)) {
+      await _requireLocalAcpd().sendPrompt(
+        sessionId: sessionId,
+        prompt: trimmed,
+        senderDeviceName: _settings.deviceName,
       );
       return;
     }
@@ -359,15 +536,37 @@ final class PdaController extends ChangeNotifier {
   }
 
   void cancelTurn(String nodeId, String sessionId) {
+    if (isLocalNode(nodeId)) {
+      _localAcpd?.cancelTurn(sessionId);
+      return;
+    }
     _transport.cancelRemoteTurn(nodeId: nodeId, sessionId: sessionId);
   }
 
-  /// Submits a remote approval decision, returning an error message if
-  /// disconnected instead of throwing an uncaught exception.
+  /// Submits an approval decision, returning an error message if disconnected
+  /// or unavailable instead of throwing an uncaught exception.
   String? decideApproval({
     required HubRemoteApprovalRequest request,
     required HubApprovalOutcome outcome,
   }) {
+    if (isLocalNode(request.nodeId)) {
+      final local = _localAcpd;
+      if (local == null || !local.isAvailable) {
+        return 'On-device acpd-ffi engine is not available.';
+      }
+      unawaited(
+        local
+            .decideApproval(
+              approvalId: request.approvalId,
+              sessionId: request.sessionId,
+              outcome: outcome,
+            )
+            .catchError((Object err) {
+              debugPrint('[PdaController] Local approval decide failed: $err');
+            }),
+      );
+      return null;
+    }
     try {
       _transport.decideRemoteApproval(
         approvalId: request.approvalId,
@@ -389,6 +588,14 @@ final class PdaController extends ChangeNotifier {
     required String configId,
     required String value,
   }) async {
+    if (isLocalNode(nodeId)) {
+      await _requireLocalAcpd().setSessionConfig(
+        sessionId: sessionId,
+        configId: configId,
+        value: value,
+      );
+      return;
+    }
     await _transport.setRemoteSessionConfig(
       nodeId: nodeId,
       sessionId: sessionId,
@@ -402,6 +609,7 @@ final class PdaController extends ChangeNotifier {
     String sessionId, {
     int limit = 60,
   }) async {
+    if (isLocalNode(nodeId)) return;
     final cur = _mirrors.mirrorFor(nodeId, sessionId);
     if (cur == null || !cur.hasMoreBefore || cur.loadingMoreBefore) return;
     if (!_transport.isConnected) return;
@@ -447,6 +655,20 @@ final class PdaController extends ChangeNotifier {
 
   void _handleEnvelope(HubEnvelope env) {
     switch (env.type) {
+      case HubMessageType.ack:
+        if (env.payload['detail'] == 'up_to_date') {
+          final nodeId = env.nodeId ?? '';
+          final sessionId = (env.payload['sessionId'] as String?) ?? '';
+          if (nodeId.isNotEmpty && sessionId.isNotEmpty) {
+            _mirrors.handleSubscribeUpToDate(nodeId, sessionId);
+          }
+        }
+      case HubMessageType.nodeInventory:
+        if (env.nodeId == kLocalPhoneNodeId) {
+          final sessions =
+              _localAcpd?.localNode?.sessions ?? const <HubRemoteSession>[];
+          _mirrors.syncHeadersFromInventory(kLocalPhoneNodeId, sessions);
+        }
       case HubMessageType.sessionSnapshot:
         _mirrors.handleSessionSnapshot(env);
       case HubMessageType.sessionDelta:
@@ -470,6 +692,8 @@ final class PdaController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    unawaited(_localChangeSub?.cancel());
+    unawaited(_localEnvelopeSub?.cancel());
     _localAcpd?.dispose();
     _transport.dispose();
     super.dispose();
