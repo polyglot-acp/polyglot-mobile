@@ -7,6 +7,7 @@ import 'package:polyglot_core/polyglot_core.dart';
 import 'local_acpd_service.dart';
 import 'local_linux_container.dart';
 import 'local_runtime_installer.dart';
+import 'pda_diagnostics_log.dart';
 import 'pda_self_updater.dart';
 import 'pda_session_mirror.dart';
 import 'pda_settings_store.dart';
@@ -24,9 +25,11 @@ final class PdaController extends ChangeNotifier {
     LocalAcpdService? localAcpdService,
     LocalRuntimeInstaller? localRuntimeInstaller,
     PdaSelfUpdater? selfUpdater,
+    PdaDiagnosticsLog? diagnosticsLog,
     bool autoReconnect = true,
     bool enableLocalAcpd = true,
-  }) : _settingsStore = settingsStore ?? FilePdaSettingsStore() {
+  }) : _settingsStore = settingsStore ?? FilePdaSettingsStore(),
+       _diagnosticsLog = diagnosticsLog ?? PdaDiagnosticsLog.instance {
     if (selfUpdater != null) {
       _selfUpdater = selfUpdater;
       _ownsSelfUpdater = false;
@@ -96,6 +99,10 @@ final class PdaController extends ChangeNotifier {
         }
       },
       onUnexpectedDisconnect: () {
+        _diagnosticsLog.warn(
+          'sync',
+          'Hub WebSocket disconnected unexpectedly; marking mirrors for resync',
+        );
         _mirrors.beginReconnectResyncAll();
       },
       onAfterConnectedRefresh: ({
@@ -103,7 +110,14 @@ final class PdaController extends ChangeNotifier {
         required preserveMirrors,
       }) {
         if (!isAutoReconnect && !preserveMirrors) return;
-        for (final target in _mirrors.resubscribeTargets()) {
+        final targets = _mirrors.resubscribeTargets();
+        if (targets.isNotEmpty) {
+          _diagnosticsLog.info(
+            'sync',
+            'Reconnected; re-subscribing ${targets.length} active session(s)',
+          );
+        }
+        for (final target in targets) {
           if (isLocalNode(target.nodeId)) continue;
           if (_transport.isConnected) {
             _transport.subscribeRemoteSession(
@@ -119,6 +133,7 @@ final class PdaController extends ChangeNotifier {
   }
 
   final PdaSettingsStore _settingsStore;
+  final PdaDiagnosticsLog _diagnosticsLog;
   LocalAcpdService? _localAcpd;
   late final LocalRuntimeInstaller _localRuntimeInstaller;
   late final bool _ownsLocalRuntimeInstaller;
@@ -140,6 +155,7 @@ final class PdaController extends ChangeNotifier {
   String? _actionError;
 
   PdaSettings get settings => _settings;
+  PdaDiagnosticsLog get diagnosticsLog => _diagnosticsLog;
   bool get initialized => _initialized;
   bool get isPaired => _settings.isPaired;
   bool get localOnlyMode => _localOnlyMode;
@@ -471,11 +487,22 @@ final class PdaController extends ChangeNotifier {
   void handleAppResumed() {
     if (_disposed || !_settings.isPaired) return;
     if (!_transport.isConnected) {
+      _diagnosticsLog.info(
+        'sync',
+        'App resumed while disconnected; triggering reconnect',
+      );
       unawaited(connect(preserveMirrors: true));
       return;
     }
     unawaited(refreshNodes());
-    for (final target in _mirrors.resubscribeTargets()) {
+    final targets = _mirrors.resubscribeTargets();
+    if (targets.isNotEmpty) {
+      _diagnosticsLog.info(
+        'sync',
+        'App resumed; re-subscribing ${targets.length} remote session(s)',
+      );
+    }
+    for (final target in targets) {
       if (isLocalNode(target.nodeId)) continue;
       _transport.subscribeRemoteSession(
         target.nodeId,
@@ -494,7 +521,14 @@ final class PdaController extends ChangeNotifier {
       };
       for (final nodeId in currentOnline) {
         if (!_knownOnlineRemoteNodeIds.contains(nodeId)) {
-          for (final target in _mirrors.resubscribeTargetsForNode(nodeId)) {
+          final targets = _mirrors.resubscribeTargetsForNode(nodeId);
+          if (targets.isNotEmpty) {
+            _diagnosticsLog.info(
+              'sync',
+              'Node $nodeId back online; re-subscribing ${targets.length} session(s)',
+            );
+          }
+          for (final target in targets) {
             _transport.subscribeRemoteSession(
               target.nodeId,
               target.sessionId,

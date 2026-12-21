@@ -1,0 +1,136 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:polyglot_mobile/state/pda_controller.dart';
+import 'package:polyglot_mobile/state/pda_diagnostics_log.dart';
+import 'package:polyglot_mobile/state/pda_self_updater.dart';
+import 'package:polyglot_mobile/state/pda_settings_store.dart';
+import 'package:polyglot_mobile/ui/diagnostics_log_screen.dart';
+import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
+
+final class _MemorySettingsStore implements PdaSettingsStore {
+  PdaSettings _settings = const PdaSettings();
+
+  @override
+  Future<PdaSettings> load() async => _settings;
+
+  @override
+  Future<void> save(PdaSettings settings) async {
+    _settings = settings;
+  }
+}
+
+void main() {
+  test('ring buffer evicts oldest entries past maxEntries', () {
+    var tick = 0;
+    final log = PdaDiagnosticsLog(
+      maxEntries: 3,
+      clock: () => DateTime.utc(2026, 12, 21, 1, 0, tick++),
+    );
+    log.info('sync', 'first');
+    log.info('sync', 'second');
+    log.warn('local', 'third');
+    log.error('updater', 'fourth');
+
+    expect(log.length, 3);
+    expect(log.entries.map((e) => e.message).toList(), [
+      'second',
+      'third',
+      'fourth',
+    ]);
+    expect(log.errorCount, 1);
+    expect(log.warnCount, 1);
+  });
+
+  test('redacts bearer tokens and key-value secrets in messages and exports', () {
+    final log = PdaDiagnosticsLog(
+      clock: () => DateTime.utc(2026, 12, 21, 1, 2, 3),
+    );
+    log.error(
+      'sync',
+      'HTTP 401 Authorization: Bearer secret_abc123.xyz?token=my_tok_99',
+      detail: 'password=hunter2 api_key=sk-test-0001',
+    );
+
+    final entry = log.entries.single;
+    expect(entry.message, isNot(contains('secret_abc123')));
+    expect(entry.message, isNot(contains('my_tok_99')));
+    expect(entry.message, contains('Bearer [REDACTED]'));
+    expect(entry.message, contains('token=[REDACTED]'));
+    expect(entry.detail, isNot(contains('hunter2')));
+    expect(entry.detail, isNot(contains('sk-test-0001')));
+
+    final report = log.formatPlainText(
+      version: const PdaAppVersionInfo(versionName: '0.1.0', versionCode: 1003),
+      connectionSummary: 'token=leak_attempt',
+    );
+    expect(report, contains('App: 0.1.0+1003'));
+    expect(report, isNot(contains('leak_attempt')));
+    expect(report, contains('token=[REDACTED]'));
+  });
+
+  test('captureDebugPrint classifies known prefixes and severity', () {
+    final log = PdaDiagnosticsLog();
+    log.captureDebugPrint('[LocalAcpdService] Installed runtime archive');
+    log.captureDebugPrint('[PdaController] Failed setting bypass-permissions: boom');
+    log.captureDebugPrint('[PdaSelfUpdater] Warn: retrying manifest fetch');
+
+    expect(log.entries[0].category, 'local');
+    expect(log.entries[0].level, PdaLogLevel.info);
+    expect(log.entries[1].category, 'sync');
+    expect(log.entries[1].level, PdaLogLevel.error);
+    expect(log.entries[2].category, 'updater');
+    expect(log.entries[2].level, PdaLogLevel.warn);
+  });
+
+  testWidgets('DiagnosticsLogScreen filters errors, expands details, and clears', (
+    tester,
+  ) async {
+    final log = PdaDiagnosticsLog(
+      clock: () => DateTime.utc(2026, 12, 21, 9, 30, 0),
+    );
+    log.info('sync', 'Subscribed to session alpha');
+    log.error(
+      'local',
+      'PRoot exited with status 127',
+      detail: 'stack frame #0 example.dart:42',
+    );
+
+    final controller = PdaController(
+      settingsStore: _MemorySettingsStore(),
+      diagnosticsLog: log,
+      enableLocalAcpd: false,
+      autoReconnect: false,
+    );
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildPolyglotTheme(
+          brightness: Brightness.dark,
+          accentId: AccentPreset.all.first.id,
+        ),
+        home: DiagnosticsLogScreen(controller: controller),
+      ),
+    );
+
+    expect(find.text('Diagnostics Log'), findsOneWidget);
+    expect(find.text('Subscribed to session alpha'), findsOneWidget);
+    expect(find.text('PRoot exited with status 127'), findsOneWidget);
+
+    // Filter to Err/Warn only.
+    await tester.tap(find.text('Err/Warn (1)'));
+    await tester.pump();
+    expect(find.text('Subscribed to session alpha'), findsNothing);
+    expect(find.text('PRoot exited with status 127'), findsOneWidget);
+
+    // Tap error row to expand stack detail.
+    await tester.tap(find.text('PRoot exited with status 127'));
+    await tester.pump();
+    expect(find.text('stack frame #0 example.dart:42'), findsOneWidget);
+
+    // Clear all logs.
+    await tester.tap(find.byTooltip('Clear logs'));
+    await tester.pump();
+    expect(find.text('No matching diagnostic entries yet.'), findsOneWidget);
+  });
+}

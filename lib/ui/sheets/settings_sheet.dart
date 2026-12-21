@@ -1,11 +1,13 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../../state/local_acpd_service.dart';
 import '../../state/pda_controller.dart';
 import '../../state/pda_self_updater.dart';
+import '../diagnostics_log_screen.dart';
 import '../widgets/aerospace_controls.dart';
 import 'local_providers_sheet.dart';
 
@@ -62,6 +64,21 @@ void showPdaSettingsSheet(BuildContext context, PdaController controller) {
                   ),
                   const SizedBox(height: 12),
                   _SelfUpdateCard(updater: controller.selfUpdater),
+                  const SizedBox(height: 12),
+                  _DiagnosticsLogCard(
+                    controller: controller,
+                    onOpen: () {
+                      Navigator.of(sheetCtx).pop();
+                      unawaited(
+                        Navigator.of(context).push<void>(
+                          MaterialPageRoute<void>(
+                            builder: (_) =>
+                                DiagnosticsLogScreen(controller: controller),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
                   const SizedBox(height: 18),
                   Text(
                     'Theme',
@@ -529,6 +546,139 @@ final class _SelfUpdateCard extends StatelessWidget {
           ],
         ],
       ),
+    );
+  }
+}
+
+final class _DiagnosticsLogCard extends StatelessWidget {
+  const _DiagnosticsLogCard({
+    required this.controller,
+    required this.onOpen,
+  });
+
+  final PdaController controller;
+  final VoidCallback onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final log = controller.diagnosticsLog;
+    return ListenableBuilder(
+      listenable: log,
+      builder: (context, _) {
+        final c = context.colors;
+        final errCount = log.errorCount;
+        final warnCount = log.warnCount;
+        final dotColor = errCount > 0
+            ? c.statusDanger
+            : warnCount > 0
+            ? c.accentSecondary
+            : c.statusOk;
+        final summary =
+            '${log.length}/${log.maxEntries} events · $errCount errors · $warnCount warnings';
+
+        return Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: c.bgSubtle,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: c.borderSubtle),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    Icons.bug_report_outlined,
+                    size: 15,
+                    color: c.accentPrimary,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'Diagnostics Log (No-ADB)',
+                      style: PolyglotTypography.uiLabel(
+                        c.textPrimary,
+                        size: 12.5,
+                        weight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  InkWell(
+                    borderRadius: BorderRadius.circular(6),
+                    onTap: () {
+                      final text = log.formatPlainText(
+                        version: controller.selfUpdater.localVersion,
+                        connectionSummary: controller.isPaired
+                            ? 'paired=${controller.connectionState.name}'
+                            : 'local-only',
+                      );
+                      unawaited(Clipboard.setData(ClipboardData(text: text)));
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            'Copied diagnostics (${log.length} lines)',
+                          ),
+                          duration: const Duration(seconds: 2),
+                        ),
+                      );
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 3,
+                      ),
+                      child: Text(
+                        'Copy',
+                        style: PolyglotTypography.monoBadge(
+                          c.textSecondary,
+                          size: 10.5,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  InkWell(
+                    borderRadius: BorderRadius.circular(6),
+                    onTap: onOpen,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 3,
+                      ),
+                      child: Text(
+                        'Open',
+                        style: PolyglotTypography.monoBadge(
+                          c.accentPrimary,
+                          size: 10.5,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  StatusDot(color: dotColor, size: 6),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: Text(
+                      summary,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: PolyglotTypography.monoBadge(
+                        errCount > 0 ? c.statusDanger : c.textSecondary,
+                        size: 10.5,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }

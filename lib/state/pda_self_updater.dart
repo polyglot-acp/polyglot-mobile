@@ -8,6 +8,8 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import 'pda_diagnostics_log.dart';
+
 /// Default GitHub Releases CDN manifest URL published by `.github/workflows/build-apk.yml`.
 const String kDefaultSelfUpdateManifestUrl =
     'https://github.com/polyglot-acp/polyglot-mobile/releases/download/pda-nightly/version.json';
@@ -242,11 +244,17 @@ final class PdaSelfUpdater extends ChangeNotifier {
       _status = manifest.versionCode > _localVersion.versionCode
           ? PdaSelfUpdateStatus.available
           : PdaSelfUpdateStatus.upToDate;
+      PdaDiagnosticsLog.instance.info(
+        'updater',
+        'Checked update: local=${_localVersion.versionName}+${_localVersion.versionCode}, '
+            'remote=${manifest.versionName}+${manifest.versionCode} (${_status.name})',
+      );
       _notify();
       return manifest;
     } catch (err) {
       _errorMessage = err.toString();
       _status = PdaSelfUpdateStatus.error;
+      PdaDiagnosticsLog.instance.error('updater', 'Update check failed: $err');
       _notify();
       return null;
     } finally {
@@ -335,6 +343,11 @@ final class PdaSelfUpdater extends ChangeNotifier {
       await tmpFile.rename(finalFile.path);
       tmpFile = null;
       _downloadedApkPath = finalFile.path;
+      PdaDiagnosticsLog.instance.info(
+        'updater',
+        'Verified APK ${manifest.versionName}+${manifest.versionCode} '
+            '(sha256=${actualHex.substring(0, 12)}…)',
+      );
 
       await _launchInstaller(finalFile.path);
     } catch (err) {
@@ -345,6 +358,7 @@ final class PdaSelfUpdater extends ChangeNotifier {
       } catch (_) {}
       _errorMessage = err.toString();
       _status = PdaSelfUpdateStatus.error;
+      PdaDiagnosticsLog.instance.error('updater', 'APK update failed: $err');
       _notify();
     } finally {
       client.close(force: true);
