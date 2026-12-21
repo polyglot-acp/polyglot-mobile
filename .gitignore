@@ -4,6 +4,12 @@ pubspec_overrides.yaml
 # Locally cross-compiled Android native FFI libraries (built via scripts/build_android_acpd_ffi.ps1)
 /android/app/src/main/jniLibs/**/*.so
 
+# Android release signing keys & local signing config
+android/key.properties
+android/.kotlin/
+*.jks
+*.keystore
+
 # Miscellaneous
 *.class
 *.log

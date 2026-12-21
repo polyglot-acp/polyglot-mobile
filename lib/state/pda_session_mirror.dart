@@ -11,18 +11,27 @@ final class PdaSessionMirrorStore {
     this.findKnownSessionHeader,
     this.onRequestResync,
     this.onChanged,
-  });
+    DateTime Function()? clock,
+    this.resyncStallTimeout = const Duration(seconds: 3),
+  }) : _clock = clock ?? DateTime.now;
 
   final HubRemoteSession? Function(String nodeId, String sessionId)?
   findKnownSessionHeader;
   final void Function(String nodeId, String sessionId, int fromSeq)?
   onRequestResync;
   final void Function()? onChanged;
+  final DateTime Function() _clock;
+
+  /// Maximum duration a session may remain stuck in `awaitingResync` while
+  /// newer out-of-order `session.delta` frames arrive before escalating to a
+  /// full `session.snapshot` (`fromSeq == 0`) recovery request.
+  final Duration resyncStallTimeout;
 
   final Map<String, RemoteSessionMirror> _mirrors =
       <String, RemoteSessionMirror>{};
   final Map<String, SessionSyncTracker> _trackers =
       <String, SessionSyncTracker>{};
+  final Map<String, DateTime> _resyncRequestedAt = <String, DateTime>{};
 
   static String mirrorKey(String nodeId, String sessionId) =>
       '$nodeId::$sessionId';
@@ -60,17 +69,61 @@ final class PdaSessionMirrorStore {
     return (existing != null && tracker.lastSeq > 0) ? tracker.lastSeq : null;
   }
 
+  /// Returns true when `(nodeId, sessionId)` is currently waiting for a
+  /// catch-up replay or authoritative snapshot after a gap or reconnect.
+  bool isAwaitingResync(String nodeId, String sessionId) =>
+      _trackers[mirrorKey(nodeId, sessionId)]?.awaitingResync ?? false;
+
   /// Clears in-flight resync status when the Hub/Node confirms `up_to_date`.
+  ///
+  /// When [sessionId] is omitted by the Hub's generic `ack(detail: up_to_date)`
+  /// frame, clears all awaiting-resync trackers belonging to [nodeId] so a
+  /// reconnect `up_to_date` ack can never deadlock subsequent delta ingestion.
   void handleSubscribeUpToDate(String nodeId, String sessionId) {
-    if (nodeId.isEmpty || sessionId.isEmpty) return;
-    _trackers[mirrorKey(nodeId, sessionId)]?.markUpToDate();
+    if (nodeId.isEmpty) return;
+    if (sessionId.isNotEmpty) {
+      final key = mirrorKey(nodeId, sessionId);
+      _trackers[key]?.markUpToDate();
+      _resyncRequestedAt.remove(key);
+      return;
+    }
+    final prefix = '$nodeId::';
+    for (final entry in _trackers.entries) {
+      if (entry.key.startsWith(prefix)) {
+        entry.value.markUpToDate();
+        _resyncRequestedAt.remove(entry.key);
+      }
+    }
   }
 
   /// Marks every tracked mirror for `fromSeq` catch-up after a reconnect.
   void beginReconnectResyncAll() {
-    for (final tracker in _trackers.values) {
-      tracker.beginReconnectResync();
+    final now = _clock();
+    for (final entry in _trackers.entries) {
+      entry.value.beginReconnectResync();
+      _resyncRequestedAt[entry.key] = now;
     }
+  }
+
+  /// Returns subscribed `(nodeId, sessionId, fromSeq)` targets for a single
+  /// [nodeId] (e.g. when a remote Node reconnects and the Hub resets its
+  /// per-node subscription table).
+  List<({String nodeId, String sessionId, int? fromSeq})>
+  resubscribeTargetsForNode(String nodeId) {
+    if (nodeId.isEmpty) return const [];
+    final targets = <({String nodeId, String sessionId, int? fromSeq})>[];
+    for (final entry in _mirrors.entries) {
+      final mirror = entry.value;
+      if (!mirror.isSubscribed || mirror.nodeId != nodeId) continue;
+      final tracker = _trackers[entry.key];
+      final seq = tracker?.lastSeq ?? mirror.lastSeq;
+      targets.add((
+        nodeId: mirror.nodeId,
+        sessionId: mirror.sessionId,
+        fromSeq: seq > 0 ? seq : null,
+      ));
+    }
+    return targets;
   }
 
   /// Returns `(nodeId, sessionId, fromSeq)` entries to resubscribe after a
@@ -95,6 +148,7 @@ final class PdaSessionMirrorStore {
   void clear() {
     _mirrors.clear();
     _trackers.clear();
+    _resyncRequestedAt.clear();
     onChanged?.call();
   }
 
@@ -155,6 +209,34 @@ final class PdaSessionMirrorStore {
     if (changed) {
       onChanged?.call();
     }
+
+    // Self-heal silently dropped Hub subscriptions: if `node.inventory`
+    // advertises a higher entry count than our subscribed mirror has observed,
+    // trigger a throttled `fromSeq` catch-up (with cooldown to avoid races
+    // with normal 16 ms delta coalescing).
+    final now = _clock();
+    for (final entry in _mirrors.entries.toList()) {
+      final mirror = entry.value;
+      if (!mirror.isSubscribed || mirror.nodeId != nodeId) continue;
+      final incoming = byId[mirror.sessionId];
+      if (incoming == null) continue;
+      final knownTotal =
+          (mirror.totalEntryCount ?? 0) > mirror.entries.length
+          ? mirror.totalEntryCount!
+          : mirror.entries.length;
+      if (incoming.entryCount > knownTotal && mirror.lastSeq > 0) {
+        final lastReq = _resyncRequestedAt[entry.key];
+        if (lastReq == null || now.difference(lastReq) >= resyncStallTimeout) {
+          _resyncRequestedAt[entry.key] = now;
+          final tracker = _trackers[entry.key];
+          onRequestResync?.call(
+            nodeId,
+            mirror.sessionId,
+            tracker?.lastSeq ?? mirror.lastSeq,
+          );
+        }
+      }
+    }
   }
 
   /// Applies an authoritative `session.snapshot` envelope.
@@ -212,6 +294,7 @@ final class PdaSessionMirrorStore {
         ? (env.payload['seq']! as num).toInt()
         : (existing?.lastSeq ?? 0);
     _trackerFor(key).applySnapshot(seq);
+    _resyncRequestedAt.remove(key);
 
     List<HubRemoteApprovalRequest>? parsedApprovals;
     if (env.payload.containsKey('pendingApprovals') ||
@@ -302,12 +385,34 @@ final class PdaSessionMirrorStore {
     if (rawSeq is num && rawSeq.toInt() > 0) {
       final incomingSeq = rawSeq.toInt();
       final tracker = _trackerFor(key, initialSeq: existing.lastSeq);
+      // Host restart detection: if the owning Node restarted and reset its
+      // per-session sequence counter back to 1 while we hold a higher cursor,
+      // escalate to a full `session.snapshot` (`fromSeq == 0`) instead of
+      // silently dropping every new turn as a duplicate.
+      if (incomingSeq == 1 && tracker.lastSeq > 1) {
+        final now = _clock();
+        final lastReq = _resyncRequestedAt[key];
+        if (lastReq == null || now.difference(lastReq) >= resyncStallTimeout) {
+          _resyncRequestedAt[key] = now;
+          onRequestResync?.call(nodeId, sessionId, 0);
+        }
+        return;
+      }
       final decision = tracker.ingestDelta(incomingSeq);
       switch (decision.kind) {
         case DeltaIngestKind.ignoreDuplicate:
+          return;
         case DeltaIngestKind.awaitingResync:
+          final now = _clock();
+          final requestedAt = _resyncRequestedAt[key];
+          if (requestedAt == null ||
+              now.difference(requestedAt) >= resyncStallTimeout) {
+            _resyncRequestedAt[key] = now;
+            onRequestResync?.call(nodeId, sessionId, 0);
+          }
           return;
         case DeltaIngestKind.requestResync:
+          _resyncRequestedAt[key] = _clock();
           onRequestResync?.call(
             nodeId,
             sessionId,
@@ -315,6 +420,7 @@ final class PdaSessionMirrorStore {
           );
           return;
         case DeltaIngestKind.apply:
+          _resyncRequestedAt.remove(key);
           seq = incomingSeq;
       }
     } else {
@@ -325,6 +431,7 @@ final class PdaSessionMirrorStore {
     if (rawOps is! List) return;
 
     final entries = List<HubRemoteTranscriptEntry>.of(existing.entries);
+    var appendedNewEntries = 0;
     var header = existing.header;
     var configOptions = existing.configOptions;
 
@@ -350,6 +457,7 @@ final class PdaSessionMirrorStore {
                 }
               }
               entries.add(parsed);
+              appendedNewEntries++;
             }
           }
         case 'text_append':
@@ -495,8 +603,14 @@ final class PdaSessionMirrorStore {
       }
     }
 
-    if (header != null && header.entryCount != entries.length) {
-      header = header.copyWith(entryCount: entries.length);
+    final nextTotal =
+        (existing.totalEntryCount ?? existing.entries.length) +
+        appendedNewEntries;
+    final effectiveTotal = nextTotal > entries.length
+        ? nextTotal
+        : entries.length;
+    if (header != null && header.entryCount != effectiveTotal) {
+      header = header.copyWith(entryCount: effectiveTotal);
     }
 
     _mirrors[key] = existing.copyWith(
@@ -504,6 +618,7 @@ final class PdaSessionMirrorStore {
       entries: List<HubRemoteTranscriptEntry>.unmodifiable(entries),
       configOptions: configOptions,
       lastSeq: seq > existing.lastSeq ? seq : existing.lastSeq,
+      totalEntryCount: effectiveTotal,
     );
     onChanged?.call();
   }

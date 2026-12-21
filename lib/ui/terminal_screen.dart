@@ -289,15 +289,19 @@ final class _TerminalScreenState extends State<TerminalScreen> {
                       pulsing: running || _installing,
                     ),
                     const SizedBox(width: 6),
-                    Text(
-                      status.isReady
-                          ? 'Ubuntu 24.04 · PRoot'
-                          : (status.hasProot
-                                ? 'PRoot bundled · Rootfs not installed'
-                                : 'PRoot binary missing'),
-                      style: PolyglotTypography.monoBadge(
-                        colors.textMuted,
-                        size: 10.5,
+                    Expanded(
+                      child: Text(
+                        status.isReady
+                            ? 'Ubuntu 24.04 · PRoot'
+                            : (status.hasProot
+                                  ? 'PRoot bundled · Rootfs not installed'
+                                  : 'PRoot binary missing'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: PolyglotTypography.monoBadge(
+                          colors.textMuted,
+                          size: 10.5,
+                        ),
                       ),
                     ),
                   ],

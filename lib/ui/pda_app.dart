@@ -20,7 +20,7 @@ final class PdaApp extends StatefulWidget {
   State<PdaApp> createState() => _PdaAppState();
 }
 
-final class _PdaAppState extends State<PdaApp> {
+final class _PdaAppState extends State<PdaApp> with WidgetsBindingObserver {
   late bool _initialized;
   late bool _isPaired;
   late bool _localOnlyMode;
@@ -32,8 +32,16 @@ final class _PdaAppState extends State<PdaApp> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _syncFromController(rebuildThemes: true);
     widget.controller.addListener(_onControllerChanged);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      widget.controller.handleAppResumed();
+    }
   }
 
   @override
@@ -48,6 +56,7 @@ final class _PdaAppState extends State<PdaApp> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     widget.controller.removeListener(_onControllerChanged);
     super.dispose();
   }

@@ -7,6 +7,7 @@ import 'package:polyglot_core/polyglot_core.dart';
 import 'local_acpd_service.dart';
 import 'local_linux_container.dart';
 import 'local_runtime_installer.dart';
+import 'pda_self_updater.dart';
 import 'pda_session_mirror.dart';
 import 'pda_settings_store.dart';
 
@@ -22,9 +23,18 @@ final class PdaController extends ChangeNotifier {
     HubRelayClient? relayClient,
     LocalAcpdService? localAcpdService,
     LocalRuntimeInstaller? localRuntimeInstaller,
+    PdaSelfUpdater? selfUpdater,
     bool autoReconnect = true,
     bool enableLocalAcpd = true,
   }) : _settingsStore = settingsStore ?? FilePdaSettingsStore() {
+    if (selfUpdater != null) {
+      _selfUpdater = selfUpdater;
+      _ownsSelfUpdater = false;
+    } else {
+      _selfUpdater = PdaSelfUpdater();
+      _ownsSelfUpdater = true;
+    }
+    _selfUpdater.addListener(_notifyIfAlive);
     if (enableLocalAcpd || localAcpdService != null) {
       _localAcpd = localAcpdService ?? LocalAcpdService();
       _localChangeSub = _localAcpd!.changeStream.listen((_) {
@@ -76,10 +86,11 @@ final class PdaController extends ChangeNotifier {
       autoReconnect: autoReconnect,
       configProvider: _currentConnectionConfig,
       shouldReconnect: () => _settings.isPaired && !_disposed,
-      onStateChanged: _notifyIfAlive,
+      onStateChanged: _handleTransportStateChanged,
       onSubscribeUpToDate: _mirrors.handleSubscribeUpToDate,
       onNodeInventorySessions: _mirrors.syncHeadersFromInventory,
       onTeardown: ({required preserveMirrors}) {
+        _knownOnlineRemoteNodeIds.clear();
         if (!preserveMirrors) {
           _mirrors.clear();
         }
@@ -111,6 +122,8 @@ final class PdaController extends ChangeNotifier {
   LocalAcpdService? _localAcpd;
   late final LocalRuntimeInstaller _localRuntimeInstaller;
   late final bool _ownsLocalRuntimeInstaller;
+  late final PdaSelfUpdater _selfUpdater;
+  late final bool _ownsSelfUpdater;
   StreamSubscription<void>? _localChangeSub;
   StreamSubscription<HubEnvelope>? _localEnvelopeSub;
   late final HubClientTransport _transport;
@@ -118,6 +131,7 @@ final class PdaController extends ChangeNotifier {
 
   PdaSettings _settings = const PdaSettings();
   List<HubNodeInfo>? _nodesOverride;
+  final Set<String> _knownOnlineRemoteNodeIds = <String>{};
   bool _initialized = false;
   bool _localOnlyMode = false;
   bool _pairingInFlight = false;
@@ -168,6 +182,7 @@ final class PdaController extends ChangeNotifier {
       _localAcpd?.linuxContainerStatus ?? const LocalLinuxContainerStatus();
   bool get prootDisableSeccomp => _localAcpd?.prootDisableSeccomp ?? false;
   LocalRuntimeInstaller get localRuntimeInstaller => _localRuntimeInstaller;
+  PdaSelfUpdater get selfUpdater => _selfUpdater;
   List<LocalProviderConfig> get localSavedProviders =>
       _localAcpd?.savedProviders ?? const <LocalProviderConfig>[];
   Stream<({String providerId, String line})> get localAuthStderrLines =>
@@ -448,6 +463,53 @@ final class PdaController extends ChangeNotifier {
     }
   }
 
+  /// Called when the mobile app returns to the foreground (`AppLifecycleState.resumed`).
+  ///
+  /// Reconnects if the OS suspended the WebSocket while backgrounded, or
+  /// re-subscribes active remote mirrors so missed `session.delta` frames
+  /// catch up immediately without leaving the screen.
+  void handleAppResumed() {
+    if (_disposed || !_settings.isPaired) return;
+    if (!_transport.isConnected) {
+      unawaited(connect(preserveMirrors: true));
+      return;
+    }
+    unawaited(refreshNodes());
+    for (final target in _mirrors.resubscribeTargets()) {
+      if (isLocalNode(target.nodeId)) continue;
+      _transport.subscribeRemoteSession(
+        target.nodeId,
+        target.sessionId,
+        fromSeq: target.fromSeq,
+      );
+    }
+  }
+
+  void _handleTransportStateChanged() {
+    if (_disposed) return;
+    if (_transport.isConnected) {
+      final currentOnline = <String>{
+        for (final node in _transport.allNodes)
+          if (node.online && !isLocalNode(node.nodeId)) node.nodeId,
+      };
+      for (final nodeId in currentOnline) {
+        if (!_knownOnlineRemoteNodeIds.contains(nodeId)) {
+          for (final target in _mirrors.resubscribeTargetsForNode(nodeId)) {
+            _transport.subscribeRemoteSession(
+              target.nodeId,
+              target.sessionId,
+              fromSeq: target.fromSeq,
+            );
+          }
+        }
+      }
+      _knownOnlineRemoteNodeIds
+        ..clear()
+        ..addAll(currentOnline);
+    }
+    _notifyIfAlive();
+  }
+
   /// Subscribes to live snapshots/deltas for `(nodeId, sessionId)`.
   void subscribeSession(
     String nodeId,
@@ -597,6 +659,14 @@ final class PdaController extends ChangeNotifier {
       return;
     }
 
+    // Re-assert subscription right before sending a remote prompt so even if
+    // the Hub cleared `h.subs` during a brief peer-node restart or a stalled
+    // resync, live `session.delta` frames stream back immediately.
+    if (_transport.isConnected) {
+      final stuck = _mirrors.isAwaitingResync(nodeId, sessionId);
+      subscribeSession(nodeId, sessionId, forceFullSnapshot: stuck);
+    }
+
     _transport.sendRemotePrompt(
       nodeId: nodeId,
       sessionId: sessionId,
@@ -729,7 +799,7 @@ final class PdaController extends ChangeNotifier {
         if (env.payload['detail'] == 'up_to_date') {
           final nodeId = env.nodeId ?? '';
           final sessionId = (env.payload['sessionId'] as String?) ?? '';
-          if (nodeId.isNotEmpty && sessionId.isNotEmpty) {
+          if (nodeId.isNotEmpty) {
             _mirrors.handleSubscribeUpToDate(nodeId, sessionId);
           }
         }
@@ -765,6 +835,10 @@ final class PdaController extends ChangeNotifier {
     _localRuntimeInstaller.removeListener(_notifyIfAlive);
     if (_ownsLocalRuntimeInstaller) {
       _localRuntimeInstaller.dispose();
+    }
+    _selfUpdater.removeListener(_notifyIfAlive);
+    if (_ownsSelfUpdater) {
+      _selfUpdater.dispose();
     }
     unawaited(_localChangeSub?.cancel());
     unawaited(_localEnvelopeSub?.cancel());

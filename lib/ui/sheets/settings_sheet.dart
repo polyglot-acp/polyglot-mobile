@@ -5,6 +5,7 @@ import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../../state/local_acpd_service.dart';
 import '../../state/pda_controller.dart';
+import '../../state/pda_self_updater.dart';
 import '../widgets/aerospace_controls.dart';
 import 'local_providers_sheet.dart';
 
@@ -12,6 +13,7 @@ import 'local_providers_sheet.dart';
 /// on-device `acpd-ffi` runtime diagnostics, reconnect, and unpair controls).
 void showPdaSettingsSheet(BuildContext context, PdaController controller) {
   final colors = context.colors;
+  unawaited(controller.selfUpdater.ensureLocalVersionLoaded());
   unawaited(
     showModalBottomSheet<void>(
       context: context,
@@ -58,6 +60,8 @@ void showPdaSettingsSheet(BuildContext context, PdaController controller) {
                       showLocalProvidersSheet(context, controller);
                     },
                   ),
+                  const SizedBox(height: 12),
+                  _SelfUpdateCard(updater: controller.selfUpdater),
                   const SizedBox(height: 18),
                   Text(
                     'Theme',
@@ -322,6 +326,207 @@ final class _LocalEngineDiagnosticsCard extends StatelessWidget {
               ),
             ],
           ),
+        ],
+      ),
+    );
+  }
+}
+
+final class _SelfUpdateCard extends StatelessWidget {
+  const _SelfUpdateCard({required this.updater});
+
+  final PdaSelfUpdater updater;
+
+  static String _formatBytes(int bytes) {
+    if (bytes >= 1024 * 1024) {
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    }
+    if (bytes >= 1024) {
+      return '${(bytes / 1024).toStringAsFixed(0)} KB';
+    }
+    return '$bytes B';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final local = updater.localVersion;
+    final latest = updater.latestRelease;
+    final status = updater.status;
+
+    final dotColor = switch (status) {
+      PdaSelfUpdateStatus.available => c.accentPrimary,
+      PdaSelfUpdateStatus.upToDate || PdaSelfUpdateStatus.launched => c.statusOk,
+      PdaSelfUpdateStatus.checking ||
+      PdaSelfUpdateStatus.downloading ||
+      PdaSelfUpdateStatus.verifying ||
+      PdaSelfUpdateStatus.needsPermission => c.accentSecondary,
+      PdaSelfUpdateStatus.error => c.statusDanger,
+      PdaSelfUpdateStatus.idle => c.textMuted,
+    };
+
+    final statusLine = switch (status) {
+      PdaSelfUpdateStatus.idle =>
+        'Installed v${local.versionName} (build ${local.versionCode})',
+      PdaSelfUpdateStatus.checking => 'Checking GitHub Releases…',
+      PdaSelfUpdateStatus.upToDate =>
+        'Up to date · build ${local.versionCode}'
+            '${latest != null && latest.shortCommit.isNotEmpty ? ' (${latest.shortCommit})' : ''}',
+      PdaSelfUpdateStatus.available =>
+        'Update ready: build ${latest?.versionCode ?? '?'}'
+            '${latest != null && latest.shortCommit.isNotEmpty ? ' · ${latest.shortCommit}' : ''}',
+      PdaSelfUpdateStatus.downloading =>
+        updater.totalBytes != null && updater.totalBytes! > 0
+            ? 'Downloading APK… ${_formatBytes(updater.receivedBytes)} / ${_formatBytes(updater.totalBytes!)}'
+            : 'Downloading APK… ${_formatBytes(updater.receivedBytes)}',
+      PdaSelfUpdateStatus.verifying => 'Verifying SHA-256 checksum…',
+      PdaSelfUpdateStatus.needsPermission =>
+        'Allow "Install unknown apps" in Android Settings, then tap Install.',
+      PdaSelfUpdateStatus.launched =>
+        'Android installer opened — confirm Update to upgrade in place.',
+      PdaSelfUpdateStatus.error =>
+        updater.errorMessage ?? 'Update check failed.',
+    };
+
+    final progress =
+        status == PdaSelfUpdateStatus.downloading &&
+            updater.totalBytes != null &&
+            updater.totalBytes! > 0
+        ? (updater.receivedBytes / updater.totalBytes!).clamp(0.0, 1.0)
+        : null;
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: c.bgSubtle,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: status == PdaSelfUpdateStatus.available
+              ? c.accentPrimary.withValues(alpha: 0.65)
+              : c.borderSubtle,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.system_update_outlined,
+                size: 15,
+                color: c.accentPrimary,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'App Self-Update (CI)',
+                  style: PolyglotTypography.uiLabel(
+                    c.textPrimary,
+                    size: 12.5,
+                    weight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              InkWell(
+                borderRadius: BorderRadius.circular(6),
+                onTap: updater.isBusy
+                    ? null
+                    : () => unawaited(updater.checkForUpdate()),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 3,
+                  ),
+                  child: Text(
+                    updater.isBusy ? 'Busy…' : 'Check',
+                    style: PolyglotTypography.monoBadge(
+                      updater.isBusy ? c.textMuted : c.accentPrimary,
+                      size: 10.5,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              StatusDot(
+                color: dotColor,
+                size: 6,
+                pulsing: updater.isBusy,
+              ),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  statusLine,
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  style: PolyglotTypography.monoBadge(
+                    status == PdaSelfUpdateStatus.error
+                        ? c.statusDanger
+                        : c.textSecondary,
+                    size: 10.5,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (status == PdaSelfUpdateStatus.downloading ||
+              status == PdaSelfUpdateStatus.verifying) ...[
+            const SizedBox(height: 8),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: LinearProgressIndicator(
+                value: progress,
+                minHeight: 4,
+                backgroundColor: c.borderSubtle,
+                valueColor: AlwaysStoppedAnimation<Color>(c.accentPrimary),
+              ),
+            ),
+          ],
+          if (latest != null &&
+              latest.notes.isNotEmpty &&
+              (status == PdaSelfUpdateStatus.available ||
+                  status == PdaSelfUpdateStatus.upToDate)) ...[
+            const SizedBox(height: 6),
+            Text(
+              latest.notes,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: PolyglotTypography.uiLabel(c.textMuted, size: 11),
+            ),
+          ],
+          if (status == PdaSelfUpdateStatus.available ||
+              status == PdaSelfUpdateStatus.needsPermission) ...[
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  backgroundColor: c.accentPrimary,
+                  foregroundColor: c.accentOnPrimary,
+                  minimumSize: const Size.fromHeight(38),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(9),
+                  ),
+                ),
+                onPressed: updater.isBusy
+                    ? null
+                    : () => unawaited(
+                        status == PdaSelfUpdateStatus.needsPermission
+                            ? updater.retryInstallDownloaded()
+                            : updater.downloadAndInstall(),
+                      ),
+                icon: const Icon(Icons.download_rounded, size: 16),
+                label: Text(
+                  status == PdaSelfUpdateStatus.needsPermission
+                      ? 'Install Downloaded APK'
+                      : 'Download & Install Update',
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );

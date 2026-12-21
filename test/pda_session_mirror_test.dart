@@ -347,6 +347,184 @@ void main() {
         expect(mirror.header?.status, 'idle');
       },
     );
+
+    test('up_to_date ack without sessionId clears awaitingResync for node', () {
+      var resyncCalls = 0;
+      final store = PdaSessionMirrorStore(
+        onRequestResync: (_, _, _) => resyncCalls++,
+      );
+      store.handleSessionSnapshot(
+        HubEnvelope(
+          type: HubMessageType.sessionSnapshot,
+          nodeId: 'node-1',
+          payload: <String, Object?>{
+            'sessionId': 's-1',
+            'seq': 10,
+            'entries': const <Object?>[],
+          },
+        ),
+      );
+      store.beginReconnectResyncAll();
+      expect(store.isAwaitingResync('node-1', 's-1'), isTrue);
+
+      // Hub ack(detail: up_to_date) without sessionId still clears the node.
+      store.handleSubscribeUpToDate('node-1', '');
+      expect(store.isAwaitingResync('node-1', 's-1'), isFalse);
+
+      // A subsequent gap now triggers resync instead of silently dropping.
+      store.handleSessionDelta(
+        HubEnvelope(
+          type: HubMessageType.sessionDelta,
+          nodeId: 'node-1',
+          payload: <String, Object?>{
+            'nodeId': 'node-1',
+            'sessionId': 's-1',
+            'seq': 13,
+            'ops': const <Object?>[],
+          },
+        ),
+      );
+      expect(resyncCalls, 1);
+    });
+
+    test('stalled awaitingResync escalates to full snapshot after timeout', () {
+      var now = DateTime.utc(2026, 12, 21, 9, 0, 0);
+      final requestedFromSeqs = <int>[];
+      final store = PdaSessionMirrorStore(
+        clock: () => now,
+        resyncStallTimeout: const Duration(seconds: 3),
+        onRequestResync: (_, _, fromSeq) => requestedFromSeqs.add(fromSeq),
+      );
+      store.handleSessionSnapshot(
+        HubEnvelope(
+          type: HubMessageType.sessionSnapshot,
+          nodeId: 'node-1',
+          payload: <String, Object?>{
+            'sessionId': 's-1',
+            'seq': 5,
+            'entries': const <Object?>[],
+          },
+        ),
+      );
+
+      // Gap 5 -> 8 triggers fromSeq=5 resync.
+      store.handleSessionDelta(
+        HubEnvelope(
+          type: HubMessageType.sessionDelta,
+          nodeId: 'node-1',
+          payload: <String, Object?>{
+            'nodeId': 'node-1',
+            'sessionId': 's-1',
+            'seq': 8,
+            'ops': const <Object?>[],
+          },
+        ),
+      );
+      expect(requestedFromSeqs, <int>[5]);
+
+      // Within 3s, subsequent out-of-order delta is suppressed.
+      now = now.add(const Duration(seconds: 1));
+      store.handleSessionDelta(
+        HubEnvelope(
+          type: HubMessageType.sessionDelta,
+          nodeId: 'node-1',
+          payload: <String, Object?>{
+            'nodeId': 'node-1',
+            'sessionId': 's-1',
+            'seq': 9,
+            'ops': const <Object?>[],
+          },
+        ),
+      );
+      expect(requestedFromSeqs, <int>[5]);
+
+      // After 3s stall, escalates to full snapshot (fromSeq=0).
+      now = now.add(const Duration(seconds: 3));
+      store.handleSessionDelta(
+        HubEnvelope(
+          type: HubMessageType.sessionDelta,
+          nodeId: 'node-1',
+          payload: <String, Object?>{
+            'nodeId': 'node-1',
+            'sessionId': 's-1',
+            'seq': 10,
+            'ops': const <Object?>[],
+          },
+        ),
+      );
+      expect(requestedFromSeqs, <int>[5, 0]);
+    });
+
+    test('host sequence reset (seq=1 when lastSeq>1) triggers full snapshot', () {
+      final requestedFromSeqs = <int>[];
+      final store = PdaSessionMirrorStore(
+        onRequestResync: (_, _, fromSeq) => requestedFromSeqs.add(fromSeq),
+      );
+      store.handleSessionSnapshot(
+        HubEnvelope(
+          type: HubMessageType.sessionSnapshot,
+          nodeId: 'node-1',
+          payload: <String, Object?>{
+            'sessionId': 's-1',
+            'seq': 42,
+            'entries': const <Object?>[],
+          },
+        ),
+      );
+
+      store.handleSessionDelta(
+        HubEnvelope(
+          type: HubMessageType.sessionDelta,
+          nodeId: 'node-1',
+          payload: <String, Object?>{
+            'nodeId': 'node-1',
+            'sessionId': 's-1',
+            'seq': 1,
+            'ops': const <Object?>[],
+          },
+        ),
+      );
+      expect(requestedFromSeqs, <int>[0]);
+    });
+
+    test('inventory entryCount growth triggers throttled catch-up resync', () {
+      final requestedFromSeqs = <int>[];
+      final store = PdaSessionMirrorStore(
+        onRequestResync: (_, _, fromSeq) => requestedFromSeqs.add(fromSeq),
+      );
+      store.handleSessionSnapshot(
+        HubEnvelope(
+          type: HubMessageType.sessionSnapshot,
+          nodeId: 'node-1',
+          payload: <String, Object?>{
+            'sessionId': 's-1',
+            'seq': 7,
+            'totalEntryCount': 2,
+            'header': <String, Object?>{
+              'id': 's-1',
+              'nodeId': 'node-1',
+              'title': 'Live Session',
+              'agentId': 'agy',
+              'status': 'idle',
+              'entryCount': 2,
+            },
+            'entries': const <Object?>[],
+          },
+        ),
+      );
+
+      store.syncHeadersFromInventory('node-1', const <HubRemoteSession>[
+        HubRemoteSession(
+          id: 's-1',
+          nodeId: 'node-1',
+          title: 'Live Session',
+          agentId: 'agy',
+          status: 'running',
+          entryCount: 4,
+        ),
+      ]);
+      expect(requestedFromSeqs, <int>[7]);
+    });
   });
 
   group('PdaSettings', () {
