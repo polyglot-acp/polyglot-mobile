@@ -28,6 +28,7 @@ abstract final class LocalHubMessageType {
   static const String providerAuthStderr = 'provider.auth.stderr';
   static const String projectsAdd = 'projects.add';
   static const String sessionEntryAppend = 'session.entry.append';
+  static const String promptQueueControl = 'prompt.queue.control';
 }
 
 /// Outcome of the in-process `execve()` verification inside `files/runtime/`.
@@ -1076,23 +1077,49 @@ final class LocalAcpdService {
     );
   }
 
-  /// Dispatches a user prompt to a local session.
+  /// Dispatches a user prompt to a local session (`dispatchMode`: `'normal'`
+  /// auto-queues FIFO when busy; `'steer'` injects mid-turn steering).
   Future<void> sendPrompt({
     required String sessionId,
     required String prompt,
     String? senderDeviceName,
+    String dispatchMode = 'normal',
+    bool forceInterrupt = false,
   }) async {
     final trimmed = prompt.trim();
     if (trimmed.isEmpty) return;
+    final normalizedMode = dispatchMode == 'steer' ? 'steer' : 'normal';
     final env = HubEnvelope(
       type: HubMessageType.promptSend,
       nodeId: kLocalPhoneNodeId,
       payload: <String, Object?>{
         'sessionId': sessionId,
         'prompt': trimmed,
-        'dispatchMode': 'normal',
+        'dispatchMode': normalizedMode,
+        if (forceInterrupt) 'forceInterrupt': true,
         if (senderDeviceName != null && senderDeviceName.trim().isNotEmpty)
           'senderDeviceName': senderDeviceName.trim(),
+      },
+    );
+    await _sendCorrelated(env);
+  }
+
+  /// Controls a local session's FIFO prompt queue (`remove`, `clear`, `pause`,
+  /// `resume`, or `update`).
+  Future<void> controlPromptQueue({
+    required String sessionId,
+    required String action,
+    String? itemId,
+    String? text,
+  }) async {
+    final env = HubEnvelope(
+      type: LocalHubMessageType.promptQueueControl,
+      nodeId: kLocalPhoneNodeId,
+      payload: <String, Object?>{
+        'sessionId': sessionId,
+        'action': action,
+        if (itemId != null && itemId.isNotEmpty) 'itemId': itemId,
+        'text': ?text,
       },
     );
     await _sendCorrelated(env);

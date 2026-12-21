@@ -5,6 +5,7 @@ import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../state/pda_controller.dart';
+import '../state/pda_session_mirror.dart';
 import 'widgets/aerospace_controls.dart';
 import 'widgets/approval_sheet_card.dart';
 import 'widgets/code_quick_bar.dart';
@@ -48,6 +49,7 @@ final class _ChatScreenState extends State<ChatScreen> {
   bool _atBottom = true;
   bool _sending = false;
   bool _composerFocused = false;
+  String _dispatchMode = 'normal';
   final Map<String, String> _optimisticConfigValues = <String, String>{};
 
   @override
@@ -100,15 +102,27 @@ final class _ChatScreenState extends State<ChatScreen> {
   Future<void> _handleSend() async {
     final text = _composerController.text.trim();
     if (text.isEmpty || _sending) return;
+    final resolved = widget.controller.resolveRunStatus(
+      widget.nodeId,
+      widget.sessionId,
+    );
+    final isLocal = widget.controller.isLocalNode(widget.nodeId);
+    final effectiveDispatchMode = (resolved.isActive && isLocal)
+        ? _dispatchMode
+        : 'normal';
     setState(() => _sending = true);
     try {
       await widget.controller.sendMessage(
         nodeId: widget.nodeId,
         sessionId: widget.sessionId,
         rawInput: text,
+        dispatchMode: effectiveDispatchMode,
       );
       if (mounted) {
         _composerController.clear();
+        if (_dispatchMode != 'normal') {
+          setState(() => _dispatchMode = 'normal');
+        }
         _scrollToBottom();
       }
     } catch (err) {
@@ -123,6 +137,37 @@ final class _ChatScreenState extends State<ChatScreen> {
       }
     }
   }
+
+  Future<void> _handleQueueAction(String action, {String? itemId}) async {
+    try {
+      await widget.controller.controlPromptQueue(
+        nodeId: widget.nodeId,
+        sessionId: widget.sessionId,
+        action: action,
+        itemId: itemId,
+      );
+    } catch (err) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Queue action failed: $err')),
+        );
+      }
+    }
+  }
+
+  static Color _statusColor(PolyglotColors colors, PdaRunPhase phase) =>
+      switch (phase) {
+        PdaRunPhase.error || PdaRunPhase.disconnected => colors.statusDanger,
+        PdaRunPhase.needsApproval ||
+        PdaRunPhase.queuePaused ||
+        PdaRunPhase.steering => colors.accentPrimary,
+        PdaRunPhase.connecting ||
+        PdaRunPhase.syncing ||
+        PdaRunPhase.thinking ||
+        PdaRunPhase.working ||
+        PdaRunPhase.talking => colors.accentSecondary,
+        PdaRunPhase.idle => colors.statusOk,
+      };
 
   Future<void> _handleCompact() async {
     try {
@@ -358,11 +403,20 @@ final class _ChatScreenState extends State<ChatScreen> {
         );
         final header = mirror?.header;
         final node = widget.controller.nodeById(widget.nodeId);
+        final isLocal = widget.controller.isLocalNode(widget.nodeId);
         final title = (header?.title.trim().isNotEmpty ?? false)
             ? header!.title.trim()
             : 'Remote Session';
-        final status = mirror?.status ?? 'idle';
-        final isRunning = status == 'running' || status == 'connecting';
+        final resolvedStatus = widget.controller.resolveRunStatus(
+          widget.nodeId,
+          widget.sessionId,
+        );
+        final runtimeState = widget.controller.runtimeStateFor(
+          widget.nodeId,
+          widget.sessionId,
+        );
+        final isRunning = resolvedStatus.isActive;
+        final statusColor = _statusColor(colors, resolvedStatus.phase);
         final pendingApprovals =
             mirror?.pendingApprovals ?? const <HubRemoteApprovalRequest>[];
         final entries = mirror?.entries ?? const <HubRemoteTranscriptEntry>[];
@@ -375,8 +429,10 @@ final class _ChatScreenState extends State<ChatScreen> {
             ? header.currentModelLabel!
             : (header?.agentId.isNotEmpty ?? false ? header!.agentId : null);
 
-        // Prioritize model name first so narrow mobile AppBars never clip it.
+        // Surface live non-idle phase first so narrow mobile AppBars always show
+        // what the agent is doing right now, followed by model and node name.
         final subtitleParts = <String>[
+          if (resolvedStatus.phase != PdaRunPhase.idle) resolvedStatus.label,
           if (header?.currentModelLabel != null &&
               header!.currentModelLabel!.isNotEmpty)
             header.currentModelLabel!
@@ -412,24 +468,24 @@ final class _ChatScreenState extends State<ChatScreen> {
                 Row(
                   children: [
                     StatusDot(
-                      color: pendingApprovals.isNotEmpty
-                          ? colors.accentPrimary
-                          : isRunning
-                          ? colors.accentSecondary
-                          : colors.statusOk,
+                      color: statusColor,
                       size: 5.5,
-                      pulsing: isRunning || pendingApprovals.isNotEmpty,
+                      pulsing:
+                          resolvedStatus.isActive ||
+                          resolvedStatus.phase == PdaRunPhase.needsApproval,
                     ),
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(
                         subtitleParts.isEmpty
-                            ? status
+                            ? resolvedStatus.label
                             : subtitleParts.join(' · '),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: PolyglotTypography.monoBadge(
-                          colors.textMuted,
+                          resolvedStatus.isAttention
+                              ? statusColor
+                              : colors.textMuted,
                           size: 10.5,
                         ),
                       ),
@@ -588,6 +644,19 @@ final class _ChatScreenState extends State<ChatScreen> {
                       }
                     },
                   ),
+                if (pendingApprovals.isEmpty &&
+                    (resolvedStatus.isActive || resolvedStatus.isAttention))
+                  _buildLiveStatusBanner(
+                    context,
+                    resolvedStatus: resolvedStatus,
+                    isLocal: isLocal,
+                  ),
+                if (runtimeState.hasQueuedWork)
+                  _buildPromptQueueStrip(
+                    context,
+                    runtimeState: runtimeState,
+                    isLocal: isLocal,
+                  ),
                 AnimatedSize(
                   duration: PolyglotMotion.fast(context),
                   curve: PolyglotMotion.easeOut,
@@ -601,6 +670,7 @@ final class _ChatScreenState extends State<ChatScreen> {
                 _buildComposer(
                   context,
                   isRunning: isRunning,
+                  isLocal: isLocal,
                   configOptions: effectiveOptions,
                 ),
               ],
@@ -656,12 +726,290 @@ final class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  Widget _buildLiveStatusBanner(
+    BuildContext context, {
+    required PdaResolvedRunStatus resolvedStatus,
+    required bool isLocal,
+  }) {
+    final colors = context.colors;
+    final tint = _statusColor(colors, resolvedStatus.phase);
+    final detail = resolvedStatus.detail?.trim();
+
+    return Container(
+      key: const ValueKey<String>('chat-live-status-banner'),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+      decoration: BoxDecoration(
+        color: colors.bgSubtle,
+        border: Border(
+          top: BorderSide(color: tint.withValues(alpha: 0.35)),
+        ),
+      ),
+      child: Row(
+        children: [
+          StatusDot(
+            color: tint,
+            size: 6,
+            pulsing: resolvedStatus.isActive,
+          ),
+          const SizedBox(width: 7),
+          Flexible(
+            flex: detail != null && detail.isNotEmpty ? 0 : 1,
+            child: Text(
+              resolvedStatus.label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: PolyglotTypography.monoBadge(tint, size: 10.5),
+            ),
+          ),
+          if (detail != null && detail.isNotEmpty) ...[
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                '· $detail',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: PolyglotTypography.uiLabel(
+                  colors.textMuted,
+                  size: 11,
+                ),
+              ),
+            ),
+          ] else
+            const Spacer(),
+          if (resolvedStatus.queuedCount > 0 &&
+              resolvedStatus.phase != PdaRunPhase.queuePaused) ...[
+            const SizedBox(width: 6),
+            Container(
+              padding: const EdgeInsets.symmetric(
+                horizontal: 6,
+                vertical: 1.5,
+              ),
+              decoration: BoxDecoration(
+                color: colors.bgAccentSubtle,
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Text(
+                '+${resolvedStatus.queuedCount} queued',
+                style: PolyglotTypography.monoBadge(
+                  colors.accentPrimary,
+                  size: 9.5,
+                ),
+              ),
+            ),
+          ],
+          if (resolvedStatus.phase == PdaRunPhase.disconnected)
+            _buildBannerAction(
+              label: 'Resync',
+              color: colors.accentPrimary,
+              onTap: () => unawaited(
+                widget.controller.forceResyncSession(
+                  widget.nodeId,
+                  widget.sessionId,
+                ),
+              ),
+            )
+          else if (resolvedStatus.phase == PdaRunPhase.queuePaused && isLocal)
+            _buildBannerAction(
+              label: 'Resume',
+              color: colors.accentPrimary,
+              onTap: () => unawaited(_handleQueueAction('resume')),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBannerAction({
+    required String label,
+    required Color color,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(6),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+        child: Text(
+          label,
+          style: PolyglotTypography.monoBadge(color, size: 10.5),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPromptQueueStrip(
+    BuildContext context, {
+    required PdaSessionRuntimeState runtimeState,
+    required bool isLocal,
+  }) {
+    final colors = context.colors;
+    final queued = runtimeState.queuedPrompts;
+    final steerBuffered = runtimeState.steerBufferedPrompts;
+    final isPaused = runtimeState.isQueuePaused;
+    final headerColor = isPaused ? colors.accentPrimary : colors.textSecondary;
+    final headerTitle = isPaused
+        ? 'Queue Paused (${queued.length})'
+        : queued.isNotEmpty
+        ? 'Queued (${queued.length})'
+        : 'Steering Next (${steerBuffered.length})';
+
+    return Container(
+      key: const ValueKey<String>('chat-prompt-queue-strip'),
+      padding: const EdgeInsets.fromLTRB(12, 7, 12, 7),
+      decoration: BoxDecoration(
+        color: colors.bgElevated,
+        border: Border(top: BorderSide(color: colors.borderSubtle)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(
+                isPaused
+                    ? Icons.pause_circle_outline_rounded
+                    : Icons.queue_play_next_rounded,
+                size: 14,
+                color: headerColor,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  headerTitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: PolyglotTypography.monoBadge(headerColor, size: 10.5),
+                ),
+              ),
+              if (isLocal && isPaused)
+                _buildBannerAction(
+                  label: 'Resume',
+                  color: colors.accentPrimary,
+                  onTap: () => unawaited(_handleQueueAction('resume')),
+                )
+              else if (isLocal && queued.isNotEmpty)
+                _buildBannerAction(
+                  label: 'Pause',
+                  color: colors.textSecondary,
+                  onTap: () => unawaited(_handleQueueAction('pause')),
+                ),
+              if (isLocal && queued.isNotEmpty)
+                _buildBannerAction(
+                  label: 'Clear',
+                  color: colors.statusDanger,
+                  onTap: () => unawaited(_handleQueueAction('clear')),
+                ),
+            ],
+          ),
+          if (isPaused &&
+              (runtimeState.queuePauseReason?.trim().isNotEmpty ?? false))
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text(
+                runtimeState.queuePauseReason!.trim(),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: PolyglotTypography.uiLabel(colors.textMuted, size: 11),
+              ),
+            ),
+          if (steerBuffered.isNotEmpty || queued.isNotEmpty)
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 116),
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.only(top: 5),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (final item in steerBuffered)
+                      _buildQueuedPromptRow(
+                        colors,
+                        badge: 'STEER',
+                        badgeColor: colors.accentPrimary,
+                        text: item.text,
+                      ),
+                    for (var i = 0; i < queued.length; i++)
+                      _buildQueuedPromptRow(
+                        colors,
+                        badge: '#${i + 1}',
+                        badgeColor: colors.textMuted,
+                        text: queued[i].text,
+                        onRemove: isLocal
+                            ? () => unawaited(
+                                _handleQueueAction(
+                                  'remove',
+                                  itemId: queued[i].id,
+                                ),
+                              )
+                            : null,
+                      ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildQueuedPromptRow(
+    PolyglotColors colors, {
+    required String badge,
+    required Color badgeColor,
+    required String text,
+    VoidCallback? onRemove,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+            decoration: BoxDecoration(
+              color: colors.bgSubtle,
+              borderRadius: BorderRadius.circular(5),
+              border: Border.all(color: colors.borderSubtle),
+            ),
+            child: Text(
+              badge,
+              style: PolyglotTypography.monoBadge(badgeColor, size: 9.5),
+            ),
+          ),
+          const SizedBox(width: 7),
+          Expanded(
+            child: Text(
+              text.replaceAll(RegExp(r'\s+'), ' ').trim(),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: PolyglotTypography.uiLabel(colors.textPrimary, size: 12),
+            ),
+          ),
+          if (onRemove != null)
+            InkWell(
+              borderRadius: BorderRadius.circular(999),
+              onTap: onRemove,
+              child: Padding(
+                padding: const EdgeInsets.all(3),
+                child: Icon(
+                  Icons.close_rounded,
+                  size: 14,
+                  color: colors.textMuted,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildComposer(
     BuildContext context, {
     required bool isRunning,
+    required bool isLocal,
     required List<HubRemoteConfigOption> configOptions,
   }) {
     final colors = context.colors;
+    final steerSelected = isRunning && isLocal && _dispatchMode == 'steer';
     return Container(
       padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
       decoration: BoxDecoration(
@@ -672,8 +1020,12 @@ final class _ChatScreenState extends State<ChatScreen> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (configOptions.isNotEmpty) ...[
-            _buildComposerConfigBar(context, configOptions),
+          if (configOptions.isNotEmpty || (isRunning && isLocal)) ...[
+            _buildComposerConfigBar(
+              context,
+              configOptions,
+              showDispatchToggle: isRunning && isLocal,
+            ),
             const SizedBox(height: 6),
           ],
           Container(
@@ -682,7 +1034,9 @@ final class _ChatScreenState extends State<ChatScreen> {
               color: colors.bgSubtle,
               borderRadius: BorderRadius.circular(20),
               border: Border.all(
-                color: _composerFocused
+                color: steerSelected
+                    ? colors.accentPrimary
+                    : _composerFocused
                     ? colors.accentPrimary.withValues(alpha: 0.75)
                     : colors.borderSubtle,
               ),
@@ -702,7 +1056,11 @@ final class _ChatScreenState extends State<ChatScreen> {
                       size: 14,
                     ).copyWith(height: 1.45),
                     decoration: InputDecoration(
-                      hintText: 'Ask or type /compact, !cmd…',
+                      hintText: steerSelected
+                          ? 'Steer active turn immediately…'
+                          : isRunning
+                          ? 'Queue follow-up prompt or !cmd…'
+                          : 'Ask or type /compact, !cmd…',
                       hintStyle: PolyglotTypography.body(
                         colors.textMuted,
                         size: 13.5,
@@ -747,7 +1105,11 @@ final class _ChatScreenState extends State<ChatScreen> {
                     width: 34,
                     height: 34,
                     child: IconButton(
-                      tooltip: 'Send',
+                      tooltip: steerSelected
+                          ? 'Steer turn'
+                          : isRunning
+                          ? 'Queue prompt'
+                          : 'Send',
                       padding: EdgeInsets.zero,
                       style: IconButton.styleFrom(
                         backgroundColor: colors.accentPrimary,
@@ -763,7 +1125,14 @@ final class _ChatScreenState extends State<ChatScreen> {
                                 color: colors.accentOnPrimary,
                               ),
                             )
-                          : const Icon(Icons.arrow_upward_rounded, size: 18),
+                          : Icon(
+                              steerSelected
+                                  ? Icons.bolt_rounded
+                                  : isRunning
+                                  ? Icons.playlist_add_rounded
+                                  : Icons.arrow_upward_rounded,
+                              size: 18,
+                            ),
                     ),
                   ),
                 ),
@@ -777,18 +1146,69 @@ final class _ChatScreenState extends State<ChatScreen> {
 
   Widget _buildComposerConfigBar(
     BuildContext context,
-    List<HubRemoteConfigOption> options,
-  ) {
+    List<HubRemoteConfigOption> options, {
+    required bool showDispatchToggle,
+  }) {
     final colors = context.colors;
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       child: Row(
         children: [
+          if (showDispatchToggle) ...[
+            _buildDispatchModePill(colors),
+            if (options.isNotEmpty) const SizedBox(width: 6),
+          ],
           for (var i = 0; i < options.length; i++) ...[
             if (i > 0) const SizedBox(width: 6),
             _buildConfigPill(context, colors, options[i]),
           ],
         ],
+      ),
+    );
+  }
+
+  Widget _buildDispatchModePill(PolyglotColors colors) {
+    final isSteer = _dispatchMode == 'steer';
+    final fg = isSteer ? colors.accentPrimary : colors.textSecondary;
+    final bg = isSteer ? colors.bgAccentSubtle : colors.bgSubtle;
+    final border = isSteer
+        ? colors.accentPrimary.withValues(alpha: 0.7)
+        : colors.borderSubtle;
+    return Material(
+      color: bg,
+      borderRadius: BorderRadius.circular(999),
+      child: InkWell(
+        key: const ValueKey<String>('composer-dispatch-mode-toggle'),
+        borderRadius: BorderRadius.circular(999),
+        onTap: () => setState(
+          () => _dispatchMode = isSteer ? 'normal' : 'steer',
+        ),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: border),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                isSteer ? Icons.bolt_rounded : Icons.queue_play_next_rounded,
+                size: 12.5,
+                color: fg,
+              ),
+              const SizedBox(width: 4),
+              Text(
+                isSteer ? 'Steer' : 'Queue',
+                style: PolyglotTypography.uiLabel(
+                  fg,
+                  size: 11.5,
+                  weight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

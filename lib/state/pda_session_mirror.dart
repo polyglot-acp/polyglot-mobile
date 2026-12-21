@@ -1,5 +1,135 @@
 import 'package:polyglot_core/polyglot_core.dart';
 
+/// A user prompt waiting in `acpd-core`'s FIFO session queue or mid-turn steer
+/// buffer (mirrors `acpd-core` `QueuedPromptItem` wire payload).
+final class PdaQueuedPrompt {
+  const PdaQueuedPrompt({
+    required this.id,
+    required this.text,
+    this.senderDeviceName,
+    this.createdAt,
+  });
+
+  final String id;
+  final String text;
+  final String? senderDeviceName;
+  final DateTime? createdAt;
+
+  factory PdaQueuedPrompt.fromJson(Map<String, Object?> json) {
+    final createdRaw = json['createdAt'];
+    return PdaQueuedPrompt(
+      id: (json['id'] as String?) ?? '',
+      text: (json['text'] as String?) ?? '',
+      senderDeviceName: json['senderDeviceName'] as String?,
+      createdAt: createdRaw is String ? DateTime.tryParse(createdRaw) : null,
+    );
+  }
+}
+
+/// Sidecar live runtime state tracked alongside [RemoteSessionMirror] for
+/// `acpd-core` activity reporting, FIFO prompt queues, and mid-turn steering.
+final class PdaSessionRuntimeState {
+  const PdaSessionRuntimeState({
+    this.activityState = 'idle',
+    this.detail,
+    this.lastStopReason,
+    this.queuedPrompts = const <PdaQueuedPrompt>[],
+    this.isQueuePaused = false,
+    this.queuePauseReason,
+    this.steerPhase = 'idle',
+    this.steerBufferedPrompts = const <PdaQueuedPrompt>[],
+  });
+
+  final String activityState;
+  final String? detail;
+  final String? lastStopReason;
+  final List<PdaQueuedPrompt> queuedPrompts;
+  final bool isQueuePaused;
+  final String? queuePauseReason;
+  final String steerPhase;
+  final List<PdaQueuedPrompt> steerBufferedPrompts;
+
+  bool get isSteering => steerPhase.isNotEmpty && steerPhase != 'idle';
+  bool get hasQueuedWork =>
+      queuedPrompts.isNotEmpty ||
+      steerBufferedPrompts.isNotEmpty ||
+      isQueuePaused;
+
+  PdaSessionRuntimeState copyWith({
+    String? activityState,
+    String? detail,
+    bool clearDetail = false,
+    String? lastStopReason,
+    bool clearLastStopReason = false,
+    List<PdaQueuedPrompt>? queuedPrompts,
+    bool? isQueuePaused,
+    String? queuePauseReason,
+    bool clearQueuePauseReason = false,
+    String? steerPhase,
+    List<PdaQueuedPrompt>? steerBufferedPrompts,
+  }) => PdaSessionRuntimeState(
+    activityState: activityState ?? this.activityState,
+    detail: clearDetail ? null : (detail ?? this.detail),
+    lastStopReason: clearLastStopReason
+        ? null
+        : (lastStopReason ?? this.lastStopReason),
+    queuedPrompts: queuedPrompts ?? this.queuedPrompts,
+    isQueuePaused: isQueuePaused ?? this.isQueuePaused,
+    queuePauseReason: clearQueuePauseReason
+        ? null
+        : (queuePauseReason ?? this.queuePauseReason),
+    steerPhase: steerPhase ?? this.steerPhase,
+    steerBufferedPrompts: steerBufferedPrompts ?? this.steerBufferedPrompts,
+  );
+}
+
+/// Normalized user-facing execution phase for a PDA session.
+enum PdaRunPhase {
+  idle,
+  connecting,
+  syncing,
+  thinking,
+  working,
+  talking,
+  steering,
+  needsApproval,
+  queuePaused,
+  disconnected,
+  error,
+}
+
+/// Resolved, unambiguous status summary rendered across the Chat AppBar,
+/// live status banner, and Android foreground keep-alive notification.
+final class PdaResolvedRunStatus {
+  const PdaResolvedRunStatus({
+    required this.phase,
+    required this.label,
+    this.detail,
+    this.queuedCount = 0,
+    this.pendingApprovalCount = 0,
+  });
+
+  final PdaRunPhase phase;
+  final String label;
+  final String? detail;
+  final int queuedCount;
+  final int pendingApprovalCount;
+
+  bool get isActive =>
+      phase == PdaRunPhase.connecting ||
+      phase == PdaRunPhase.syncing ||
+      phase == PdaRunPhase.thinking ||
+      phase == PdaRunPhase.working ||
+      phase == PdaRunPhase.talking ||
+      phase == PdaRunPhase.steering;
+
+  bool get isAttention =>
+      phase == PdaRunPhase.needsApproval ||
+      phase == PdaRunPhase.queuePaused ||
+      phase == PdaRunPhase.disconnected ||
+      phase == PdaRunPhase.error;
+}
+
 /// Pure-Dart remote session mirror store for Polyglot PDA (ADR 0011).
 ///
 /// Tracks per-session snapshots, ordered `session.delta` updates guarded by
@@ -29,6 +159,8 @@ final class PdaSessionMirrorStore {
 
   final Map<String, RemoteSessionMirror> _mirrors =
       <String, RemoteSessionMirror>{};
+  final Map<String, PdaSessionRuntimeState> _runtimeStates =
+      <String, PdaSessionRuntimeState>{};
   final Map<String, SessionSyncTracker> _trackers =
       <String, SessionSyncTracker>{};
   final Map<String, DateTime> _resyncRequestedAt = <String, DateTime>{};
@@ -41,6 +173,231 @@ final class PdaSessionMirrorStore {
 
   RemoteSessionMirror? mirrorFor(String nodeId, String sessionId) =>
       _mirrors[mirrorKey(nodeId, sessionId)];
+
+  PdaSessionRuntimeState runtimeStateFor(String nodeId, String sessionId) =>
+      _runtimeStates[mirrorKey(nodeId, sessionId)] ??
+      const PdaSessionRuntimeState();
+
+  /// Derives a clear, prioritized status summary combining Hub connectivity,
+  /// pending approvals, mid-turn steering, `acpd-core` activity state, open
+  /// tool/shell/streaming entries, and queue pause state.
+  PdaResolvedRunStatus resolveRunStatus(
+    String nodeId,
+    String sessionId, {
+    required bool isLocal,
+    required bool isConnected,
+  }) {
+    final key = mirrorKey(nodeId, sessionId);
+    final mirror = _mirrors[key];
+    final rt = _runtimeStates[key] ?? const PdaSessionRuntimeState();
+    final status = mirror?.status ?? 'idle';
+    final pendingApprovals =
+        mirror?.pendingApprovals ?? const <HubRemoteApprovalRequest>[];
+    final queuedCount =
+        rt.queuedPrompts.length + rt.steerBufferedPrompts.length;
+    final awaitingResync = _trackers[key]?.awaitingResync ?? false;
+
+    if (!isLocal && !isConnected) {
+      return PdaResolvedRunStatus(
+        phase: PdaRunPhase.disconnected,
+        label: 'Disconnected',
+        detail: 'Hub offline — tap Resync after reconnecting',
+        queuedCount: queuedCount,
+        pendingApprovalCount: pendingApprovals.length,
+      );
+    }
+
+    if (pendingApprovals.isNotEmpty) {
+      final first = pendingApprovals.first;
+      final perm = first.permission;
+      final approvalDetail = perm != null
+          ? ((perm.title?.isNotEmpty ?? false) ? perm.title : perm.toolName)
+          : first.question?['title'] as String?;
+      return PdaResolvedRunStatus(
+        phase: PdaRunPhase.needsApproval,
+        label: pendingApprovals.length == 1
+            ? 'Waiting approval'
+            : 'Waiting approval (${pendingApprovals.length})',
+        detail: approvalDetail,
+        queuedCount: queuedCount,
+        pendingApprovalCount: pendingApprovals.length,
+      );
+    }
+
+    if (rt.isSteering) {
+      final label = rt.steerPhase == 'cancelling'
+          ? 'Cancelling to steer…'
+          : 'Steering turn…';
+      final steerDetail = rt.steerBufferedPrompts.isNotEmpty
+          ? _compactLabel(rt.steerBufferedPrompts.first.text, maxLen: 48)
+          : rt.detail;
+      return PdaResolvedRunStatus(
+        phase: PdaRunPhase.steering,
+        label: label,
+        detail: steerDetail,
+        queuedCount: queuedCount,
+      );
+    }
+
+    if (status == 'connecting') {
+      return PdaResolvedRunStatus(
+        phase: PdaRunPhase.connecting,
+        label: 'Connecting…',
+        detail: rt.detail,
+        queuedCount: queuedCount,
+      );
+    }
+
+    final entries = mirror?.entries ?? const <HubRemoteTranscriptEntry>[];
+    HubRemoteTranscriptEntry? activeTool;
+    HubRemoteTranscriptEntry? activeShell;
+    HubRemoteTranscriptEntry? streamingEntry;
+    for (var i = entries.length - 1; i >= 0; i--) {
+      final e = entries[i];
+      if (activeTool == null &&
+          e.type == 'tool_call' &&
+          (e.isStreaming ||
+              e.status == 'in_progress' ||
+              e.status == 'pending')) {
+        activeTool = e;
+      } else if (activeShell == null &&
+          (e.type == 'local_shell' || e.type == 'shell_command') &&
+          e.isRunning) {
+        activeShell = e;
+      } else if (streamingEntry == null && e.isStreaming) {
+        streamingEntry = e;
+      }
+      if (activeTool != null && activeShell != null && streamingEntry != null) {
+        break;
+      }
+    }
+
+    final activity = rt.activityState.toLowerCase();
+    final isRunning =
+        status == 'running' ||
+        activity == 'thinking' ||
+        activity == 'working' ||
+        activity == 'talking' ||
+        activeTool != null ||
+        activeShell != null ||
+        streamingEntry != null;
+
+    if (isRunning) {
+      if (activeTool != null) {
+        final toolName = _compactLabel(
+          (activeTool.title?.trim().isNotEmpty ?? false)
+              ? activeTool.title!.trim()
+              : (activeTool.kind?.trim().isNotEmpty ?? false)
+              ? activeTool.kind!.trim()
+              : 'tool',
+          maxLen: 26,
+        );
+        return PdaResolvedRunStatus(
+          phase: PdaRunPhase.working,
+          label: 'Working · $toolName',
+          detail: rt.detail,
+          queuedCount: queuedCount,
+        );
+      }
+      if (activeShell != null) {
+        final cmd = _compactLabel(
+          (activeShell.command?.trim().isNotEmpty ?? false)
+              ? activeShell.command!.trim()
+              : 'shell',
+          maxLen: 26,
+        );
+        return PdaResolvedRunStatus(
+          phase: PdaRunPhase.working,
+          label: 'Running · $cmd',
+          detail: rt.detail,
+          queuedCount: queuedCount,
+        );
+      }
+      if (activity == 'working') {
+        return PdaResolvedRunStatus(
+          phase: PdaRunPhase.working,
+          label: 'Working…',
+          detail: rt.detail,
+          queuedCount: queuedCount,
+        );
+      }
+      if (activity == 'talking' ||
+          (streamingEntry != null &&
+              (streamingEntry.type == 'agent_message' ||
+                  streamingEntry.type == 'assistant_message' ||
+                  streamingEntry.type == 'assistant'))) {
+        return PdaResolvedRunStatus(
+          phase: PdaRunPhase.talking,
+          label: 'Replying…',
+          detail: rt.detail,
+          queuedCount: queuedCount,
+        );
+      }
+      return PdaResolvedRunStatus(
+        phase: PdaRunPhase.thinking,
+        label: 'Thinking…',
+        detail: rt.detail,
+        queuedCount: queuedCount,
+      );
+    }
+
+    if (rt.isQueuePaused) {
+      return PdaResolvedRunStatus(
+        phase: PdaRunPhase.queuePaused,
+        label: rt.queuedPrompts.isNotEmpty
+            ? 'Queue paused (${rt.queuedPrompts.length})'
+            : 'Queue paused',
+        detail: rt.queuePauseReason ?? rt.detail,
+        queuedCount: queuedCount,
+      );
+    }
+
+    if (status == 'error' || activity == 'error') {
+      return PdaResolvedRunStatus(
+        phase: PdaRunPhase.error,
+        label: 'Error',
+        detail: rt.detail ?? rt.lastStopReason,
+        queuedCount: queuedCount,
+      );
+    }
+
+    if (awaitingResync) {
+      return PdaResolvedRunStatus(
+        phase: PdaRunPhase.syncing,
+        label: 'Syncing…',
+        detail: 'Catching up missed events',
+        queuedCount: queuedCount,
+      );
+    }
+
+    return PdaResolvedRunStatus(
+      phase: PdaRunPhase.idle,
+      label: 'Idle',
+      detail: rt.lastStopReason,
+      queuedCount: queuedCount,
+    );
+  }
+
+  static String _compactLabel(String raw, {int maxLen = 28}) {
+    final singleLine = raw.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (singleLine.length <= maxLen) return singleLine;
+    return '${singleLine.substring(0, maxLen - 1)}…';
+  }
+
+  static List<PdaQueuedPrompt> _parseQueuedPrompts(Object? raw) {
+    if (raw is! List) return const <PdaQueuedPrompt>[];
+    final items = <PdaQueuedPrompt>[];
+    for (final entry in raw) {
+      if (entry is! Map) continue;
+      final parsed = PdaQueuedPrompt.fromJson(
+        entry.map((k, v) => MapEntry(k.toString(), v)),
+      );
+      if (parsed.id.isNotEmpty || parsed.text.isNotEmpty) {
+        items.add(parsed);
+      }
+    }
+    return List<PdaQueuedPrompt>.unmodifiable(items);
+  }
 
   List<RemoteSessionMirror> get subscribedMirrors => _mirrors.values
       .where((m) => m.isSubscribed)
@@ -147,6 +504,7 @@ final class PdaSessionMirrorStore {
 
   void clear() {
     _mirrors.clear();
+    _runtimeStates.clear();
     _trackers.clear();
     _resyncRequestedAt.clear();
     onChanged?.call();
@@ -203,6 +561,16 @@ final class PdaSessionMirrorStore {
         );
       } else {
         _mirrors[entry.key] = mirror.copyWith(header: incoming);
+      }
+      if (incoming.status == 'idle' || incoming.status == 'error') {
+        final prevRt = _runtimeStates[entry.key];
+        if (prevRt != null &&
+            prevRt.activityState != incoming.status &&
+            prevRt.activityState != 'idle') {
+          _runtimeStates[entry.key] = prevRt.copyWith(
+            activityState: incoming.status == 'error' ? 'error' : 'idle',
+          );
+        }
       }
       changed = true;
     }
@@ -345,6 +713,31 @@ final class PdaSessionMirrorStore {
         ? (env.payload['totalEntryCount']! as num).toInt()
         : entries.length;
 
+    final rawActivity =
+        (headerMap['activityState'] as String?) ??
+        (env.payload['activityState'] as String?) ??
+        (header?.status == 'error' ? 'error' : 'idle');
+    final queuedPrompts = _parseQueuedPrompts(env.payload['queuedPrompts']);
+    final steerBuffered = _parseQueuedPrompts(env.payload['bufferedPrompts']);
+    final isQueuePaused = env.payload['isQueuePaused'] == true;
+    final queuePauseReason = env.payload['queuePauseReason'] as String?;
+    final steerPhase = (env.payload['steerPhase'] as String?) ?? 'idle';
+    final snapshotDetail = env.payload['detail'] as String?;
+    final snapshotStopReason =
+        (headerMap['lastStopReason'] as String?) ??
+        (env.payload['lastStopReason'] as String?);
+
+    _runtimeStates[key] = PdaSessionRuntimeState(
+      activityState: rawActivity.isNotEmpty ? rawActivity : 'idle',
+      detail: snapshotDetail,
+      lastStopReason: snapshotStopReason,
+      queuedPrompts: queuedPrompts,
+      isQueuePaused: isQueuePaused,
+      queuePauseReason: isQueuePaused ? queuePauseReason : null,
+      steerPhase: steerPhase.isNotEmpty ? steerPhase : 'idle',
+      steerBufferedPrompts: steerBuffered,
+    );
+
     _mirrors[key] =
         (existing ?? RemoteSessionMirror(nodeId: nodeId, sessionId: sessionId))
             .copyWith(
@@ -434,6 +827,8 @@ final class PdaSessionMirrorStore {
     var appendedNewEntries = 0;
     var header = existing.header;
     var configOptions = existing.configOptions;
+    var runtimeState =
+        _runtimeStates[key] ?? const PdaSessionRuntimeState();
 
     for (final rawOp in rawOps) {
       if (rawOp is! Map) continue;
@@ -573,6 +968,9 @@ final class PdaSessionMirrorStore {
         case 'status_update':
           final nextStatus = op['status'] as String?;
           final nextTitle = (op['title'] as String?)?.trim();
+          final nextActivity = (op['activityState'] as String?)?.trim();
+          final nextDetail = op['detail'] as String?;
+          final nextStopReason = op['lastStopReason'] as String?;
           if ((nextStatus != null && nextStatus.isNotEmpty) ||
               (nextTitle != null && nextTitle.isNotEmpty)) {
             header =
@@ -597,9 +995,43 @@ final class PdaSessionMirrorStore {
                       updatedAt: DateTime.now().toUtc(),
                     );
           }
+          final resolvedActivity = (nextActivity != null && nextActivity.isNotEmpty)
+              ? (nextActivity == 'done' ? 'idle' : nextActivity)
+              : nextStatus == 'idle'
+              ? 'idle'
+              : nextStatus == 'error'
+              ? 'error'
+              : runtimeState.activityState;
+          runtimeState = runtimeState.copyWith(
+            activityState: resolvedActivity,
+            detail: nextDetail,
+            clearDetail:
+                nextDetail == null &&
+                (nextStatus == 'idle' || resolvedActivity == 'idle'),
+            lastStopReason: nextStopReason,
+          );
           if (nextStatus == 'idle' || nextStatus == 'error') {
             _settleOpenEntries(entries, failed: nextStatus == 'error');
           }
+        case 'queue_replace':
+          final nextQueue = _parseQueuedPrompts(op['queuedPrompts']);
+          final nextPaused = op['isPaused'] == true;
+          final nextReason = (op['pauseReason'] as String?)?.trim();
+          runtimeState = runtimeState.copyWith(
+            queuedPrompts: nextQueue,
+            isQueuePaused: nextPaused,
+            queuePauseReason: nextPaused ? nextReason : null,
+            clearQueuePauseReason: !nextPaused || nextReason == null,
+          );
+        case 'steer_state_update':
+          final nextPhase = (op['phase'] as String?)?.trim();
+          final nextBuffered = _parseQueuedPrompts(op['bufferedPrompts']);
+          runtimeState = runtimeState.copyWith(
+            steerPhase: (nextPhase != null && nextPhase.isNotEmpty)
+                ? nextPhase
+                : 'idle',
+            steerBufferedPrompts: nextBuffered,
+          );
       }
     }
 
@@ -613,6 +1045,7 @@ final class PdaSessionMirrorStore {
       header = header.copyWith(entryCount: effectiveTotal);
     }
 
+    _runtimeStates[key] = runtimeState;
     _mirrors[key] = existing.copyWith(
       header: header,
       entries: List<HubRemoteTranscriptEntry>.unmodifiable(entries),

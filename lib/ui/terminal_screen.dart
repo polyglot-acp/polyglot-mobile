@@ -101,18 +101,26 @@ final class _TerminalScreenState extends State<TerminalScreen> {
   }
 
   Future<void> _setKeepAlive(bool active, {String reason = ''}) async {
+    widget.controller.setTerminalBusy(
+      active,
+      label: reason.trim().isNotEmpty ? reason.trim() : 'Linux Terminal running',
+    );
     if (kIsWeb || !Platform.isAndroid) return;
-    try {
-      if (active) {
+    if (active) {
+      try {
         await _platformChannel.invokeMethod<bool>(
           'startKeepAlive',
-          <String, Object>{'reason': reason},
+          <String, Object>{
+            'reason': reason.trim().isNotEmpty
+                ? reason.trim()
+                : 'Linux Terminal running',
+            'wakeLock': true,
+            'wifiLock': true,
+          },
         );
-      } else {
-        await _platformChannel.invokeMethod<bool>('stopKeepAlive');
+      } catch (_) {
+        // Best-effort keep-alive.
       }
-    } catch (_) {
-      // Best-effort keep-alive.
     }
   }
 

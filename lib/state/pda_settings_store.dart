@@ -16,6 +16,7 @@ final class PdaSettings {
     this.deviceName = 'Polyglot PDA',
     this.themeMode = 'dark',
     this.accentId = 'supernova',
+    this.sleepTier = 'l1',
   });
 
   factory PdaSettings.fromJson(Map<String, Object?> json) => PdaSettings(
@@ -33,6 +34,12 @@ final class PdaSettings {
     accentId: ((json['accentId'] as String?)?.trim().isNotEmpty ?? false)
         ? (json['accentId']! as String).trim()
         : 'supernova',
+    sleepTier: switch (json['sleepTier']) {
+      'l0' => 'l0',
+      'l2' => 'l2',
+      'l3' => 'l3',
+      _ => 'l1',
+    },
   );
 
   /// Normalized Relay Hub base URL (for example `https://hub.example.com`).
@@ -53,6 +60,10 @@ final class PdaSettings {
   /// Aerospace accent preset ID from `AccentPreset.all`.
   final String accentId;
 
+  /// Background keep-alive / OOM protection tier: `'l0'`, `'l1'`, `'l2'`, or
+  /// `'l3'` (defaults to `'l1'` Task Guard).
+  final String sleepTier;
+
   bool get isPaired => serverUrl.trim().isNotEmpty && token.trim().isNotEmpty;
 
   PdaSettings copyWith({
@@ -62,6 +73,7 @@ final class PdaSettings {
     String? deviceName,
     String? themeMode,
     String? accentId,
+    String? sleepTier,
   }) => PdaSettings(
     serverUrl: serverUrl ?? this.serverUrl,
     token: token ?? this.token,
@@ -69,6 +81,7 @@ final class PdaSettings {
     deviceName: deviceName ?? this.deviceName,
     themeMode: themeMode ?? this.themeMode,
     accentId: accentId ?? this.accentId,
+    sleepTier: sleepTier ?? this.sleepTier,
   );
 
   PdaSettings clearPairing() => copyWith(
@@ -83,6 +96,7 @@ final class PdaSettings {
     'deviceName': deviceName,
     'themeMode': themeMode,
     'accentId': accentId,
+    'sleepTier': sleepTier,
   };
 }
 

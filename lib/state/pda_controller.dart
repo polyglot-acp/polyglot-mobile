@@ -8,6 +8,7 @@ import 'local_acpd_service.dart';
 import 'local_linux_container.dart';
 import 'local_runtime_installer.dart';
 import 'pda_diagnostics_log.dart';
+import 'pda_keep_alive_coordinator.dart';
 import 'pda_self_updater.dart';
 import 'pda_session_mirror.dart';
 import 'pda_settings_store.dart';
@@ -26,10 +27,19 @@ final class PdaController extends ChangeNotifier {
     LocalRuntimeInstaller? localRuntimeInstaller,
     PdaSelfUpdater? selfUpdater,
     PdaDiagnosticsLog? diagnosticsLog,
+    PdaKeepAliveCoordinator? keepAliveCoordinator,
     bool autoReconnect = true,
     bool enableLocalAcpd = true,
   }) : _settingsStore = settingsStore ?? FilePdaSettingsStore(),
        _diagnosticsLog = diagnosticsLog ?? PdaDiagnosticsLog.instance {
+    if (keepAliveCoordinator != null) {
+      _keepAlive = keepAliveCoordinator;
+      _ownsKeepAlive = false;
+    } else {
+      _keepAlive = PdaKeepAliveCoordinator();
+      _ownsKeepAlive = true;
+    }
+    _keepAlive.addListener(_notifyIfAlive);
     if (selfUpdater != null) {
       _selfUpdater = selfUpdater;
       _ownsSelfUpdater = false;
@@ -82,7 +92,10 @@ final class PdaController extends ChangeNotifier {
           );
         }
       },
-      onChanged: _notifyIfAlive,
+      onChanged: () {
+        _syncKeepAliveWorkload();
+        _notifyIfAlive();
+      },
     );
     _transport = HubClientTransport(
       client: relayClient,
@@ -139,6 +152,10 @@ final class PdaController extends ChangeNotifier {
   late final bool _ownsLocalRuntimeInstaller;
   late final PdaSelfUpdater _selfUpdater;
   late final bool _ownsSelfUpdater;
+  late final PdaKeepAliveCoordinator _keepAlive;
+  late final bool _ownsKeepAlive;
+  bool _terminalBusy = false;
+  String _terminalBusyLabel = '';
   StreamSubscription<void>? _localChangeSub;
   StreamSubscription<HubEnvelope>? _localEnvelopeSub;
   late final HubClientTransport _transport;
@@ -156,6 +173,8 @@ final class PdaController extends ChangeNotifier {
 
   PdaSettings get settings => _settings;
   PdaDiagnosticsLog get diagnosticsLog => _diagnosticsLog;
+  PdaKeepAliveCoordinator get keepAlive => _keepAlive;
+  PdaSleepTier get sleepTier => PdaSleepTier.fromId(_settings.sleepTier);
   bool get initialized => _initialized;
   bool get isPaired => _settings.isPaired;
   bool get localOnlyMode => _localOnlyMode;
@@ -371,6 +390,8 @@ final class PdaController extends ChangeNotifier {
   Future<void> init({bool autoConnect = true}) async {
     if (_initialized) return;
     _settings = await _settingsStore.load();
+    _keepAlive.setTier(sleepTier);
+    unawaited(_keepAlive.refreshPlatformStatus());
     _initialized = true;
     _notifyIfAlive();
     if (_localAcpd != null) {
@@ -485,7 +506,10 @@ final class PdaController extends ChangeNotifier {
   /// re-subscribes active remote mirrors so missed `session.delta` frames
   /// catch up immediately without leaving the screen.
   void handleAppResumed() {
-    if (_disposed || !_settings.isPaired) return;
+    if (_disposed) return;
+    unawaited(_keepAlive.refreshPlatformStatus());
+    _syncKeepAliveWorkload();
+    if (!_settings.isPaired) return;
     if (!_transport.isConnected) {
       _diagnosticsLog.info(
         'sync',
@@ -624,12 +648,109 @@ final class PdaController extends ChangeNotifier {
     return created;
   }
 
+  /// Returns the live queue, steer, and activity state for `(nodeId, sessionId)`.
+  PdaSessionRuntimeState runtimeStateFor(String nodeId, String sessionId) =>
+      _mirrors.runtimeStateFor(nodeId, sessionId);
+
+  /// Derives a clear human-readable run status for `(nodeId, sessionId)`.
+  PdaResolvedRunStatus resolveRunStatus(String nodeId, String sessionId) =>
+      _mirrors.resolveRunStatus(
+        nodeId,
+        sessionId,
+        isLocal: isLocalNode(nodeId),
+        isConnected: isConnected,
+      );
+
+  /// Updates the user's preferred Android sleep / OOM protection tier (`L0`–`L3`).
+  Future<void> setSleepTier(PdaSleepTier tier) async {
+    if (_settings.sleepTier == tier.id) return;
+    _settings = _settings.copyWith(sleepTier: tier.id);
+    _keepAlive.setTier(tier);
+    _syncKeepAliveWorkload();
+    _notifyIfAlive();
+    await _settingsStore.save(_settings);
+  }
+
+  /// Reports active Linux Terminal command execution to the keep-alive
+  /// coordinator so long-running container commands stay guarded under L1/L2.
+  void setTerminalBusy(bool busy, {String label = 'Linux Terminal running'}) {
+    _terminalBusy = busy;
+    _terminalBusyLabel = busy ? label : '';
+    _syncKeepAliveWorkload();
+  }
+
+  void _syncKeepAliveWorkload() {
+    if (_disposed) return;
+    var activeLocalTurns = 0;
+    var queuedLocalCount = 0;
+    var activeLabel = '';
+
+    final localSessions =
+        _localAcpd?.localNode?.sessions ?? const <HubRemoteSession>[];
+    final seenLocalIds = <String>{};
+    for (final s in localSessions) {
+      seenLocalIds.add(s.id);
+      final resolved = resolveRunStatus(kLocalPhoneNodeId, s.id);
+      final rt = _mirrors.runtimeStateFor(kLocalPhoneNodeId, s.id);
+      if (!rt.isQueuePaused) {
+        queuedLocalCount += rt.queuedPrompts.length;
+      }
+      if (resolved.isActive ||
+          resolved.phase == PdaRunPhase.needsApproval ||
+          s.status == 'running' ||
+          s.status == 'connecting' ||
+          s.status == 'needs_permission') {
+        activeLocalTurns++;
+        if (activeLabel.isEmpty) {
+          activeLabel = resolved.label;
+        }
+      }
+    }
+    for (final mirror in _mirrors.mirrors.values) {
+      if (!isLocalNode(mirror.nodeId) ||
+          seenLocalIds.contains(mirror.sessionId)) {
+        continue;
+      }
+      final resolved = resolveRunStatus(mirror.nodeId, mirror.sessionId);
+      final rt = _mirrors.runtimeStateFor(mirror.nodeId, mirror.sessionId);
+      if (!rt.isQueuePaused) {
+        queuedLocalCount += rt.queuedPrompts.length;
+      }
+      if (resolved.isActive || resolved.phase == PdaRunPhase.needsApproval) {
+        activeLocalTurns++;
+        if (activeLabel.isEmpty) {
+          activeLabel = resolved.label;
+        }
+      }
+    }
+
+    final busy = activeLocalTurns > 0 || queuedLocalCount > 0 || _terminalBusy;
+    String summary = '';
+    if (activeLocalTurns > 0) {
+      summary = activeLabel.isNotEmpty
+          ? activeLabel
+          : '$activeLocalTurns local turn(s) active';
+      if (queuedLocalCount > 0) {
+        summary = '$summary · $queuedLocalCount queued';
+      }
+    } else if (queuedLocalCount > 0) {
+      summary = '$queuedLocalCount queued prompt(s)';
+    } else if (_terminalBusy) {
+      summary = _terminalBusyLabel.isNotEmpty
+          ? _terminalBusyLabel
+          : 'Linux Terminal running';
+    }
+    _keepAlive.updateWorkload(hasActiveWork: busy, activeWorkLabel: summary);
+  }
+
   /// Dispatches a user prompt, `/compact`, or inline `!` / `!!` shell
   /// command to `(nodeId, sessionId)`.
   Future<void> sendMessage({
     required String nodeId,
     required String sessionId,
     required String rawInput,
+    String dispatchMode = 'normal',
+    bool forceInterrupt = false,
   }) async {
     final trimmed = rawInput.trim();
     if (trimmed.isEmpty) return;
@@ -689,7 +810,10 @@ final class PdaController extends ChangeNotifier {
         sessionId: sessionId,
         prompt: trimmed,
         senderDeviceName: _settings.deviceName,
+        dispatchMode: dispatchMode,
+        forceInterrupt: forceInterrupt,
       );
+      _syncKeepAliveWorkload();
       return;
     }
 
@@ -706,6 +830,30 @@ final class PdaController extends ChangeNotifier {
       sessionId: sessionId,
       prompt: trimmed,
       senderDeviceName: _settings.deviceName,
+    );
+  }
+
+  /// Controls the FIFO prompt queue on `(nodeId, sessionId)` (`remove`,
+  /// `clear`, `pause`, `resume`, `update`).
+  Future<void> controlPromptQueue({
+    required String nodeId,
+    required String sessionId,
+    required String action,
+    String? itemId,
+    String? text,
+  }) async {
+    if (isLocalNode(nodeId)) {
+      await _requireLocalAcpd().controlPromptQueue(
+        sessionId: sessionId,
+        action: action,
+        itemId: itemId,
+        text: text,
+      );
+      _syncKeepAliveWorkload();
+      return;
+    }
+    throw UnsupportedError(
+      'Queue control is currently supported for on-device local sessions.',
     );
   }
 
@@ -873,6 +1021,10 @@ final class PdaController extends ChangeNotifier {
     _selfUpdater.removeListener(_notifyIfAlive);
     if (_ownsSelfUpdater) {
       _selfUpdater.dispose();
+    }
+    _keepAlive.removeListener(_notifyIfAlive);
+    if (_ownsKeepAlive) {
+      _keepAlive.dispose();
     }
     unawaited(_localChangeSub?.cancel());
     unawaited(_localEnvelopeSub?.cancel());

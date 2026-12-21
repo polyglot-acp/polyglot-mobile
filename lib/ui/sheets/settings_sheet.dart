@@ -6,6 +6,7 @@ import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../../state/local_acpd_service.dart';
 import '../../state/pda_controller.dart';
+import '../../state/pda_keep_alive_coordinator.dart';
 import '../../state/pda_self_updater.dart';
 import '../diagnostics_log_screen.dart';
 import '../widgets/aerospace_controls.dart';
@@ -16,6 +17,7 @@ import 'local_providers_sheet.dart';
 void showPdaSettingsSheet(BuildContext context, PdaController controller) {
   final colors = context.colors;
   unawaited(controller.selfUpdater.ensureLocalVersionLoaded());
+  unawaited(controller.keepAlive.refreshPlatformStatus());
   unawaited(
     showModalBottomSheet<void>(
       context: context,
@@ -62,6 +64,8 @@ void showPdaSettingsSheet(BuildContext context, PdaController controller) {
                       showLocalProvidersSheet(context, controller);
                     },
                   ),
+                  const SizedBox(height: 12),
+                  _KeepAliveTierCard(controller: controller),
                   const SizedBox(height: 12),
                   _SelfUpdateCard(updater: controller.selfUpdater),
                   const SizedBox(height: 12),
@@ -214,6 +218,212 @@ void showPdaSettingsSheet(BuildContext context, PdaController controller) {
       ),
     ),
   );
+}
+
+final class _KeepAliveTierCard extends StatelessWidget {
+  const _KeepAliveTierCard({required this.controller});
+
+  final PdaController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final keepAlive = controller.keepAlive;
+    return ListenableBuilder(
+      listenable: keepAlive,
+      builder: (context, _) {
+        final c = context.colors;
+        final tier = controller.sleepTier;
+        final status = keepAlive.status;
+        final locks = <String>[
+          if (status.serviceRunning) 'FGS (OOM 200)',
+          if (status.wakeLockHeld) 'WakeLock',
+          if (status.wifiLockHeld) 'Wi-Fi Lock',
+        ];
+        final lockSummary = locks.isEmpty
+            ? 'Idle · No background lock held'
+            : 'Active · ${locks.join(' · ')}';
+
+        return Container(
+          key: const ValueKey<String>('settings-keep-alive-card'),
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: c.bgSubtle,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: c.borderSubtle),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    Icons.shield_moon_outlined,
+                    size: 15,
+                    color: c.accentPrimary,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'Background Keep-Alive',
+                      style: PolyglotTypography.uiLabel(
+                        c.textPrimary,
+                        size: 12.5,
+                        weight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  Text(
+                    '${tier.shortLabel} · ${tier.title}',
+                    style: PolyglotTypography.monoBadge(
+                      c.accentPrimary,
+                      size: 10.5,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 9),
+              Row(
+                children: [
+                  for (var i = 0; i < PdaSleepTier.values.length; i++) ...[
+                    if (i > 0) const SizedBox(width: 6),
+                    Expanded(
+                      child: _TierChip(
+                        tier: PdaSleepTier.values[i],
+                        selected: PdaSleepTier.values[i] == tier,
+                        onTap: () => unawaited(
+                          controller.setSleepTier(PdaSleepTier.values[i]),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                tier.subtitle,
+                style: PolyglotTypography.uiLabel(c.textMuted, size: 11),
+              ),
+              const SizedBox(height: 7),
+              Row(
+                children: [
+                  StatusDot(
+                    color: status.serviceRunning ? c.statusOk : c.textMuted,
+                    size: 6,
+                    pulsing: status.wakeLockHeld,
+                  ),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: Text(
+                      lockSummary,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: PolyglotTypography.monoBadge(
+                        c.textSecondary,
+                        size: 10.5,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 5),
+              Row(
+                children: [
+                  StatusDot(
+                    color: status.isIgnoringBatteryOptimizations
+                        ? c.statusOk
+                        : c.accentPrimary,
+                    size: 6,
+                  ),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: Text(
+                      status.isIgnoringBatteryOptimizations
+                          ? 'Battery optimization: Unrestricted'
+                          : 'Battery optimization: Restricted (OEM may freeze)',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: PolyglotTypography.monoBadge(
+                        status.isIgnoringBatteryOptimizations
+                            ? c.textMuted
+                            : c.accentPrimary,
+                        size: 10.5,
+                      ),
+                    ),
+                  ),
+                  if (!status.isIgnoringBatteryOptimizations)
+                    InkWell(
+                      key: const ValueKey<String>(
+                        'settings-allow-background-btn',
+                      ),
+                      borderRadius: BorderRadius.circular(6),
+                      onTap: () => unawaited(
+                        keepAlive.requestIgnoreBatteryOptimizations(),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 3,
+                        ),
+                        child: Text(
+                          'Allow',
+                          style: PolyglotTypography.monoBadge(
+                            c.accentPrimary,
+                            size: 10.5,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+final class _TierChip extends StatelessWidget {
+  const _TierChip({
+    required this.tier,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final PdaSleepTier tier;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Material(
+      color: selected ? c.bgAccentSubtle : c.bgElevated,
+      borderRadius: BorderRadius.circular(8),
+      child: InkWell(
+        key: ValueKey<String>('sleep-tier-${tier.id}'),
+        borderRadius: BorderRadius.circular(8),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 7),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(
+              color: selected ? c.accentPrimary : c.borderSubtle,
+            ),
+          ),
+          child: Text(
+            tier.shortLabel,
+            style: PolyglotTypography.monoBadge(
+              selected ? c.accentPrimary : c.textSecondary,
+              size: 11,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 final class _LocalEngineDiagnosticsCard extends StatelessWidget {

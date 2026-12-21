@@ -525,6 +525,170 @@ void main() {
       ]);
       expect(requestedFromSeqs, <int>[7]);
     });
+
+    test(
+      'parses queue_replace, steer_state_update, and resolves prioritized run status',
+      () {
+        final store = PdaSessionMirrorStore();
+        store.handleSessionSnapshot(
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: 'local-phone',
+            payload: <String, Object?>{
+              'sessionId': 's-q',
+              'seq': 1,
+              'header': <String, Object?>{
+                'id': 's-q',
+                'nodeId': 'local-phone',
+                'title': 'Queue & Status Session',
+                'agentId': 'agy',
+                'status': 'running',
+                'activityState': 'thinking',
+              },
+              'queuedPrompts': <Object?>[
+                <String, Object?>{'id': 'q1', 'text': 'Follow up 1'},
+              ],
+              'entries': const <Object?>[],
+            },
+          ),
+        );
+
+        var resolved = store.resolveRunStatus(
+          'local-phone',
+          's-q',
+          isLocal: true,
+          isConnected: false,
+        );
+        expect(resolved.phase, PdaRunPhase.thinking);
+        expect(resolved.label, 'Thinking…');
+        expect(resolved.queuedCount, 1);
+
+        // Active tool_call overrides thinking -> Working · bash
+        store.handleSessionDelta(
+          HubEnvelope(
+            type: HubMessageType.sessionDelta,
+            nodeId: 'local-phone',
+            payload: <String, Object?>{
+              'nodeId': 'local-phone',
+              'sessionId': 's-q',
+              'seq': 2,
+              'ops': <Object?>[
+                <String, Object?>{
+                  'op': 'entry_append',
+                  'entry': <String, Object?>{
+                    'id': 'tc-1',
+                    'type': 'tool_call',
+                    'title': 'bash',
+                    'status': 'in_progress',
+                    'timestamp': '2026-12-21T10:00:00Z',
+                  },
+                },
+                <String, Object?>{
+                  'op': 'queue_replace',
+                  'queuedPrompts': <Object?>[
+                    <String, Object?>{'id': 'q1', 'text': 'Follow up 1'},
+                    <String, Object?>{'id': 'q2', 'text': 'Follow up 2'},
+                  ],
+                  'isPaused': false,
+                },
+              ],
+            },
+          ),
+        );
+        resolved = store.resolveRunStatus(
+          'local-phone',
+          's-q',
+          isLocal: true,
+          isConnected: false,
+        );
+        expect(resolved.phase, PdaRunPhase.working);
+        expect(resolved.label, 'Working · bash');
+        expect(resolved.queuedCount, 2);
+
+        // Mid-turn steer overrides working -> Steering turn…
+        store.handleSessionDelta(
+          HubEnvelope(
+            type: HubMessageType.sessionDelta,
+            nodeId: 'local-phone',
+            payload: <String, Object?>{
+              'nodeId': 'local-phone',
+              'sessionId': 's-q',
+              'seq': 3,
+              'ops': <Object?>[
+                <String, Object?>{
+                  'op': 'steer_state_update',
+                  'phase': 'cancelling',
+                  'bufferedPrompts': <Object?>[
+                    <String, Object?>{'id': 'st1', 'text': 'Switch to plan B'},
+                  ],
+                },
+              ],
+            },
+          ),
+        );
+        resolved = store.resolveRunStatus(
+          'local-phone',
+          's-q',
+          isLocal: true,
+          isConnected: false,
+        );
+        expect(resolved.phase, PdaRunPhase.steering);
+        expect(resolved.label, 'Cancelling to steer…');
+        expect(resolved.detail, 'Switch to plan B');
+
+        // Turn settles to idle while queue is paused on error -> Queue paused (2)
+        store.handleSessionDelta(
+          HubEnvelope(
+            type: HubMessageType.sessionDelta,
+            nodeId: 'local-phone',
+            payload: <String, Object?>{
+              'nodeId': 'local-phone',
+              'sessionId': 's-q',
+              'seq': 4,
+              'ops': <Object?>[
+                <String, Object?>{
+                  'op': 'steer_state_update',
+                  'phase': 'idle',
+                  'bufferedPrompts': const <Object?>[],
+                },
+                <String, Object?>{
+                  'op': 'status_update',
+                  'status': 'idle',
+                  'activityState': 'idle',
+                },
+                <String, Object?>{
+                  'op': 'queue_replace',
+                  'queuedPrompts': <Object?>[
+                    <String, Object?>{'id': 'q1', 'text': 'Follow up 1'},
+                    <String, Object?>{'id': 'q2', 'text': 'Follow up 2'},
+                  ],
+                  'isPaused': true,
+                  'pauseReason': 'Previous turn cancelled',
+                },
+              ],
+            },
+          ),
+        );
+        resolved = store.resolveRunStatus(
+          'local-phone',
+          's-q',
+          isLocal: true,
+          isConnected: false,
+        );
+        expect(resolved.phase, PdaRunPhase.queuePaused);
+        expect(resolved.label, 'Queue paused (2)');
+        expect(resolved.detail, 'Previous turn cancelled');
+
+        // Remote session while Hub is disconnected resolves to Disconnected.
+        final remoteDisconnected = store.resolveRunStatus(
+          'node-cloud-1',
+          's-remote',
+          isLocal: false,
+          isConnected: false,
+        );
+        expect(remoteDisconnected.phase, PdaRunPhase.disconnected);
+      },
+    );
   });
 
   group('PdaSettings', () {
