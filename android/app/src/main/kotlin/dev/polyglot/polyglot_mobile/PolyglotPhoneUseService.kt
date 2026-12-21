@@ -2,6 +2,7 @@ package dev.polyglot.polyglot_mobile
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.app.KeyguardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -17,6 +18,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import android.util.Base64
 import android.util.DisplayMetrics
@@ -1380,6 +1382,11 @@ class PolyglotPhoneUseService : AccessibilityService() {
             val (w, h) = svc?.getDisplaySize() ?: Pair(dm.widthPixels, dm.heightPixels)
             val (fgPkg, fgCls) = svc?.refreshForegroundFromRoot()
                 ?: Pair(lastForegroundPackage, lastForegroundClass)
+            val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            val keyguardManager =
+                context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+            val screenOn = powerManager?.isInteractive ?: true
+            val deviceLocked = keyguardManager?.isKeyguardLocked ?: false
             return mapOf(
                 "accessibilityEnabled" to isAccessibilitySettingEnabled(context),
                 "serviceConnected" to (svc != null),
@@ -1388,6 +1395,8 @@ class PolyglotPhoneUseService : AccessibilityService() {
                 "screenWidthPx" to w,
                 "screenHeightPx" to h,
                 "density" to dm.density.toDouble(),
+                "screenOn" to screenOn,
+                "deviceLocked" to deviceLocked,
                 "foregroundPackage" to fgPkg,
                 "foregroundClass" to fgCls,
                 "emergencyStopped" to emergencyStopped,

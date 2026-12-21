@@ -39,6 +39,8 @@ final class PhoneUseStatus {
     this.screenWidthPx = 0,
     this.screenHeightPx = 0,
     this.density = 1.0,
+    this.screenOn = true,
+    this.deviceLocked = false,
     this.foregroundPackage = '',
     this.foregroundClass = '',
     this.emergencyStopped = false,
@@ -67,6 +69,8 @@ final class PhoneUseStatus {
       screenWidthPx: readInt('screenWidthPx'),
       screenHeightPx: readInt('screenHeightPx'),
       density: readDouble('density', 1.0),
+      screenOn: raw['screenOn'] != false,
+      deviceLocked: raw['deviceLocked'] == true,
       foregroundPackage: (raw['foregroundPackage'] as String?)?.trim() ?? '',
       foregroundClass: (raw['foregroundClass'] as String?)?.trim() ?? '',
       emergencyStopped: raw['emergencyStopped'] == true,
@@ -81,12 +85,15 @@ final class PhoneUseStatus {
   final int screenWidthPx;
   final int screenHeightPx;
   final double density;
+  final bool screenOn;
+  final bool deviceLocked;
   final String foregroundPackage;
   final String foregroundClass;
   final bool emergencyStopped;
   final String? emergencyStopReason;
 
   bool get isReady => accessibilityEnabled && serviceConnected;
+  bool get isInteractiveUnlocked => screenOn && !deviceLocked;
 }
 
 /// Platform backend contract for Phone Use (Tier 1 `AccessibilityService`,
@@ -671,6 +678,7 @@ final class PhoneUseService extends ChangeNotifier {
       packageName: status.foregroundPackage,
       className: status.foregroundClass,
     );
+    final lockBlock = _lockBlockError(status);
     return <String, Object?>{
       'ok': true,
       'enabled': _enabled,
@@ -681,7 +689,13 @@ final class PhoneUseService extends ChangeNotifier {
         'emergencyStopReason': _emergencyStopReason,
       'accessibilityEnabled': status.accessibilityEnabled,
       'serviceConnected': status.serviceConnected,
-      'ready': _enabled && status.isReady && !isEmergencyStopped,
+      'screenOn': status.screenOn,
+      'deviceLocked': status.deviceLocked,
+      'ready':
+          _enabled &&
+          status.isReady &&
+          !isEmergencyStopped &&
+          status.isInteractiveUnlocked,
       'sdkInt': status.sdkInt,
       'supportsScreenshot': status.supportsScreenshot,
       'screenWidthPx': status.screenWidthPx,
@@ -691,6 +705,7 @@ final class PhoneUseService extends ChangeNotifier {
       'foregroundClass': status.foregroundClass,
       'foregroundBlocked': blockReason != null,
       'foregroundBlockReason': ?blockReason,
+      if (lockBlock != null) 'lockReason': lockBlock.message,
       if (!status.isReady)
         'setupHint':
             'Enable Polyglot PDA Phone Use in Settings -> Phone Use -> Accessibility. '
@@ -1022,6 +1037,7 @@ final class PhoneUseService extends ChangeNotifier {
       tool: 'pu_list_apps',
       summary: 'list apps${query != null ? " ($query)" : ""}',
       requireAccessibility: false,
+      requireUnlockedScreen: false,
       checkForegroundDenylist: false,
       showOverlayPill: false,
     );
@@ -1169,6 +1185,13 @@ final class PhoneUseService extends ChangeNotifier {
           stoppedReason = 'accessibility_disconnected';
           stoppedAtStep = i;
           haltedError = 'Android AccessibilityService disconnected mid-batch.';
+          break;
+        }
+        final lockBlock = _lockBlockError(current);
+        if (lockBlock != null) {
+          stoppedReason = lockBlock.code;
+          stoppedAtStep = i;
+          haltedError = lockBlock.message;
           break;
         }
         if (!stepAllowsSensitive) {
@@ -1425,7 +1448,9 @@ final class PhoneUseService extends ChangeNotifier {
 
     if (returnUiTree) {
       if (stoppedReason == 'emergency_stop' ||
-          stoppedReason == 'sensitive_app_blocked') {
+          stoppedReason == 'sensitive_app_blocked' ||
+          stoppedReason == 'device_locked' ||
+          stoppedReason == 'screen_off') {
         payload = <String, Object?>{
           ...payload,
           'uiTreeBlocked': true,
@@ -1558,6 +1583,12 @@ final class PhoneUseService extends ChangeNotifier {
           'Android AccessibilityService is not active; unable to capture uiTree.';
       return result;
     }
+    final lockBlock = _lockBlockError(status);
+    if (lockBlock != null) {
+      result['uiTreeBlocked'] = true;
+      result['uiTreeError'] = lockBlock.message;
+      return result;
+    }
 
     final preBlock = sensitiveBlockReason(
       packageName: status.foregroundPackage,
@@ -1652,10 +1683,38 @@ final class PhoneUseService extends ChangeNotifier {
     return null;
   }
 
+  static ({String code, String message})? _lockBlockError(
+    PhoneUseStatus status,
+  ) {
+    if (!status.screenOn && status.deviceLocked) {
+      return (
+        code: 'device_locked',
+        message:
+            'Device screen is off and locked. Ask the user to wake and unlock the phone before running Phone Use actions.',
+      );
+    }
+    if (status.deviceLocked) {
+      return (
+        code: 'device_locked',
+        message:
+            'Device is locked (keyguard active). Ask the user to unlock the phone before running Phone Use actions.',
+      );
+    }
+    if (!status.screenOn) {
+      return (
+        code: 'screen_off',
+        message:
+            'Device screen is off. Ask the user to wake the phone before running Phone Use actions.',
+      );
+    }
+    return null;
+  }
+
   Future<Map<String, Object?>?> _preflightGuard({
     required String tool,
     required String summary,
     required bool requireAccessibility,
+    bool requireUnlockedScreen = true,
     bool checkForegroundDenylist = true,
     bool allowOnSensitiveScreen = false,
     bool showOverlayPill = true,
@@ -1694,6 +1753,25 @@ final class PhoneUseService extends ChangeNotifier {
         foregroundPackage: status.foregroundPackage,
       );
       return const <String, Object?>{'ok': false, 'error': msg};
+    }
+
+    if (requireUnlockedScreen) {
+      final lockBlock = _lockBlockError(status);
+      if (lockBlock != null) {
+        _recordAudit(
+          tool: tool,
+          summary: lockBlock.message,
+          allowed: false,
+          foregroundPackage: status.foregroundPackage,
+        );
+        return <String, Object?>{
+          'ok': false,
+          'errorCode': lockBlock.code,
+          'screenOn': status.screenOn,
+          'deviceLocked': status.deviceLocked,
+          'error': lockBlock.message,
+        };
+      }
     }
 
     if (checkForegroundDenylist && !allowOnSensitiveScreen) {

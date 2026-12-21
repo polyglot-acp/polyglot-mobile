@@ -791,6 +791,96 @@ void main() {
       expect(wxRes['uiTreeBlocked'], isTrue);
       expect(wxRes.containsKey('uiTree'), isFalse);
     });
+
+    test('screenOn/deviceLocked fast-fails UI actions and halts pu_batch mid-flight while allowing pu_status and pu_list_apps', () async {
+      final backend = _FakePhoneUseBackend();
+      backend.status = const PhoneUseStatus(
+        accessibilityEnabled: true,
+        serviceConnected: true,
+        screenOn: false,
+        deviceLocked: true,
+        // Stale foreground package cached prior to screen-off!
+        foregroundPackage: 'com.example.notes',
+        foregroundClass: 'com.example.notes.MainActivity',
+      );
+      final pu = PhoneUseService(
+        backend: backend,
+        initialEnabled: true,
+        sleep: (_) async {},
+      );
+      addTearDown(pu.dispose);
+
+      // pu_status reports screenOn/deviceLocked and ready=false.
+      final st = await pu.mcpStatus();
+      expect(st['ok'], isTrue);
+      expect(st['screenOn'], isFalse);
+      expect(st['deviceLocked'], isTrue);
+      expect(st['ready'], isFalse);
+      expect(st['lockReason'].toString(), contains('unlock'));
+
+      // pu_list_apps stays allowed for metadata discovery.
+      expect((await pu.mcpListApps())['ok'], isTrue);
+
+      // pu_open_app, pu_click, pu_ui_tree, pu_batch fast-fail without calling backend actions or waitForWindow.
+      final openRes = await pu.mcpOpenApp(packageName: 'com.coloros.calculator');
+      expect(openRes['ok'], isFalse);
+      expect(openRes['errorCode'], 'device_locked');
+      expect(openRes['screenOn'], isFalse);
+      expect(openRes['deviceLocked'], isTrue);
+
+      final clickRes = await pu.mcpClick(text: 'OK');
+      expect(clickRes['ok'], isFalse);
+      expect(clickRes['errorCode'], 'device_locked');
+
+      final treeRes = await pu.mcpInspectUiTree();
+      expect(treeRes['ok'], isFalse);
+      expect(treeRes['errorCode'], 'device_locked');
+
+      final batchBlocked = await pu.mcpBatch(
+        steps: const <Map<String, Object?>>[
+          <String, Object?>{'op': 'click', 'text': 'OK'},
+        ],
+      );
+      expect(batchBlocked['ok'], isFalse);
+      expect(batchBlocked['errorCode'], 'device_locked');
+      expect(backend.waitArgs, isEmpty);
+      expect(backend.clickArgs, isEmpty);
+      expect(backend.calls.where((c) => c.startsWith('openApp')), isEmpty);
+
+      // Mid-batch power button lock halts before next step and withholds uiTree.
+      backend.status = const PhoneUseStatus(
+        accessibilityEnabled: true,
+        serviceConnected: true,
+        screenOn: true,
+        deviceLocked: false,
+        foregroundPackage: 'com.example.notes',
+        foregroundClass: 'com.example.notes.MainActivity',
+      );
+      backend.onClickHook = (idx) {
+        if (idx == 0) {
+          backend.status = const PhoneUseStatus(
+            accessibilityEnabled: true,
+            serviceConnected: true,
+            screenOn: false,
+            deviceLocked: true,
+            foregroundPackage: 'com.example.notes',
+            foregroundClass: 'com.example.notes.MainActivity',
+          );
+        }
+      };
+      final midBatch = await pu.mcpBatch(
+        steps: const <Map<String, Object?>>[
+          <String, Object?>{'op': 'click', 'text': 'Step 1'},
+          <String, Object?>{'op': 'click', 'text': 'Step 2'},
+        ],
+      );
+      expect(midBatch['ok'], isFalse);
+      expect(midBatch['stoppedReason'], 'device_locked');
+      expect(midBatch['stoppedAtStep'], 1);
+      expect(midBatch['uiTreeBlocked'], isTrue);
+      expect(midBatch.containsKey('uiTree'), isFalse);
+      expect(backend.clickArgs, hasLength(1));
+    });
   });
 
   group('LocalAcpdService one-shot idle session.disconnect timer', () {

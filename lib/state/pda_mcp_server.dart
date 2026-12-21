@@ -2968,7 +2968,7 @@ final class PdaMcpServer {
         <String, Object?>{
           'name': 'pu_status',
           'description':
-              'Check Android Phone Use readiness, AccessibilityService status, screen dimensions, foreground app package, and Kill-Switch state.',
+              'Check Android Phone Use readiness, AccessibilityService status, screenOn/deviceLocked state, screen dimensions, foreground app package, and Kill-Switch state.',
           'annotations': <String, Object?>{
             'readOnlyHint': true,
             'destructiveHint': false,
