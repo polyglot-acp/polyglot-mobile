@@ -14,6 +14,7 @@ import 'pda_mcp_server.dart';
 import 'pda_self_updater.dart';
 import 'pda_session_mirror.dart';
 import 'pda_settings_store.dart';
+import 'phone_use_service.dart';
 
 /// Top-level application state coordinator for Polyglot PDA Stage 1 (ADR 0011).
 ///
@@ -30,10 +31,19 @@ final class PdaController extends ChangeNotifier {
     PdaSelfUpdater? selfUpdater,
     PdaDiagnosticsLog? diagnosticsLog,
     PdaKeepAliveCoordinator? keepAliveCoordinator,
+    PhoneUseService? phoneUseService,
     bool autoReconnect = true,
     bool enableLocalAcpd = true,
   }) : _settingsStore = settingsStore ?? FilePdaSettingsStore(),
        _diagnosticsLog = diagnosticsLog ?? PdaDiagnosticsLog.instance {
+    if (phoneUseService != null) {
+      _phoneUse = phoneUseService;
+      _ownsPhoneUse = false;
+    } else {
+      _phoneUse = PhoneUseService();
+      _ownsPhoneUse = true;
+    }
+    _phoneUse.addListener(_notifyIfAlive);
     if (keepAliveCoordinator != null) {
       _keepAlive = keepAliveCoordinator;
       _ownsKeepAlive = false;
@@ -58,7 +68,10 @@ final class PdaController extends ChangeNotifier {
       });
       _localEnvelopeSub = _localAcpd!.envelopeStream.listen(_handleEnvelope);
     }
-    _mcpServer = PdaMcpServer(delegate: _PdaControllerMcpDelegate(this));
+    _mcpServer = PdaMcpServer(
+      delegate: _PdaControllerMcpDelegate(this),
+      phoneUseService: _phoneUse,
+    );
     if (_localAcpd != null) {
       _localAcpd!.setMcpServersProvider((sessionId) async {
         if (_disposed) return const <Map<String, Object?>>[];
@@ -166,6 +179,8 @@ final class PdaController extends ChangeNotifier {
   late final bool _ownsSelfUpdater;
   late final PdaKeepAliveCoordinator _keepAlive;
   late final bool _ownsKeepAlive;
+  late final PhoneUseService _phoneUse;
+  late final bool _ownsPhoneUse;
   bool _terminalBusy = false;
   String _terminalBusyLabel = '';
   StreamSubscription<void>? _localChangeSub;
@@ -231,6 +246,10 @@ final class PdaController extends ChangeNotifier {
   bool get prootDisableSeccomp => _localAcpd?.prootDisableSeccomp ?? false;
   LocalRuntimeInstaller get localRuntimeInstaller => _localRuntimeInstaller;
   PdaSelfUpdater get selfUpdater => _selfUpdater;
+  PhoneUseService get phoneUse => _phoneUse;
+  bool get phoneUseEnabled => _settings.phoneUseEnabled;
+  bool get mcpPhoneUseEnabled => _mcpServer.isPhoneUseExposed;
+  int get mcpPhoneUseToolCount => _mcpServer.phoneUseToolCount;
   List<LocalProviderConfig> get localSavedProviders =>
       _localAcpd?.savedProviders ?? const <LocalProviderConfig>[];
   Stream<({String providerId, String line})> get localAuthStderrLines =>
@@ -404,7 +423,9 @@ final class PdaController extends ChangeNotifier {
     if (_initialized) return;
     _settings = await _settingsStore.load();
     _keepAlive.setTier(sleepTier);
+    _phoneUse.setEnabled(_settings.phoneUseEnabled);
     unawaited(_keepAlive.refreshPlatformStatus());
+    unawaited(_phoneUse.refreshStatus());
     _initialized = true;
     _notifyIfAlive();
     if (_localAcpd != null) {
@@ -528,6 +549,7 @@ final class PdaController extends ChangeNotifier {
   void handleAppResumed() {
     if (_disposed) return;
     unawaited(_keepAlive.refreshPlatformStatus());
+    unawaited(_phoneUse.refreshStatus());
     unawaited(_selfUpdater.ensureLocalVersionLoaded(force: true));
     _syncKeepAliveWorkload();
     if (!_settings.isPaired) return;
@@ -990,6 +1012,17 @@ final class PdaController extends ChangeNotifier {
     await _settingsStore.save(_settings);
   }
 
+  Future<void> setPhoneUseEnabled(bool enabled) async {
+    if (_settings.phoneUseEnabled == enabled) return;
+    _settings = _settings.copyWith(phoneUseEnabled: enabled);
+    _phoneUse.setEnabled(enabled);
+    _notifyIfAlive();
+    await _settingsStore.save(_settings);
+    if (enabled) {
+      unawaited(_phoneUse.refreshStatus());
+    }
+  }
+
   void clearActionError() {
     if (_actionError == null) return;
     _actionError = null;
@@ -1046,6 +1079,10 @@ final class PdaController extends ChangeNotifier {
     _keepAlive.removeListener(_notifyIfAlive);
     if (_ownsKeepAlive) {
       _keepAlive.dispose();
+    }
+    _phoneUse.removeListener(_notifyIfAlive);
+    if (_ownsPhoneUse) {
+      _phoneUse.dispose();
     }
     unawaited(_localChangeSub?.cancel());
     unawaited(_localEnvelopeSub?.cancel());

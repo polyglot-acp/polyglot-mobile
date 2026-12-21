@@ -10,6 +10,7 @@ import 'package:polyglot_core/polyglot_core.dart';
 import 'local_acpd_service.dart';
 import 'local_session_store.dart';
 import 'pda_diagnostics_log.dart';
+import 'phone_use_service.dart';
 
 /// Structured response returned by [PdaMcpDelegate] handlers and serialized
 /// into MCP JSON-RPC `tools/call` text payloads.
@@ -118,13 +119,15 @@ abstract interface class PdaMcpDelegate {
 /// - Requires exact constant-time Bearer token match on every HTTP request.
 /// - Never writes tokens to disk or diagnostics logs.
 final class PdaMcpServer {
-  PdaMcpServer({required this.delegate});
+  PdaMcpServer({required this.delegate, this.phoneUseService});
 
   static const String appServerName = 'polyglot_app';
   static const String planServerName = 'polyglot_plan';
+  static const String phoneUseServerName = PhoneUseService.mcpServerName;
   static const String planToolName = 'update_plan';
 
   final PdaMcpDelegate delegate;
+  final PhoneUseService? phoneUseService;
 
   HttpServer? _server;
   String? _authToken;
@@ -134,6 +137,8 @@ final class PdaMcpServer {
   bool get isRunning => _server != null && !_closed;
   int? get port => _server?.port;
   int get appToolCount => _appToolDefinitions.length;
+  int get phoneUseToolCount => _phoneUseToolDefinitions.length;
+  bool get isPhoneUseExposed => phoneUseService?.isEnabled == true;
 
   @visibleForTesting
   String? get authTokenForTesting => _authToken;
@@ -205,6 +210,15 @@ final class PdaMcpServer {
           <String, Object?>{'name': 'Authorization', 'value': 'Bearer $token'},
         ],
       },
+      if (phoneUseService?.isEnabled == true)
+        <String, Object?>{
+          'type': 'http',
+          'name': phoneUseServerName,
+          'url': 'http://127.0.0.1:${server.port}/pu',
+          'headers': <Map<String, Object?>>[
+            <String, Object?>{'name': 'Authorization', 'value': 'Bearer $token'},
+          ],
+        },
     ];
   }
 
@@ -239,7 +253,9 @@ final class PdaMcpServer {
 
       final segments = request.uri.pathSegments;
       if (segments.isEmpty ||
-          (segments[0] != 'mcp' && segments[0] != 'plan')) {
+          (segments[0] != 'mcp' &&
+              segments[0] != 'plan' &&
+              segments[0] != 'pu')) {
         await _writeJson(
           request.response,
           <String, Object?>{
@@ -320,6 +336,12 @@ final class PdaMcpServer {
           method: method,
           params: params,
           sessionId: callerSessionId,
+        );
+      } else if (segments[0] == 'pu') {
+        response = await _dispatchPhoneUseRpc(
+          id: id,
+          method: method,
+          params: params,
         );
       } else {
         response = await _dispatchAppRpc(
@@ -2548,6 +2570,401 @@ final class PdaMcpServer {
               'sinceEntryId': <String, Object?>{'type': 'string'},
               'includeSiblingSummaries': <String, Object?>{'type': 'boolean'},
               'readBranchId': <String, Object?>{'type': 'string'},
+            },
+          },
+        },
+      ];
+
+  // ---------------------------------------------------------------------------
+  // polyglot_phone_use JSON-RPC Dispatch (`/pu`)
+  // ---------------------------------------------------------------------------
+
+  Future<Map<String, Object?>> _dispatchPhoneUseRpc({
+    required Object id,
+    required String? method,
+    required Map<String, Object?> params,
+  }) async {
+    switch (method) {
+      case 'initialize':
+        final requestedVersion = params['protocolVersion'];
+        return <String, Object?>{
+          'jsonrpc': '2.0',
+          'id': id,
+          'result': <String, Object?>{
+            'protocolVersion': requestedVersion is String
+                ? requestedVersion
+                : '2025-06-18',
+            'capabilities': const <String, Object?>{
+              'tools': <String, Object?>{'listChanged': false},
+            },
+            'serverInfo': <String, Object?>{
+              'name': phoneUseServerName,
+              'version': delegate.appVersion,
+            },
+          },
+        };
+
+      case 'ping':
+        return <String, Object?>{
+          'jsonrpc': '2.0',
+          'id': id,
+          'result': const <String, Object?>{},
+        };
+
+      case 'tools/list':
+        return <String, Object?>{
+          'jsonrpc': '2.0',
+          'id': id,
+          'result': const <String, Object?>{
+            'tools': _phoneUseToolDefinitions,
+          },
+        };
+
+      case 'tools/call':
+        final pu = phoneUseService;
+        if (pu == null) {
+          return <String, Object?>{
+            'jsonrpc': '2.0',
+            'id': id,
+            'result': const <String, Object?>{
+              'isError': true,
+              'content': <Map<String, Object?>>[
+                <String, Object?>{
+                  'type': 'text',
+                  'text': '{"ok":false,"error":"Phone Use service is unavailable."}',
+                },
+              ],
+            },
+          };
+        }
+        final name = (params['name'] as String?)?.trim() ?? '';
+        final args = params['arguments'] is Map<Object?, Object?>
+            ? (params['arguments']! as Map<Object?, Object?>)
+                  .cast<String, Object?>()
+            : const <String, Object?>{};
+        final payload = await _executePhoneUseTool(pu, name, args);
+        final isError = payload['ok'] == false;
+
+        final imageBase64 = payload[PhoneUseService.imageBase64Key] as String?;
+        final imageMimeType =
+            payload[PhoneUseService.imageMimeTypeKey] as String? ??
+            'image/jpeg';
+        final textPayload = Map<String, Object?>.of(payload)
+          ..remove(PhoneUseService.imageBase64Key)
+          ..remove(PhoneUseService.imageMimeTypeKey);
+
+        final content = <Map<String, Object?>>[
+          <String, Object?>{'type': 'text', 'text': jsonEncode(textPayload)},
+          if (imageBase64 != null && imageBase64.isNotEmpty)
+            <String, Object?>{
+              'type': 'image',
+              'data': imageBase64,
+              'mimeType': imageMimeType,
+            },
+        ];
+
+        return <String, Object?>{
+          'jsonrpc': '2.0',
+          'id': id,
+          'result': <String, Object?>{'isError': isError, 'content': content},
+        };
+
+      default:
+        return <String, Object?>{
+          'jsonrpc': '2.0',
+          'id': id,
+          'error': <String, Object?>{
+            'code': -32601,
+            'message': 'Method not found: $method',
+          },
+        };
+    }
+  }
+
+  Future<Map<String, Object?>> _executePhoneUseTool(
+    PhoneUseService pu,
+    String toolName,
+    Map<String, Object?> args,
+  ) async {
+    int? asInt(String key) {
+      final v = args[key];
+      if (v is int) return v;
+      if (v is num) return v.toInt();
+      if (v is String) return int.tryParse(v.trim());
+      return null;
+    }
+
+    String? asString(String key) {
+      final v = args[key];
+      if (v is String) {
+        final t = v.trim();
+        return t.isEmpty ? null : t;
+      }
+      return null;
+    }
+
+    switch (toolName) {
+      case 'pu_status':
+        return pu.mcpStatus();
+      case 'pu_ui_tree':
+        return pu.mcpInspectUiTree(
+          maxNodes: asInt('maxNodes') ?? 160,
+          maxDepth: asInt('maxDepth') ?? 18,
+        );
+      case 'pu_screenshot':
+        return pu.mcpScreenshot(
+          maxWidth: asInt('maxWidth') ?? 720,
+          quality: asInt('quality') ?? 75,
+        );
+      case 'pu_click':
+        return pu.mcpClick(
+          elementId: asString('elementId'),
+          x: asInt('x'),
+          y: asInt('y'),
+          longPress: args['longPress'] == true,
+        );
+      case 'pu_swipe':
+        return pu.mcpSwipe(
+          fromX: asInt('fromX'),
+          fromY: asInt('fromY'),
+          toX: asInt('toX'),
+          toY: asInt('toY'),
+          direction: asString('direction'),
+          durationMs: asInt('durationMs') ?? 320,
+        );
+      case 'pu_type':
+        final text = args['text'] is String ? args['text']! as String : '';
+        return pu.mcpTypeText(
+          text: text,
+          elementId: asString('elementId'),
+          clearFirst: args['clearFirst'] == true,
+        );
+      case 'pu_key':
+        return pu.mcpKey(asString('action') ?? '');
+      case 'pu_list_apps':
+        return pu.mcpListApps(
+          query: asString('query'),
+          limit: asInt('limit') ?? 60,
+        );
+      case 'pu_open_app':
+        return pu.mcpOpenApp(
+          packageName: asString('packageName'),
+          appName: asString('appName'),
+        );
+      default:
+        return <String, Object?>{
+          'ok': false,
+          'error': 'Unknown Phone Use tool: $toolName',
+        };
+    }
+  }
+
+  static const List<Map<String, Object?>> _phoneUseToolDefinitions =
+      <Map<String, Object?>>[
+        <String, Object?>{
+          'name': 'pu_status',
+          'description':
+              'Check Android Phone Use readiness, AccessibilityService status, screen dimensions, foreground app package, and Kill-Switch state.',
+          'annotations': <String, Object?>{
+            'readOnlyHint': true,
+            'destructiveHint': false,
+            'idempotentHint': true,
+            'openWorldHint': false,
+          },
+          'inputSchema': <String, Object?>{
+            'type': 'object',
+            'properties': <String, Object?>{},
+          },
+        },
+        <String, Object?>{
+          'name': 'pu_ui_tree',
+          'description':
+              'Inspect the active Android window accessibility tree with compact element IDs (e1, e2...), text, content descriptions, bounds, and center coordinates.',
+          'annotations': <String, Object?>{
+            'readOnlyHint': true,
+            'destructiveHint': false,
+            'idempotentHint': true,
+            'openWorldHint': false,
+          },
+          'inputSchema': <String, Object?>{
+            'type': 'object',
+            'properties': <String, Object?>{
+              'maxNodes': <String, Object?>{
+                'type': 'integer',
+                'description': 'Max meaningful nodes to return (default 160, range 10..400).',
+              },
+              'maxDepth': <String, Object?>{
+                'type': 'integer',
+                'description': 'Max tree depth to traverse (default 18, range 2..32).',
+              },
+            },
+          },
+        },
+        <String, Object?>{
+          'name': 'pu_screenshot',
+          'description':
+              'Capture a compressed screenshot of the Android display via AccessibilityService (Android 11+, FLAG_SECURE protected). Returns metadata plus a native image block.',
+          'annotations': <String, Object?>{
+            'readOnlyHint': true,
+            'destructiveHint': false,
+            'idempotentHint': true,
+            'openWorldHint': false,
+          },
+          'inputSchema': <String, Object?>{
+            'type': 'object',
+            'properties': <String, Object?>{
+              'maxWidth': <String, Object?>{
+                'type': 'integer',
+                'description': 'Max scaled width in pixels (default 720, range 240..1440).',
+              },
+              'quality': <String, Object?>{
+                'type': 'integer',
+                'description': 'JPEG compression quality (default 75, range 35..95).',
+              },
+            },
+          },
+        },
+        <String, Object?>{
+          'name': 'pu_click',
+          'description':
+              'Tap or long-press a UI element by elementId from pu_ui_tree, or at explicit screen coordinates (x, y).',
+          'annotations': <String, Object?>{
+            'readOnlyHint': false,
+            'destructiveHint': false,
+            'idempotentHint': false,
+            'openWorldHint': false,
+          },
+          'inputSchema': <String, Object?>{
+            'type': 'object',
+            'properties': <String, Object?>{
+              'elementId': <String, Object?>{
+                'type': 'string',
+                'description': 'Element ID from the latest pu_ui_tree call (e.g. "e4").',
+              },
+              'x': <String, Object?>{'type': 'integer'},
+              'y': <String, Object?>{'type': 'integer'},
+              'longPress': <String, Object?>{
+                'type': 'boolean',
+                'description': 'Hold for 650ms instead of a short tap (default false).',
+              },
+            },
+          },
+        },
+        <String, Object?>{
+          'name': 'pu_swipe',
+          'description':
+              'Swipe/scroll the Android screen either by named direction (up|down|left|right) or explicit pixel coordinates.',
+          'annotations': <String, Object?>{
+            'readOnlyHint': false,
+            'destructiveHint': false,
+            'idempotentHint': false,
+            'openWorldHint': false,
+          },
+          'inputSchema': <String, Object?>{
+            'type': 'object',
+            'properties': <String, Object?>{
+              'direction': <String, Object?>{
+                'type': 'string',
+                'enum': <String>['up', 'down', 'left', 'right'],
+                'description': 'Convenience swipe direction (up scrolls down a feed).',
+              },
+              'fromX': <String, Object?>{'type': 'integer'},
+              'fromY': <String, Object?>{'type': 'integer'},
+              'toX': <String, Object?>{'type': 'integer'},
+              'toY': <String, Object?>{'type': 'integer'},
+              'durationMs': <String, Object?>{
+                'type': 'integer',
+                'description': 'Gesture duration in milliseconds (default 320, range 60..2000).',
+              },
+            },
+          },
+        },
+        <String, Object?>{
+          'name': 'pu_type',
+          'description':
+              'Enter Unicode/ASCII text directly into an editable field via Accessibility ACTION_SET_TEXT (no IME flakiness).',
+          'annotations': <String, Object?>{
+            'readOnlyHint': false,
+            'destructiveHint': false,
+            'idempotentHint': false,
+            'openWorldHint': false,
+          },
+          'inputSchema': <String, Object?>{
+            'type': 'object',
+            'required': <String>['text'],
+            'properties': <String, Object?>{
+              'text': <String, Object?>{'type': 'string'},
+              'elementId': <String, Object?>{
+                'type': 'string',
+                'description': 'Optional editable elementId from pu_ui_tree; defaults to focused input.',
+              },
+              'clearFirst': <String, Object?>{
+                'type': 'boolean',
+                'description': 'Replace existing field text instead of appending (default false).',
+              },
+            },
+          },
+        },
+        <String, Object?>{
+          'name': 'pu_key',
+          'description':
+              'Perform an Android system navigation action: back, home, recents, notifications, or quick_settings.',
+          'annotations': <String, Object?>{
+            'readOnlyHint': false,
+            'destructiveHint': false,
+            'idempotentHint': false,
+            'openWorldHint': false,
+          },
+          'inputSchema': <String, Object?>{
+            'type': 'object',
+            'required': <String>['action'],
+            'properties': <String, Object?>{
+              'action': <String, Object?>{
+                'type': 'string',
+                'enum': <String>[
+                  'back',
+                  'home',
+                  'recents',
+                  'notifications',
+                  'quick_settings',
+                ],
+              },
+            },
+          },
+        },
+        <String, Object?>{
+          'name': 'pu_list_apps',
+          'description':
+              'List installed launchable Android apps (optionally filtered by name or package substring).',
+          'annotations': <String, Object?>{
+            'readOnlyHint': true,
+            'destructiveHint': false,
+            'idempotentHint': true,
+            'openWorldHint': false,
+          },
+          'inputSchema': <String, Object?>{
+            'type': 'object',
+            'properties': <String, Object?>{
+              'query': <String, Object?>{'type': 'string'},
+              'limit': <String, Object?>{'type': 'integer'},
+            },
+          },
+        },
+        <String, Object?>{
+          'name': 'pu_open_app',
+          'description':
+              'Launch an installed Android app by exact packageName or human-readable appName (sensitive banking/payment apps are blocked).',
+          'annotations': <String, Object?>{
+            'readOnlyHint': false,
+            'destructiveHint': false,
+            'idempotentHint': false,
+            'openWorldHint': false,
+          },
+          'inputSchema': <String, Object?>{
+            'type': 'object',
+            'properties': <String, Object?>{
+              'packageName': <String, Object?>{'type': 'string'},
+              'appName': <String, Object?>{'type': 'string'},
             },
           },
         },

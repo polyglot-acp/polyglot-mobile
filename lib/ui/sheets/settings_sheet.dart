@@ -18,6 +18,7 @@ void showPdaSettingsSheet(BuildContext context, PdaController controller) {
   final colors = context.colors;
   unawaited(controller.selfUpdater.ensureLocalVersionLoaded());
   unawaited(controller.keepAlive.refreshPlatformStatus());
+  unawaited(controller.phoneUse.refreshStatus());
   unawaited(
     showModalBottomSheet<void>(
       context: context,
@@ -65,13 +66,21 @@ void showPdaSettingsSheet(BuildContext context, PdaController controller) {
                     diagnostics: diag,
                     mcpRunning: controller.mcpServer.isRunning,
                     mcpPort: controller.mcpServer.port,
-                    mcpToolCount: controller.mcpServer.appToolCount + 1,
+                    mcpToolCount:
+                        controller.mcpServer.appToolCount +
+                        1 +
+                        (controller.mcpPhoneUseEnabled
+                            ? controller.mcpPhoneUseToolCount
+                            : 0),
+                    mcpPhoneUseEnabled: controller.mcpPhoneUseEnabled,
                     onProbe: () => unawaited(controller.runLocalExecProbe()),
                     onManageProviders: () {
                       Navigator.of(sheetCtx).pop();
                       showLocalProvidersSheet(context, controller);
                     },
                   ),
+                  const SizedBox(height: 12),
+                  _PhoneUseCard(controller: controller),
                   const SizedBox(height: 12),
                   _KeepAliveTierCard(controller: controller),
                   const SizedBox(height: 12),
@@ -440,6 +449,7 @@ final class _LocalEngineDiagnosticsCard extends StatelessWidget {
     required this.mcpRunning,
     required this.mcpPort,
     required this.mcpToolCount,
+    required this.mcpPhoneUseEnabled,
     required this.onProbe,
     required this.onManageProviders,
   });
@@ -448,6 +458,7 @@ final class _LocalEngineDiagnosticsCard extends StatelessWidget {
   final bool mcpRunning;
   final int? mcpPort;
   final int mcpToolCount;
+  final bool mcpPhoneUseEnabled;
   final VoidCallback onProbe;
   final VoidCallback onManageProviders;
 
@@ -578,7 +589,9 @@ final class _LocalEngineDiagnosticsCard extends StatelessWidget {
               Expanded(
                 child: Text(
                   mcpRunning && mcpPort != null
-                      ? 'Built-in MCP: polyglot_app + polyglot_plan ($mcpToolCount tools · 127.0.0.1:$mcpPort)'
+                      ? 'Built-in MCP: polyglot_app + polyglot_plan'
+                            '${mcpPhoneUseEnabled ? " + polyglot_phone_use" : ""}'
+                            ' ($mcpToolCount tools · 127.0.0.1:$mcpPort)'
                       : 'Built-in MCP: Standby (starts with local engine)',
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
@@ -591,6 +604,226 @@ final class _LocalEngineDiagnosticsCard extends StatelessWidget {
             ],
           ),
         ],
+      ),
+    );
+  }
+}
+
+final class _PhoneUseCard extends StatelessWidget {
+  const _PhoneUseCard({required this.controller});
+
+  final PdaController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final pu = controller.phoneUse;
+
+    return ListenableBuilder(
+      listenable: pu,
+      builder: (context, _) {
+        final enabled = controller.phoneUseEnabled;
+        final status = pu.lastStatus;
+        final halted = pu.isEmergencyStopped || status.emergencyStopped;
+        final ready = enabled && status.isReady && !halted;
+
+        final Color dotColor;
+        final String statusLine;
+        if (!enabled) {
+          dotColor = c.textMuted;
+          statusLine =
+              'Off · Opt-in screen automation with denylist & STOP overlay';
+        } else if (halted) {
+          dotColor = c.statusDanger;
+          statusLine =
+              'Emergency Stopped · ${pu.emergencyStopReason ?? "Halted by Kill-Switch"}';
+        } else if (ready) {
+          dotColor = c.statusOk;
+          final size = status.screenWidthPx > 0
+              ? '${status.screenWidthPx}×${status.screenHeightPx}'
+              : 'Ready';
+          final shot = status.supportsScreenshot ? 'Screenshot OK' : 'API <30';
+          statusLine = 'Tier 1 Active · $size · $shot · 9 pu_* MCP tools';
+        } else {
+          dotColor = c.accentPrimary;
+          statusLine =
+              'Accessibility not enabled yet (Android 13+ sideload: App Info → ⋮ → Allow restricted settings, then enable Accessibility)';
+        }
+
+        final latestAudit = pu.auditLog.isNotEmpty ? pu.auditLog.first : null;
+
+        return Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: c.bgSubtle,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: halted
+                  ? c.statusDanger.withValues(alpha: 0.65)
+                  : c.borderSubtle,
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    Icons.touch_app_rounded,
+                    size: 15,
+                    color: halted ? c.statusDanger : c.accentPrimary,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'Phone Use (PU · Tier 1)',
+                      style: PolyglotTypography.uiLabel(
+                        c.textPrimary,
+                        size: 12.5,
+                        weight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  SizedBox(
+                    height: 26,
+                    child: Switch(
+                      key: const ValueKey<String>('settings-phone-use-switch'),
+                      value: enabled,
+                      onChanged: (v) =>
+                          unawaited(controller.setPhoneUseEnabled(v)),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: StatusDot(color: dotColor, size: 6),
+                  ),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: Text(
+                      statusLine,
+                      style: PolyglotTypography.monoBadge(
+                        halted
+                            ? c.statusDanger
+                            : (ready ? c.textSecondary : c.textMuted),
+                        size: 10.5,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              if (enabled) ...[
+                const SizedBox(height: 9),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    if (!status.isReady) ...[
+                      _MiniActionPill(
+                        key: const ValueKey<String>(
+                          'settings-phone-use-app-info-btn',
+                        ),
+                        label: '1. App Info',
+                        color: c.textPrimary,
+                        borderColor: c.borderStrong,
+                        onTap: () => unawaited(pu.openAppDetailsSettings()),
+                      ),
+                      _MiniActionPill(
+                        key: const ValueKey<String>(
+                          'settings-phone-use-a11y-btn',
+                        ),
+                        label: '2. Accessibility',
+                        color: c.accentPrimary,
+                        borderColor: c.accentPrimary.withValues(alpha: 0.7),
+                        onTap: () => unawaited(pu.openAccessibilitySettings()),
+                      ),
+                    ],
+                    if (halted)
+                      _MiniActionPill(
+                        key: const ValueKey<String>(
+                          'settings-phone-use-resume-btn',
+                        ),
+                        label: 'Resume PU',
+                        color: c.statusOk,
+                        borderColor: c.statusOk.withValues(alpha: 0.7),
+                        onTap: () => unawaited(pu.resumeFromEmergencyStop()),
+                      )
+                    else
+                      _MiniActionPill(
+                        key: const ValueKey<String>(
+                          'settings-phone-use-stop-btn',
+                        ),
+                        label: 'Emergency STOP',
+                        color: c.statusDanger,
+                        borderColor: c.statusDanger.withValues(alpha: 0.7),
+                        onTap: () => unawaited(
+                          pu.emergencyStop(
+                            reason: 'Manual Kill-Switch from Settings',
+                          ),
+                        ),
+                      ),
+                    _MiniActionPill(
+                      label: 'Refresh',
+                      color: c.textSecondary,
+                      borderColor: c.borderSubtle,
+                      onTap: () => unawaited(pu.refreshStatus()),
+                    ),
+                  ],
+                ),
+                if (latestAudit != null) ...[
+                  const SizedBox(height: 7),
+                  Text(
+                    'Audit (${pu.auditLog.length}): '
+                    '${latestAudit.allowed ? "OK" : "BLOCKED"} · '
+                    '${latestAudit.tool} · ${latestAudit.summary}',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: PolyglotTypography.monoBadge(c.textMuted, size: 10),
+                  ),
+                ],
+              ],
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+final class _MiniActionPill extends StatelessWidget {
+  const _MiniActionPill({
+    super.key,
+    required this.label,
+    required this.color,
+    required this.borderColor,
+    required this.onTap,
+  });
+
+  final String label;
+  final Color color;
+  final Color borderColor;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(8),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: borderColor),
+        ),
+        child: Text(
+          label,
+          style: PolyglotTypography.monoBadge(color, size: 10.5),
+        ),
       ),
     );
   }

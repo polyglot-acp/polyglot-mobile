@@ -17,6 +17,7 @@ final class PdaSettings {
     this.themeMode = 'dark',
     this.accentId = 'supernova',
     this.sleepTier = 'l1',
+    this.phoneUseEnabled = false,
   });
 
   factory PdaSettings.fromJson(Map<String, Object?> json) => PdaSettings(
@@ -40,6 +41,7 @@ final class PdaSettings {
       'l3' => 'l3',
       _ => 'l1',
     },
+    phoneUseEnabled: json['phoneUseEnabled'] == true,
   );
 
   /// Normalized Relay Hub base URL (for example `https://hub.example.com`).
@@ -64,6 +66,9 @@ final class PdaSettings {
   /// `'l3'` (defaults to `'l1'` Task Guard).
   final String sleepTier;
 
+  /// Opt-in master switch for on-device Phone Use (`polyglot_phone_use` MCP).
+  final bool phoneUseEnabled;
+
   bool get isPaired => serverUrl.trim().isNotEmpty && token.trim().isNotEmpty;
 
   PdaSettings copyWith({
@@ -74,6 +79,7 @@ final class PdaSettings {
     String? themeMode,
     String? accentId,
     String? sleepTier,
+    bool? phoneUseEnabled,
   }) => PdaSettings(
     serverUrl: serverUrl ?? this.serverUrl,
     token: token ?? this.token,
@@ -82,6 +88,7 @@ final class PdaSettings {
     themeMode: themeMode ?? this.themeMode,
     accentId: accentId ?? this.accentId,
     sleepTier: sleepTier ?? this.sleepTier,
+    phoneUseEnabled: phoneUseEnabled ?? this.phoneUseEnabled,
   );
 
   PdaSettings clearPairing() => copyWith(
@@ -97,6 +104,7 @@ final class PdaSettings {
     'themeMode': themeMode,
     'accentId': accentId,
     'sleepTier': sleepTier,
+    'phoneUseEnabled': phoneUseEnabled,
   };
 }
 

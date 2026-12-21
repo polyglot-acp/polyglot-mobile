@@ -195,5 +195,176 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+
+        val phoneUseChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "dev.polyglot.polyglot_mobile/phone_use",
+        )
+        PolyglotPhoneUseService.onEmergencyStopListener = { reason ->
+            runOnUiThread {
+                try {
+                    phoneUseChannel.invokeMethod("onEmergencyStop", mapOf("reason" to reason))
+                } catch (_: Exception) {
+                }
+            }
+        }
+        phoneUseChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getStatus" -> {
+                    result.success(PolyglotPhoneUseService.getStatusMap(this))
+                }
+                "inspectUiTree" -> {
+                    val svc = PolyglotPhoneUseService.instance
+                    if (svc == null) {
+                        result.success(
+                            mapOf(
+                                "ok" to false,
+                                "error" to "AccessibilityService is not connected. Enable Polyglot PDA Phone Use in Android Accessibility settings.",
+                            ),
+                        )
+                        return@setMethodCallHandler
+                    }
+                    val maxNodes = call.argument<Int>("maxNodes") ?: 160
+                    val maxDepth = call.argument<Int>("maxDepth") ?: 18
+                    result.success(svc.inspectUiTree(maxNodes = maxNodes, maxDepth = maxDepth))
+                }
+                "takeScreenshot" -> {
+                    val svc = PolyglotPhoneUseService.instance
+                    if (svc == null) {
+                        result.success(
+                            mapOf(
+                                "ok" to false,
+                                "error" to "AccessibilityService is not connected.",
+                            ),
+                        )
+                        return@setMethodCallHandler
+                    }
+                    val maxWidth = call.argument<Int>("maxWidth") ?: 720
+                    val quality = call.argument<Int>("quality") ?: 75
+                    svc.captureScreenshot(maxWidth = maxWidth, quality = quality) { payload ->
+                        runOnUiThread { result.success(payload) }
+                    }
+                }
+                "click" -> {
+                    val svc = PolyglotPhoneUseService.instance
+                    if (svc == null) {
+                        result.success(mapOf("ok" to false, "error" to "AccessibilityService is not connected."))
+                        return@setMethodCallHandler
+                    }
+                    val elementId = call.argument<String>("elementId")
+                    val x = call.argument<Int>("x")
+                    val y = call.argument<Int>("y")
+                    val longPress = call.argument<Boolean>("longPress") ?: false
+                    svc.performClick(
+                        elementId = elementId,
+                        x = x,
+                        y = y,
+                        longPress = longPress,
+                    ) { payload ->
+                        runOnUiThread { result.success(payload) }
+                    }
+                }
+                "swipe" -> {
+                    val svc = PolyglotPhoneUseService.instance
+                    if (svc == null) {
+                        result.success(mapOf("ok" to false, "error" to "AccessibilityService is not connected."))
+                        return@setMethodCallHandler
+                    }
+                    val fromX = call.argument<Int>("fromX")
+                    val fromY = call.argument<Int>("fromY")
+                    val toX = call.argument<Int>("toX")
+                    val toY = call.argument<Int>("toY")
+                    val direction = call.argument<String>("direction")
+                    val durationMs = call.argument<Int>("durationMs") ?: 320
+                    svc.performSwipe(
+                        fromX = fromX,
+                        fromY = fromY,
+                        toX = toX,
+                        toY = toY,
+                        direction = direction,
+                        durationMs = durationMs,
+                    ) { payload ->
+                        runOnUiThread { result.success(payload) }
+                    }
+                }
+                "typeText" -> {
+                    val svc = PolyglotPhoneUseService.instance
+                    if (svc == null) {
+                        result.success(mapOf("ok" to false, "error" to "AccessibilityService is not connected."))
+                        return@setMethodCallHandler
+                    }
+                    val text = call.argument<String>("text") ?: ""
+                    val elementId = call.argument<String>("elementId")
+                    val clearFirst = call.argument<Boolean>("clearFirst") ?: false
+                    result.success(
+                        svc.performTypeText(
+                            text = text,
+                            elementId = elementId,
+                            clearFirst = clearFirst,
+                        ),
+                    )
+                }
+                "globalAction" -> {
+                    val svc = PolyglotPhoneUseService.instance
+                    if (svc == null) {
+                        result.success(mapOf("ok" to false, "error" to "AccessibilityService is not connected."))
+                        return@setMethodCallHandler
+                    }
+                    val action = call.argument<String>("action") ?: ""
+                    result.success(svc.performGlobalKey(action))
+                }
+                "listApps" -> {
+                    val query = call.argument<String>("query")
+                    val limit = call.argument<Int>("limit") ?: 60
+                    result.success(
+                        mapOf(
+                            "ok" to true,
+                            "apps" to PolyglotPhoneUseService.listLaunchableApps(
+                                context = this,
+                                query = query,
+                                limit = limit,
+                            ),
+                        ),
+                    )
+                }
+                "openApp" -> {
+                    val packageName = call.argument<String>("packageName")
+                    val appName = call.argument<String>("appName")
+                    result.success(
+                        PolyglotPhoneUseService.openApp(
+                            context = this,
+                            packageName = packageName,
+                            appName = appName,
+                        ),
+                    )
+                }
+                "showOverlay" -> {
+                    val label = call.argument<String>("label") ?: "PU Active"
+                    val autoHideMs = (call.argument<Int>("autoHideMs") ?: 14000).toLong()
+                    PolyglotPhoneUseService.instance?.showActiveOverlay(label, autoHideMs)
+                    result.success(true)
+                }
+                "hideOverlay" -> {
+                    PolyglotPhoneUseService.instance?.hideOverlay()
+                    result.success(true)
+                }
+                "triggerEmergencyStop" -> {
+                    val reason = call.argument<String>("reason") ?: "Emergency stop triggered"
+                    PolyglotPhoneUseService.triggerEmergencyStop(reason)
+                    result.success(true)
+                }
+                "resetEmergencyStop" -> {
+                    PolyglotPhoneUseService.resetEmergencyStop()
+                    result.success(true)
+                }
+                "openAccessibilitySettings" -> {
+                    result.success(PolyglotPhoneUseService.openAccessibilitySettings(this))
+                }
+                "openAppDetailsSettings" -> {
+                    result.success(PolyglotPhoneUseService.openAppDetailsSettings(this))
+                }
+                else -> result.notImplemented()
+            }
+        }
     }
 }

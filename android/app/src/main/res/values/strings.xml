@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="phone_use_accessibility_description">Optional Polyglot PDA Phone Use engine. Lets on-device agents inspect UI trees, capture screenshots, and perform user-approved taps/swipes with sensitive-app blocking and an instant STOP overlay.</string>
+</resources>

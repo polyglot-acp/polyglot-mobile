@@ -33,6 +33,7 @@ abstract final class LocalHubMessageType {
   static const String sessionEntryAppend = 'session.entry.append';
   static const String sessionHydrate = 'session.hydrate';
   static const String sessionUpdate = 'session.update';
+  static const String sessionDisconnect = 'session.disconnect';
   static const String sessionDelete = 'session.delete';
   static const String promptQueueControl = 'prompt.queue.control';
 }
@@ -258,6 +259,7 @@ final class LocalAcpdService {
     LocalLinuxContainer? linuxContainer,
     LocalSessionStore? sessionStore,
     LocalMcpServersProvider? mcpServersProvider,
+    this.idleDisconnectTimeout = defaultIdleDisconnectTimeout,
     this.onChanged,
     this.onEnvelope,
     @visibleForTesting this.testEnvelopeSender,
@@ -288,6 +290,12 @@ final class LocalAcpdService {
   }
 
   static const String _providersFileName = 'local_providers.json';
+
+  /// Event-driven one-shot idle timeout after which an idle local ACP child
+  /// process is gracefully disconnected (`session.disconnect`, `evict: false`)
+  /// to reclaim on-device RAM while keeping session history intact.
+  static const Duration defaultIdleDisconnectTimeout = Duration(minutes: 10);
+
   static const MethodChannel _platformChannel = MethodChannel(
     'dev.polyglot.polyglot_mobile/browser',
   );
@@ -318,6 +326,11 @@ final class LocalAcpdService {
 
   final Future<Directory> Function() _supportDirProvider;
   final Future<String> Function() _nativeLibDirProvider;
+  final Duration idleDisconnectTimeout;
+  final Map<String, Timer> _idleDisconnectTimers = <String, Timer>{};
+  final Set<String> _warmSessionIds = <String>{};
+  final Set<String> _busySessionIds = <String>{};
+  final Set<String> _queuedSessionIds = <String>{};
   final LocalLinuxContainer _linuxContainer;
   final LocalSessionStore _sessionStore;
   LocalMcpServersProvider? _mcpServersProvider;
@@ -1016,6 +1029,8 @@ final class LocalAcpdService {
         _sessionStore.ingestEnvelope(env);
       }
 
+      _trackIdleLifecycleFromEnvelope(env);
+
       if (env.type == HubMessageType.nodeInventory) {
         final payload = env.payload;
         final updated = HubNodeInfo.fromJson(<String, Object?>{
@@ -1214,6 +1229,7 @@ final class LocalAcpdService {
   Future<void> deleteSession(String sessionId) async {
     final cleanId = sessionId.trim();
     if (cleanId.isEmpty) return;
+    _clearIdleTracking(cleanId);
     final env = HubEnvelope(
       type: LocalHubMessageType.sessionDelete,
       nodeId: kLocalPhoneNodeId,
@@ -1271,6 +1287,23 @@ final class LocalAcpdService {
     );
   }
 
+  /// Gracefully disconnects an idle local ACP child process (`evict: false`
+  /// preserves transcript/metadata for seamless cold respawn on next prompt).
+  void disconnectSession(String sessionId, {bool evict = false}) {
+    final cleanId = sessionId.trim();
+    if (!isAvailable || cleanId.isEmpty) return;
+    _cancelIdleTimer(cleanId);
+    _warmSessionIds.remove(cleanId);
+    _busySessionIds.remove(cleanId);
+    sendEnvelope(
+      HubEnvelope(
+        type: LocalHubMessageType.sessionDisconnect,
+        nodeId: kLocalPhoneNodeId,
+        payload: <String, Object?>{'sessionId': cleanId, 'evict': evict},
+      ),
+    );
+  }
+
   /// Dispatches a user prompt to a local session (`dispatchMode`: `'normal'`
   /// auto-queues FIFO when busy; `'steer'` injects mid-turn steering).
   Future<void> sendPrompt({
@@ -1282,6 +1315,7 @@ final class LocalAcpdService {
   }) async {
     final trimmed = prompt.trim();
     if (trimmed.isEmpty) return;
+    _markSessionActive(sessionId);
     final normalizedMode = dispatchMode == 'steer' ? 'steer' : 'normal';
     final mcpServers = await _resolveMcpServers(sessionId);
     final env = HubEnvelope(
@@ -2147,10 +2181,113 @@ final class LocalAcpdService {
     }
   }
 
+  void _markSessionActive(String sessionId) {
+    final cleanId = sessionId.trim();
+    if (cleanId.isEmpty) return;
+    _warmSessionIds.add(cleanId);
+    _busySessionIds.add(cleanId);
+    _cancelIdleTimer(cleanId);
+  }
+
+  void _cancelIdleTimer(String sessionId) {
+    _idleDisconnectTimers.remove(sessionId)?.cancel();
+  }
+
+  void _clearIdleTracking(String sessionId) {
+    _cancelIdleTimer(sessionId);
+    _warmSessionIds.remove(sessionId);
+    _busySessionIds.remove(sessionId);
+    _queuedSessionIds.remove(sessionId);
+  }
+
+  void _armOneShotIdleDisconnect(String sessionId) {
+    if (_disposed ||
+        idleDisconnectTimeout <= Duration.zero ||
+        !_warmSessionIds.contains(sessionId) ||
+        _busySessionIds.contains(sessionId) ||
+        _queuedSessionIds.contains(sessionId)) {
+      return;
+    }
+    _cancelIdleTimer(sessionId);
+    _idleDisconnectTimers[sessionId] = Timer(idleDisconnectTimeout, () {
+      _idleDisconnectTimers.remove(sessionId);
+      if (_disposed ||
+          !isAvailable ||
+          !_warmSessionIds.contains(sessionId) ||
+          _busySessionIds.contains(sessionId) ||
+          _queuedSessionIds.contains(sessionId)) {
+        return;
+      }
+      disconnectSession(sessionId, evict: false);
+      PdaDiagnosticsLog.instance.info(
+        'local',
+        'Idle local session $sessionId disconnected after '
+            '${idleDisconnectTimeout.inMinutes > 0 ? "${idleDisconnectTimeout.inMinutes}m" : "${idleDisconnectTimeout.inSeconds}s"} '
+            'to reclaim child process RAM',
+      );
+    });
+  }
+
+  void _trackIdleLifecycleFromEnvelope(HubEnvelope env) {
+    final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
+    if (sessionId.isEmpty) return;
+
+    if (env.type == HubMessageType.approvalRequested ||
+        env.type == HubMessageType.approvalRequestAlias) {
+      _markSessionActive(sessionId);
+      return;
+    }
+
+    if (env.type != HubMessageType.sessionDelta) return;
+    final ops = env.payload['ops'];
+    if (ops is! List) return;
+
+    for (final rawOp in ops) {
+      if (rawOp is! Map) continue;
+      final op = (rawOp['op'] as String?)?.trim() ?? '';
+      if (op == 'queue_replace') {
+        final rawQueue = rawOp['queuedPrompts'];
+        final hasQueued = rawQueue is List && rawQueue.isNotEmpty;
+        if (hasQueued) {
+          _queuedSessionIds.add(sessionId);
+          _cancelIdleTimer(sessionId);
+        } else {
+          _queuedSessionIds.remove(sessionId);
+        }
+      } else if (op == 'status_update') {
+        final status = (rawOp['status'] as String?)?.trim().toLowerCase() ?? '';
+        final activity =
+            (rawOp['activityState'] as String?)?.trim().toLowerCase() ?? '';
+        final isRunning =
+            status == 'running' ||
+            activity == 'thinking' ||
+            activity == 'working' ||
+            activity == 'talking' ||
+            activity == 'connecting';
+        if (isRunning) {
+          _markSessionActive(sessionId);
+        } else if (status == 'idle' ||
+            status == 'error' ||
+            status == 'cancelled' ||
+            status == 'canceled') {
+          _busySessionIds.remove(sessionId);
+          _armOneShotIdleDisconnect(sessionId);
+        }
+      }
+    }
+  }
+
   void dispose() {
     if (_disposed) return;
     _sessionStore.dispose();
     _disposed = true;
+    for (final timer in _idleDisconnectTimers.values) {
+      timer.cancel();
+    }
+    _idleDisconnectTimers.clear();
+    _warmSessionIds.clear();
+    _busySessionIds.clear();
+    _queuedSessionIds.clear();
     for (final proc in _activeAuthProcesses.values) {
       proc.kill();
     }
