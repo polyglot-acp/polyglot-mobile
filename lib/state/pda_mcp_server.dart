@@ -2703,7 +2703,37 @@ final class PdaMcpServer {
       return null;
     }
 
+    bool? asBool(String key) {
+      final v = args[key];
+      if (v is bool) return v;
+      return null;
+    }
+
     switch (toolName) {
+      case 'pu_batch':
+        final rawSteps = args['steps'];
+        final steps = <Map<String, Object?>>[];
+        if (rawSteps is List) {
+          for (final item in rawSteps) {
+            if (item is Map<Object?, Object?>) {
+              steps.add(
+                item.map((k, v) => MapEntry(k.toString(), v)),
+              );
+            }
+          }
+        }
+        return pu.mcpBatch(
+          steps: steps,
+          stepDelayMs:
+              asInt('stepDelayMs') ?? PhoneUseService.defaultBatchStepDelayMs,
+          stopOnError: asBool('stopOnError') ?? true,
+          stopOnWindowChange: asBool('stopOnWindowChange') ?? true,
+          returnUiTree: asBool('returnUiTree') ?? true,
+          settleMs: asInt('settleMs'),
+          waitTimeoutMs:
+              asInt('waitTimeoutMs') ?? PhoneUseService.defaultWaitTimeoutMs,
+          maxNodes: asInt('maxNodes') ?? 160,
+        );
       case 'pu_status':
         return pu.mcpStatus();
       case 'pu_ui_tree':
@@ -2719,9 +2749,20 @@ final class PdaMcpServer {
       case 'pu_click':
         return pu.mcpClick(
           elementId: asString('elementId'),
+          viewId: asString('viewId'),
+          text: asString('text'),
+          desc: asString('desc'),
+          contains: asString('contains'),
+          index: asInt('index') ?? 0,
           x: asInt('x'),
           y: asInt('y'),
           longPress: args['longPress'] == true,
+          returnUiTree: asBool('returnUiTree') ?? false,
+          settleMs: asInt('settleMs'),
+          waitForPackage: asString('waitForPackage'),
+          waitTimeoutMs:
+              asInt('waitTimeoutMs') ?? PhoneUseService.defaultWaitTimeoutMs,
+          maxNodes: asInt('maxNodes') ?? 160,
         );
       case 'pu_swipe':
         return pu.mcpSwipe(
@@ -2731,16 +2772,42 @@ final class PdaMcpServer {
           toY: asInt('toY'),
           direction: asString('direction'),
           durationMs: asInt('durationMs') ?? 320,
+          returnUiTree: asBool('returnUiTree') ?? false,
+          settleMs: asInt('settleMs'),
+          waitForPackage: asString('waitForPackage'),
+          waitTimeoutMs:
+              asInt('waitTimeoutMs') ?? PhoneUseService.defaultWaitTimeoutMs,
+          maxNodes: asInt('maxNodes') ?? 160,
         );
       case 'pu_type':
         final text = args['text'] is String ? args['text']! as String : '';
         return pu.mcpTypeText(
           text: text,
           elementId: asString('elementId'),
+          viewId: asString('viewId'),
+          targetText: asString('targetText'),
+          desc: asString('desc'),
+          contains: asString('contains'),
+          index: asInt('index') ?? 0,
           clearFirst: args['clearFirst'] == true,
+          submit: args['submit'] == true,
+          returnUiTree: asBool('returnUiTree') ?? false,
+          settleMs: asInt('settleMs'),
+          waitForPackage: asString('waitForPackage'),
+          waitTimeoutMs:
+              asInt('waitTimeoutMs') ?? PhoneUseService.defaultWaitTimeoutMs,
+          maxNodes: asInt('maxNodes') ?? 160,
         );
       case 'pu_key':
-        return pu.mcpKey(asString('action') ?? '');
+        return pu.mcpKey(
+          asString('action') ?? '',
+          returnUiTree: asBool('returnUiTree') ?? false,
+          settleMs: asInt('settleMs'),
+          waitForPackage: asString('waitForPackage'),
+          waitTimeoutMs:
+              asInt('waitTimeoutMs') ?? PhoneUseService.defaultWaitTimeoutMs,
+          maxNodes: asInt('maxNodes') ?? 160,
+        );
       case 'pu_list_apps':
         return pu.mcpListApps(
           query: asString('query'),
@@ -2750,6 +2817,11 @@ final class PdaMcpServer {
         return pu.mcpOpenApp(
           packageName: asString('packageName'),
           appName: asString('appName'),
+          returnUiTree: asBool('returnUiTree') ?? true,
+          settleMs: asInt('settleMs'),
+          waitTimeoutMs:
+              asInt('waitTimeoutMs') ?? PhoneUseService.defaultWaitTimeoutMs,
+          maxNodes: asInt('maxNodes') ?? 160,
         );
       default:
         return <String, Object?>{
@@ -2761,6 +2833,138 @@ final class PdaMcpServer {
 
   static const List<Map<String, Object?>> _phoneUseToolDefinitions =
       <Map<String, Object?>>[
+        <String, Object?>{
+          'name': 'pu_batch',
+          'description':
+              'Execute an ordered sequence of 1..20 Android UI actions in one round trip (click, type, swipe, key, open_app, wait) with default 100ms step delay, Kill-Switch & unexpected window-change protection, and automatic post-settle uiTree. Prefer live selectors (viewId/text/desc/contains) over numeric elementId inside multi-step batches.',
+          'annotations': <String, Object?>{
+            'readOnlyHint': false,
+            'destructiveHint': false,
+            'idempotentHint': false,
+            'openWorldHint': false,
+          },
+          'inputSchema': <String, Object?>{
+            'type': 'object',
+            'required': <String>['steps'],
+            'properties': <String, Object?>{
+              'steps': <String, Object?>{
+                'type': 'array',
+                'minItems': 1,
+                'maxItems': 20,
+                'description': 'Ordered list of actions to run sequentially.',
+                'items': <String, Object?>{
+                  'type': 'object',
+                  'required': <String>['op'],
+                  'properties': <String, Object?>{
+                    'op': <String, Object?>{
+                      'type': 'string',
+                      'enum': <String>[
+                        'click',
+                        'type',
+                        'swipe',
+                        'key',
+                        'open_app',
+                        'wait',
+                      ],
+                    },
+                    'elementId': <String, Object?>{'type': 'string'},
+                    'viewId': <String, Object?>{
+                      'type': 'string',
+                      'description':
+                          'Android resource viewId (full or short suffix, e.g. "digit_4").',
+                    },
+                    'text': <String, Object?>{
+                      'type': 'string',
+                      'description':
+                          'Exact element text for click, or text to enter for type.',
+                    },
+                    'targetText': <String, Object?>{
+                      'type': 'string',
+                      'description':
+                          'Exact text/hint selector for finding the input box in type steps.',
+                    },
+                    'desc': <String, Object?>{
+                      'type': 'string',
+                      'description': 'Exact contentDescription selector.',
+                    },
+                    'contains': <String, Object?>{
+                      'type': 'string',
+                      'description':
+                          'Case-insensitive substring match against text or contentDescription.',
+                    },
+                    'index': <String, Object?>{
+                      'type': 'integer',
+                      'description': '0-based match index when selector matches multiple nodes.',
+                    },
+                    'x': <String, Object?>{'type': 'integer'},
+                    'y': <String, Object?>{'type': 'integer'},
+                    'longPress': <String, Object?>{'type': 'boolean'},
+                    'clearFirst': <String, Object?>{'type': 'boolean'},
+                    'submit': <String, Object?>{
+                      'type': 'boolean',
+                      'description':
+                          'Press IME Enter/Search/Send after typing (Android 11+).',
+                    },
+                    'direction': <String, Object?>{
+                      'type': 'string',
+                      'enum': <String>['up', 'down', 'left', 'right'],
+                    },
+                    'fromX': <String, Object?>{'type': 'integer'},
+                    'fromY': <String, Object?>{'type': 'integer'},
+                    'toX': <String, Object?>{'type': 'integer'},
+                    'toY': <String, Object?>{'type': 'integer'},
+                    'durationMs': <String, Object?>{'type': 'integer'},
+                    'action': <String, Object?>{
+                      'type': 'string',
+                      'enum': <String>[
+                        'back',
+                        'home',
+                        'recents',
+                        'notifications',
+                        'quick_settings',
+                      ],
+                    },
+                    'packageName': <String, Object?>{'type': 'string'},
+                    'appName': <String, Object?>{'type': 'string'},
+                    'ms': <String, Object?>{
+                      'type': 'integer',
+                      'description': 'Sleep duration in milliseconds for wait op (0..5000).',
+                    },
+                    'waitForPackage': <String, Object?>{
+                      'type': 'string',
+                      'description': 'Event-driven wait until this package becomes foreground.',
+                    },
+                    'settleMs': <String, Object?>{'type': 'integer'},
+                    'waitTimeoutMs': <String, Object?>{'type': 'integer'},
+                    'delayAfterMs': <String, Object?>{'type': 'integer'},
+                  },
+                },
+              },
+              'stepDelayMs': <String, Object?>{
+                'type': 'integer',
+                'description': 'Default delay between consecutive steps in ms (default 100, range 0..2000).',
+              },
+              'stopOnError': <String, Object?>{
+                'type': 'boolean',
+                'description': 'Halt remaining steps on first step error (default true).',
+              },
+              'stopOnWindowChange': <String, Object?>{
+                'type': 'boolean',
+                'description': 'Halt if foreground app changes unexpectedly mid-batch (default true).',
+              },
+              'returnUiTree': <String, Object?>{
+                'type': 'boolean',
+                'description': 'Attach post-settle uiTree to the batch response (default true).',
+              },
+              'settleMs': <String, Object?>{
+                'type': 'integer',
+                'description': 'Post-batch settle wait before reading uiTree (default 300ms).',
+              },
+              'waitTimeoutMs': <String, Object?>{'type': 'integer'},
+              'maxNodes': <String, Object?>{'type': 'integer'},
+            },
+          },
+        },
         <String, Object?>{
           'name': 'pu_status',
           'description':
@@ -2779,7 +2983,7 @@ final class PdaMcpServer {
         <String, Object?>{
           'name': 'pu_ui_tree',
           'description':
-              'Inspect the active Android window accessibility tree with compact element IDs (e1, e2...), text, content descriptions, bounds, and center coordinates.',
+              'Inspect the active Android window accessibility tree with compact element IDs (e1, e2...), viewId, text, content descriptions, bounds, and center coordinates.',
           'annotations': <String, Object?>{
             'readOnlyHint': true,
             'destructiveHint': false,
@@ -2803,7 +3007,7 @@ final class PdaMcpServer {
         <String, Object?>{
           'name': 'pu_screenshot',
           'description':
-              'Capture a compressed screenshot of the Android display via AccessibilityService (Android 11+, FLAG_SECURE protected). Returns metadata plus a native image block.',
+              'Capture a compressed screenshot of the Android display via AccessibilityService (Android 11+, FLAG_SECURE protected). Returns metadata plus a native image block. Prefer pu_ui_tree or returnUiTree:true on action tools when text/structure suffices, as some MCP clients offload image blocks to disk.',
           'annotations': <String, Object?>{
             'readOnlyHint': true,
             'destructiveHint': false,
@@ -2827,7 +3031,7 @@ final class PdaMcpServer {
         <String, Object?>{
           'name': 'pu_click',
           'description':
-              'Tap or long-press a UI element by elementId from pu_ui_tree, or at explicit screen coordinates (x, y).',
+              'Tap or long-press a UI element by live selector (viewId/text/desc/contains), elementId from pu_ui_tree, or explicit screen coordinates (x, y). Optionally wait/settle and return the updated uiTree.',
           'annotations': <String, Object?>{
             'readOnlyHint': false,
             'destructiveHint': false,
@@ -2841,19 +3045,53 @@ final class PdaMcpServer {
                 'type': 'string',
                 'description': 'Element ID from the latest pu_ui_tree call (e.g. "e4").',
               },
+              'viewId': <String, Object?>{
+                'type': 'string',
+                'description': 'Live Android resource ID selector (full or short suffix, e.g. "digit_4").',
+              },
+              'text': <String, Object?>{
+                'type': 'string',
+                'description': 'Live exact text match selector (drift-resistant).',
+              },
+              'desc': <String, Object?>{
+                'type': 'string',
+                'description': 'Live exact contentDescription selector.',
+              },
+              'contains': <String, Object?>{
+                'type': 'string',
+                'description': 'Live case-insensitive substring match against text or desc.',
+              },
+              'index': <String, Object?>{
+                'type': 'integer',
+                'description': '0-based match index when selector matches multiple nodes (default 0).',
+              },
               'x': <String, Object?>{'type': 'integer'},
               'y': <String, Object?>{'type': 'integer'},
               'longPress': <String, Object?>{
                 'type': 'boolean',
                 'description': 'Hold for 650ms instead of a short tap (default false).',
               },
+              'returnUiTree': <String, Object?>{
+                'type': 'boolean',
+                'description': 'Settle briefly and attach refreshed uiTree (default false).',
+              },
+              'settleMs': <String, Object?>{
+                'type': 'integer',
+                'description': 'Settle delay in ms before reading uiTree (default 300ms when returnUiTree is true).',
+              },
+              'waitForPackage': <String, Object?>{
+                'type': 'string',
+                'description': 'Event-driven wait for a target package before reading uiTree.',
+              },
+              'waitTimeoutMs': <String, Object?>{'type': 'integer'},
+              'maxNodes': <String, Object?>{'type': 'integer'},
             },
           },
         },
         <String, Object?>{
           'name': 'pu_swipe',
           'description':
-              'Swipe/scroll the Android screen either by named direction (up|down|left|right) or explicit pixel coordinates.',
+              'Swipe/scroll the Android screen either by named direction (up|down|left|right) or explicit pixel coordinates. Optionally settle and attach refreshed uiTree.',
           'annotations': <String, Object?>{
             'readOnlyHint': false,
             'destructiveHint': false,
@@ -2876,13 +3114,18 @@ final class PdaMcpServer {
                 'type': 'integer',
                 'description': 'Gesture duration in milliseconds (default 320, range 60..2000).',
               },
+              'returnUiTree': <String, Object?>{'type': 'boolean'},
+              'settleMs': <String, Object?>{'type': 'integer'},
+              'waitForPackage': <String, Object?>{'type': 'string'},
+              'waitTimeoutMs': <String, Object?>{'type': 'integer'},
+              'maxNodes': <String, Object?>{'type': 'integer'},
             },
           },
         },
         <String, Object?>{
           'name': 'pu_type',
           'description':
-              'Enter Unicode/ASCII text directly into an editable field via Accessibility ACTION_SET_TEXT (no IME flakiness).',
+              'Enter Unicode/ASCII text directly into an editable field via Accessibility ACTION_SET_TEXT (supports live selectors viewId/targetText/desc/contains, optional submit via IME Enter, and optional returnUiTree).',
           'annotations': <String, Object?>{
             'readOnlyHint': false,
             'destructiveHint': false,
@@ -2898,17 +3141,43 @@ final class PdaMcpServer {
                 'type': 'string',
                 'description': 'Optional editable elementId from pu_ui_tree; defaults to focused input.',
               },
+              'viewId': <String, Object?>{
+                'type': 'string',
+                'description': 'Live Android resource ID selector for the input field.',
+              },
+              'targetText': <String, Object?>{
+                'type': 'string',
+                'description': 'Live exact current text/hint selector for the input field.',
+              },
+              'desc': <String, Object?>{
+                'type': 'string',
+                'description': 'Live exact contentDescription selector for the input field.',
+              },
+              'contains': <String, Object?>{
+                'type': 'string',
+                'description': 'Live case-insensitive substring selector for the input field.',
+              },
+              'index': <String, Object?>{'type': 'integer'},
               'clearFirst': <String, Object?>{
                 'type': 'boolean',
                 'description': 'Replace existing field text instead of appending (default false).',
               },
+              'submit': <String, Object?>{
+                'type': 'boolean',
+                'description': 'Trigger IME Enter/Search/Send after setting text (Android 11+, default false).',
+              },
+              'returnUiTree': <String, Object?>{'type': 'boolean'},
+              'settleMs': <String, Object?>{'type': 'integer'},
+              'waitForPackage': <String, Object?>{'type': 'string'},
+              'waitTimeoutMs': <String, Object?>{'type': 'integer'},
+              'maxNodes': <String, Object?>{'type': 'integer'},
             },
           },
         },
         <String, Object?>{
           'name': 'pu_key',
           'description':
-              'Perform an Android system navigation action: back, home, recents, notifications, or quick_settings.',
+              'Perform an Android system navigation action: back, home, recents, notifications, or quick_settings. Optionally settle and attach refreshed uiTree.',
           'annotations': <String, Object?>{
             'readOnlyHint': false,
             'destructiveHint': false,
@@ -2929,6 +3198,11 @@ final class PdaMcpServer {
                   'quick_settings',
                 ],
               },
+              'returnUiTree': <String, Object?>{'type': 'boolean'},
+              'settleMs': <String, Object?>{'type': 'integer'},
+              'waitForPackage': <String, Object?>{'type': 'string'},
+              'waitTimeoutMs': <String, Object?>{'type': 'integer'},
+              'maxNodes': <String, Object?>{'type': 'integer'},
             },
           },
         },
@@ -2953,7 +3227,7 @@ final class PdaMcpServer {
         <String, Object?>{
           'name': 'pu_open_app',
           'description':
-              'Launch an installed Android app by exact packageName or human-readable appName (sensitive banking/payment apps are blocked).',
+              'Launch an installed Android app by exact packageName or human-readable appName (sensitive banking/payment apps are blocked). Waits for the launched package to settle and returns uiTree by default.',
           'annotations': <String, Object?>{
             'readOnlyHint': false,
             'destructiveHint': false,
@@ -2965,6 +3239,19 @@ final class PdaMcpServer {
             'properties': <String, Object?>{
               'packageName': <String, Object?>{'type': 'string'},
               'appName': <String, Object?>{'type': 'string'},
+              'returnUiTree': <String, Object?>{
+                'type': 'boolean',
+                'description': 'Wait for app window to settle and attach uiTree (default true).',
+              },
+              'settleMs': <String, Object?>{
+                'type': 'integer',
+                'description': 'Post-launch settle delay in ms (default 450ms).',
+              },
+              'waitTimeoutMs': <String, Object?>{
+                'type': 'integer',
+                'description': 'Max ms to wait for launched package to enter foreground (default 3000ms).',
+              },
+              'maxNodes': <String, Object?>{'type': 'integer'},
             },
           },
         },

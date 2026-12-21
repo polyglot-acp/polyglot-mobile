@@ -31,6 +31,8 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
 
@@ -63,8 +65,42 @@ class PolyglotPhoneUseService : AccessibilityService() {
         val scrollable: Boolean,
     )
 
+    private data class UiSelector(
+        val viewId: String?,
+        val text: String?,
+        val desc: String?,
+        val contains: String?,
+        val index: Int = 0,
+    ) {
+        val hasCriteria: Boolean
+            get() = !viewId.isNullOrBlank() ||
+                !text.isNullOrBlank() ||
+                !desc.isNullOrBlank() ||
+                !contains.isNullOrBlank()
+
+        fun describe(): String {
+            val parts = ArrayList<String>(4)
+            if (!viewId.isNullOrBlank()) parts.add("viewId=$viewId")
+            if (!text.isNullOrBlank()) parts.add("text=$text")
+            if (!desc.isNullOrBlank()) parts.add("desc=$desc")
+            if (!contains.isNullOrBlank()) parts.add("contains=$contains")
+            if (index > 0) parts.add("index=$index")
+            return parts.joinToString(", ")
+        }
+    }
+
+    private data class WindowWaiter(
+        val targetPackage: String?,
+        val waitForChangeFrom: String?,
+        val settleMs: Long,
+        val completed: AtomicBoolean,
+        val timeoutRunnable: Runnable,
+        val onComplete: (Map<String, Any?>) -> Unit,
+    )
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private val elementCache = ConcurrentHashMap<String, CachedElement>()
+    private val windowWaiters = CopyOnWriteArrayList<WindowWaiter>()
     private val lastScreenshotAtMs = AtomicLong(0L)
 
     private var overlayView: View? = null
@@ -88,8 +124,140 @@ class PolyglotPhoneUseService : AccessibilityService() {
                 if (cls.isNotEmpty()) {
                     lastForegroundClass = cls
                 }
+                notifyWindowWaiters(pkg, cls)
             }
         }
+    }
+
+    private fun matchesTargetPackage(currentPkg: String, target: String): Boolean {
+        if (currentPkg.isEmpty()) return false
+        val c = currentPkg.lowercase()
+        val t = target.trim().lowercase()
+        return c == t || c.contains(t)
+    }
+
+    private fun notifyWindowWaiters(pkg: String, cls: String) {
+        if (windowWaiters.isEmpty()) return
+        for (waiter in windowWaiters) {
+            val matched = when {
+                !waiter.targetPackage.isNullOrBlank() ->
+                    matchesTargetPackage(pkg, waiter.targetPackage)
+                !waiter.waitForChangeFrom.isNullOrBlank() ->
+                    pkg.isNotEmpty() && !pkg.equals(waiter.waitForChangeFrom, ignoreCase = true)
+                else -> true
+            }
+            if (matched && waiter.completed.compareAndSet(false, true)) {
+                windowWaiters.remove(waiter)
+                mainHandler.removeCallbacks(waiter.timeoutRunnable)
+                val deliver = Runnable {
+                    val (finalPkg, finalCls) = refreshForegroundFromRoot()
+                    waiter.onComplete(
+                        mapOf(
+                            "ok" to true,
+                            "matched" to true,
+                            "timedOut" to false,
+                            "foregroundPackage" to finalPkg.ifEmpty { pkg },
+                            "foregroundClass" to finalCls.ifEmpty { cls },
+                        ),
+                    )
+                }
+                if (waiter.settleMs > 0L) {
+                    mainHandler.postDelayed(deliver, waiter.settleMs)
+                } else {
+                    mainHandler.post(deliver)
+                }
+            }
+        }
+    }
+
+    fun waitForWindow(
+        targetPackage: String?,
+        waitForChangeFrom: String?,
+        timeoutMs: Int = 3000,
+        settleMs: Int = 250,
+        onComplete: (Map<String, Any?>) -> Unit,
+    ) {
+        val cleanTarget = targetPackage?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanFrom = waitForChangeFrom?.trim()?.takeIf { it.isNotEmpty() }
+        val boundedTimeout = timeoutMs.coerceIn(100, 5000).toLong()
+        val boundedSettle = settleMs.coerceIn(0, 5000).toLong()
+
+        val (curPkg, curCls) = refreshForegroundFromRoot()
+        val alreadyMatched = when {
+            cleanTarget != null -> matchesTargetPackage(curPkg, cleanTarget)
+            cleanFrom != null -> curPkg.isNotEmpty() && !curPkg.equals(cleanFrom, ignoreCase = true)
+            else -> true
+        }
+
+        if (alreadyMatched) {
+            val deliver = Runnable {
+                val (finalPkg, finalCls) = refreshForegroundFromRoot()
+                onComplete(
+                    mapOf(
+                        "ok" to true,
+                        "matched" to true,
+                        "timedOut" to false,
+                        "foregroundPackage" to finalPkg.ifEmpty { curPkg },
+                        "foregroundClass" to finalCls.ifEmpty { curCls },
+                    ),
+                )
+            }
+            if (boundedSettle > 0L) {
+                mainHandler.postDelayed(deliver, boundedSettle)
+            } else {
+                mainHandler.post(deliver)
+            }
+            return
+        }
+
+        val completed = AtomicBoolean(false)
+        lateinit var waiter: WindowWaiter
+        val timeoutRunnable = Runnable {
+            if (completed.compareAndSet(false, true)) {
+                windowWaiters.remove(waiter)
+                val (finalPkg, finalCls) = refreshForegroundFromRoot()
+                val lateMatch = when {
+                    cleanTarget != null -> matchesTargetPackage(finalPkg, cleanTarget)
+                    cleanFrom != null ->
+                        finalPkg.isNotEmpty() && !finalPkg.equals(cleanFrom, ignoreCase = true)
+                    else -> true
+                }
+                onComplete(
+                    mapOf(
+                        "ok" to true,
+                        "matched" to lateMatch,
+                        "timedOut" to !lateMatch,
+                        "foregroundPackage" to finalPkg,
+                        "foregroundClass" to finalCls,
+                    ),
+                )
+            }
+        }
+        waiter = WindowWaiter(
+            targetPackage = cleanTarget,
+            waitForChangeFrom = cleanFrom,
+            settleMs = boundedSettle,
+            completed = completed,
+            timeoutRunnable = timeoutRunnable,
+            onComplete = onComplete,
+        )
+        windowWaiters.add(waiter)
+        mainHandler.postDelayed(timeoutRunnable, boundedTimeout)
+    }
+
+    private fun failPendingWindowWaiters() {
+        for (waiter in windowWaiters) {
+            if (waiter.completed.compareAndSet(false, true)) {
+                mainHandler.removeCallbacks(waiter.timeoutRunnable)
+                waiter.onComplete(
+                    mapOf(
+                        "ok" to false,
+                        "error" to "AccessibilityService disconnected while waiting for window",
+                    ),
+                )
+            }
+        }
+        windowWaiters.clear()
     }
 
     override fun onInterrupt() {
@@ -97,6 +265,7 @@ class PolyglotPhoneUseService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        failPendingWindowWaiters()
         removeOverlayOnMainThread()
         elementCache.clear()
         if (instance === this) {
@@ -106,6 +275,7 @@ class PolyglotPhoneUseService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        failPendingWindowWaiters()
         mainHandler.removeCallbacksAndMessages(null)
         removeOverlayOnMainThread()
         elementCache.clear()
@@ -538,6 +708,11 @@ class PolyglotPhoneUseService : AccessibilityService() {
 
     fun performClick(
         elementId: String?,
+        viewId: String? = null,
+        text: String? = null,
+        desc: String? = null,
+        contains: String? = null,
+        index: Int = 0,
         x: Int?,
         y: Int?,
         longPress: Boolean,
@@ -546,60 +721,98 @@ class PolyglotPhoneUseService : AccessibilityService() {
         var targetX = x
         var targetY = y
         var matchedText = ""
+        val selector = UiSelector(
+            viewId = viewId,
+            text = text,
+            desc = desc,
+            contains = contains,
+            index = index.coerceAtLeast(0),
+        )
 
-        if (!elementId.isNullOrBlank()) {
+        var resolvedNode: AccessibilityNodeInfo? = null
+        var resolvedViaSelector = false
+
+        if (selector.hasCriteria) {
+            resolvedNode = findLiveNodeBySelector(selector, preferEditable = false)
+            if (resolvedNode == null) {
+                onComplete(
+                    mapOf(
+                        "ok" to false,
+                        "error" to "No visible element matched selector (${selector.describe()}).",
+                    ),
+                )
+                return
+            }
+            resolvedViaSelector = true
+            matchedText = resolvedNode.text?.toString()?.trim().orEmpty()
+                .ifEmpty { resolvedNode.contentDescription?.toString()?.trim().orEmpty() }
+        } else if (!elementId.isNullOrBlank()) {
             val cached = elementCache[elementId.trim()]
             if (cached == null) {
                 onComplete(
                     mapOf(
                         "ok" to false,
-                        "error" to "Unknown elementId '$elementId'. Call pu_ui_tree first.",
+                        "error" to "Unknown elementId '$elementId'. Call pu_ui_tree first or pass a live selector (viewId/text/desc/contains).",
                     ),
                 )
                 return
             }
             matchedText = cached.text.ifEmpty { cached.contentDesc }
-            val liveNode = resolveLiveNode(cached)
-            if (liveNode != null) {
-                try {
-                    val action = if (longPress) {
-                        AccessibilityNodeInfo.ACTION_LONG_CLICK
-                    } else {
-                        AccessibilityNodeInfo.ACTION_CLICK
-                    }
-                    val performed = liveNode.performAction(action)
-                    if (performed) {
-                        onComplete(
-                            mapOf(
-                                "ok" to true,
-                                "method" to if (longPress) "accessibility_long_click" else "accessibility_click",
-                                "elementId" to cached.id,
-                                "x" to cached.bounds.centerX(),
-                                "y" to cached.bounds.centerY(),
-                                "targetLabel" to matchedText,
-                            ),
-                        )
-                        return
-                    }
-                    val liveBounds = Rect()
-                    liveNode.getBoundsInScreen(liveBounds)
-                    if (liveBounds.width() > 0 && liveBounds.height() > 0) {
-                        targetX = liveBounds.centerX()
-                        targetY = liveBounds.centerY()
-                    } else {
-                        targetX = cached.bounds.centerX()
-                        targetY = cached.bounds.centerY()
-                    }
-                } finally {
-                    @Suppress("DEPRECATION")
-                    try {
-                        liveNode.recycle()
-                    } catch (_: Exception) {
-                    }
-                }
-            } else {
+            resolvedNode = resolveLiveNode(cached)
+            if (resolvedNode == null) {
                 targetX = cached.bounds.centerX()
                 targetY = cached.bounds.centerY()
+            }
+        }
+
+        if (resolvedNode != null) {
+            try {
+                val liveBounds = Rect()
+                resolvedNode.getBoundsInScreen(liveBounds)
+                val centerX = if (liveBounds.width() > 0 && liveBounds.height() > 0) {
+                    liveBounds.centerX()
+                } else {
+                    targetX ?: 0
+                }
+                val centerY = if (liveBounds.width() > 0 && liveBounds.height() > 0) {
+                    liveBounds.centerY()
+                } else {
+                    targetY ?: 0
+                }
+
+                val action = if (longPress) {
+                    AccessibilityNodeInfo.ACTION_LONG_CLICK
+                } else {
+                    AccessibilityNodeInfo.ACTION_CLICK
+                }
+                val performed = performClickWithClickableAncestor(resolvedNode, action)
+                if (performed) {
+                    val out = mutableMapOf<String, Any?>(
+                        "ok" to true,
+                        "method" to if (longPress) "accessibility_long_click" else "accessibility_click",
+                        "x" to centerX,
+                        "y" to centerY,
+                        "targetLabel" to matchedText,
+                    )
+                    if (!elementId.isNullOrBlank() && !resolvedViaSelector) {
+                        out["elementId"] = elementId.trim()
+                    }
+                    if (resolvedViaSelector) {
+                        out["selector"] = selector.describe()
+                    }
+                    onComplete(out)
+                    return
+                }
+                if (liveBounds.width() > 0 && liveBounds.height() > 0) {
+                    targetX = centerX
+                    targetY = centerY
+                }
+            } finally {
+                @Suppress("DEPRECATION")
+                try {
+                    resolvedNode.recycle()
+                } catch (_: Exception) {
+                }
             }
         }
 
@@ -607,7 +820,7 @@ class PolyglotPhoneUseService : AccessibilityService() {
             onComplete(
                 mapOf(
                     "ok" to false,
-                    "error" to "Provide either elementId or both x and y coordinates.",
+                    "error" to "Provide a selector (viewId/text/desc/contains), elementId, or both x and y coordinates.",
                 ),
             )
             return
@@ -623,16 +836,23 @@ class PolyglotPhoneUseService : AccessibilityService() {
                 gesture,
                 object : GestureResultCallback() {
                     override fun onCompleted(gestureDescription: GestureDescription?) {
-                        onComplete(
-                            mapOf(
-                                "ok" to true,
-                                "method" to if (longPress) "gesture_long_press" else "gesture_tap",
-                                "x" to targetX,
-                                "y" to targetY,
-                                if (!elementId.isNullOrBlank()) "elementId" to elementId else "coordOnly" to true,
-                                if (matchedText.isNotEmpty()) "targetLabel" to matchedText else "hasLabel" to false,
-                            ),
+                        val out = mutableMapOf<String, Any?>(
+                            "ok" to true,
+                            "method" to if (longPress) "gesture_long_press" else "gesture_tap",
+                            "x" to targetX,
+                            "y" to targetY,
                         )
+                        if (resolvedViaSelector) {
+                            out["selector"] = selector.describe()
+                        } else if (!elementId.isNullOrBlank()) {
+                            out["elementId"] = elementId.trim()
+                        } else {
+                            out["coordOnly"] = true
+                        }
+                        if (matchedText.isNotEmpty()) {
+                            out["targetLabel"] = matchedText
+                        }
+                        onComplete(out)
                     }
 
                     override fun onCancelled(gestureDescription: GestureDescription?) {
@@ -767,14 +987,35 @@ class PolyglotPhoneUseService : AccessibilityService() {
     fun performTypeText(
         text: String,
         elementId: String?,
+        viewId: String? = null,
+        targetText: String? = null,
+        desc: String? = null,
+        contains: String? = null,
+        index: Int = 0,
         clearFirst: Boolean,
+        submit: Boolean = false,
     ): Map<String, Any?> {
+        val selector = UiSelector(
+            viewId = viewId,
+            text = targetText,
+            desc = desc,
+            contains = contains,
+            index = index.coerceAtLeast(0),
+        )
         var target: AccessibilityNodeInfo? = null
-        if (!elementId.isNullOrBlank()) {
+        if (selector.hasCriteria) {
+            target = findLiveNodeBySelector(selector, preferEditable = true)
+            if (target == null) {
+                return mapOf(
+                    "ok" to false,
+                    "error" to "No visible editable field matched selector (${selector.describe()}).",
+                )
+            }
+        } else if (!elementId.isNullOrBlank()) {
             val cached = elementCache[elementId.trim()]
                 ?: return mapOf(
                     "ok" to false,
-                    "error" to "Unknown elementId '$elementId'. Call pu_ui_tree first.",
+                    "error" to "Unknown elementId '$elementId'. Call pu_ui_tree first or pass a live selector.",
                 )
             target = resolveLiveNode(cached)
         }
@@ -798,7 +1039,7 @@ class PolyglotPhoneUseService : AccessibilityService() {
         if (target == null) {
             return mapOf(
                 "ok" to false,
-                "error" to "No focused or editable text field found. Tap an input field or pass elementId.",
+                "error" to "No focused or editable text field found. Tap an input field or pass elementId/selector.",
             )
         }
 
@@ -819,11 +1060,29 @@ class PolyglotPhoneUseService : AccessibilityService() {
                     "error" to "Target node rejected ACTION_SET_TEXT (may not be editable)",
                 )
             }
-            return mapOf(
+            val result = mutableMapOf<String, Any?>(
                 "ok" to true,
                 "charactersWritten" to text.length,
                 "clearFirst" to clearFirst,
             )
+            if (submit) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val submitted = target.performAction(
+                        AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id,
+                    )
+                    result["submitted"] = submitted
+                    if (submitted) {
+                        result["imeAction"] = "ime_enter"
+                    } else {
+                        result["submitWarning"] =
+                            "Target field did not accept ACTION_IME_ENTER; tap the on-screen submit/search button if needed."
+                    }
+                } else {
+                    result["submitted"] = false
+                    result["submitWarning"] = "ACTION_IME_ENTER requires Android 11+ (API 30+)."
+                }
+            }
+            return result
         } finally {
             @Suppress("DEPRECATION")
             try {
@@ -897,6 +1156,132 @@ class PolyglotPhoneUseService : AccessibilityService() {
                 }
             }
             return null
+        } finally {
+            @Suppress("DEPRECATION")
+            try {
+                root.recycle()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun performClickWithClickableAncestor(
+        node: AccessibilityNodeInfo,
+        action: Int,
+    ): Boolean {
+        if (node.isClickable && node.performAction(action)) {
+            return true
+        }
+        var currentParent = node.parent
+        var hops = 0
+        while (currentParent != null && hops < 3) {
+            val clicked = currentParent.isClickable && currentParent.performAction(action)
+            val nextParent = if (!clicked) currentParent.parent else null
+            @Suppress("DEPRECATION")
+            try {
+                currentParent.recycle()
+            } catch (_: Exception) {
+            }
+            if (clicked) return true
+            currentParent = nextParent
+            hops++
+        }
+        if (currentParent != null) {
+            @Suppress("DEPRECATION")
+            try {
+                currentParent.recycle()
+            } catch (_: Exception) {
+            }
+        }
+        return node.performAction(action)
+    }
+
+    private fun nodeMatchesSelector(node: AccessibilityNodeInfo, selector: UiSelector): Boolean {
+        if (!node.isVisibleToUser) return false
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        if (rect.width() <= 0 || rect.height() <= 0) return false
+
+        val resId = node.viewIdResourceName?.trim().orEmpty()
+        val text = node.text?.toString()?.trim().orEmpty()
+        val desc = node.contentDescription?.toString()?.trim().orEmpty()
+
+        if (!selector.viewId.isNullOrBlank()) {
+            val wanted = selector.viewId.trim()
+            val idMatch = resId.equals(wanted, ignoreCase = true) ||
+                resId.endsWith(":id/$wanted", ignoreCase = true) ||
+                resId.endsWith("/$wanted", ignoreCase = true)
+            if (!idMatch) return false
+        }
+        if (!selector.text.isNullOrBlank()) {
+            if (!text.equals(selector.text.trim(), ignoreCase = true)) return false
+        }
+        if (!selector.desc.isNullOrBlank()) {
+            if (!desc.equals(selector.desc.trim(), ignoreCase = true)) return false
+        }
+        if (!selector.contains.isNullOrBlank()) {
+            val needle = selector.contains.trim()
+            val hayMatch = text.contains(needle, ignoreCase = true) ||
+                desc.contains(needle, ignoreCase = true) ||
+                resId.contains(needle, ignoreCase = true)
+            if (!hayMatch) return false
+        }
+        return true
+    }
+
+    private fun findLiveNodeBySelector(
+        selector: UiSelector,
+        preferEditable: Boolean,
+    ): AccessibilityNodeInfo? {
+        val root = rootInActiveWindow ?: return null
+        val exactMatches = ArrayList<AccessibilityNodeInfo>()
+        val fallbackMatches = ArrayList<AccessibilityNodeInfo>()
+        try {
+            fun walk(node: AccessibilityNodeInfo, depth: Int) {
+                if (depth > 32) return
+                if (nodeMatchesSelector(node, selector)) {
+                    if (!preferEditable || node.isEditable) {
+                        exactMatches.add(AccessibilityNodeInfo.obtain(node))
+                    } else {
+                        fallbackMatches.add(AccessibilityNodeInfo.obtain(node))
+                    }
+                }
+                for (i in 0 until node.childCount) {
+                    val child = node.getChild(i) ?: continue
+                    try {
+                        walk(child, depth + 1)
+                    } finally {
+                        @Suppress("DEPRECATION")
+                        try {
+                            child.recycle()
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            }
+            walk(root, 0)
+            val chosenList = if (exactMatches.isNotEmpty()) exactMatches else fallbackMatches
+            val targetIdx = selector.index.coerceAtLeast(0)
+            val winner = if (targetIdx < chosenList.size) chosenList[targetIdx] else null
+            for (candidate in exactMatches) {
+                if (candidate !== winner) {
+                    @Suppress("DEPRECATION")
+                    try {
+                        candidate.recycle()
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+            for (candidate in fallbackMatches) {
+                if (candidate !== winner) {
+                    @Suppress("DEPRECATION")
+                    try {
+                        candidate.recycle()
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+            return winner
         } finally {
             @Suppress("DEPRECATION")
             try {

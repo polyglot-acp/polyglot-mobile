@@ -105,6 +105,11 @@ abstract interface class PhoneUseBackend {
   });
   Future<Map<String, Object?>> click({
     String? elementId,
+    String? viewId,
+    String? text,
+    String? desc,
+    String? contains,
+    int index = 0,
     int? x,
     int? y,
     bool longPress = false,
@@ -120,7 +125,19 @@ abstract interface class PhoneUseBackend {
   Future<Map<String, Object?>> typeText({
     required String text,
     String? elementId,
+    String? viewId,
+    String? targetText,
+    String? desc,
+    String? contains,
+    int index = 0,
     bool clearFirst = false,
+    bool submit = false,
+  });
+  Future<Map<String, Object?>> waitForWindow({
+    String? targetPackage,
+    String? waitForChangeFrom,
+    int timeoutMs = 3000,
+    int settleMs = 250,
   });
   Future<Map<String, Object?>> globalAction(String action);
   Future<Map<String, Object?>> listApps({String? query, int limit = 60});
@@ -240,11 +257,21 @@ final class MethodChannelPhoneUseBackend implements PhoneUseBackend {
   @override
   Future<Map<String, Object?>> click({
     String? elementId,
+    String? viewId,
+    String? text,
+    String? desc,
+    String? contains,
+    int index = 0,
     int? x,
     int? y,
     bool longPress = false,
   }) => _invokeMap('click', <String, Object?>{
     'elementId': ?elementId,
+    'viewId': ?viewId,
+    'text': ?text,
+    'desc': ?desc,
+    'contains': ?contains,
+    if (index != 0) 'index': index,
     'x': ?x,
     'y': ?y,
     'longPress': longPress,
@@ -271,11 +298,36 @@ final class MethodChannelPhoneUseBackend implements PhoneUseBackend {
   Future<Map<String, Object?>> typeText({
     required String text,
     String? elementId,
+    String? viewId,
+    String? targetText,
+    String? desc,
+    String? contains,
+    int index = 0,
     bool clearFirst = false,
+    bool submit = false,
   }) => _invokeMap('typeText', <String, Object?>{
     'text': text,
     'elementId': ?elementId,
+    'viewId': ?viewId,
+    'targetText': ?targetText,
+    'desc': ?desc,
+    'contains': ?contains,
+    if (index != 0) 'index': index,
     'clearFirst': clearFirst,
+    'submit': submit,
+  });
+
+  @override
+  Future<Map<String, Object?>> waitForWindow({
+    String? targetPackage,
+    String? waitForChangeFrom,
+    int timeoutMs = 3000,
+    int settleMs = 250,
+  }) => _invokeMap('waitForWindow', <String, Object?>{
+    'targetPackage': ?targetPackage,
+    'waitForChangeFrom': ?waitForChangeFrom,
+    'timeoutMs': timeoutMs,
+    'settleMs': settleMs,
   });
 
   @override
@@ -372,13 +424,22 @@ final class PhoneUseService extends ChangeNotifier {
     PhoneUseBackend? backend,
     bool initialEnabled = false,
     DateTime Function()? clock,
+    Future<void> Function(Duration)? sleep,
   }) : _backend = backend ?? MethodChannelPhoneUseBackend(),
        _enabled = initialEnabled,
-       _clock = clock ?? DateTime.now {
+       _clock = clock ?? DateTime.now,
+       _sleep = sleep ?? Future<void>.delayed {
     _backend.setEmergencyStopHandler(_handleNativeEmergencyStop);
   }
 
   static const String mcpServerName = 'polyglot_phone_use';
+
+  static const int maxBatchSteps = 20;
+  static const int defaultBatchStepDelayMs = 100;
+  static const int defaultActionSettleMs = 300;
+  static const int defaultOpenAppSettleMs = 450;
+  static const int defaultWaitTimeoutMs = 3000;
+  static const int maxWaitDurationMs = 5000;
 
   /// Internal payload keys extracted by `PdaMcpServer` into native MCP `image`
   /// content blocks (matching Desktop `PolyglotComputerUseMcpServer`).
@@ -472,6 +533,7 @@ final class PhoneUseService extends ChangeNotifier {
 
   final PhoneUseBackend _backend;
   final DateTime Function() _clock;
+  final Future<void> Function(Duration) _sleep;
 
   bool _enabled;
   PhoneUseRunState _runState = PhoneUseRunState.idle;
@@ -734,16 +796,33 @@ final class PhoneUseService extends ChangeNotifier {
 
   Future<Map<String, Object?>> mcpClick({
     String? elementId,
+    String? viewId,
+    String? text,
+    String? desc,
+    String? contains,
+    int index = 0,
     int? x,
     int? y,
     bool longPress = false,
+    bool returnUiTree = false,
+    int? settleMs,
+    String? waitForPackage,
+    int waitTimeoutMs = defaultWaitTimeoutMs,
+    int maxNodes = 160,
   }) async {
-    final desc = elementId != null && elementId.trim().isNotEmpty
-        ? 'click $elementId${longPress ? " (long)" : ""}'
-        : 'click ($x, $y)${longPress ? " (long)" : ""}';
+    final targetSummary = _describeTarget(
+      elementId: elementId,
+      viewId: viewId,
+      text: text,
+      desc: desc,
+      contains: contains,
+      x: x,
+      y: y,
+    );
+    final summary = 'click $targetSummary${longPress ? " (long)" : ""}';
     final gate = await _preflightGuard(
       tool: 'pu_click',
-      summary: desc,
+      summary: summary,
       requireAccessibility: true,
       overlayLabel: 'PU Tap',
     );
@@ -751,17 +830,30 @@ final class PhoneUseService extends ChangeNotifier {
 
     final raw = await _backend.click(
       elementId: elementId,
+      viewId: viewId,
+      text: text,
+      desc: desc,
+      contains: contains,
+      index: index,
       x: x,
       y: y,
       longPress: longPress,
     );
     _recordAudit(
       tool: 'pu_click',
-      summary: desc,
+      summary: summary,
       allowed: raw['ok'] == true,
       foregroundPackage: _lastStatus.foregroundPackage,
     );
-    return raw;
+    return _attachUiTreeIfRequested(
+      payload: raw,
+      tool: 'pu_click',
+      returnUiTree: returnUiTree,
+      settleMs: settleMs,
+      waitForPackage: waitForPackage,
+      waitTimeoutMs: waitTimeoutMs,
+      maxNodes: maxNodes,
+    );
   }
 
   Future<Map<String, Object?>> mcpSwipe({
@@ -771,6 +863,11 @@ final class PhoneUseService extends ChangeNotifier {
     int? toY,
     String? direction,
     int durationMs = 320,
+    bool returnUiTree = false,
+    int? settleMs,
+    String? waitForPackage,
+    int waitTimeoutMs = defaultWaitTimeoutMs,
+    int maxNodes = 160,
   }) async {
     final desc = direction != null && direction.trim().isNotEmpty
         ? 'swipe $direction'
@@ -797,20 +894,48 @@ final class PhoneUseService extends ChangeNotifier {
       allowed: raw['ok'] == true,
       foregroundPackage: _lastStatus.foregroundPackage,
     );
-    return raw;
+    return _attachUiTreeIfRequested(
+      payload: raw,
+      tool: 'pu_swipe',
+      returnUiTree: returnUiTree,
+      settleMs: settleMs,
+      waitForPackage: waitForPackage,
+      waitTimeoutMs: waitTimeoutMs,
+      maxNodes: maxNodes,
+    );
   }
 
   Future<Map<String, Object?>> mcpTypeText({
     required String text,
     String? elementId,
+    String? viewId,
+    String? targetText,
+    String? desc,
+    String? contains,
+    int index = 0,
     bool clearFirst = false,
+    bool submit = false,
+    bool returnUiTree = false,
+    int? settleMs,
+    String? waitForPackage,
+    int waitTimeoutMs = defaultWaitTimeoutMs,
+    int maxNodes = 160,
   }) async {
     // Never log raw user text into audit logs.
-    final desc =
-        'type ${text.length} chars${elementId != null ? " into $elementId" : ""}';
+    final targetSummary = _describeTarget(
+      elementId: elementId,
+      viewId: viewId,
+      text: targetText,
+      desc: desc,
+      contains: contains,
+    );
+    final summary =
+        'type ${text.length} chars'
+        '${targetSummary.isNotEmpty ? " into $targetSummary" : ""}'
+        '${submit ? " +submit" : ""}';
     final gate = await _preflightGuard(
       tool: 'pu_type',
-      summary: desc,
+      summary: summary,
       requireAccessibility: true,
       overlayLabel: 'PU Input',
     );
@@ -819,18 +944,40 @@ final class PhoneUseService extends ChangeNotifier {
     final raw = await _backend.typeText(
       text: text,
       elementId: elementId,
+      viewId: viewId,
+      targetText: targetText,
+      desc: desc,
+      contains: contains,
+      index: index,
       clearFirst: clearFirst,
+      submit: submit,
     );
     _recordAudit(
       tool: 'pu_type',
-      summary: desc,
+      summary: summary,
       allowed: raw['ok'] == true,
       foregroundPackage: _lastStatus.foregroundPackage,
     );
-    return raw;
+    return _attachUiTreeIfRequested(
+      payload: raw,
+      tool: 'pu_type',
+      returnUiTree: returnUiTree,
+      settleMs: settleMs,
+      waitForPackage: waitForPackage,
+      waitTimeoutMs: waitTimeoutMs,
+      maxNodes: maxNodes,
+    );
   }
 
-  Future<Map<String, Object?>> mcpKey(String action) async {
+  Future<Map<String, Object?>> mcpKey(
+    String action, {
+    bool returnUiTree = false,
+    int? settleMs,
+    String? waitForPackage,
+    int waitTimeoutMs = defaultWaitTimeoutMs,
+    int maxNodes = 160,
+  }) async {
+    final normalizedAction = action.trim().toLowerCase();
     final gate = await _preflightGuard(
       tool: 'pu_key',
       summary: 'key $action',
@@ -838,19 +985,33 @@ final class PhoneUseService extends ChangeNotifier {
       overlayLabel: 'PU Key',
       // Allow navigating back/home away from a blocked screen!
       allowOnSensitiveScreen:
-          action.trim().toLowerCase() == 'back' ||
-          action.trim().toLowerCase() == 'home',
+          normalizedAction == 'back' || normalizedAction == 'home',
     );
     if (gate != null) return gate;
 
+    final previousPackage = _lastStatus.foregroundPackage;
     final raw = await _backend.globalAction(action);
     _recordAudit(
       tool: 'pu_key',
       summary: 'key $action',
       allowed: raw['ok'] == true,
-      foregroundPackage: _lastStatus.foregroundPackage,
+      foregroundPackage: previousPackage,
     );
-    return raw;
+    return _attachUiTreeIfRequested(
+      payload: raw,
+      tool: 'pu_key',
+      returnUiTree: returnUiTree,
+      settleMs: settleMs,
+      waitForPackage: waitForPackage,
+      waitForChangeFrom:
+          (waitForPackage == null &&
+              (normalizedAction == 'home' || normalizedAction == 'back') &&
+              previousPackage.isNotEmpty)
+          ? previousPackage
+          : null,
+      waitTimeoutMs: waitTimeoutMs,
+      maxNodes: maxNodes,
+    );
   }
 
   Future<Map<String, Object?>> mcpListApps({
@@ -878,6 +1039,10 @@ final class PhoneUseService extends ChangeNotifier {
   Future<Map<String, Object?>> mcpOpenApp({
     String? packageName,
     String? appName,
+    bool returnUiTree = true,
+    int? settleMs,
+    int waitTimeoutMs = defaultWaitTimeoutMs,
+    int maxNodes = 160,
   }) async {
     final pkgCandidate = packageName?.trim() ?? '';
     final targetBlock = sensitiveBlockReason(packageName: pkgCandidate);
@@ -900,53 +1065,592 @@ final class PhoneUseService extends ChangeNotifier {
     );
     if (gate != null) return gate;
 
-    // Also resolve appName against denylist before launching.
-    if (pkgCandidate.isEmpty && appName != null && appName.trim().isNotEmpty) {
-      final list = await _backend.listApps(query: appName, limit: 10);
-      final apps = list['apps'];
-      if (apps is List) {
-        final q = appName.trim().toLowerCase();
-        Map<String, Object?>? matched;
-        for (final item in apps) {
-          if (item is Map) {
-            final label = item['label']?.toString().toLowerCase() ?? '';
-            if (label == q) {
-              matched = item.cast<String, Object?>();
-              break;
-            }
-            matched ??= item.cast<String, Object?>();
-          }
-        }
-        final resolvedPkg = matched?['packageName']?.toString() ?? '';
-        final resolvedBlock = sensitiveBlockReason(packageName: resolvedPkg);
-        if (resolvedBlock != null) {
-          _recordAudit(
-            tool: 'pu_open_app',
-            summary: resolvedBlock,
-            allowed: false,
-            foregroundPackage: resolvedPkg,
-          );
-          return <String, Object?>{'ok': false, 'error': resolvedBlock};
-        }
-      }
-    }
+    final appBlock = await _resolveSensitiveAppBlock(
+      packageName: pkgCandidate,
+      appName: appName,
+      tool: 'pu_open_app',
+    );
+    if (appBlock != null) return appBlock;
 
     final raw = await _backend.openApp(
       packageName: packageName,
       appName: appName,
     );
+    final launchedPkg = (raw['packageName'] as String?)?.trim() ?? '';
     _recordAudit(
       tool: 'pu_open_app',
-      summary: 'open ${raw['packageName'] ?? appName ?? packageName}',
+      summary: 'open ${launchedPkg.isNotEmpty ? launchedPkg : (appName ?? packageName)}',
       allowed: raw['ok'] == true,
-      foregroundPackage: (raw['packageName'] as String?) ?? '',
+      foregroundPackage: launchedPkg,
     );
-    return raw;
+    return _attachUiTreeIfRequested(
+      payload: raw,
+      tool: 'pu_open_app',
+      returnUiTree: returnUiTree,
+      settleMs: settleMs,
+      waitForPackage: launchedPkg.isNotEmpty ? launchedPkg : null,
+      waitTimeoutMs: waitTimeoutMs,
+      maxNodes: maxNodes,
+      defaultSettleMs: defaultOpenAppSettleMs,
+    );
+  }
+
+  /// Executes an ordered sequence of Phone Use actions in a single MCP round
+  /// trip with per-step Kill-Switch, sensitive-app denylist, and unexpected
+  /// foreground-window-change protection.
+  Future<Map<String, Object?>> mcpBatch({
+    required List<Map<String, Object?>> steps,
+    int stepDelayMs = defaultBatchStepDelayMs,
+    bool stopOnError = true,
+    bool stopOnWindowChange = true,
+    bool returnUiTree = true,
+    int? settleMs,
+    int waitTimeoutMs = defaultWaitTimeoutMs,
+    int maxNodes = 160,
+  }) async {
+    if (steps.isEmpty) {
+      return const <String, Object?>{
+        'ok': false,
+        'error': 'pu_batch requires at least 1 step.',
+      };
+    }
+    if (steps.length > maxBatchSteps) {
+      return <String, Object?>{
+        'ok': false,
+        'error':
+            'pu_batch supports at most $maxBatchSteps steps per call '
+            '(got ${steps.length}).',
+      };
+    }
+
+    final firstOp = _readString(steps.first, 'op')?.toLowerCase() ?? '';
+    final firstAction = _readString(steps.first, 'action')?.toLowerCase() ?? '';
+    final firstAllowsSensitive =
+        firstOp == 'open_app' ||
+        (firstOp == 'key' && (firstAction == 'back' || firstAction == 'home'));
+
+    final gate = await _preflightGuard(
+      tool: 'pu_batch',
+      summary: 'batch (${steps.length} steps)',
+      requireAccessibility: true,
+      allowOnSensitiveScreen: firstAllowsSensitive,
+      overlayLabel: 'PU Batch (${steps.length})',
+    );
+    if (gate != null) return gate;
+
+    final clampedStepDelayMs = stepDelayMs.clamp(0, 2000);
+    final clampedWaitTimeoutMs = waitTimeoutMs.clamp(100, 15000);
+    var baselinePackage = _lastStatus.foregroundPackage;
+    final results = <Map<String, Object?>>[];
+    var completedSteps = 0;
+    String? stoppedReason;
+    int? stoppedAtStep;
+    String? haltedError;
+
+    for (var i = 0; i < steps.length; i++) {
+      final step = steps[i];
+      final op = _readString(step, 'op')?.toLowerCase() ?? '';
+      final stepAction = _readString(step, 'action')?.toLowerCase() ?? '';
+      final stepAllowsSensitive =
+          op == 'open_app' ||
+          (op == 'key' && (stepAction == 'back' || stepAction == 'home'));
+
+      if (i > 0) {
+        final current = await refreshStatus();
+        if (isEmergencyStopped || current.emergencyStopped) {
+          stoppedReason = 'emergency_stop';
+          stoppedAtStep = i;
+          haltedError =
+              'Phone Use halted by Emergency Kill-Switch'
+              '${_emergencyStopReason != null ? " ($_emergencyStopReason)" : ""}.';
+          break;
+        }
+        if (!current.isReady) {
+          stoppedReason = 'accessibility_disconnected';
+          stoppedAtStep = i;
+          haltedError = 'Android AccessibilityService disconnected mid-batch.';
+          break;
+        }
+        if (!stepAllowsSensitive) {
+          final blocked = sensitiveBlockReason(
+            packageName: current.foregroundPackage,
+            className: current.foregroundClass,
+          );
+          if (blocked != null) {
+            stoppedReason = 'sensitive_app_blocked';
+            stoppedAtStep = i;
+            haltedError = blocked;
+            break;
+          }
+        }
+        if (stopOnWindowChange &&
+            op != 'open_app' &&
+            op != 'key' &&
+            baselinePackage.isNotEmpty &&
+            current.foregroundPackage.isNotEmpty &&
+            current.foregroundPackage != baselinePackage) {
+          stoppedReason = 'window_changed';
+          stoppedAtStep = i;
+          haltedError =
+              'Foreground app changed unexpectedly from $baselinePackage '
+              'to ${current.foregroundPackage}.';
+          break;
+        }
+      }
+
+      Map<String, Object?> stepResult;
+      switch (op) {
+        case 'click':
+          stepResult = await _backend.click(
+            elementId: _readString(step, 'elementId'),
+            viewId: _readString(step, 'viewId'),
+            text: _readString(step, 'text'),
+            desc: _readString(step, 'desc'),
+            contains: _readString(step, 'contains'),
+            index: _readInt(step, 'index') ?? 0,
+            x: _readInt(step, 'x'),
+            y: _readInt(step, 'y'),
+            longPress: step['longPress'] == true,
+          );
+        case 'type':
+          final text = step['text'] is String ? step['text']! as String : '';
+          stepResult = await _backend.typeText(
+            text: text,
+            elementId: _readString(step, 'elementId'),
+            viewId: _readString(step, 'viewId'),
+            targetText: _readString(step, 'targetText'),
+            desc: _readString(step, 'desc'),
+            contains: _readString(step, 'contains'),
+            index: _readInt(step, 'index') ?? 0,
+            clearFirst: step['clearFirst'] == true,
+            submit: step['submit'] == true,
+          );
+        case 'swipe':
+          stepResult = await _backend.swipe(
+            fromX: _readInt(step, 'fromX'),
+            fromY: _readInt(step, 'fromY'),
+            toX: _readInt(step, 'toX'),
+            toY: _readInt(step, 'toY'),
+            direction: _readString(step, 'direction'),
+            durationMs: _readInt(step, 'durationMs') ?? 320,
+          );
+        case 'key':
+          stepResult = await _backend.globalAction(stepAction);
+          if (stepResult['ok'] == true) {
+            final waitRes = await _backend.waitForWindow(
+              waitForChangeFrom:
+                  (stepAction == 'home' || stepAction == 'back') &&
+                      baselinePackage.isNotEmpty
+                  ? baselinePackage
+                  : null,
+              timeoutMs: 800,
+              settleMs: (_readInt(step, 'settleMs') ?? 180).clamp(
+                0,
+                maxWaitDurationMs,
+              ),
+            );
+            final newPkg = (waitRes['foregroundPackage'] as String?)?.trim();
+            if (newPkg != null && newPkg.isNotEmpty) {
+              baselinePackage = newPkg;
+            } else {
+              final refreshed = await refreshStatus();
+              baselinePackage = refreshed.foregroundPackage;
+            }
+          }
+        case 'open_app':
+          final pkg = _readString(step, 'packageName');
+          final appName = _readString(step, 'appName');
+          final targetBlock = sensitiveBlockReason(packageName: pkg ?? '');
+          if (targetBlock != null) {
+            stoppedReason = 'sensitive_app_blocked';
+            stoppedAtStep = i;
+            haltedError = targetBlock;
+            stepResult = <String, Object?>{'ok': false, 'error': targetBlock};
+          } else {
+            final appBlock = await _resolveSensitiveAppBlock(
+              packageName: pkg ?? '',
+              appName: appName,
+              tool: 'pu_batch',
+            );
+            if (appBlock != null) {
+              stoppedReason = 'sensitive_app_blocked';
+              stoppedAtStep = i;
+              haltedError = appBlock['error']?.toString();
+              stepResult = appBlock;
+            } else {
+              stepResult = await _backend.openApp(
+                packageName: pkg,
+                appName: appName,
+              );
+              if (stepResult['ok'] == true) {
+                final launchedPkg =
+                    (stepResult['packageName'] as String?)?.trim() ?? '';
+                final waitRes = await _backend.waitForWindow(
+                  targetPackage: launchedPkg.isNotEmpty ? launchedPkg : null,
+                  timeoutMs:
+                      (_readInt(step, 'waitTimeoutMs') ?? clampedWaitTimeoutMs)
+                          .clamp(100, 15000),
+                  settleMs:
+                      (_readInt(step, 'settleMs') ?? defaultOpenAppSettleMs)
+                          .clamp(0, maxWaitDurationMs),
+                );
+                final landedPkg =
+                    (waitRes['foregroundPackage'] as String?)?.trim() ?? '';
+                if (landedPkg.isNotEmpty) {
+                  baselinePackage = landedPkg;
+                } else if (launchedPkg.isNotEmpty) {
+                  baselinePackage = launchedPkg;
+                }
+                stepResult = <String, Object?>{
+                  ...stepResult,
+                  'windowMatched': waitRes['matched'] == true,
+                };
+              }
+            }
+          }
+        case 'wait':
+          final targetPkg = _readString(step, 'waitForPackage');
+          if (targetPkg != null) {
+            final waitRes = await _backend.waitForWindow(
+              targetPackage: targetPkg,
+              timeoutMs:
+                  (_readInt(step, 'waitTimeoutMs') ?? clampedWaitTimeoutMs)
+                      .clamp(100, 15000),
+              settleMs: (_readInt(step, 'settleMs') ?? 200).clamp(
+                0,
+                maxWaitDurationMs,
+              ),
+            );
+            final landedPkg =
+                (waitRes['foregroundPackage'] as String?)?.trim() ?? '';
+            if (landedPkg.isNotEmpty) {
+              baselinePackage = landedPkg;
+            }
+            stepResult = <String, Object?>{
+              'ok': waitRes['ok'] == true && waitRes['matched'] == true,
+              ...waitRes,
+              if (waitRes['matched'] != true)
+                'error': 'Timed out waiting for package $targetPkg.',
+            };
+          } else {
+            final ms =
+                (_readInt(step, 'ms') ?? _readInt(step, 'durationMs') ?? 250)
+                    .clamp(0, maxWaitDurationMs);
+            if (ms > 0) {
+              await _sleep(Duration(milliseconds: ms));
+            }
+            stepResult = <String, Object?>{'ok': true, 'waitedMs': ms};
+          }
+        default:
+          stepResult = <String, Object?>{
+            'ok': false,
+            'error': 'Unsupported pu_batch step op: "$op".',
+          };
+      }
+
+      final stepOk = stepResult['ok'] == true;
+      if (stepOk) {
+        completedSteps++;
+      }
+      results.add(<String, Object?>{
+        'step': i,
+        'op': op,
+        'ok': stepOk,
+        if (stepResult['method'] != null) 'method': stepResult['method'],
+        if (stepResult['resolvedId'] != null)
+          'resolvedId': stepResult['resolvedId'],
+        if (stepResult['selector'] != null) 'selector': stepResult['selector'],
+        if (stepResult['targetLabel'] != null &&
+            stepResult['targetLabel'].toString().isNotEmpty)
+          'targetLabel': stepResult['targetLabel'],
+        if (stepResult['packageName'] != null)
+          'packageName': stepResult['packageName'],
+        if (stepResult['submitted'] != null)
+          'submitted': stepResult['submitted'],
+        if (stepResult['submitWarning'] != null)
+          'submitWarning': stepResult['submitWarning'],
+        if (stepResult['windowMatched'] != null)
+          'windowMatched': stepResult['windowMatched'],
+        if (stepResult['waitedMs'] != null) 'waitedMs': stepResult['waitedMs'],
+        if (!stepOk && stepResult['error'] != null)
+          'error': stepResult['error'],
+      });
+
+      if (stoppedReason != null) {
+        break;
+      }
+      if (!stepOk && stopOnError) {
+        stoppedReason = 'step_error';
+        stoppedAtStep = i;
+        haltedError =
+            stepResult['error']?.toString() ?? 'Batch step $i ($op) failed.';
+        break;
+      }
+
+      if (i < steps.length - 1 && op != 'wait' && op != 'open_app') {
+        final delayMs =
+            (_readInt(step, 'delayAfterMs') ?? clampedStepDelayMs).clamp(
+              0,
+              2000,
+            );
+        if (delayMs > 0) {
+          await _sleep(Duration(milliseconds: delayMs));
+        }
+      }
+    }
+
+    final batchOk =
+        stoppedReason == null &&
+        results.length == steps.length &&
+        results.every((r) => r['ok'] == true);
+
+    var payload = <String, Object?>{
+      'ok': batchOk,
+      'completedSteps': completedSteps,
+      'totalSteps': steps.length,
+      'results': results,
+      'stoppedReason': ?stoppedReason,
+      'stoppedAtStep': ?stoppedAtStep,
+      if (!batchOk && haltedError != null) 'error': haltedError,
+    };
+
+    _recordAudit(
+      tool: 'pu_batch',
+      summary:
+          'batch $completedSteps/${steps.length} steps'
+          '${stoppedReason != null ? " ($stoppedReason)" : ""}',
+      allowed: batchOk,
+      foregroundPackage: _lastStatus.foregroundPackage,
+    );
+
+    if (returnUiTree) {
+      if (stoppedReason == 'emergency_stop' ||
+          stoppedReason == 'sensitive_app_blocked') {
+        payload = <String, Object?>{
+          ...payload,
+          'uiTreeBlocked': true,
+          'uiTreeError': haltedError ?? 'UI tree withheld by safety guard.',
+        };
+      } else {
+        payload = await _attachUiTreeIfRequested(
+          payload: payload,
+          tool: 'pu_batch',
+          returnUiTree: true,
+          settleMs: settleMs,
+          waitTimeoutMs: clampedWaitTimeoutMs,
+          maxNodes: maxNodes,
+          skipIfPayloadFailed: false,
+        );
+      }
+    }
+    return payload;
   }
 
   // ---------------------------------------------------------------------------
-  // Internal Guardrails
+  // Internal Guardrails & Helpers
   // ---------------------------------------------------------------------------
+
+  Future<Map<String, Object?>?> _resolveSensitiveAppBlock({
+    required String packageName,
+    required String? appName,
+    required String tool,
+  }) async {
+    if (packageName.isNotEmpty || appName == null || appName.trim().isEmpty) {
+      return null;
+    }
+    final list = await _backend.listApps(query: appName, limit: 10);
+    final apps = list['apps'];
+    if (apps is! List) return null;
+
+    final q = appName.trim().toLowerCase();
+    Map<String, Object?>? matched;
+    for (final item in apps) {
+      if (item is Map) {
+        final label = item['label']?.toString().toLowerCase() ?? '';
+        if (label == q) {
+          matched = item.cast<String, Object?>();
+          break;
+        }
+        matched ??= item.cast<String, Object?>();
+      }
+    }
+    final resolvedPkg = matched?['packageName']?.toString() ?? '';
+    final resolvedBlock = sensitiveBlockReason(packageName: resolvedPkg);
+    if (resolvedBlock != null) {
+      _recordAudit(
+        tool: tool,
+        summary: resolvedBlock,
+        allowed: false,
+        foregroundPackage: resolvedPkg,
+      );
+      return <String, Object?>{'ok': false, 'error': resolvedBlock};
+    }
+    return null;
+  }
+
+  Future<Map<String, Object?>> _attachUiTreeIfRequested({
+    required Map<String, Object?> payload,
+    required String tool,
+    required bool returnUiTree,
+    int? settleMs,
+    String? waitForPackage,
+    String? waitForChangeFrom,
+    int waitTimeoutMs = defaultWaitTimeoutMs,
+    int maxNodes = 160,
+    int maxDepth = 18,
+    int defaultSettleMs = defaultActionSettleMs,
+    bool skipIfPayloadFailed = true,
+  }) async {
+    if (skipIfPayloadFailed && payload['ok'] != true) {
+      return payload;
+    }
+
+    final normalizedWaitPkg = waitForPackage?.trim();
+    final hasWaitPkg = normalizedWaitPkg != null && normalizedWaitPkg.isNotEmpty;
+    final hasChangeFrom =
+        waitForChangeFrom != null && waitForChangeFrom.trim().isNotEmpty;
+    final effectiveSettleMs =
+        (settleMs ?? (returnUiTree ? defaultSettleMs : 0)).clamp(
+          0,
+          maxWaitDurationMs,
+        );
+    final shouldWait =
+        returnUiTree || hasWaitPkg || hasChangeFrom || effectiveSettleMs > 0;
+
+    final result = Map<String, Object?>.of(payload);
+
+    if (shouldWait) {
+      if (isEmergencyStopped) {
+        if (returnUiTree) {
+          result['uiTreeBlocked'] = true;
+          result['uiTreeError'] =
+              'Phone Use is halted by Emergency Kill-Switch.';
+        }
+        return result;
+      }
+      final waitRes = await _backend.waitForWindow(
+        targetPackage: hasWaitPkg ? normalizedWaitPkg : null,
+        waitForChangeFrom: hasChangeFrom ? waitForChangeFrom : null,
+        timeoutMs: waitTimeoutMs.clamp(100, 15000),
+        settleMs: effectiveSettleMs,
+      );
+      if (hasWaitPkg) {
+        result['windowMatched'] = waitRes['matched'] == true;
+        if (waitRes['elapsedMs'] != null) {
+          result['waitElapsedMs'] = waitRes['elapsedMs'];
+        }
+      }
+    }
+
+    if (!returnUiTree) {
+      return result;
+    }
+
+    final status = await refreshStatus();
+    if (isEmergencyStopped || status.emergencyStopped) {
+      result['uiTreeBlocked'] = true;
+      result['uiTreeError'] = 'Phone Use is halted by Emergency Kill-Switch.';
+      return result;
+    }
+    if (!status.isReady) {
+      result['uiTreeBlocked'] = true;
+      result['uiTreeError'] =
+          'Android AccessibilityService is not active; unable to capture uiTree.';
+      return result;
+    }
+
+    final preBlock = sensitiveBlockReason(
+      packageName: status.foregroundPackage,
+      className: status.foregroundClass,
+    );
+    if (preBlock != null) {
+      _recordAudit(
+        tool: '$tool:ui_tree',
+        summary: preBlock,
+        allowed: false,
+        foregroundPackage: status.foregroundPackage,
+      );
+      result['uiTreeBlocked'] = true;
+      result['uiTreeError'] = preBlock;
+      return result;
+    }
+
+    final tree = await _backend.inspectUiTree(
+      maxNodes: maxNodes,
+      maxDepth: maxDepth,
+    );
+    final fgPkg = (tree['foregroundPackage'] as String?)?.trim() ?? '';
+    final fgCls = (tree['foregroundClass'] as String?)?.trim() ?? '';
+    final postBlock = sensitiveBlockReason(
+      packageName: fgPkg,
+      className: fgCls,
+    );
+    if (postBlock != null) {
+      _recordAudit(
+        tool: '$tool:ui_tree',
+        summary: postBlock,
+        allowed: false,
+        foregroundPackage: fgPkg,
+      );
+      result['uiTreeBlocked'] = true;
+      result['uiTreeError'] = postBlock;
+      return result;
+    }
+
+    result['uiTree'] = tree;
+    result['xpiaWarning'] = xpiaWarningBanner;
+    return result;
+  }
+
+  static String _describeTarget({
+    String? elementId,
+    String? viewId,
+    String? text,
+    String? desc,
+    String? contains,
+    int? x,
+    int? y,
+  }) {
+    String clip(String value) =>
+        value.length <= 32 ? value : '${value.substring(0, 32)}...';
+
+    if (elementId != null && elementId.trim().isNotEmpty) {
+      return elementId.trim();
+    }
+    final parts = <String>[];
+    if (viewId != null && viewId.trim().isNotEmpty) {
+      parts.add('viewId=${clip(viewId.trim())}');
+    }
+    if (text != null && text.trim().isNotEmpty) {
+      parts.add('text="${clip(text.trim())}"');
+    }
+    if (desc != null && desc.trim().isNotEmpty) {
+      parts.add('desc="${clip(desc.trim())}"');
+    }
+    if (contains != null && contains.trim().isNotEmpty) {
+      parts.add('contains="${clip(contains.trim())}"');
+    }
+    if (parts.isNotEmpty) return parts.join(',');
+    if (x != null && y != null) return '($x, $y)';
+    return '';
+  }
+
+  static String? _readString(Map<String, Object?> map, String key) {
+    final v = map[key];
+    if (v is String) {
+      final t = v.trim();
+      return t.isEmpty ? null : t;
+    }
+    return null;
+  }
+
+  static int? _readInt(Map<String, Object?> map, String key) {
+    final v = map[key];
+    if (v is int) return v;
+    if (v is num) return v.toInt();
+    if (v is String) return int.tryParse(v.trim());
+    return null;
+  }
 
   Future<Map<String, Object?>?> _preflightGuard({
     required String tool,

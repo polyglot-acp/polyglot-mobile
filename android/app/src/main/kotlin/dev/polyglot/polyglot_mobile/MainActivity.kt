@@ -261,11 +261,21 @@ class MainActivity : FlutterActivity() {
                         return@setMethodCallHandler
                     }
                     val elementId = call.argument<String>("elementId")
+                    val viewId = call.argument<String>("viewId")
+                    val text = call.argument<String>("text")
+                    val desc = call.argument<String>("desc")
+                    val contains = call.argument<String>("contains")
+                    val index = call.argument<Int>("index") ?: 0
                     val x = call.argument<Int>("x")
                     val y = call.argument<Int>("y")
                     val longPress = call.argument<Boolean>("longPress") ?: false
                     svc.performClick(
                         elementId = elementId,
+                        viewId = viewId,
+                        text = text,
+                        desc = desc,
+                        contains = contains,
+                        index = index,
                         x = x,
                         y = y,
                         longPress = longPress,
@@ -304,14 +314,45 @@ class MainActivity : FlutterActivity() {
                     }
                     val text = call.argument<String>("text") ?: ""
                     val elementId = call.argument<String>("elementId")
+                    val viewId = call.argument<String>("viewId")
+                    val targetText = call.argument<String>("targetText")
+                    val desc = call.argument<String>("desc")
+                    val contains = call.argument<String>("contains")
+                    val index = call.argument<Int>("index") ?: 0
                     val clearFirst = call.argument<Boolean>("clearFirst") ?: false
+                    val submit = call.argument<Boolean>("submit") ?: false
                     result.success(
                         svc.performTypeText(
                             text = text,
                             elementId = elementId,
+                            viewId = viewId,
+                            targetText = targetText,
+                            desc = desc,
+                            contains = contains,
+                            index = index,
                             clearFirst = clearFirst,
+                            submit = submit,
                         ),
                     )
+                }
+                "waitForWindow" -> {
+                    val svc = PolyglotPhoneUseService.instance
+                    if (svc == null) {
+                        result.success(mapOf("ok" to false, "error" to "AccessibilityService is not connected."))
+                        return@setMethodCallHandler
+                    }
+                    val targetPackage = call.argument<String>("targetPackage")
+                    val waitForChangeFrom = call.argument<String>("waitForChangeFrom")
+                    val timeoutMs = call.argument<Int>("timeoutMs") ?: 3000
+                    val settleMs = call.argument<Int>("settleMs") ?: 250
+                    svc.waitForWindow(
+                        targetPackage = targetPackage,
+                        waitForChangeFrom = waitForChangeFrom,
+                        timeoutMs = timeoutMs,
+                        settleMs = settleMs,
+                    ) { payload ->
+                        runOnUiThread { result.success(payload) }
+                    }
                 }
                 "globalAction" -> {
                     val svc = PolyglotPhoneUseService.instance

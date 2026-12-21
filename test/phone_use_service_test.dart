@@ -25,6 +25,11 @@ final class _FakePhoneUseBackend implements PhoneUseBackend {
   void Function(String reason)? _emergencyHandler;
   bool overlayShown = false;
   final List<String> calls = <String>[];
+  final List<Map<String, Object?>> clickArgs = <Map<String, Object?>>[];
+  final List<Map<String, Object?>> typeArgs = <Map<String, Object?>>[];
+  final List<Map<String, Object?>> waitArgs = <Map<String, Object?>>[];
+  void Function(int callIndex)? onClickHook;
+  void Function(String packageName)? onOpenAppHook;
 
   @override
   String get backendId => 'fake-android-a11y';
@@ -97,12 +102,36 @@ final class _FakePhoneUseBackend implements PhoneUseBackend {
   @override
   Future<Map<String, Object?>> click({
     String? elementId,
+    String? viewId,
+    String? text,
+    String? desc,
+    String? contains,
+    int index = 0,
     int? x,
     int? y,
     bool longPress = false,
   }) async {
-    calls.add('click:${elementId ?? "$x,$y"}');
-    return <String, Object?>{'ok': true, 'method': 'accessibility_click'};
+    final callIndex = clickArgs.length;
+    clickArgs.add(<String, Object?>{
+      'elementId': elementId,
+      'viewId': viewId,
+      'text': text,
+      'desc': desc,
+      'contains': contains,
+      'index': index,
+      'x': x,
+      'y': y,
+      'longPress': longPress,
+    });
+    calls.add(
+      'click:${elementId ?? viewId ?? text ?? desc ?? contains ?? "$x,$y"}',
+    );
+    onClickHook?.call(callIndex);
+    return <String, Object?>{
+      'ok': true,
+      'method': 'accessibility_click',
+      'resolvedId': ?viewId,
+    };
   }
 
   @override
@@ -122,10 +151,56 @@ final class _FakePhoneUseBackend implements PhoneUseBackend {
   Future<Map<String, Object?>> typeText({
     required String text,
     String? elementId,
+    String? viewId,
+    String? targetText,
+    String? desc,
+    String? contains,
+    int index = 0,
     bool clearFirst = false,
+    bool submit = false,
   }) async {
-    calls.add('typeText:${text.length}');
-    return <String, Object?>{'ok': true, 'charactersWritten': text.length};
+    typeArgs.add(<String, Object?>{
+      'text': text,
+      'elementId': elementId,
+      'viewId': viewId,
+      'targetText': targetText,
+      'desc': desc,
+      'contains': contains,
+      'index': index,
+      'clearFirst': clearFirst,
+      'submit': submit,
+    });
+    calls.add('typeText:${text.length}${submit ? "+submit" : ""}');
+    return <String, Object?>{
+      'ok': true,
+      'charactersWritten': text.length,
+      if (submit) 'submitted': true,
+    };
+  }
+
+  @override
+  Future<Map<String, Object?>> waitForWindow({
+    String? targetPackage,
+    String? waitForChangeFrom,
+    int timeoutMs = 3000,
+    int settleMs = 250,
+  }) async {
+    waitArgs.add(<String, Object?>{
+      'targetPackage': targetPackage,
+      'waitForChangeFrom': waitForChangeFrom,
+      'timeoutMs': timeoutMs,
+      'settleMs': settleMs,
+    });
+    calls.add('waitForWindow:${targetPackage ?? waitForChangeFrom ?? "settle"}');
+    final matched =
+        targetPackage == null || status.foregroundPackage == targetPackage;
+    return <String, Object?>{
+      'ok': true,
+      'matched': matched,
+      'elapsedMs': 42,
+      'foregroundPackage': status.foregroundPackage,
+      'foregroundClass': status.foregroundClass,
+    };
   }
 
   @override
@@ -145,6 +220,10 @@ final class _FakePhoneUseBackend implements PhoneUseBackend {
           'label': 'Alipay',
         },
         <String, Object?>{
+          'packageName': 'com.coloros.calculator',
+          'label': 'Calculator',
+        },
+        <String, Object?>{
           'packageName': 'com.example.notes',
           'label': 'Notes',
         },
@@ -157,10 +236,32 @@ final class _FakePhoneUseBackend implements PhoneUseBackend {
     String? packageName,
     String? appName,
   }) async {
-    calls.add('openApp:${packageName ?? appName}');
+    final resolvedPkg =
+        packageName ??
+        (appName?.toLowerCase() == 'calculator'
+            ? 'com.coloros.calculator'
+            : 'com.example.notes');
+    calls.add('openApp:$resolvedPkg');
+    if (onOpenAppHook != null) {
+      onOpenAppHook!(resolvedPkg);
+    } else {
+      status = PhoneUseStatus(
+        accessibilityEnabled: status.accessibilityEnabled,
+        serviceConnected: status.serviceConnected,
+        sdkInt: status.sdkInt,
+        supportsScreenshot: status.supportsScreenshot,
+        screenWidthPx: status.screenWidthPx,
+        screenHeightPx: status.screenHeightPx,
+        density: status.density,
+        foregroundPackage: resolvedPkg,
+        foregroundClass: '$resolvedPkg.MainActivity',
+        emergencyStopped: status.emergencyStopped,
+        emergencyStopReason: status.emergencyStopReason,
+      );
+    }
     return <String, Object?>{
       'ok': true,
-      'packageName': packageName ?? 'com.example.notes',
+      'packageName': resolvedPkg,
     };
   }
 
@@ -421,8 +522,19 @@ void main() {
           ((listResp['result']! as Map)['tools']! as List)
               .map((t) => (t as Map)['name'])
               .toList();
-      expect(tools, hasLength(9));
-      expect(tools, containsAll(<String>['pu_status', 'pu_ui_tree', 'pu_screenshot', 'pu_click']));
+      expect(tools, hasLength(10));
+      expect(tools.first, 'pu_batch');
+      expect(
+        tools,
+        containsAll(<String>[
+          'pu_batch',
+          'pu_status',
+          'pu_ui_tree',
+          'pu_screenshot',
+          'pu_click',
+          'pu_open_app',
+        ]),
+      );
 
       // Screenshot returns JSON metadata text block + native image block.
       final shotResp = await _postRpc(
@@ -452,6 +564,232 @@ void main() {
       expect(content[1]['type'], 'image');
       expect(content[1]['mimeType'], 'image/jpeg');
       expect((content[1]['data'] as String).isNotEmpty, isTrue);
+    });
+
+    test('pu_batch executes calculator sequence in one MCP call with selectors and uiTree', () async {
+      final backend = _FakePhoneUseBackend();
+      final sleeps = <Duration>[];
+      final pu = PhoneUseService(
+        backend: backend,
+        initialEnabled: true,
+        sleep: (d) async => sleeps.add(d),
+      );
+      final server = PdaMcpServer(
+        delegate: _MinimalMcpDelegate(),
+        phoneUseService: pu,
+      );
+      await server.ensureStarted();
+      addTearDown(() async {
+        await server.close();
+        pu.dispose();
+      });
+
+      final batchResp = await _postRpc(
+        port: server.port!,
+        token: server.authTokenForTesting!,
+        path: '/pu',
+        body: const <String, Object?>{
+          'jsonrpc': '2.0',
+          'id': 3,
+          'method': 'tools/call',
+          'params': <String, Object?>{
+            'name': 'pu_batch',
+            'arguments': <String, Object?>{
+              'steps': <Map<String, Object?>>[
+                <String, Object?>{'op': 'open_app', 'appName': 'Calculator'},
+                <String, Object?>{'op': 'click', 'viewId': 'digit_4'},
+                <String, Object?>{'op': 'click', 'text': '2'},
+                <String, Object?>{'op': 'click', 'desc': 'Multiply'},
+                <String, Object?>{'op': 'click', 'contains': '9'},
+                <String, Object?>{'op': 'click', 'viewId': 'digit_9'},
+                <String, Object?>{'op': 'click', 'viewId': 'eq'},
+              ],
+            },
+          },
+        },
+      );
+
+      final rpcResult = (batchResp['result']! as Map).cast<String, Object?>();
+      expect(rpcResult['isError'], isFalse);
+      final content = (rpcResult['content']! as List)
+          .cast<Map<Object?, Object?>>();
+      final payload =
+          jsonDecode(content.first['text']! as String) as Map<String, Object?>;
+
+      expect(payload['ok'], isTrue);
+      expect(payload['completedSteps'], 7);
+      expect(payload['totalSteps'], 7);
+      expect(payload['xpiaWarning'], PhoneUseService.xpiaWarningBanner);
+      final uiTree = (payload['uiTree']! as Map).cast<String, Object?>();
+      expect(uiTree['foregroundPackage'], 'com.coloros.calculator');
+
+      expect(backend.clickArgs, hasLength(6));
+      expect(backend.clickArgs[0]['viewId'], 'digit_4');
+      expect(backend.clickArgs[1]['text'], '2');
+      expect(backend.clickArgs[2]['desc'], 'Multiply');
+      expect(backend.clickArgs[3]['contains'], '9');
+      // 5 inter-step sleeps between the 6 consecutive clicks (open_app uses waitForWindow).
+      expect(sleeps, List<Duration>.filled(5, const Duration(milliseconds: 100)));
+      expect(
+        backend.waitArgs.first['targetPackage'],
+        'com.coloros.calculator',
+      );
+    });
+  });
+
+  group('PhoneUseService Tier-1 v2 (batch guards, selectors, submit, returnUiTree)', () {
+    test('pu_batch enforces Kill-Switch, unexpected window change, sensitive app landing, and step cap', () async {
+      // 1. Step cap (> 20) rejected before touching backend.
+      final capBackend = _FakePhoneUseBackend();
+      final capPu = PhoneUseService(
+        backend: capBackend,
+        initialEnabled: true,
+        sleep: (_) async {},
+      );
+      addTearDown(capPu.dispose);
+      final tooMany = await capPu.mcpBatch(
+        steps: List<Map<String, Object?>>.generate(
+          21,
+          (_) => const <String, Object?>{'op': 'wait', 'ms': 0},
+        ),
+      );
+      expect(tooMany['ok'], isFalse);
+      expect(tooMany['error'].toString(), contains('at most 20'));
+      expect(capBackend.calls, isEmpty);
+
+      // 2. Mid-batch Kill-Switch stops before step 1 and withholds uiTree.
+      final ksBackend = _FakePhoneUseBackend();
+      ksBackend.onClickHook = (idx) {
+        if (idx == 0) ksBackend.simulateOverlayStop('STOP button tapped');
+      };
+      final ksPu = PhoneUseService(
+        backend: ksBackend,
+        initialEnabled: true,
+        sleep: (_) async {},
+      );
+      addTearDown(ksPu.dispose);
+      final ksRes = await ksPu.mcpBatch(
+        steps: const <Map<String, Object?>>[
+          <String, Object?>{'op': 'click', 'text': 'First'},
+          <String, Object?>{'op': 'click', 'text': 'Second'},
+        ],
+      );
+      expect(ksRes['ok'], isFalse);
+      expect(ksRes['stoppedReason'], 'emergency_stop');
+      expect(ksRes['stoppedAtStep'], 1);
+      expect(ksRes['uiTreeBlocked'], isTrue);
+      expect(ksRes.containsKey('uiTree'), isFalse);
+      expect(ksBackend.clickArgs, hasLength(1));
+
+      // 3. Unexpected app switch halts next step and attaches current uiTree for recovery.
+      final winBackend = _FakePhoneUseBackend();
+      winBackend.onClickHook = (idx) {
+        if (idx == 0) {
+          winBackend.status = const PhoneUseStatus(
+            accessibilityEnabled: true,
+            serviceConnected: true,
+            foregroundPackage: 'com.example.adpopup',
+            foregroundClass: 'com.example.adpopup.AdActivity',
+          );
+        }
+      };
+      final winPu = PhoneUseService(
+        backend: winBackend,
+        initialEnabled: true,
+        sleep: (_) async {},
+      );
+      addTearDown(winPu.dispose);
+      final winRes = await winPu.mcpBatch(
+        steps: const <Map<String, Object?>>[
+          <String, Object?>{'op': 'click', 'text': 'Open Item'},
+          <String, Object?>{'op': 'click', 'text': 'Confirm'},
+        ],
+      );
+      expect(winRes['ok'], isFalse);
+      expect(winRes['stoppedReason'], 'window_changed');
+      expect(winRes['stoppedAtStep'], 1);
+      expect(winRes['uiTree'], isA<Map<String, Object?>>());
+      expect(winBackend.clickArgs, hasLength(1));
+
+      // 4. Landing in a sensitive app mid-batch halts and NEVER leaks uiTree.
+      final sensBackend = _FakePhoneUseBackend();
+      sensBackend.onClickHook = (idx) {
+        if (idx == 0) {
+          sensBackend.status = const PhoneUseStatus(
+            accessibilityEnabled: true,
+            serviceConnected: true,
+            foregroundPackage: 'com.eg.android.AlipayGphone',
+            foregroundClass: 'com.alipay.mobile.quinox.LauncherActivity',
+          );
+        }
+      };
+      final sensPu = PhoneUseService(
+        backend: sensBackend,
+        initialEnabled: true,
+        sleep: (_) async {},
+      );
+      addTearDown(sensPu.dispose);
+      final sensRes = await sensPu.mcpBatch(
+        steps: const <Map<String, Object?>>[
+          <String, Object?>{'op': 'click', 'text': 'Pay'},
+          <String, Object?>{'op': 'click', 'text': 'Next'},
+        ],
+      );
+      expect(sensRes['ok'], isFalse);
+      expect(sensRes['stoppedReason'], 'sensitive_app_blocked');
+      expect(sensRes['uiTreeBlocked'], isTrue);
+      expect(sensRes.containsKey('uiTree'), isFalse);
+      expect(sensBackend.calls.contains('inspectUiTree'), isFalse);
+    });
+
+    test('pu_type forwards live selectors + submit:true and pu_open_app returns post-settle uiTree safely', () async {
+      final backend = _FakePhoneUseBackend();
+      final pu = PhoneUseService(
+        backend: backend,
+        initialEnabled: true,
+        sleep: (_) async {},
+      );
+      addTearDown(pu.dispose);
+
+      final typeRes = await pu.mcpTypeText(
+        text: 'secret-search-query',
+        viewId: 'search_src_text',
+        submit: true,
+        returnUiTree: true,
+      );
+      expect(typeRes['ok'], isTrue);
+      expect(typeRes['submitted'], isTrue);
+      expect(typeRes['uiTree'], isA<Map<String, Object?>>());
+      expect(typeRes['xpiaWarning'], PhoneUseService.xpiaWarningBanner);
+      expect(backend.typeArgs.single['viewId'], 'search_src_text');
+      expect(backend.typeArgs.single['submit'], isTrue);
+      // Privacy check: raw typed text must never appear in audit logs.
+      expect(
+        pu.auditLog.any((e) => e.summary.contains('secret-search-query')),
+        isFalse,
+      );
+
+      // pu_open_app defaults returnUiTree: true and waits for target package.
+      final openRes = await pu.mcpOpenApp(packageName: 'com.coloros.calculator');
+      expect(openRes['ok'], isTrue);
+      expect(openRes['windowMatched'], isTrue);
+      expect(openRes['uiTree'], isA<Map<String, Object?>>());
+      expect(backend.waitArgs.last['targetPackage'], 'com.coloros.calculator');
+      expect(backend.waitArgs.last['settleMs'], 450);
+
+      // If an app launch lands on a sensitive WeChat Pay activity, uiTree is withheld.
+      backend.onOpenAppHook = (_) {
+        backend.status = const PhoneUseStatus(
+          accessibilityEnabled: true,
+          serviceConnected: true,
+          foregroundPackage: 'com.tencent.mm',
+          foregroundClass: 'com.tencent.mm.plugin.wallet.ui.WalletUI',
+        );
+      };
+      final wxRes = await pu.mcpOpenApp(packageName: 'com.tencent.mm');
+      expect(wxRes['ok'], isTrue);
+      expect(wxRes['uiTreeBlocked'], isTrue);
+      expect(wxRes.containsKey('uiTree'), isFalse);
     });
   });
 
