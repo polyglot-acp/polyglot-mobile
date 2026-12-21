@@ -38,6 +38,7 @@ final class PdaSessionRuntimeState {
     this.queuePauseReason,
     this.steerPhase = 'idle',
     this.steerBufferedPrompts = const <PdaQueuedPrompt>[],
+    this.plan = const <Map<String, Object?>>[],
   });
 
   final String activityState;
@@ -48,6 +49,7 @@ final class PdaSessionRuntimeState {
   final String? queuePauseReason;
   final String steerPhase;
   final List<PdaQueuedPrompt> steerBufferedPrompts;
+  final List<Map<String, Object?>> plan;
 
   bool get isSteering => steerPhase.isNotEmpty && steerPhase != 'idle';
   bool get hasQueuedWork =>
@@ -67,6 +69,7 @@ final class PdaSessionRuntimeState {
     bool clearQueuePauseReason = false,
     String? steerPhase,
     List<PdaQueuedPrompt>? steerBufferedPrompts,
+    List<Map<String, Object?>>? plan,
   }) => PdaSessionRuntimeState(
     activityState: activityState ?? this.activityState,
     detail: clearDetail ? null : (detail ?? this.detail),
@@ -80,6 +83,7 @@ final class PdaSessionRuntimeState {
         : (queuePauseReason ?? this.queuePauseReason),
     steerPhase: steerPhase ?? this.steerPhase,
     steerBufferedPrompts: steerBufferedPrompts ?? this.steerBufferedPrompts,
+    plan: plan ?? this.plan,
   );
 }
 
@@ -117,11 +121,12 @@ final class PdaResolvedRunStatus {
 
   bool get isActive =>
       phase == PdaRunPhase.connecting ||
-      phase == PdaRunPhase.syncing ||
       phase == PdaRunPhase.thinking ||
       phase == PdaRunPhase.working ||
       phase == PdaRunPhase.talking ||
       phase == PdaRunPhase.steering;
+
+  bool get isSyncing => phase == PdaRunPhase.syncing;
 
   bool get isAttention =>
       phase == PdaRunPhase.needsApproval ||
@@ -177,6 +182,21 @@ final class PdaSessionMirrorStore {
   PdaSessionRuntimeState runtimeStateFor(String nodeId, String sessionId) =>
       _runtimeStates[mirrorKey(nodeId, sessionId)] ??
       const PdaSessionRuntimeState();
+
+  /// Updates the live execution plan steps for `(nodeId, sessionId)` (e.g.
+  /// from the built-in `polyglot_plan:update_plan` MCP tool).
+  void updatePlan(
+    String nodeId,
+    String sessionId,
+    List<Map<String, Object?>> steps,
+  ) {
+    final key = mirrorKey(nodeId, sessionId);
+    final prev = _runtimeStates[key] ?? const PdaSessionRuntimeState();
+    _runtimeStates[key] = prev.copyWith(
+      plan: List<Map<String, Object?>>.unmodifiable(steps),
+    );
+    onChanged?.call();
+  }
 
   /// Derives a clear, prioritized status summary combining Hub connectivity,
   /// pending approvals, mid-turn steering, `acpd-core` activity state, open
@@ -453,13 +473,34 @@ final class PdaSessionMirrorStore {
     }
   }
 
-  /// Marks every tracked mirror for `fromSeq` catch-up after a reconnect.
-  void beginReconnectResyncAll() {
+  /// Marks tracked remote mirrors for `fromSeq` catch-up after a Hub reconnect.
+  ///
+  /// Mirrors belonging to [excludeNodeId] (e.g. `android-local`) are skipped
+  /// because in-process local sessions do not traverse the remote Relay Hub.
+  void beginReconnectResyncAll({String? excludeNodeId}) {
     final now = _clock();
+    final excludePrefix =
+        (excludeNodeId != null && excludeNodeId.isNotEmpty)
+        ? '$excludeNodeId::'
+        : null;
     for (final entry in _trackers.entries) {
+      if (excludePrefix != null && entry.key.startsWith(excludePrefix)) {
+        continue;
+      }
       entry.value.beginReconnectResync();
       _resyncRequestedAt[entry.key] = now;
     }
+  }
+
+  /// Clears only remote mirrors, preserving [localNodeId] mirrors across
+  /// Relay Hub disconnects/unpair cycles.
+  void clearRemoteMirrors({required String localNodeId}) {
+    final localPrefix = '$localNodeId::';
+    _mirrors.removeWhere((k, _) => !k.startsWith(localPrefix));
+    _runtimeStates.removeWhere((k, _) => !k.startsWith(localPrefix));
+    _trackers.removeWhere((k, _) => !k.startsWith(localPrefix));
+    _resyncRequestedAt.removeWhere((k, _) => !k.startsWith(localPrefix));
+    onChanged?.call();
   }
 
   /// Returns subscribed `(nodeId, sessionId, fromSeq)` targets for a single
@@ -727,6 +768,14 @@ final class PdaSessionMirrorStore {
         (headerMap['lastStopReason'] as String?) ??
         (env.payload['lastStopReason'] as String?);
 
+    final rawPlan = env.payload['plan'];
+    final parsedPlan = rawPlan is List
+        ? rawPlan
+              .whereType<Map<Object?, Object?>>()
+              .map((m) => m.map((k, v) => MapEntry(k.toString(), v)))
+              .toList(growable: false)
+        : (_runtimeStates[key]?.plan ?? const <Map<String, Object?>>[]);
+
     _runtimeStates[key] = PdaSessionRuntimeState(
       activityState: rawActivity.isNotEmpty ? rawActivity : 'idle',
       detail: snapshotDetail,
@@ -736,6 +785,7 @@ final class PdaSessionMirrorStore {
       queuePauseReason: isQueuePaused ? queuePauseReason : null,
       steerPhase: steerPhase.isNotEmpty ? steerPhase : 'idle',
       steerBufferedPrompts: steerBuffered,
+      plan: List<Map<String, Object?>>.unmodifiable(parsedPlan),
     );
 
     _mirrors[key] =
@@ -1032,6 +1082,17 @@ final class PdaSessionMirrorStore {
                 : 'idle',
             steerBufferedPrompts: nextBuffered,
           );
+        case 'plan_update':
+          final rawPlan = op['entries'] ?? op['plan'];
+          if (rawPlan is List) {
+            final nextPlan = rawPlan
+                .whereType<Map<Object?, Object?>>()
+                .map((m) => m.map((k, v) => MapEntry(k.toString(), v)))
+                .toList(growable: false);
+            runtimeState = runtimeState.copyWith(
+              plan: List<Map<String, Object?>>.unmodifiable(nextPlan),
+            );
+          }
       }
     }
 

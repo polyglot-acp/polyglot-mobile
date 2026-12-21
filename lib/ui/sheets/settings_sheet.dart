@@ -63,6 +63,9 @@ void showPdaSettingsSheet(BuildContext context, PdaController controller) {
                   const SizedBox(height: 18),
                   _LocalEngineDiagnosticsCard(
                     diagnostics: diag,
+                    mcpRunning: controller.mcpServer.isRunning,
+                    mcpPort: controller.mcpServer.port,
+                    mcpToolCount: controller.mcpServer.appToolCount + 1,
                     onProbe: () => unawaited(controller.runLocalExecProbe()),
                     onManageProviders: () {
                       Navigator.of(sheetCtx).pop();
@@ -434,11 +437,17 @@ final class _TierChip extends StatelessWidget {
 final class _LocalEngineDiagnosticsCard extends StatelessWidget {
   const _LocalEngineDiagnosticsCard({
     required this.diagnostics,
+    required this.mcpRunning,
+    required this.mcpPort,
+    required this.mcpToolCount,
     required this.onProbe,
     required this.onManageProviders,
   });
 
   final LocalRuntimeDiagnostics diagnostics;
+  final bool mcpRunning;
+  final int? mcpPort;
+  final int mcpToolCount;
   final VoidCallback onProbe;
   final VoidCallback onManageProviders;
 
@@ -554,6 +563,29 @@ final class _LocalEngineDiagnosticsCard extends StatelessWidget {
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: PolyglotTypography.monoBadge(c.textMuted, size: 10.5),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 5),
+          Row(
+            children: [
+              StatusDot(
+                color: mcpRunning ? c.statusOk : c.textMuted,
+                size: 6,
+              ),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  mcpRunning && mcpPort != null
+                      ? 'Built-in MCP: polyglot_app + polyglot_plan ($mcpToolCount tools · 127.0.0.1:$mcpPort)'
+                      : 'Built-in MCP: Standby (starts with local engine)',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: PolyglotTypography.monoBadge(
+                    mcpRunning ? c.textSecondary : c.textMuted,
+                    size: 10.5,
+                  ),
                 ),
               ),
             ],

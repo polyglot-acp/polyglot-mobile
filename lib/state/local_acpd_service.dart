@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:acp/acp.dart';
 import 'package:flutter/foundation.dart';
@@ -31,6 +32,7 @@ abstract final class LocalHubMessageType {
   static const String projectsAdd = 'projects.add';
   static const String sessionEntryAppend = 'session.entry.append';
   static const String sessionHydrate = 'session.hydrate';
+  static const String sessionUpdate = 'session.update';
   static const String sessionDelete = 'session.delete';
   static const String promptQueueControl = 'prompt.queue.control';
 }
@@ -238,17 +240,24 @@ typedef LocalProcessRunner =
       Map<String, String>? environment,
     });
 
+/// Resolves built-in ACP `mcpServers` descriptors for a local session
+/// (invoked freshly on `session.create`, `session.hydrate`, and `prompt.send`).
+typedef LocalMcpServersProvider =
+    Future<List<Map<String, Object?>>> Function(String? sessionId);
+
 /// Manages the in-process Rust `libacpd_ffi.so` engine and private sandbox
 /// directories (`runtime/`, `providers/`, `workspaces/`) on Android devices.
 ///
-/// Zero TCP ports, zero cross-app intents, and zero loopback tokens are needed:
-/// Dart communicates directly with Rust `AcpdEngine` over `dart:ffi`.
+/// Zero TCP ports, zero cross-app intents, and zero loopback tokens are needed
+/// for Dart <-> Rust FFI itself; built-in loopback MCP servers are injected
+/// dynamically per session via [mcpServersProvider].
 final class LocalAcpdService {
   LocalAcpdService({
     Future<Directory> Function()? supportDirProvider,
     Future<String> Function()? nativeLibDirProvider,
     LocalLinuxContainer? linuxContainer,
     LocalSessionStore? sessionStore,
+    LocalMcpServersProvider? mcpServersProvider,
     this.onChanged,
     this.onEnvelope,
     @visibleForTesting this.testEnvelopeSender,
@@ -269,6 +278,7 @@ final class LocalAcpdService {
        _sessionStore = sessionStore ?? LocalSessionStore(),
        _localNode = initialLocalNode,
        _diagnostics = initialDiagnostics ?? const LocalRuntimeDiagnostics() {
+    _mcpServersProvider = mcpServersProvider;
     if (_diagnostics.runtimeDir.isNotEmpty) {
       _runtimeStatus = LocalRuntimeStatus.inspect(_diagnostics.runtimeDir);
     }
@@ -310,8 +320,40 @@ final class LocalAcpdService {
   final Future<String> Function() _nativeLibDirProvider;
   final LocalLinuxContainer _linuxContainer;
   final LocalSessionStore _sessionStore;
+  LocalMcpServersProvider? _mcpServersProvider;
   final void Function()? onChanged;
   final void Function(HubEnvelope envelope)? onEnvelope;
+
+  /// Registers or replaces the async provider returning built-in ACP
+  /// `mcpServers` entries for local sessions.
+  void setMcpServersProvider(LocalMcpServersProvider? provider) {
+    _mcpServersProvider = provider;
+  }
+
+  Future<List<Map<String, Object?>>> _resolveMcpServers(
+    String? sessionId,
+  ) async {
+    final provider = _mcpServersProvider;
+    if (provider == null) return const <Map<String, Object?>>[];
+    try {
+      return await provider(sessionId);
+    } catch (err) {
+      PdaDiagnosticsLog.instance.warn(
+        'local',
+        'Failed resolving built-in MCP servers: $err',
+      );
+      return const <Map<String, Object?>>[];
+    }
+  }
+
+  static String _generateLocalSessionId() {
+    final rng = Random.secure();
+    final buf = StringBuffer('sess_');
+    for (var i = 0; i < 8; i++) {
+      buf.write(rng.nextInt(256).toRadixString(16).padLeft(2, '0'));
+    }
+    return buf.toString();
+  }
   @visibleForTesting
   final void Function(HubEnvelope envelope)? testEnvelopeSender;
   final LocalProcessRunner _processRunner;
@@ -721,6 +763,12 @@ final class LocalAcpdService {
     }
 
     _notify();
+    if (isAvailable) {
+      // Warm-start the embedded loopback MCP server before replaying sessions
+      // so both Settings status and hydrated sessions get the fresh port/token.
+      await _resolveMcpServers(null);
+      _notify();
+    }
     if (isAvailable && _savedProviders.isNotEmpty) {
       await _replaySavedProviders();
     }
@@ -741,10 +789,15 @@ final class LocalAcpdService {
     for (final rec in saved.reversed) {
       if (_disposed || !isAvailable) break;
       try {
+        final mcpServers = await _resolveMcpServers(rec.sessionId);
+        final hydratePayload = rec.toHydratePayload();
+        if (mcpServers.isNotEmpty) {
+          hydratePayload['mcpServers'] = mcpServers;
+        }
         final env = HubEnvelope(
           type: LocalHubMessageType.sessionHydrate,
           nodeId: kLocalPhoneNodeId,
-          payload: rec.toHydratePayload(),
+          payload: hydratePayload,
         );
         final ack = await _sendCorrelated(env);
         final rawSession = ack['session'];
@@ -1058,11 +1111,15 @@ final class LocalAcpdService {
               ? _diagnostics.workspacesDir.trim()
               : null);
 
+    final sessionId = _generateLocalSessionId();
+    final mcpServers = await _resolveMcpServers(sessionId);
+
     final env = HubEnvelope(
       type: HubMessageType.sessionCreate,
       nodeId: kLocalPhoneNodeId,
       payload: <String, Object?>{
         'nodeId': kLocalPhoneNodeId,
+        'sessionId': sessionId,
         if (agentId != null && agentId.trim().isNotEmpty)
           'agentId': agentId.trim(),
         if (projectId != null && projectId.trim().isNotEmpty)
@@ -1070,6 +1127,7 @@ final class LocalAcpdService {
         'workspacePath': ?effectiveWorkspace,
         if (title != null && title.trim().isNotEmpty) 'title': title.trim(),
         if (bypassPermissions) 'bypassPermissions': true,
+        if (mcpServers.isNotEmpty) 'mcpServers': mcpServers,
       },
     );
 
@@ -1118,6 +1176,38 @@ final class LocalAcpdService {
     );
     _upsertLocalNodeSession(created);
     return created;
+  }
+
+  /// Updates a local session's title and/or pinned state via `session.update`
+  /// and persists the metadata change atomically.
+  Future<void> updateSessionMetadata({
+    required String sessionId,
+    String? title,
+    bool? pinned,
+  }) async {
+    final cleanId = sessionId.trim();
+    if (cleanId.isEmpty) return;
+    final env = HubEnvelope(
+      type: LocalHubMessageType.sessionUpdate,
+      nodeId: kLocalPhoneNodeId,
+      payload: <String, Object?>{
+        'sessionId': cleanId,
+        if (title != null) 'title': title.trim(),
+        'pinned': ?pinned,
+      },
+    );
+    await _sendCorrelated(env);
+    _sessionStore.recordMetadataUpdate(cleanId, title: title, pinned: pinned);
+    final cur = _localNode;
+    if (cur != null && title != null && title.trim().isNotEmpty) {
+      final next = cur.sessions
+          .map((s) => s.id == cleanId ? s.copyWith(title: title.trim()) : s)
+          .toList(growable: false);
+      _localNode = cur.copyWith(
+        sessions: List<HubRemoteSession>.unmodifiable(next),
+      );
+      _notify();
+    }
   }
 
   /// Deletes a local session from `AcpdEngine` and removes its persisted file.
@@ -1193,6 +1283,7 @@ final class LocalAcpdService {
     final trimmed = prompt.trim();
     if (trimmed.isEmpty) return;
     final normalizedMode = dispatchMode == 'steer' ? 'steer' : 'normal';
+    final mcpServers = await _resolveMcpServers(sessionId);
     final env = HubEnvelope(
       type: HubMessageType.promptSend,
       nodeId: kLocalPhoneNodeId,
@@ -1203,6 +1294,7 @@ final class LocalAcpdService {
         if (forceInterrupt) 'forceInterrupt': true,
         if (senderDeviceName != null && senderDeviceName.trim().isNotEmpty)
           'senderDeviceName': senderDeviceName.trim(),
+        if (mcpServers.isNotEmpty) 'mcpServers': mcpServers,
       },
     );
     await _sendCorrelated(env);

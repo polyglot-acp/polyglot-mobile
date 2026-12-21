@@ -472,6 +472,7 @@ final class _ChatScreenState extends State<ChatScreen> {
                       size: 5.5,
                       pulsing:
                           resolvedStatus.isActive ||
+                          resolvedStatus.isSyncing ||
                           resolvedStatus.phase == PdaRunPhase.needsApproval,
                     ),
                     const SizedBox(width: 6),
@@ -645,7 +646,9 @@ final class _ChatScreenState extends State<ChatScreen> {
                     },
                   ),
                 if (pendingApprovals.isEmpty &&
-                    (resolvedStatus.isActive || resolvedStatus.isAttention))
+                    (resolvedStatus.isActive ||
+                        resolvedStatus.isSyncing ||
+                        resolvedStatus.isAttention))
                   _buildLiveStatusBanner(
                     context,
                     resolvedStatus: resolvedStatus,
@@ -749,7 +752,7 @@ final class _ChatScreenState extends State<ChatScreen> {
           StatusDot(
             color: tint,
             size: 6,
-            pulsing: resolvedStatus.isActive,
+            pulsing: resolvedStatus.isActive || resolvedStatus.isSyncing,
           ),
           const SizedBox(width: 7),
           Flexible(

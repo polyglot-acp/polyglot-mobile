@@ -689,6 +689,81 @@ void main() {
         expect(remoteDisconnected.phase, PdaRunPhase.disconnected);
       },
     );
+
+    test(
+      'reconnect resync and remote mirror clear never taint local phone sessions',
+      () {
+        final store = PdaSessionMirrorStore();
+        store.handleSessionSnapshot(
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: 'android-local',
+            payload: <String, Object?>{
+              'sessionId': 's-local',
+              'seq': 3,
+              'header': <String, Object?>{
+                'id': 's-local',
+                'nodeId': 'android-local',
+                'title': 'On-device session',
+                'agentId': 'agy',
+                'status': 'idle',
+              },
+              'entries': const <Object?>[],
+            },
+          ),
+        );
+        store.handleSessionSnapshot(
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: 'node-cloud-1',
+            payload: <String, Object?>{
+              'sessionId': 's-remote',
+              'seq': 7,
+              'header': <String, Object?>{
+                'id': 's-remote',
+                'nodeId': 'node-cloud-1',
+                'title': 'Cloud session',
+                'agentId': 'agy',
+                'status': 'idle',
+              },
+              'entries': const <Object?>[],
+            },
+          ),
+        );
+
+        // Relay Hub disconnect marks remote mirrors for resync, never local ones.
+        store.beginReconnectResyncAll(excludeNodeId: 'android-local');
+
+        expect(store.isAwaitingResync('android-local', 's-local'), isFalse);
+        expect(store.isAwaitingResync('node-cloud-1', 's-remote'), isTrue);
+
+        final localStatus = store.resolveRunStatus(
+          'android-local',
+          's-local',
+          isLocal: true,
+          isConnected: false,
+        );
+        expect(localStatus.phase, PdaRunPhase.idle);
+        expect(localStatus.isActive, isFalse);
+        expect(localStatus.isSyncing, isFalse);
+
+        // Remote syncing state is distinct from active execution (no Stop/Queue buttons).
+        final remoteStatus = store.resolveRunStatus(
+          'node-cloud-1',
+          's-remote',
+          isLocal: false,
+          isConnected: true,
+        );
+        expect(remoteStatus.phase, PdaRunPhase.syncing);
+        expect(remoteStatus.isActive, isFalse);
+        expect(remoteStatus.isSyncing, isTrue);
+
+        // Clearing remote mirrors preserves local phone mirrors.
+        store.clearRemoteMirrors(localNodeId: 'android-local');
+        expect(store.mirrorFor('android-local', 's-local'), isNotNull);
+        expect(store.mirrorFor('node-cloud-1', 's-remote'), isNull);
+      },
+    );
   });
 
   group('PdaSettings', () {

@@ -7,8 +7,10 @@ import 'package:polyglot_core/polyglot_core.dart';
 import 'local_acpd_service.dart';
 import 'local_linux_container.dart';
 import 'local_runtime_installer.dart';
+import 'local_session_store.dart';
 import 'pda_diagnostics_log.dart';
 import 'pda_keep_alive_coordinator.dart';
+import 'pda_mcp_server.dart';
 import 'pda_self_updater.dart';
 import 'pda_session_mirror.dart';
 import 'pda_settings_store.dart';
@@ -55,6 +57,14 @@ final class PdaController extends ChangeNotifier {
         _notifyIfAlive();
       });
       _localEnvelopeSub = _localAcpd!.envelopeStream.listen(_handleEnvelope);
+    }
+    _mcpServer = PdaMcpServer(delegate: _PdaControllerMcpDelegate(this));
+    if (_localAcpd != null) {
+      _localAcpd!.setMcpServersProvider((sessionId) async {
+        if (_disposed) return const <Map<String, Object?>>[];
+        await _mcpServer.ensureStarted();
+        return _mcpServer.mcpServersForSession(sessionId);
+      });
     }
     if (localRuntimeInstaller != null) {
       _localRuntimeInstaller = localRuntimeInstaller;
@@ -109,15 +119,15 @@ final class PdaController extends ChangeNotifier {
       onTeardown: ({required preserveMirrors}) {
         _knownOnlineRemoteNodeIds.clear();
         if (!preserveMirrors) {
-          _mirrors.clear();
+          _mirrors.clearRemoteMirrors(localNodeId: kLocalPhoneNodeId);
         }
       },
       onUnexpectedDisconnect: () {
         _diagnosticsLog.warn(
           'sync',
-          'Hub WebSocket disconnected unexpectedly; marking mirrors for resync',
+          'Hub WebSocket disconnected unexpectedly; marking remote mirrors for resync',
         );
-        _mirrors.beginReconnectResyncAll();
+        _mirrors.beginReconnectResyncAll(excludeNodeId: kLocalPhoneNodeId);
       },
       onAfterConnectedRefresh: ({
         required isAutoReconnect,
@@ -149,6 +159,7 @@ final class PdaController extends ChangeNotifier {
   final PdaSettingsStore _settingsStore;
   final PdaDiagnosticsLog _diagnosticsLog;
   LocalAcpdService? _localAcpd;
+  late final PdaMcpServer _mcpServer;
   late final LocalRuntimeInstaller _localRuntimeInstaller;
   late final bool _ownsLocalRuntimeInstaller;
   late final PdaSelfUpdater _selfUpdater;
@@ -175,6 +186,7 @@ final class PdaController extends ChangeNotifier {
   PdaSettings get settings => _settings;
   PdaDiagnosticsLog get diagnosticsLog => _diagnosticsLog;
   PdaKeepAliveCoordinator get keepAlive => _keepAlive;
+  PdaMcpServer get mcpServer => _mcpServer;
   PdaSleepTier get sleepTier => PdaSleepTier.fromId(_settings.sleepTier);
   bool get initialized => _initialized;
   bool get isPaired => _settings.isPaired;
@@ -484,7 +496,7 @@ final class PdaController extends ChangeNotifier {
   Future<void> unpair() async {
     await _transport.disconnect(clearError: true, clearConfig: true);
     _transport.clearLastHealth();
-    _mirrors.clear();
+    _mirrors.clearRemoteMirrors(localNodeId: kLocalPhoneNodeId);
     _settings = _settings.clearPairing();
     _localOnlyMode = false;
     _actionError = null;
@@ -1037,8 +1049,280 @@ final class PdaController extends ChangeNotifier {
     }
     unawaited(_localChangeSub?.cancel());
     unawaited(_localEnvelopeSub?.cancel());
+    unawaited(_mcpServer.close());
     _localAcpd?.dispose();
     _transport.dispose();
     super.dispose();
   }
+
+  Future<PdaMcpToolResult> _callRemoteMcpTool({
+    required String nodeId,
+    required String toolName,
+    required Map<String, Object?> args,
+    String? callerSessionId,
+    List<String> delegationChain = const <String>[],
+  }) async {
+    if (!_transport.isConnected) {
+      return PdaMcpToolResult.error(
+        HttpStatus.serviceUnavailable,
+        'Not connected to Relay Hub.',
+      );
+    }
+    final nextChain = <String>[
+      ...delegationChain,
+      if (!delegationChain.contains(kLocalPhoneNodeId)) kLocalPhoneNodeId,
+    ];
+    final waitForTurn =
+        toolName == 'polyglot_send_to_session' && args['waitForTurn'] == true;
+    final requestedTimeoutSec = args['timeoutSec'] is num
+        ? (args['timeoutSec']! as num).toInt()
+        : 120;
+    final timeout = waitForTurn
+        ? Duration(seconds: (requestedTimeoutSec + 15).clamp(20, 620))
+        : const Duration(seconds: 30);
+
+    final env = HubEnvelope(
+      type: HubMessageType.nodeMcpCall,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'toolName': toolName,
+        'args': args,
+        'callerNodeId': kLocalPhoneNodeId,
+        if (callerSessionId != null && callerSessionId.isNotEmpty)
+          'callerSessionId': callerSessionId,
+        if (nextChain.isNotEmpty) 'delegationChain': nextChain,
+      },
+    );
+    try {
+      final ack = await _transport.sendCorrelatedRpc(
+        env,
+        timeout: timeout,
+        timeoutMessage:
+            'Timed out invoking remote MCP tool "$toolName" on $nodeId.',
+      );
+      final statusCode = ack['statusCode'] is num
+          ? (ack['statusCode']! as num).toInt()
+          : (ack['ok'] == false
+                ? HttpStatus.internalServerError
+                : HttpStatus.ok);
+      final rawBody = ack['body'];
+      final body = rawBody is Map
+          ? rawBody.map((k, v) => MapEntry(k.toString(), v))
+          : Map<String, Object?>.of(ack);
+      return PdaMcpToolResult(statusCode: statusCode, body: body);
+    } on HubRelayException catch (err) {
+      final status = err.code == 'node_offline'
+          ? HttpStatus.serviceUnavailable
+          : HttpStatus.badGateway;
+      return PdaMcpToolResult.error(status, err.message);
+    }
+  }
+
+  Future<RemoteSessionEntriesPage?> _fetchRemoteEntriesFallback({
+    required String nodeId,
+    required String sessionId,
+    int limit = 80,
+  }) async {
+    if (!_transport.isConnected) return null;
+    try {
+      return await _transport.fetchRemoteSessionEntriesPage(
+        nodeId: nodeId,
+        sessionId: sessionId,
+        limit: limit,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<String?> _waitForLocalTurnCompletion({
+    required String sessionId,
+    required Duration timeout,
+  }) async {
+    if (_disposed) return null;
+    subscribeSession(kLocalPhoneNodeId, sessionId);
+    final completer = Completer<String?>();
+    var sawActive = false;
+
+    String? extractLastReply() {
+      final mirror = _mirrors.mirrorFor(kLocalPhoneNodeId, sessionId);
+      if (mirror != null) {
+        for (var i = mirror.entries.length - 1; i >= 0; i--) {
+          final e = mirror.entries[i];
+          if ((e.type == 'assistant_message' ||
+                  e.type == 'agent_message' ||
+                  e.type == 'assistant') &&
+              e.text.trim().isNotEmpty) {
+            return e.text.trim();
+          }
+        }
+      }
+      final rec = _localAcpd?.sessionStore.records[sessionId];
+      if (rec != null) {
+        for (var i = rec.entries.length - 1; i >= 0; i--) {
+          final e = rec.entries[i];
+          final t = e['type'] as String?;
+          final txt = e['text'] as String?;
+          if ((t == 'assistant_message' ||
+                  t == 'agent_message' ||
+                  t == 'assistant') &&
+              txt != null &&
+              txt.trim().isNotEmpty) {
+            return txt.trim();
+          }
+        }
+      }
+      return null;
+    }
+
+    late final VoidCallback listener;
+    listener = () {
+      if (completer.isCompleted || _disposed) return;
+      final resolved = resolveRunStatus(kLocalPhoneNodeId, sessionId);
+      if (resolved.isActive) {
+        sawActive = true;
+        return;
+      }
+      if (sawActive &&
+          (resolved.phase == PdaRunPhase.idle ||
+              resolved.phase == PdaRunPhase.error)) {
+        completer.complete(extractLastReply() ?? '');
+      }
+    };
+
+    addListener(listener);
+    try {
+      return await completer.future.timeout(timeout, onTimeout: () => null);
+    } finally {
+      removeListener(listener);
+    }
+  }
+}
+
+final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
+  const _PdaControllerMcpDelegate(this._controller);
+
+  final PdaController _controller;
+
+  @override
+  String get appVersion {
+    final v = _controller.selfUpdater.localVersion.versionName.trim();
+    return v.isNotEmpty ? v : '0.1.0';
+  }
+
+  @override
+  bool get isHubConnected => _controller.isConnected;
+
+  @override
+  String get localDeviceName => _controller.settings.deviceName;
+
+  @override
+  String get localWorkspacesDir => _controller._localAcpd?.workspacesDir ?? '';
+
+  @override
+  List<HubNodeInfo> get allNodes => _controller.nodes;
+
+  @override
+  HubNodeInfo? get localNode => _controller.localNode;
+
+  @override
+  Map<String, LocalSessionRecord> get localSessionRecords =>
+      _controller._localAcpd?.sessionStore.records ??
+      const <String, LocalSessionRecord>{};
+
+  @override
+  RemoteSessionMirror? mirrorFor(String nodeId, String sessionId) =>
+      _controller.mirrorFor(nodeId, sessionId);
+
+  @override
+  List<Map<String, Object?>> planFor(String nodeId, String sessionId) =>
+      _controller.runtimeStateFor(nodeId, sessionId).plan;
+
+  @override
+  void updateLocalPlan(String sessionId, List<Map<String, Object?>> steps) {
+    _controller._mirrors.updatePlan(kLocalPhoneNodeId, sessionId, steps);
+    _controller._localAcpd?.sessionStore.recordPlanUpdate(sessionId, steps);
+  }
+
+  @override
+  Future<void> addLocalProject({required String rootPath, String? name}) =>
+      _controller.addLocalProject(rootPath: rootPath, name: name);
+
+  @override
+  Future<HubRemoteSession> createSession({
+    required String nodeId,
+    String? agentId,
+    String? projectId,
+    String? workspacePath,
+    String? title,
+    bool bypassPermissions = false,
+  }) => _controller.createRemoteSession(
+    nodeId: nodeId,
+    agentId: agentId,
+    projectId: projectId,
+    workspacePath: workspacePath,
+    title: title,
+    bypassPermissions: bypassPermissions,
+  );
+
+  @override
+  Future<void> deleteLocalSession(String sessionId) =>
+      _controller._requireLocalAcpd().deleteSession(sessionId);
+
+  @override
+  Future<void> updateLocalSessionMetadata({
+    required String sessionId,
+    String? title,
+    bool? pinned,
+  }) => _controller._requireLocalAcpd().updateSessionMetadata(
+    sessionId: sessionId,
+    title: title,
+    pinned: pinned,
+  );
+
+  @override
+  Future<void> sendLocalPrompt({
+    required String sessionId,
+    required String prompt,
+  }) => _controller.sendMessage(
+    nodeId: kLocalPhoneNodeId,
+    sessionId: sessionId,
+    rawInput: prompt,
+  );
+
+  @override
+  Future<String?> waitForLocalTurnCompletion({
+    required String sessionId,
+    required Duration timeout,
+  }) => _controller._waitForLocalTurnCompletion(
+    sessionId: sessionId,
+    timeout: timeout,
+  );
+
+  @override
+  Future<PdaMcpToolResult> callRemoteMcpTool({
+    required String nodeId,
+    required String toolName,
+    required Map<String, Object?> args,
+    String? callerSessionId,
+    List<String> delegationChain = const <String>[],
+  }) => _controller._callRemoteMcpTool(
+    nodeId: nodeId,
+    toolName: toolName,
+    args: args,
+    callerSessionId: callerSessionId,
+    delegationChain: delegationChain,
+  );
+
+  @override
+  Future<RemoteSessionEntriesPage?> fetchRemoteEntriesFallback({
+    required String nodeId,
+    required String sessionId,
+    int limit = 80,
+  }) => _controller._fetchRemoteEntriesFallback(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    limit: limit,
+  );
 }

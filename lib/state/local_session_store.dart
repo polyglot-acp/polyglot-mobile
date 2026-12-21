@@ -338,6 +338,40 @@ final class LocalSessionStore {
     _markDirtyAndFlush(sessionId, immediate: true);
   }
 
+  /// Persists an updated execution plan (e.g. from `polyglot_plan:update_plan`).
+  void recordPlanUpdate(
+    String sessionId,
+    List<Map<String, Object?>> steps,
+  ) {
+    if (_disposed || sessionId.trim().isEmpty) return;
+    final rec = _records[sessionId];
+    if (rec == null) return;
+    rec.plan = _copyMapList(steps);
+    rec.updatedAt = DateTime.now().toUtc().toIso8601String();
+    _markDirtyAndFlush(sessionId, immediate: true);
+  }
+
+  /// Persists updated session title and/or pinned state immediately.
+  void recordMetadataUpdate(
+    String sessionId, {
+    String? title,
+    bool? pinned,
+  }) {
+    if (_disposed || sessionId.trim().isEmpty) return;
+    final rec = _records[sessionId];
+    if (rec == null) return;
+    if (title != null) {
+      final clean = title.trim();
+      rec.title = clean.isNotEmpty ? clean : rec.title;
+      rec.customTitle = clean.isNotEmpty ? clean : null;
+    }
+    if (pinned != null) {
+      rec.pinned = pinned;
+    }
+    rec.updatedAt = DateTime.now().toUtc().toIso8601String();
+    _markDirtyAndFlush(sessionId, immediate: true);
+  }
+
   /// Ingests an outbound `acpd-core` envelope (`session.snapshot`,
   /// `session.delta`, or `node.inventory`) to keep disk state synchronized.
   void ingestEnvelope(HubEnvelope env) {
