@@ -5,6 +5,170 @@ import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+/// Per-model auto-compaction ceiling policy (`ADR 0004`, `ADR 0009 v2`).
+///
+/// Keyed in [PdaSettings.modelCompactionPolicies] by canonical
+/// `agentId::modelId` so models with different context windows maintain
+/// independent compaction budgets.
+@immutable
+final class ModelCompactionPolicy {
+  const ModelCompactionPolicy({
+    this.enabled = false,
+    this.budgetTokens,
+    this.budgetPercent,
+    this.forwardNativeEnv = true,
+  });
+
+  factory ModelCompactionPolicy.fromJson(Map<String, Object?> json) {
+    final rawTokens = json['budgetTokens'];
+    final parsedTokens = rawTokens is num ? rawTokens.round() : null;
+    final tokens = (parsedTokens != null && parsedTokens > 0)
+        ? parsedTokens
+        : null;
+    final rawPct = json['budgetPercent'];
+    final parsedPct = rawPct is num ? rawPct.round() : null;
+    final percent = (parsedPct != null && parsedPct >= 1 && parsedPct <= 99)
+        ? parsedPct
+        : null;
+    return ModelCompactionPolicy(
+      enabled: json['enabled'] == true,
+      budgetTokens: tokens,
+      budgetPercent: tokens == null ? percent : null,
+      forwardNativeEnv: json['forwardNativeEnv'] is bool
+          ? json['forwardNativeEnv']! as bool
+          : true,
+    );
+  }
+
+  static const ModelCompactionPolicy nativeDefault = ModelCompactionPolicy();
+
+  final bool enabled;
+  final int? budgetTokens;
+  final int? budgetPercent;
+  final bool forwardNativeEnv;
+
+  bool get isNativeDefault =>
+      !enabled && budgetTokens == null && budgetPercent == null;
+
+  bool get hasConfiguredBudget =>
+      (budgetTokens != null && budgetTokens! > 0) ||
+      (budgetPercent != null && budgetPercent! >= 1 && budgetPercent! <= 99);
+
+  /// Formats the configured threshold for UI chips and input prefill
+  /// (for example `"50%"`, `"200k"`, `"1.5m"`), or `""` when unset.
+  String formatBudgetLabel() {
+    if (budgetTokens != null && budgetTokens! > 0) {
+      final t = budgetTokens!;
+      if (t >= 1000000) {
+        if (t % 1000000 == 0) return '${t ~/ 1000000}m';
+        final formatted = (t / 1000000).toStringAsFixed(1);
+        return formatted.endsWith('.0')
+            ? '${formatted.substring(0, formatted.length - 2)}m'
+            : '${formatted}m';
+      }
+      if (t >= 1000) {
+        if (t % 1000 == 0) return '${t ~/ 1000}k';
+        final formatted = (t / 1000).toStringAsFixed(1);
+        return formatted.endsWith('.0')
+            ? '${formatted.substring(0, formatted.length - 2)}k'
+            : '${formatted}k';
+      }
+      return '$t';
+    }
+    if (budgetPercent != null && budgetPercent! >= 1 && budgetPercent! <= 99) {
+      return '$budgetPercent%';
+    }
+    return '';
+  }
+
+  ModelCompactionPolicy copyWith({
+    bool? enabled,
+    int? budgetTokens,
+    bool clearBudgetTokens = false,
+    int? budgetPercent,
+    bool clearBudgetPercent = false,
+    bool? forwardNativeEnv,
+  }) => ModelCompactionPolicy(
+    enabled: enabled ?? this.enabled,
+    budgetTokens: clearBudgetTokens
+        ? null
+        : (budgetTokens ?? this.budgetTokens),
+    budgetPercent: clearBudgetPercent
+        ? null
+        : (budgetPercent ?? this.budgetPercent),
+    forwardNativeEnv: forwardNativeEnv ?? this.forwardNativeEnv,
+  );
+
+  /// Parses flexible custom user budget strings such as `"25%"`, `"180k"`,
+  /// `"0.5m"`, `"256,000"`, or `"200000"`. Returns `null` when invalid.
+  static ({int? tokens, int? percent})? parseCustomBudget(String raw) {
+    final trimmed = raw.trim().replaceAll(',', '').replaceAll('_', '');
+    if (trimmed.isEmpty) return null;
+    if (trimmed.endsWith('%')) {
+      final numPart = trimmed.substring(0, trimmed.length - 1).trim();
+      final parsed = double.tryParse(numPart);
+      if (parsed == null || parsed.isNaN || !parsed.isFinite) return null;
+      final pct = parsed.round();
+      if (pct < 5 || pct > 99) return null;
+      return (tokens: null, percent: pct);
+    }
+    final lower = trimmed.toLowerCase();
+    var multiplier = 1.0;
+    var numPart = lower;
+    if (lower.endsWith('k')) {
+      multiplier = 1000.0;
+      numPart = lower.substring(0, lower.length - 1).trim();
+    } else if (lower.endsWith('m')) {
+      multiplier = 1000000.0;
+      numPart = lower.substring(0, lower.length - 1).trim();
+    }
+    final parsed = double.tryParse(numPart);
+    if (parsed == null || parsed.isNaN || !parsed.isFinite || parsed <= 0) {
+      return null;
+    }
+    final tokens = (parsed * multiplier).round();
+    if (tokens < 4000 || tokens > 10000000) return null;
+    return (tokens: tokens, percent: null);
+  }
+
+  /// Wire payload consumed by Rust `acpd-core` (`ADR 0004`).
+  ///
+  /// When [enabled] is `false` (Native default), omits budget limits and
+  /// disables native env forwarding so the provider uses its own ceiling.
+  Map<String, Object?> toCompactionPolicyJson() => <String, Object?>{
+    'postTurnAutoCompact': enabled,
+    if (enabled && budgetTokens != null && budgetTokens! > 0)
+      'budgetTokens': budgetTokens,
+    if (enabled &&
+        budgetTokens == null &&
+        budgetPercent != null &&
+        budgetPercent! >= 1 &&
+        budgetPercent! <= 99)
+      'budgetPercent': budgetPercent,
+    'forwardNativeEnv': enabled && forwardNativeEnv,
+  };
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'enabled': enabled,
+    if (budgetTokens != null) 'budgetTokens': budgetTokens,
+    if (budgetPercent != null) 'budgetPercent': budgetPercent,
+    'forwardNativeEnv': forwardNativeEnv,
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ModelCompactionPolicy &&
+          enabled == other.enabled &&
+          budgetTokens == other.budgetTokens &&
+          budgetPercent == other.budgetPercent &&
+          forwardNativeEnv == other.forwardNativeEnv;
+
+  @override
+  int get hashCode =>
+      Object.hash(enabled, budgetTokens, budgetPercent, forwardNativeEnv);
+}
+
 /// Persisted pairing credentials and appearance preferences for Polyglot PDA
 /// (ADR 0011).
 @immutable
@@ -19,23 +183,25 @@ final class PdaSettings {
     this.sleepTier = 'l1',
     this.phoneUseEnabled = false,
     this.shareAsRelayNode = false,
-    this.autoCompactEnabled = false,
-    this.autoCompactBudgetPercent,
-    this.autoCompactBudgetTokens,
-    this.autoCompactForwardNativeEnv = true,
+    this.modelCompactionPolicies = const <String, ModelCompactionPolicy>{},
   });
 
   factory PdaSettings.fromJson(Map<String, Object?> json) {
-    final rawPct = json['autoCompactBudgetPercent'];
-    final parsedPct = rawPct is num ? rawPct.toInt() : null;
-    final budgetPercent = (parsedPct != null && parsedPct >= 1 && parsedPct <= 99)
-        ? parsedPct
-        : null;
-    final rawTokens = json['autoCompactBudgetTokens'];
-    final parsedTokens = rawTokens is num ? rawTokens.toInt() : null;
-    final budgetTokens = (parsedTokens != null && parsedTokens > 0)
-        ? parsedTokens
-        : null;
+    final policies = <String, ModelCompactionPolicy>{};
+    final rawPolicies = json['modelCompactionPolicies'];
+    if (rawPolicies is Map<Object?, Object?>) {
+      for (final entry in rawPolicies.entries) {
+        final key = entry.key?.toString().trim() ?? '';
+        final val = entry.value;
+        if (key.isEmpty || val is! Map<Object?, Object?>) continue;
+        final policy = ModelCompactionPolicy.fromJson(
+          val.map((k, v) => MapEntry(k.toString(), v)),
+        );
+        if (!policy.isNativeDefault) {
+          policies[key] = policy;
+        }
+      }
+    }
 
     return PdaSettings(
       serverUrl: (json['serverUrl'] as String?)?.trim() ?? '',
@@ -60,13 +226,8 @@ final class PdaSettings {
       },
       phoneUseEnabled: json['phoneUseEnabled'] == true,
       shareAsRelayNode: json['shareAsRelayNode'] == true,
-      autoCompactEnabled: json['autoCompactEnabled'] == true,
-      autoCompactBudgetPercent: budgetPercent,
-      autoCompactBudgetTokens: budgetTokens,
-      autoCompactForwardNativeEnv:
-          json['autoCompactForwardNativeEnv'] is bool
-              ? json['autoCompactForwardNativeEnv']! as bool
-              : true,
+      modelCompactionPolicies:
+          Map<String, ModelCompactionPolicy>.unmodifiable(policies),
     );
   }
 
@@ -99,49 +260,115 @@ final class PdaSettings {
   /// controllable `dual` Node on the paired Relay Hub (`node.register`).
   final bool shareAsRelayNode;
 
-  /// Enables deterministic post-turn/mid-turn auto-compaction in `acpd-core`
-  /// (ADR 0004 `CompactionPolicy.postTurnAutoCompact`).
-  final bool autoCompactEnabled;
-
-  /// Optional context window percentage threshold (`1..99`) used when
-  /// [autoCompactBudgetTokens] is unset.
-  final int? autoCompactBudgetPercent;
-
-  /// Optional absolute token budget (e.g. `128000`, `200000`); takes
-  /// precedence over [autoCompactBudgetPercent] when set.
-  final int? autoCompactBudgetTokens;
-
-  /// When `true` (default), forwards the configured budget into the provider's
-  /// native auto-compact environment variable when declared.
-  final bool autoCompactForwardNativeEnv;
+  /// Per-model auto-compaction policies keyed by `agentId::modelId`
+  /// (`ADR 0009 v2`).
+  final Map<String, ModelCompactionPolicy> modelCompactionPolicies;
 
   bool get isPaired => serverUrl.trim().isNotEmpty && token.trim().isNotEmpty;
 
-  /// Serializes the active auto-compaction policy into the exact camelCase wire
-  /// payload consumed by `acpd-core`'s `CompactionPolicy`.
-  Map<String, Object?> toCompactionPolicyJson() => <String, Object?>{
-    'postTurnAutoCompact': autoCompactEnabled,
-    if (autoCompactBudgetTokens != null && autoCompactBudgetTokens! > 0)
-      'budgetTokens': autoCompactBudgetTokens,
-    if (autoCompactBudgetTokens == null &&
-        autoCompactBudgetPercent != null &&
-        autoCompactBudgetPercent! >= 1 &&
-        autoCompactBudgetPercent! <= 99)
-      'budgetPercent': autoCompactBudgetPercent,
-    'forwardNativeEnv': autoCompactForwardNativeEnv,
-  };
+  /// Canonical storage key for a per-model compaction policy.
+  static String compactionModelKey(String agentId, [String? modelId]) {
+    final normAgent = agentId.trim();
+    final normModel = modelId?.trim() ?? '';
+    return normModel.isEmpty ? normAgent : '$normAgent::$normModel';
+  }
 
-  /// Concise human-readable badge summarizing the configured auto-compact rule.
+  /// Splits a stored compaction policy key back into `(agentId, modelId)`.
+  static ({String agentId, String? modelId}) parseCompactionModelKey(
+    String key,
+  ) {
+    final idx = key.indexOf('::');
+    if (idx < 0) {
+      return (agentId: key.trim(), modelId: null);
+    }
+    final agentId = key.substring(0, idx).trim();
+    final modelId = key.substring(idx + 2).trim();
+    return (agentId: agentId, modelId: modelId.isEmpty ? null : modelId);
+  }
+
+  /// Resolves the exact per-model compaction policy for `(agentId, modelId)`.
+  ///
+  /// Never falls back from a specific `agentId::modelId` to a bare `agentId`
+  /// entry so policies saved for one model never leak across sibling models.
+  ModelCompactionPolicy compactionPolicyFor({
+    required String agentId,
+    String? modelId,
+  }) {
+    final normAgent = agentId.trim();
+    final normModel = modelId?.trim() ?? '';
+    if (normAgent.isEmpty || normModel.isEmpty) {
+      return ModelCompactionPolicy.nativeDefault;
+    }
+    final exactKey = compactionModelKey(normAgent, normModel);
+    return modelCompactionPolicies[exactKey] ??
+        ModelCompactionPolicy.nativeDefault;
+  }
+
+  /// Returns a copy with [policy] saved under `agentId::modelId` (preserving
+  /// disabled entries that remember a custom threshold so re-enabling restores
+  /// it).
+  PdaSettings withModelCompactionPolicy({
+    required String agentId,
+    String? modelId,
+    required ModelCompactionPolicy policy,
+  }) {
+    final normAgent = agentId.trim();
+    final normModel = modelId?.trim() ?? '';
+    if (normAgent.isEmpty || normModel.isEmpty) return this;
+    final key = compactionModelKey(normAgent, normModel);
+    final next = Map<String, ModelCompactionPolicy>.from(
+      modelCompactionPolicies,
+    );
+    if (policy.isNativeDefault) {
+      next.remove(key);
+    } else {
+      next[key] = policy;
+    }
+    return copyWith(
+      modelCompactionPolicies: Map<String, ModelCompactionPolicy>.unmodifiable(
+        next,
+      ),
+    );
+  }
+
+  /// Returns a copy with the saved model policy at [key] removed.
+  PdaSettings withoutModelCompactionPolicy(String key) {
+    if (!modelCompactionPolicies.containsKey(key)) return this;
+    final next = Map<String, ModelCompactionPolicy>.from(
+      modelCompactionPolicies,
+    )..remove(key);
+    return copyWith(
+      modelCompactionPolicies: Map<String, ModelCompactionPolicy>.unmodifiable(
+        next,
+      ),
+    );
+  }
+
+  /// Serializes the active compaction policy for `(agentId, modelId)` into the
+  /// exact camelCase wire payload consumed by `acpd-core`'s `CompactionPolicy`.
+  Map<String, Object?> toCompactionPolicyJson({
+    String? agentId,
+    String? modelId,
+  }) {
+    if (agentId != null && agentId.trim().isNotEmpty) {
+      return compactionPolicyFor(
+        agentId: agentId,
+        modelId: modelId,
+      ).toCompactionPolicyJson();
+    }
+    return ModelCompactionPolicy.nativeDefault.toCompactionPolicyJson();
+  }
+
+  /// Concise human-readable badge summarizing active custom model policies.
   String get autoCompactSummaryLabel {
-    if (!autoCompactEnabled) return 'Off';
-    if (autoCompactBudgetTokens != null && autoCompactBudgetTokens! > 0) {
-      final k = autoCompactBudgetTokens! ~/ 1000;
-      return k > 0 ? 'On · ${k}k' : 'On · ${autoCompactBudgetTokens!}';
+    var activeCount = 0;
+    for (final policy in modelCompactionPolicies.values) {
+      if (policy.enabled && policy.hasConfiguredBudget) {
+        activeCount++;
+      }
     }
-    if (autoCompactBudgetPercent != null) {
-      return 'On · $autoCompactBudgetPercent%';
-    }
-    return 'On · Native';
+    if (activeCount == 0) return 'Native';
+    return '$activeCount custom';
   }
 
   PdaSettings copyWith({
@@ -154,12 +381,7 @@ final class PdaSettings {
     String? sleepTier,
     bool? phoneUseEnabled,
     bool? shareAsRelayNode,
-    bool? autoCompactEnabled,
-    int? autoCompactBudgetPercent,
-    bool clearAutoCompactBudgetPercent = false,
-    int? autoCompactBudgetTokens,
-    bool clearAutoCompactBudgetTokens = false,
-    bool? autoCompactForwardNativeEnv,
+    Map<String, ModelCompactionPolicy>? modelCompactionPolicies,
   }) => PdaSettings(
     serverUrl: serverUrl ?? this.serverUrl,
     token: token ?? this.token,
@@ -170,15 +392,8 @@ final class PdaSettings {
     sleepTier: sleepTier ?? this.sleepTier,
     phoneUseEnabled: phoneUseEnabled ?? this.phoneUseEnabled,
     shareAsRelayNode: shareAsRelayNode ?? this.shareAsRelayNode,
-    autoCompactEnabled: autoCompactEnabled ?? this.autoCompactEnabled,
-    autoCompactBudgetPercent: clearAutoCompactBudgetPercent
-        ? null
-        : (autoCompactBudgetPercent ?? this.autoCompactBudgetPercent),
-    autoCompactBudgetTokens: clearAutoCompactBudgetTokens
-        ? null
-        : (autoCompactBudgetTokens ?? this.autoCompactBudgetTokens),
-    autoCompactForwardNativeEnv:
-        autoCompactForwardNativeEnv ?? this.autoCompactForwardNativeEnv,
+    modelCompactionPolicies:
+        modelCompactionPolicies ?? this.modelCompactionPolicies,
   );
 
   PdaSettings clearPairing() => copyWith(
@@ -196,12 +411,11 @@ final class PdaSettings {
     'sleepTier': sleepTier,
     'phoneUseEnabled': phoneUseEnabled,
     'shareAsRelayNode': shareAsRelayNode,
-    'autoCompactEnabled': autoCompactEnabled,
-    if (autoCompactBudgetPercent != null)
-      'autoCompactBudgetPercent': autoCompactBudgetPercent,
-    if (autoCompactBudgetTokens != null)
-      'autoCompactBudgetTokens': autoCompactBudgetTokens,
-    'autoCompactForwardNativeEnv': autoCompactForwardNativeEnv,
+    if (modelCompactionPolicies.isNotEmpty)
+      'modelCompactionPolicies': <String, Object?>{
+        for (final entry in modelCompactionPolicies.entries)
+          entry.key: entry.value.toJson(),
+      },
   };
 }
 

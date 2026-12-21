@@ -21,6 +21,14 @@ const String kLocalPhoneNodeId = 'android-local';
 /// Default display name for the embedded on-device `polyglot-acpd` engine.
 const String kLocalPhoneNodeName = 'This Phone (Local)';
 
+/// Resolves the wire `CompactionPolicy` JSON for a local `(agentId, modelId)`
+/// pair (`ADR 0004`, `ADR 0009 v2`).
+typedef LocalCompactionPolicyResolver =
+    Map<String, Object?> Function({
+      required String agentId,
+      String? modelId,
+    });
+
 /// Additional Hub Protocol v1 message types handled by embedded `AcpdEngine`
 /// for local provider management, project registration, and transcript appends.
 abstract final class LocalHubMessageType {
@@ -406,34 +414,186 @@ final class LocalAcpdService {
   bool _initialized = false;
   bool _disposed = false;
   int _shellEntrySeq = 0;
-  Map<String, Object?> _compactionPolicy = const <String, Object?>{
+  static Map<String, Object?> _defaultCompactionPolicyResolver({
+    required String agentId,
+    String? modelId,
+  }) => const <String, Object?>{
     'postTurnAutoCompact': false,
-    'forwardNativeEnv': true,
+    'forwardNativeEnv': false,
   };
 
-  /// Updates the active `CompactionPolicy` applied to newly created, hydrated,
-  /// provider-switched, and (optionally) currently loaded local sessions.
-  void setCompactionPolicy(
-    Map<String, Object?> policy, {
+  LocalCompactionPolicyResolver _compactionPolicyResolver =
+      _defaultCompactionPolicyResolver;
+  final Map<String, String> _sessionActiveModelIds = <String, String>{};
+
+  /// Configures the per-model `CompactionPolicy` resolver used for newly
+  /// created, hydrated, provider-switched, and live local sessions.
+  void setCompactionPolicyResolver(
+    LocalCompactionPolicyResolver resolver, {
     bool syncExistingSessions = true,
   }) {
-    _compactionPolicy = Map<String, Object?>.unmodifiable(policy);
-    if (!syncExistingSessions || !isAvailable || _disposed) return;
-    final sessions = _localNode?.sessions ?? const <HubRemoteSession>[];
-    for (final s in sessions) {
-      if (s.id.trim().isEmpty) continue;
-      unawaited(_syncSessionCompactionPolicy(s.id));
+    _compactionPolicyResolver = resolver;
+    if (syncExistingSessions) {
+      syncCompactionPolicies();
     }
   }
 
-  Future<void> _syncSessionCompactionPolicy(String sessionId) async {
+  /// Pushes updated per-model `CompactionPolicy` payloads to live local
+  /// sessions. When [agentId] (and optionally [modelId]) are specified, only
+  /// sessions currently using that provider/model are updated.
+  void syncCompactionPolicies({String? agentId, String? modelId}) {
+    if (!isAvailable || _disposed) return;
+    final filterAgent = agentId?.trim();
+    final filterModel = modelId?.trim();
+    final sessions = _localNode?.sessions ?? const <HubRemoteSession>[];
+    for (final s in sessions) {
+      final sid = s.id.trim();
+      if (sid.isEmpty) continue;
+      final sessionAgentId = s.agentId.trim().isNotEmpty
+          ? s.agentId.trim()
+          : (_sessionStore.records[sid]?.agentId.trim() ?? '');
+      if (sessionAgentId.isEmpty) continue;
+      if (filterAgent != null &&
+          filterAgent.isNotEmpty &&
+          sessionAgentId != filterAgent) {
+        continue;
+      }
+      final sessionModelId = _activeModelIdForSession(sid);
+      if (filterModel != null &&
+          filterModel.isNotEmpty &&
+          sessionModelId != filterModel) {
+        continue;
+      }
+      unawaited(
+        _syncSessionCompactionPolicy(
+          sid,
+          agentId: sessionAgentId,
+          modelId: sessionModelId,
+        ),
+      );
+    }
+  }
+
+  Map<String, Object?> _resolveCompactionPolicy({
+    required String? agentId,
+    String? modelId,
+  }) {
+    final cleanAgent = agentId?.trim() ?? '';
+    if (cleanAgent.isEmpty) {
+      return const <String, Object?>{
+        'postTurnAutoCompact': false,
+        'forwardNativeEnv': false,
+      };
+    }
+    final cleanModel = modelId?.trim();
+    return _compactionPolicyResolver(
+      agentId: cleanAgent,
+      modelId: (cleanModel != null && cleanModel.isNotEmpty)
+          ? cleanModel
+          : null,
+    );
+  }
+
+  static String? _extractModelIdFromRawConfigOptions(
+    List<Map<String, Object?>> configOptions,
+  ) {
+    for (final opt in configOptions) {
+      final id = (opt['id'] as String?)?.trim().toLowerCase() ?? '';
+      final cat = (opt['category'] as String?)?.trim().toLowerCase() ?? '';
+      if (cat == 'model' || id == 'model') {
+        final current = (opt['currentValue'] as String?)?.trim() ?? '';
+        if (current.isNotEmpty) return current;
+      }
+    }
+    return null;
+  }
+
+  String? _activeModelIdForSession(String sessionId) {
+    final direct = _sessionActiveModelIds[sessionId]?.trim();
+    if (direct != null && direct.isNotEmpty) return direct;
+    final rec = _sessionStore.records[sessionId];
+    if (rec != null) {
+      final fromRec = _extractModelIdFromRawConfigOptions(rec.configOptions);
+      if (fromRec != null && fromRec.isNotEmpty) {
+        _sessionActiveModelIds[sessionId] = fromRec;
+        return fromRec;
+      }
+    }
+    return null;
+  }
+
+  String _agentIdForSession(String sessionId) {
+    final recAgent = _sessionStore.records[sessionId]?.agentId.trim() ?? '';
+    if (recAgent.isNotEmpty) return recAgent;
+    final sessions = _localNode?.sessions ?? const <HubRemoteSession>[];
+    for (final s in sessions) {
+      if (s.id == sessionId && s.agentId.trim().isNotEmpty) {
+        return s.agentId.trim();
+      }
+    }
+    return '';
+  }
+
+  void _maybeSyncCompactionPolicyFromEnvelope(HubEnvelope env) {
+    if (!isAvailable || _disposed) return;
+    if (env.type != HubMessageType.sessionSnapshot &&
+        env.type != HubMessageType.sessionDelta) {
+      return;
+    }
+    final payload = env.payload;
+    var sessionId = (payload['sessionId'] as String?)?.trim() ?? '';
+    final rawHeader = payload['header'];
+    if (sessionId.isEmpty && rawHeader is Map<Object?, Object?>) {
+      sessionId = (rawHeader['id'] as String?)?.trim() ?? '';
+    }
+    if (sessionId.isEmpty) return;
+
+    final rec = _sessionStore.records[sessionId];
+    if (rec == null) return;
+    final discoveredModel = _extractModelIdFromRawConfigOptions(
+      rec.configOptions,
+    );
+    if (discoveredModel == null || discoveredModel.isEmpty) return;
+
+    final previousModel = _sessionActiveModelIds[sessionId];
+    if (previousModel == discoveredModel) return;
+    _sessionActiveModelIds[sessionId] = discoveredModel;
+
+    final agentId = rec.agentId.trim();
+    if (agentId.isEmpty) return;
+    final policy = _resolveCompactionPolicy(
+      agentId: agentId,
+      modelId: discoveredModel,
+    );
+    // Sync when a previously known model changed or when a newly discovered
+    // model has a custom compaction policy enabled.
+    if ((previousModel != null && previousModel.isNotEmpty) ||
+        policy['postTurnAutoCompact'] == true) {
+      unawaited(
+        _syncSessionCompactionPolicy(
+          sessionId,
+          agentId: agentId,
+          modelId: discoveredModel,
+        ),
+      );
+    }
+  }
+
+  Future<void> _syncSessionCompactionPolicy(
+    String sessionId, {
+    required String agentId,
+    String? modelId,
+  }) async {
     try {
       final env = HubEnvelope(
         type: LocalHubMessageType.sessionUpdate,
         nodeId: kLocalPhoneNodeId,
         payload: <String, Object?>{
           'sessionId': sessionId,
-          'compactionPolicy': _compactionPolicy,
+          'compactionPolicy': _resolveCompactionPolicy(
+            agentId: agentId,
+            modelId: modelId,
+          ),
         },
       );
       await _sendCorrelated(env);
@@ -848,8 +1008,17 @@ final class LocalAcpdService {
       if (_disposed || !isAvailable) break;
       try {
         final mcpServers = await _resolveMcpServers(rec.sessionId);
+        final hydratedModelId = _extractModelIdFromRawConfigOptions(
+          rec.configOptions,
+        );
+        if (hydratedModelId != null) {
+          _sessionActiveModelIds[rec.sessionId] = hydratedModelId;
+        }
         final hydratePayload = rec.toHydratePayload();
-        hydratePayload['compactionPolicy'] = _compactionPolicy;
+        hydratePayload['compactionPolicy'] = _resolveCompactionPolicy(
+          agentId: rec.agentId,
+          modelId: hydratedModelId,
+        );
         if (mcpServers.isNotEmpty) {
           hydratePayload['mcpServers'] = mcpServers;
         }
@@ -1087,6 +1256,7 @@ final class LocalAcpdService {
           env.type == HubMessageType.sessionDelta ||
           env.type == HubMessageType.nodeInventory) {
         _sessionStore.ingestEnvelope(env);
+        _maybeSyncCompactionPolicyFromEnvelope(env);
       }
 
       _trackIdleLifecycleFromEnvelope(env);
@@ -1299,6 +1469,10 @@ final class LocalAcpdService {
       }
     }
 
+    final resolvedModelId = (modelId != null && modelId.trim().isNotEmpty)
+        ? modelId.trim()
+        : _extractModelIdFromRawConfigOptions(seededConfigOptions);
+
     final env = HubEnvelope(
       type: HubMessageType.sessionCreate,
       nodeId: kLocalPhoneNodeId,
@@ -1318,7 +1492,10 @@ final class LocalAcpdService {
         if (bypassPermissions) 'bypassPermissions': true,
         if (seededConfigOptions.isNotEmpty)
           'configOptions': seededConfigOptions,
-        'compactionPolicy': _compactionPolicy,
+        'compactionPolicy': _resolveCompactionPolicy(
+          agentId: agentId,
+          modelId: resolvedModelId,
+        ),
         if (mcpServers.isNotEmpty) 'mcpServers': mcpServers,
       },
     );
@@ -1362,6 +1539,9 @@ final class LocalAcpdService {
       );
     }
 
+    if (resolvedModelId != null && resolvedModelId.isNotEmpty) {
+      _sessionActiveModelIds[created.id] = resolvedModelId;
+    }
     _sessionStore.recordCreatedSession(
       created,
       bypassPermissions: bypassPermissions,
@@ -1574,6 +1754,7 @@ final class LocalAcpdService {
     required String sessionId,
     required String configId,
     required String value,
+    bool syncCompactionPolicy = true,
   }) async {
     final env = HubEnvelope(
       type: HubMessageType.sessionConfigSet,
@@ -1591,6 +1772,24 @@ final class LocalAcpdService {
       configId: configId,
       value: value,
     );
+    if (configId.trim().toLowerCase() == 'model') {
+      final cleanModel = value.trim();
+      if (cleanModel.isNotEmpty) {
+        _sessionActiveModelIds[sessionId] = cleanModel;
+      } else {
+        _sessionActiveModelIds.remove(sessionId);
+      }
+      if (syncCompactionPolicy && isAvailable && !_disposed) {
+        final agentId = _agentIdForSession(sessionId);
+        if (agentId.isNotEmpty) {
+          await _syncSessionCompactionPolicy(
+            sessionId,
+            agentId: agentId,
+            modelId: cleanModel.isNotEmpty ? cleanModel : null,
+          );
+        }
+      }
+    }
   }
 
   /// Triggers provider compaction (`session.compact`) on a local session.
@@ -1626,6 +1825,12 @@ final class LocalAcpdService {
     final cleanTargetId = targetAgentId.trim();
     if (cleanSessionId.isEmpty || cleanTargetId.isEmpty) return null;
     final mcpServers = await _resolveMcpServers(cleanSessionId);
+    final resolvedTargetModelId =
+        (targetModelId != null && targetModelId.trim().isNotEmpty)
+        ? targetModelId.trim()
+        : _extractModelIdFromRawConfigOptions(
+            _cachedRawConfigOptionsForAgent(cleanTargetId),
+          );
     final env = HubEnvelope(
       type: HubMessageType.sessionSwitchProvider,
       nodeId: kLocalPhoneNodeId,
@@ -1638,11 +1843,19 @@ final class LocalAcpdService {
           'targetModelLabel': targetModelLabel.trim(),
         if (summaryNote != null && summaryNote.trim().isNotEmpty)
           'summaryNote': summaryNote.trim(),
-        'compactionPolicy': _compactionPolicy,
+        'compactionPolicy': _resolveCompactionPolicy(
+          agentId: cleanTargetId,
+          modelId: resolvedTargetModelId,
+        ),
         if (mcpServers.isNotEmpty) 'mcpServers': mcpServers,
       },
     );
     final ack = await _sendCorrelated(env);
+    if (resolvedTargetModelId != null && resolvedTargetModelId.isNotEmpty) {
+      _sessionActiveModelIds[cleanSessionId] = resolvedTargetModelId;
+    } else {
+      _sessionActiveModelIds.remove(cleanSessionId);
+    }
     HubRemoteSession? updated;
     final rawSession = ack['session'];
     if (rawSession is Map) {
@@ -1657,6 +1870,7 @@ final class LocalAcpdService {
         sessionId: cleanSessionId,
         configId: 'model',
         value: targetModelId.trim(),
+        syncCompactionPolicy: false,
       );
     }
     return updated;
@@ -2634,6 +2848,7 @@ final class LocalAcpdService {
     _warmSessionIds.clear();
     _busySessionIds.clear();
     _queuedSessionIds.clear();
+    _sessionActiveModelIds.clear();
     for (final proc in _activeAuthProcesses.values) {
       proc.kill();
     }

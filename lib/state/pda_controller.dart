@@ -20,6 +20,15 @@ import 'pda_session_mirror.dart';
 import 'pda_settings_store.dart';
 import 'phone_use_service.dart';
 
+/// Discovered local `(agentId, modelId)` choice presented in Auto-Compact
+/// settings (`ADR 0009 v2`).
+typedef LocalCompactionModelOption = ({
+  String agentId,
+  String agentName,
+  String modelId,
+  String modelLabel,
+});
+
 /// Top-level application state coordinator for Polyglot PDA Stage 1 (ADR 0011).
 ///
 /// Connects [HubClientTransport] (pure-Dart WebSocket + REST Relay client),
@@ -521,8 +530,9 @@ final class PdaController extends ChangeNotifier {
     _settings = await _settingsStore.load();
     _keepAlive.setTier(sleepTier);
     _phoneUse.setEnabled(_settings.phoneUseEnabled);
-    _localAcpd?.setCompactionPolicy(
-      _settings.toCompactionPolicyJson(),
+    _localAcpd?.setCompactionPolicyResolver(
+      ({required String agentId, String? modelId}) => _settings
+          .toCompactionPolicyJson(agentId: agentId, modelId: modelId),
       syncExistingSessions: false,
     );
     unawaited(_keepAlive.refreshPlatformStatus());
@@ -1899,43 +1909,136 @@ final class PdaController extends ChangeNotifier {
     }
   }
 
-  /// Updates the persisted Auto-Compact policy (`ADR 0004 CompactionPolicy`)
-  /// and pushes it immediately to the embedded on-device `acpd-ffi` engine.
-  Future<void> setAutoCompactPolicy({
-    bool? enabled,
-    int? budgetPercent,
-    bool clearBudgetPercent = false,
-    int? budgetTokens,
-    bool clearBudgetTokens = false,
-    bool? forwardNativeEnv,
+  /// Saves a per-model Auto-Compact policy (`ADR 0004`, `ADR 0009 v2`) under
+  /// `agentId::modelId` and immediately pushes it to matching local sessions.
+  Future<void> setModelCompactionPolicy({
+    required String agentId,
+    required String modelId,
+    required ModelCompactionPolicy policy,
   }) async {
-    final nextEnabled = enabled ?? _settings.autoCompactEnabled;
-    var nextPercent = clearBudgetPercent
-        ? null
-        : (budgetPercent ?? _settings.autoCompactBudgetPercent);
-    final nextTokens = clearBudgetTokens
-        ? null
-        : (budgetTokens ?? _settings.autoCompactBudgetTokens);
-    // When enabling auto-compact with no threshold configured yet, default to
-    // 80% so `acpd-core`'s deterministic post-turn compaction activates cleanly.
-    if (nextEnabled &&
-        !_settings.autoCompactEnabled &&
-        nextPercent == null &&
-        nextTokens == null) {
-      nextPercent = 80;
-    }
-    _settings = _settings.copyWith(
-      autoCompactEnabled: nextEnabled,
-      autoCompactBudgetPercent: nextPercent,
-      clearAutoCompactBudgetPercent: nextPercent == null,
-      autoCompactBudgetTokens: nextTokens,
-      clearAutoCompactBudgetTokens: nextTokens == null,
-      autoCompactForwardNativeEnv:
-          forwardNativeEnv ?? _settings.autoCompactForwardNativeEnv,
+    final cleanAgent = agentId.trim();
+    final cleanModel = modelId.trim();
+    if (cleanAgent.isEmpty || cleanModel.isEmpty) return;
+    _settings = _settings.withModelCompactionPolicy(
+      agentId: cleanAgent,
+      modelId: cleanModel,
+      policy: policy,
     );
-    _localAcpd?.setCompactionPolicy(_settings.toCompactionPolicyJson());
+    _localAcpd?.syncCompactionPolicies(
+      agentId: cleanAgent,
+      modelId: cleanModel,
+    );
     _notifyIfAlive();
     await _settingsStore.save(_settings);
+  }
+
+  /// Removes a saved per-model Auto-Compact policy by its canonical key
+  /// (`agentId::modelId`) and reverts matching local sessions to provider
+  /// native compaction.
+  Future<void> removeModelCompactionPolicy(String key) async {
+    final cleanKey = key.trim();
+    if (cleanKey.isEmpty) return;
+    final parts = PdaSettings.parseCompactionModelKey(cleanKey);
+    _settings = _settings.withoutModelCompactionPolicy(cleanKey);
+    _localAcpd?.syncCompactionPolicies(
+      agentId: parts.agentId,
+      modelId: parts.modelId,
+    );
+    _notifyIfAlive();
+    await _settingsStore.save(_settings);
+  }
+
+  /// Discovers known `(agentId, modelId)` pairs available on this phone from
+  /// local provider metadata, cached ACP `configOptions`, and observed local
+  /// session mirrors so Settings can offer a per-model `+ Add model` picker.
+  List<LocalCompactionModelOption> discoverLocalCompactionModels() {
+    final out = <LocalCompactionModelOption>[];
+    final seen = <String>{};
+    final agentNames = <String, String>{};
+
+    void addModel({
+      required String agentId,
+      required String agentName,
+      required String modelId,
+      String? modelLabel,
+    }) {
+      final cleanAgent = agentId.trim();
+      final cleanModel = modelId.trim();
+      if (cleanAgent.isEmpty || cleanModel.isEmpty) return;
+      final key = PdaSettings.compactionModelKey(cleanAgent, cleanModel);
+      if (!seen.add(key)) return;
+      final label = (modelLabel != null && modelLabel.trim().isNotEmpty)
+          ? modelLabel.trim()
+          : cleanModel;
+      out.add((
+        agentId: cleanAgent,
+        agentName: agentName.trim().isNotEmpty ? agentName.trim() : cleanAgent,
+        modelId: cleanModel,
+        modelLabel: label,
+      ));
+    }
+
+    void collectFromOptions({
+      required String agentId,
+      required String agentName,
+      required List<HubRemoteConfigOption> options,
+    }) {
+      for (final opt in options) {
+        final isModel =
+            opt.category?.trim().toLowerCase() == 'model' ||
+            opt.id.trim().toLowerCase() == 'model';
+        if (!isModel) continue;
+        for (final choice in opt.options) {
+          addModel(
+            agentId: agentId,
+            agentName: agentName,
+            modelId: choice.value,
+            modelLabel: choice.name,
+          );
+        }
+        if (opt.currentValue.trim().isNotEmpty) {
+          addModel(
+            agentId: agentId,
+            agentName: agentName,
+            modelId: opt.currentValue,
+          );
+        }
+      }
+    }
+
+    final localAgents = agentsForNode(kLocalPhoneNodeId);
+    for (final agent in localAgents) {
+      final agentName = agent.name.trim().isNotEmpty
+          ? agent.name.trim()
+          : agent.id;
+      agentNames[agent.id] = agentName;
+      collectFromOptions(
+        agentId: agent.id,
+        agentName: agentName,
+        options: cachedConfigOptionsForAgent(kLocalPhoneNodeId, agent.id),
+      );
+      for (final modelKey in agent.modelConfigOptions.keys) {
+        addModel(
+          agentId: agent.id,
+          agentName: agentName,
+          modelId: modelKey,
+        );
+      }
+    }
+
+    for (final mirror in _mirrors.mirrors.values) {
+      if (mirror.nodeId != kLocalPhoneNodeId) continue;
+      final agentId = mirror.header?.agentId.trim() ?? '';
+      if (agentId.isEmpty) continue;
+      final agentName = agentNames[agentId] ?? agentId;
+      collectFromOptions(
+        agentId: agentId,
+        agentName: agentName,
+        options: mirror.configOptions,
+      );
+    }
+
+    return List<LocalCompactionModelOption>.unmodifiable(out);
   }
 
   /// Toggles exposing this phone's embedded `acpd-ffi` engine as a controllable

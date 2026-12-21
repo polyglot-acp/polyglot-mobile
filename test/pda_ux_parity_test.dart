@@ -32,42 +32,143 @@ Widget _wrapApp(Widget home) {
 
 void main() {
   group('PdaSettings auto-compact policy', () {
-    test('serializes compactionPolicy JSON and round-trips preferences', () {
-      const disabled = PdaSettings();
-      expect(disabled.autoCompactSummaryLabel, 'Off');
-      expect(disabled.toCompactionPolicyJson(), <String, Object?>{
-        'postTurnAutoCompact': false,
-        'forwardNativeEnv': true,
-      });
-
-      final pct = disabled.copyWith(
-        autoCompactEnabled: true,
-        autoCompactBudgetPercent: 80,
+    test('parses custom budgets, enforces strict per-model isolation, and round-trips', () {
+      expect(
+        ModelCompactionPolicy.parseCustomBudget('25%'),
+        (tokens: null, percent: 25),
       );
-      expect(pct.autoCompactSummaryLabel, 'On · 80%');
-      expect(pct.toCompactionPolicyJson(), <String, Object?>{
-        'postTurnAutoCompact': true,
-        'budgetPercent': 80,
-        'forwardNativeEnv': true,
-      });
-
-      final tokens = pct.copyWith(
-        autoCompactBudgetTokens: 128000,
-        clearAutoCompactBudgetPercent: true,
-        autoCompactForwardNativeEnv: false,
+      expect(
+        ModelCompactionPolicy.parseCustomBudget('180k'),
+        (tokens: 180000, percent: null),
       );
-      expect(tokens.autoCompactSummaryLabel, 'On · 128k');
-      expect(tokens.toCompactionPolicyJson(), <String, Object?>{
-        'postTurnAutoCompact': true,
-        'budgetTokens': 128000,
-        'forwardNativeEnv': false,
-      });
+      expect(
+        ModelCompactionPolicy.parseCustomBudget('0.5m'),
+        (tokens: 500000, percent: null),
+      );
+      expect(
+        ModelCompactionPolicy.parseCustomBudget('256,000'),
+        (tokens: 256000, percent: null),
+      );
+      expect(ModelCompactionPolicy.parseCustomBudget('4%'), isNull);
+      expect(ModelCompactionPolicy.parseCustomBudget('100%'), isNull);
+      expect(ModelCompactionPolicy.parseCustomBudget('3k'), isNull);
+      expect(ModelCompactionPolicy.parseCustomBudget('20m'), isNull);
+      expect(ModelCompactionPolicy.parseCustomBudget(''), isNull);
+      expect(ModelCompactionPolicy.parseCustomBudget('abc'), isNull);
 
-      final roundTripped = PdaSettings.fromJson(tokens.toJson());
-      expect(roundTripped.autoCompactEnabled, isTrue);
-      expect(roundTripped.autoCompactBudgetPercent, isNull);
-      expect(roundTripped.autoCompactBudgetTokens, 128000);
-      expect(roundTripped.autoCompactForwardNativeEnv, isFalse);
+      expect(
+        const ModelCompactionPolicy(enabled: true, budgetPercent: 50)
+            .formatBudgetLabel(),
+        '50%',
+      );
+      expect(
+        const ModelCompactionPolicy(enabled: true, budgetTokens: 200000)
+            .formatBudgetLabel(),
+        '200k',
+      );
+      expect(
+        const ModelCompactionPolicy(enabled: true, budgetTokens: 1500000)
+            .formatBudgetLabel(),
+        '1.5m',
+      );
+
+      const base = PdaSettings();
+      expect(base.autoCompactSummaryLabel, 'Native');
+      expect(
+        base.toCompactionPolicyJson(agentId: 'agy', modelId: 'gemini-3-pro'),
+        <String, Object?>{
+          'postTurnAutoCompact': false,
+          'forwardNativeEnv': false,
+        },
+      );
+
+      final withProPct = base.withModelCompactionPolicy(
+        agentId: 'agy',
+        modelId: 'gemini-3-pro',
+        policy: const ModelCompactionPolicy(
+          enabled: true,
+          budgetPercent: 50,
+          forwardNativeEnv: true,
+        ),
+      );
+      expect(withProPct.autoCompactSummaryLabel, '1 custom');
+      expect(
+        withProPct.toCompactionPolicyJson(
+          agentId: 'agy',
+          modelId: 'gemini-3-pro',
+        ),
+        <String, Object?>{
+          'postTurnAutoCompact': true,
+          'budgetPercent': 50,
+          'forwardNativeEnv': true,
+        },
+      );
+      // Sibling model on the same provider must stay Native (no leakage).
+      expect(
+        withProPct.toCompactionPolicyJson(
+          agentId: 'agy',
+          modelId: 'gemini-3-flash',
+        ),
+        <String, Object?>{
+          'postTurnAutoCompact': false,
+          'forwardNativeEnv': false,
+        },
+      );
+      expect(
+        withProPct.toCompactionPolicyJson(agentId: 'agy'),
+        <String, Object?>{
+          'postTurnAutoCompact': false,
+          'forwardNativeEnv': false,
+        },
+      );
+
+      // Disabling preserves the saved budget while emitting Native wire JSON.
+      final disabledButSaved = withProPct.withModelCompactionPolicy(
+        agentId: 'agy',
+        modelId: 'gemini-3-pro',
+        policy: const ModelCompactionPolicy(
+          enabled: false,
+          budgetTokens: 180000,
+          forwardNativeEnv: true,
+        ),
+      );
+      expect(disabledButSaved.autoCompactSummaryLabel, 'Native');
+      expect(
+        disabledButSaved.modelCompactionPolicies['agy::gemini-3-pro'],
+        const ModelCompactionPolicy(
+          enabled: false,
+          budgetTokens: 180000,
+          forwardNativeEnv: true,
+        ),
+      );
+      expect(
+        disabledButSaved.toCompactionPolicyJson(
+          agentId: 'agy',
+          modelId: 'gemini-3-pro',
+        ),
+        <String, Object?>{
+          'postTurnAutoCompact': false,
+          'forwardNativeEnv': false,
+        },
+      );
+
+      final roundTripped = PdaSettings.fromJson(disabledButSaved.toJson());
+      expect(
+        roundTripped.compactionPolicyFor(
+          agentId: 'agy',
+          modelId: 'gemini-3-pro',
+        ),
+        const ModelCompactionPolicy(
+          enabled: false,
+          budgetTokens: 180000,
+          forwardNativeEnv: true,
+        ),
+      );
+
+      final removed = roundTripped.withoutModelCompactionPolicy(
+        'agy::gemini-3-pro',
+      );
+      expect(removed.modelCompactionPolicies, isEmpty);
     });
   });
 
@@ -164,7 +265,7 @@ void main() {
 
   group('Auto-Compact settings UI & local acpd compactionPolicy wiring', () {
     test(
-      'propagates compactionPolicy into local session.create and session.update',
+      'propagates per-model compactionPolicy into session.create, session.config.set, and selective session.update',
       () async {
         final tmpDir = Directory.systemTemp.createTempSync(
           'pda_autocompact_test_',
@@ -176,12 +277,15 @@ void main() {
         final sent = <HubEnvelope>[];
         final events = StreamController<Map<String, Object?>>.broadcast();
         addTearDown(events.close);
+        var createdCount = 0;
 
         final localAcpd = LocalAcpdService(
           supportDirProvider: () async => tmpDir,
           testEnvelopeSender: (env) {
             sent.add(env);
             if (env.type == HubMessageType.sessionCreate) {
+              createdCount++;
+              final sid = 'local-sess-$createdCount';
               events.add(<String, Object?>{
                 'version': 1,
                 'id': 'ack_${env.id}',
@@ -192,10 +296,10 @@ void main() {
                 'payload': <String, Object?>{
                   'ok': true,
                   'session': <String, Object?>{
-                    'id': 'local-sess-1',
+                    'id': sid,
                     'nodeId': kLocalPhoneNodeId,
-                    'title': 'AutoCompact Check',
-                    'agentId': 'demo-acp',
+                    'title': (env.payload['title'] as String?) ?? 'Session',
+                    'agentId': (env.payload['agentId'] as String?) ?? 'demo-acp',
                     'status': 'idle',
                     'workspacePath': tmpDir.path,
                   },
@@ -227,6 +331,24 @@ void main() {
                 name: 'Demo ACP',
                 installed: true,
                 authStatus: 'signed_in',
+                configOptions: <HubRemoteConfigOption>[
+                  HubRemoteConfigOption(
+                    id: 'model',
+                    name: 'Model',
+                    category: 'model',
+                    currentValue: 'model-1m',
+                    options: <HubRemoteConfigChoice>[
+                      HubRemoteConfigChoice(
+                        value: 'model-1m',
+                        name: 'Model 1M',
+                      ),
+                      HubRemoteConfigChoice(
+                        value: 'model-200k',
+                        name: 'Model 200K',
+                      ),
+                    ],
+                  ),
+                ],
               ),
             ],
           ),
@@ -251,53 +373,179 @@ void main() {
         await controller.init(autoConnect: false);
         addTearDown(controller.dispose);
 
-        await controller.setAutoCompactPolicy(enabled: true);
-        expect(controller.settings.autoCompactEnabled, isTrue);
-        expect(controller.settings.autoCompactBudgetPercent, 80);
+        await controller.setModelCompactionPolicy(
+          agentId: 'demo-acp',
+          modelId: 'model-1m',
+          policy: const ModelCompactionPolicy(
+            enabled: true,
+            budgetPercent: 50,
+            forwardNativeEnv: true,
+          ),
+        );
 
-        await controller.createRemoteSession(
+        final sess1 = await controller.createRemoteSession(
           nodeId: kLocalPhoneNodeId,
           agentId: 'demo-acp',
+          modelId: 'model-1m',
           workspacePath: tmpDir.path,
-          title: 'AutoCompact Check',
+          title: 'Model 1M Session',
         );
-        final createEnv = sent.firstWhere(
-          (e) => e.type == HubMessageType.sessionCreate,
+        final sess2 = await controller.createRemoteSession(
+          nodeId: kLocalPhoneNodeId,
+          agentId: 'demo-acp',
+          modelId: 'model-200k',
+          workspacePath: tmpDir.path,
+          title: 'Model 200K Session',
         );
-        expect(createEnv.payload['compactionPolicy'], <String, Object?>{
+        final createEnvs = sent
+            .where((e) => e.type == HubMessageType.sessionCreate)
+            .toList();
+        expect(createEnvs, hasLength(2));
+        expect(createEnvs[0].payload['compactionPolicy'], <String, Object?>{
           'postTurnAutoCompact': true,
-          'budgetPercent': 80,
+          'budgetPercent': 50,
           'forwardNativeEnv': true,
         });
-
-        await controller.setAutoCompactPolicy(
-          enabled: true,
-          budgetTokens: 128000,
-          clearBudgetPercent: true,
-          forwardNativeEnv: false,
-        );
-        final updateEnvs = sent
-            .where((e) => e.type == HubMessageType.sessionUpdate)
-            .toList();
-        expect(updateEnvs, isNotEmpty);
-        expect(updateEnvs.last.payload['sessionId'], 'local-sess-1');
-        expect(updateEnvs.last.payload['compactionPolicy'], <String, Object?>{
-          'postTurnAutoCompact': true,
-          'budgetTokens': 128000,
+        expect(createEnvs[1].payload['compactionPolicy'], <String, Object?>{
+          'postTurnAutoCompact': false,
           'forwardNativeEnv': false,
         });
+
+        sent.clear();
+        await controller.setModelCompactionPolicy(
+          agentId: 'demo-acp',
+          modelId: 'model-1m',
+          policy: const ModelCompactionPolicy(
+            enabled: true,
+            budgetTokens: 180000,
+            forwardNativeEnv: true,
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        final selectiveUpdates = sent
+            .where((e) => e.type == LocalHubMessageType.sessionUpdate)
+            .toList();
+        expect(selectiveUpdates, hasLength(1));
+        expect(selectiveUpdates.single.payload['sessionId'], sess1.id);
+        expect(
+          selectiveUpdates.single.payload['compactionPolicy'],
+          <String, Object?>{
+            'postTurnAutoCompact': true,
+            'budgetTokens': 180000,
+            'forwardNativeEnv': true,
+          },
+        );
+
+        // Switching session 2 onto model-1m immediately pushes model-1m's policy.
+        sent.clear();
+        await controller.setSessionConfig(
+          nodeId: kLocalPhoneNodeId,
+          sessionId: sess2.id,
+          configId: 'model',
+          value: 'model-1m',
+        );
+        final configSyncUpdates = sent
+            .where((e) => e.type == LocalHubMessageType.sessionUpdate)
+            .toList();
+        expect(configSyncUpdates, hasLength(1));
+        expect(configSyncUpdates.single.payload['sessionId'], sess2.id);
+        expect(
+          configSyncUpdates.single.payload['compactionPolicy'],
+          <String, Object?>{
+            'postTurnAutoCompact': true,
+            'budgetTokens': 180000,
+            'forwardNativeEnv': true,
+          },
+        );
+
+        // Removing the model policy reverts both live sessions back to Native.
+        sent.clear();
+        await controller.removeModelCompactionPolicy('demo-acp::model-1m');
+        await Future<void>.delayed(Duration.zero);
+        final revertUpdates = sent
+            .where((e) => e.type == LocalHubMessageType.sessionUpdate)
+            .toList();
+        expect(revertUpdates, hasLength(2));
+        for (final env in revertUpdates) {
+          expect(env.payload['compactionPolicy'], <String, Object?>{
+            'postTurnAutoCompact': false,
+            'forwardNativeEnv': false,
+          });
+        }
       },
     );
 
     testWidgets(
-      'Settings sheet renders Auto-Compact card and updates presets',
+      'Settings sheet manages per-model Auto-Compact policies with presets and custom budgets',
       (tester) async {
+        final tmpDir = Directory.systemTemp.createTempSync(
+          'pda_autocompact_ui_test_',
+        );
+        addTearDown(() {
+          if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+        });
+
+        final events = StreamController<Map<String, Object?>>.broadcast();
+        addTearDown(events.close);
+
+        final localAcpd = LocalAcpdService(
+          supportDirProvider: () async => tmpDir,
+          testEnvelopeSender: (_) {},
+          testEngineEvents: events.stream,
+          initialLocalNode: const HubNodeInfo(
+            nodeId: kLocalPhoneNodeId,
+            name: kLocalPhoneNodeName,
+            kind: 'local',
+            platform: 'android',
+            arch: 'aarch64',
+            online: true,
+            agents: <HubRemoteAgent>[
+              HubRemoteAgent(
+                id: 'agy',
+                name: 'Antigravity',
+                installed: true,
+                authStatus: 'signed_in',
+                configOptions: <HubRemoteConfigOption>[
+                  HubRemoteConfigOption(
+                    id: 'model',
+                    name: 'Model',
+                    category: 'model',
+                    currentValue: 'gemini-3-pro',
+                    options: <HubRemoteConfigChoice>[
+                      HubRemoteConfigChoice(
+                        value: 'gemini-3-pro',
+                        name: 'Gemini 3 Pro',
+                      ),
+                      HubRemoteConfigChoice(
+                        value: 'gemini-3-flash',
+                        name: 'Gemini 3 Flash',
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ],
+          ),
+          initialDiagnostics: LocalRuntimeDiagnostics(
+            ffiLoaded: true,
+            protocolVersion: 1,
+            platform: 'android',
+            arch: 'aarch64',
+            runtimeDir: p.join(tmpDir.path, 'runtime'),
+            workspacesDir: p.join(tmpDir.path, 'workspaces'),
+            execProbeState: LocalExecProbeState.passed,
+            execProbeDetail: 'OK',
+          ),
+        );
+
         final controller = PdaController(
           settingsStore: MemoryPdaSettingsStore(),
+          localAcpdService: localAcpd,
           autoReconnect: false,
-          enableLocalAcpd: false,
+          enableLocalAcpd: true,
         );
-        await controller.init(autoConnect: false);
+        await tester.runAsync(() => controller.init(autoConnect: false));
         addTearDown(controller.dispose);
 
         await tester.pumpWidget(
@@ -321,31 +569,150 @@ void main() {
         );
         expect(compactCard, findsOneWidget);
         expect(
-          find.descendant(of: compactCard, matching: find.text('Off')),
+          find.descendant(of: compactCard, matching: find.text('Native')),
+          findsOneWidget,
+        );
+        expect(
+          find.text('Forward budget to provider native auto-compact env'),
+          findsNothing,
+        );
+
+        // Add Gemini 3 Pro via the + Add model menu.
+        final addBtn = find.byKey(
+          const ValueKey<String>('settings-add-compaction-model-btn'),
+        );
+        await tester.ensureVisible(addBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(addBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Antigravity · Gemini 3 Pro'));
+        await tester.pumpAndSettle();
+
+        expect(
+          controller.settings.compactionPolicyFor(
+            agentId: 'agy',
+            modelId: 'gemini-3-pro',
+          ),
+          const ModelCompactionPolicy(
+            enabled: true,
+            budgetPercent: 50,
+            forwardNativeEnv: true,
+          ),
+        );
+        expect(
+          controller.settings.compactionPolicyFor(
+            agentId: 'agy',
+            modelId: 'gemini-3-flash',
+          ),
+          ModelCompactionPolicy.nativeDefault,
+        );
+        expect(
+          find.descendant(of: compactCard, matching: find.text('1 custom')),
           findsOneWidget,
         );
 
-        final compactSwitch = find.byKey(
-          const ValueKey<String>('settings-auto-compact-switch'),
+        // Switch preset to 200k.
+        final preset200k = find.byKey(
+          const ValueKey<String>('auto-compact-agy::gemini-3-pro-tok-200k'),
         );
-        await tester.ensureVisible(compactSwitch);
+        await tester.ensureVisible(preset200k);
         await tester.pumpAndSettle();
-        await tester.tap(compactSwitch);
+        await tester.tap(preset200k);
         await tester.pumpAndSettle();
-        expect(controller.settings.autoCompactEnabled, isTrue);
-        expect(controller.settings.autoCompactBudgetPercent, 80);
-        expect(find.text('On · 80%'), findsOneWidget);
+        expect(
+          controller.settings
+              .compactionPolicyFor(agentId: 'agy', modelId: 'gemini-3-pro')
+              .budgetTokens,
+          200000,
+        );
 
-        final preset128k = find.byKey(
-          const ValueKey<String>('auto-compact-tok-128k'),
+        // Open custom budget editor, validate error handling, then apply 180k.
+        final customChip = find.byKey(
+          const ValueKey<String>('auto-compact-agy::gemini-3-pro-custom'),
         );
-        await tester.ensureVisible(preset128k);
+        await tester.ensureVisible(customChip);
         await tester.pumpAndSettle();
-        await tester.tap(preset128k);
+        await tester.tap(customChip);
         await tester.pumpAndSettle();
-        expect(controller.settings.autoCompactBudgetTokens, 128000);
-        expect(controller.settings.autoCompactBudgetPercent, isNull);
-        expect(find.text('On · 128k'), findsOneWidget);
+
+        final customInput = find.byKey(
+          const ValueKey<String>('auto-compact-agy::gemini-3-pro-custom-input'),
+        );
+        final applyBtn = find.byKey(
+          const ValueKey<String>('auto-compact-agy::gemini-3-pro-custom-apply'),
+        );
+        await tester.ensureVisible(applyBtn);
+        await tester.pumpAndSettle();
+        await tester.enterText(customInput, '2%');
+        await tester.tap(applyBtn);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(
+            const ValueKey<String>(
+              'auto-compact-agy::gemini-3-pro-custom-error',
+            ),
+          ),
+          findsOneWidget,
+        );
+
+        await tester.enterText(customInput, '180k');
+        await tester.tap(applyBtn);
+        await tester.pumpAndSettle();
+        expect(
+          controller.settings.compactionPolicyFor(
+            agentId: 'agy',
+            modelId: 'gemini-3-pro',
+          ),
+          const ModelCompactionPolicy(
+            enabled: true,
+            budgetTokens: 180000,
+            forwardNativeEnv: true,
+          ),
+        );
+        expect(find.text('Custom · 180k'), findsOneWidget);
+
+        // Toggle off preserves 180k while reverting to Native; toggle on restores it.
+        final rowSwitch = find.byKey(
+          const ValueKey<String>('compaction-policy-switch-agy::gemini-3-pro'),
+        );
+        await tester.ensureVisible(rowSwitch);
+        await tester.pumpAndSettle();
+        await tester.tap(rowSwitch);
+        await tester.pumpAndSettle();
+        expect(
+          controller.settings.compactionPolicyFor(
+            agentId: 'agy',
+            modelId: 'gemini-3-pro',
+          ),
+          const ModelCompactionPolicy(
+            enabled: false,
+            budgetTokens: 180000,
+            forwardNativeEnv: true,
+          ),
+        );
+        expect(controller.settings.autoCompactSummaryLabel, 'Native');
+
+        await tester.tap(rowSwitch);
+        await tester.pumpAndSettle();
+        expect(
+          controller.settings.compactionPolicyFor(
+            agentId: 'agy',
+            modelId: 'gemini-3-pro',
+          ),
+          const ModelCompactionPolicy(
+            enabled: true,
+            budgetTokens: 180000,
+            forwardNativeEnv: true,
+          ),
+        );
+
+        // Remove policy cleanly.
+        final removeBtn = find.byKey(
+          const ValueKey<String>('compaction-policy-remove-agy::gemini-3-pro'),
+        );
+        await tester.tap(removeBtn);
+        await tester.pumpAndSettle();
+        expect(controller.settings.modelCompactionPolicies, isEmpty);
       },
     );
   });
