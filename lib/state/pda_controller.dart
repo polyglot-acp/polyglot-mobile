@@ -51,6 +51,7 @@ final class PdaController extends ChangeNotifier {
     if (enableLocalAcpd || localAcpdService != null) {
       _localAcpd = localAcpdService ?? LocalAcpdService();
       _localChangeSub = _localAcpd!.changeStream.listen((_) {
+        _syncKeepAliveWorkload();
         _notifyIfAlive();
       });
       _localEnvelopeSub = _localAcpd!.envelopeStream.listen(_handleEnvelope);
@@ -500,6 +501,13 @@ final class PdaController extends ChangeNotifier {
     }
   }
 
+  /// Flushes debounced on-device session state atomically to disk when Android
+  /// moves the app to the background or begins process teardown.
+  void handleAppBackgrounded() {
+    if (_disposed) return;
+    _localAcpd?.flushPersistedSessions();
+  }
+
   /// Called when the mobile app returns to the foreground (`AppLifecycleState.resumed`).
   ///
   /// Reconnects if the OS suspended the WebSocket while backgrounded, or
@@ -508,6 +516,7 @@ final class PdaController extends ChangeNotifier {
   void handleAppResumed() {
     if (_disposed) return;
     unawaited(_keepAlive.refreshPlatformStatus());
+    unawaited(_selfUpdater.ensureLocalVersionLoaded(force: true));
     _syncKeepAliveWorkload();
     if (!_settings.isPaired) return;
     if (!_transport.isConnected) {

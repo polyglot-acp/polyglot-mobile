@@ -41,6 +41,10 @@ final class _PdaAppState extends State<PdaApp> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       widget.controller.handleAppResumed();
+    } else if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      widget.controller.handleAppBackgrounded();
     }
   }
 

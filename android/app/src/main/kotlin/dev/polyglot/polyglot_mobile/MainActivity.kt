@@ -168,9 +168,7 @@ class MainActivity : FlutterActivity() {
                             val settingsIntent = Intent(
                                 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                                 Uri.parse("package:$packageName"),
-                            ).apply {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
+                            )
                             startActivity(settingsIntent)
                             result.success("needs_permission")
                         } catch (err: Exception) {
@@ -187,7 +185,6 @@ class MainActivity : FlutterActivity() {
                         val installIntent = Intent(Intent.ACTION_VIEW).apply {
                             setDataAndType(apkUri, "application/vnd.android.package-archive")
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         }
                         startActivity(installIntent)
                         result.success("launched")

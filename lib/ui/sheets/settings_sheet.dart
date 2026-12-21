@@ -725,7 +725,9 @@ final class _SelfUpdateCard extends StatelessWidget {
             ),
           ],
           if (status == PdaSelfUpdateStatus.available ||
-              status == PdaSelfUpdateStatus.needsPermission) ...[
+              status == PdaSelfUpdateStatus.needsPermission ||
+              (status == PdaSelfUpdateStatus.launched &&
+                  updater.hasCachedVerifiedApk)) ...[
             const SizedBox(height: 10),
             SizedBox(
               width: double.infinity,
@@ -741,13 +743,18 @@ final class _SelfUpdateCard extends StatelessWidget {
                 onPressed: updater.isBusy
                     ? null
                     : () => unawaited(
-                        status == PdaSelfUpdateStatus.needsPermission
+                        updater.hasCachedVerifiedApk
                             ? updater.retryInstallDownloaded()
                             : updater.downloadAndInstall(),
                       ),
-                icon: const Icon(Icons.download_rounded, size: 16),
+                icon: Icon(
+                  updater.hasCachedVerifiedApk
+                      ? Icons.install_mobile_rounded
+                      : Icons.download_rounded,
+                  size: 16,
+                ),
                 label: Text(
-                  status == PdaSelfUpdateStatus.needsPermission
+                  updater.hasCachedVerifiedApk
                       ? 'Install Downloaded APK'
                       : 'Download & Install Update',
                 ),

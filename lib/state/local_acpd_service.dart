@@ -10,6 +10,8 @@ import 'package:path_provider/path_provider.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 
 import 'local_linux_container.dart';
+import 'local_session_store.dart';
+import 'pda_diagnostics_log.dart';
 
 /// Stable node identifier for the embedded on-device `polyglot-acpd` engine.
 const String kLocalPhoneNodeId = 'android-local';
@@ -28,6 +30,8 @@ abstract final class LocalHubMessageType {
   static const String providerAuthStderr = 'provider.auth.stderr';
   static const String projectsAdd = 'projects.add';
   static const String sessionEntryAppend = 'session.entry.append';
+  static const String sessionHydrate = 'session.hydrate';
+  static const String sessionDelete = 'session.delete';
   static const String promptQueueControl = 'prompt.queue.control';
 }
 
@@ -244,6 +248,7 @@ final class LocalAcpdService {
     Future<Directory> Function()? supportDirProvider,
     Future<String> Function()? nativeLibDirProvider,
     LocalLinuxContainer? linuxContainer,
+    LocalSessionStore? sessionStore,
     this.onChanged,
     this.onEnvelope,
     @visibleForTesting this.testEnvelopeSender,
@@ -261,6 +266,7 @@ final class LocalAcpdService {
            LocalLinuxContainer(
              processRunner: processRunner ?? _defaultProcessRunner,
            ),
+       _sessionStore = sessionStore ?? LocalSessionStore(),
        _localNode = initialLocalNode,
        _diagnostics = initialDiagnostics ?? const LocalRuntimeDiagnostics() {
     if (_diagnostics.runtimeDir.isNotEmpty) {
@@ -303,6 +309,7 @@ final class LocalAcpdService {
   final Future<Directory> Function() _supportDirProvider;
   final Future<String> Function() _nativeLibDirProvider;
   final LocalLinuxContainer _linuxContainer;
+  final LocalSessionStore _sessionStore;
   final void Function()? onChanged;
   final void Function(HubEnvelope envelope)? onEnvelope;
   @visibleForTesting
@@ -348,6 +355,10 @@ final class LocalAcpdService {
   String get supportDirPath => _supportDirPath;
   String get rootfsDir => _rootfsDir;
   String get nativeLibDir => _nativeLibDir;
+  LocalSessionStore get sessionStore => _sessionStore;
+
+  /// Flushes all pending debounced local session snapshots atomically to disk.
+  void flushPersistedSessions() => _sessionStore.flushAll();
   bool get prootDisableSeccomp {
     final rtDir = _diagnostics.runtimeDir.trim();
     if (rtDir.isEmpty) return false;
@@ -660,6 +671,7 @@ final class LocalAcpdService {
       workspacesDir: workspacesDir,
     );
     _rootfsDir = p.join(_supportDirPath, 'rootfs');
+    _sessionStore.configureDirectory(p.join(_supportDirPath, 'local_sessions'));
     _nativeLibDir = await _nativeLibDirProvider();
     _linuxContainerStatus = LocalLinuxContainerStatus.inspect(
       rootfsDir: _rootfsDir,
@@ -712,8 +724,63 @@ final class LocalAcpdService {
     if (isAvailable && _savedProviders.isNotEmpty) {
       await _replaySavedProviders();
     }
+    if (isAvailable) {
+      await _hydrateSavedSessions();
+    }
     if (!isTestInjected) {
       await runFilesDirExecProbe();
+    }
+  }
+
+  Future<void> _hydrateSavedSessions() async {
+    final saved = _sessionStore.loadAll();
+    if (saved.isEmpty) return;
+    var hydrated = 0;
+    // Hydrate oldest -> newest so `_upsertLocalNodeSession` leaves the most
+    // recently updated session at the top of `_localNode.sessions`.
+    for (final rec in saved.reversed) {
+      if (_disposed || !isAvailable) break;
+      try {
+        final env = HubEnvelope(
+          type: LocalHubMessageType.sessionHydrate,
+          nodeId: kLocalPhoneNodeId,
+          payload: rec.toHydratePayload(),
+        );
+        final ack = await _sendCorrelated(env);
+        final rawSession = ack['session'];
+        final HubRemoteSession header;
+        if (rawSession is Map) {
+          header = HubRemoteSession.fromJson(
+            rawSession.map((k, v) => MapEntry(k.toString(), v)),
+            fallbackNodeId: kLocalPhoneNodeId,
+          );
+        } else {
+          header = HubRemoteSession(
+            id: rec.sessionId,
+            nodeId: kLocalPhoneNodeId,
+            title: rec.title.trim().isNotEmpty ? rec.title.trim() : 'Session',
+            agentId: rec.agentId,
+            status: 'idle',
+            workspacePath: rec.workspacePath,
+            projectId: rec.projectId,
+            entryCount: rec.entries.length,
+            updatedAt: rec.sortTimestamp(),
+          );
+        }
+        _upsertLocalNodeSession(header);
+        hydrated++;
+      } catch (err) {
+        PdaDiagnosticsLog.instance.warn(
+          'local',
+          'Failed hydrating local session ${rec.sessionId}: $err',
+        );
+      }
+    }
+    if (hydrated > 0) {
+      PdaDiagnosticsLog.instance.info(
+        'local',
+        'Hydrated $hydrated/${saved.length} persisted local session(s)',
+      );
     }
   }
 
@@ -890,6 +957,12 @@ final class LocalAcpdService {
         }
       }
 
+      if (env.type == HubMessageType.sessionSnapshot ||
+          env.type == HubMessageType.sessionDelta ||
+          env.type == HubMessageType.nodeInventory) {
+        _sessionStore.ingestEnvelope(env);
+      }
+
       if (env.type == HubMessageType.nodeInventory) {
         final payload = env.payload;
         final updated = HubNodeInfo.fromJson(<String, Object?>{
@@ -1039,8 +1112,39 @@ final class LocalAcpdService {
       );
     }
 
+    _sessionStore.recordCreatedSession(
+      created,
+      bypassPermissions: bypassPermissions,
+    );
     _upsertLocalNodeSession(created);
     return created;
+  }
+
+  /// Deletes a local session from `AcpdEngine` and removes its persisted file.
+  Future<void> deleteSession(String sessionId) async {
+    final cleanId = sessionId.trim();
+    if (cleanId.isEmpty) return;
+    final env = HubEnvelope(
+      type: LocalHubMessageType.sessionDelete,
+      nodeId: kLocalPhoneNodeId,
+      payload: <String, Object?>{
+        'nodeId': kLocalPhoneNodeId,
+        'sessionId': cleanId,
+      },
+    );
+    await _sendCorrelated(env);
+    _sessionStore.deleteSession(cleanId);
+    final cur = _localNode;
+    if (cur != null) {
+      final next = cur.sessions
+          .where((s) => s.id != cleanId)
+          .toList(growable: false);
+      _localNode = cur.copyWith(
+        sessions: List<HubRemoteSession>.unmodifiable(next),
+        activeSessionCount: next.length,
+      );
+      _notify();
+    }
   }
 
   void _upsertLocalNodeSession(HubRemoteSession session) {
@@ -1176,6 +1280,11 @@ final class LocalAcpdService {
       },
     );
     await _sendCorrelated(env);
+    _sessionStore.recordConfigOverride(
+      sessionId,
+      configId: configId,
+      value: value,
+    );
   }
 
   /// Triggers provider compaction (`session.compact`) on a local session.
@@ -1594,6 +1703,7 @@ final class LocalAcpdService {
         ],
       },
     );
+    _sessionStore.ingestEnvelope(fallbackDelta);
     if (!_envelopeController.isClosed) {
       _envelopeController.add(fallbackDelta);
     }
@@ -1947,6 +2057,7 @@ final class LocalAcpdService {
 
   void dispose() {
     if (_disposed) return;
+    _sessionStore.dispose();
     _disposed = true;
     for (final proc in _activeAuthProcesses.values) {
       proc.kill();

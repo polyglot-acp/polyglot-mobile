@@ -199,12 +199,48 @@ final class PdaSelfUpdater extends ChangeNotifier {
     return latest.versionCode > _localVersion.versionCode;
   }
 
-  Future<PdaAppVersionInfo> ensureLocalVersionLoaded() async {
-    if (_versionLoaded) return _localVersion;
+  /// True when a verified APK for [latestRelease] is already cached on disk.
+  bool get hasCachedVerifiedApk =>
+      _downloadedApkPath != null && File(_downloadedApkPath!).existsSync();
+
+  Future<PdaAppVersionInfo> ensureLocalVersionLoaded({
+    bool force = false,
+  }) async {
+    if (_versionLoaded && !force) return _localVersion;
     _localVersion = await _versionLoader();
     _versionLoaded = true;
+    final latest = _latestRelease;
+    if (latest != null && latest.versionCode <= _localVersion.versionCode) {
+      _status = PdaSelfUpdateStatus.upToDate;
+    }
     _notify();
     return _localVersion;
+  }
+
+  Future<File> _resolveTargetApkFile(PdaReleaseManifest manifest) async {
+    final cacheDir = await _cacheDirProvider();
+    final updatesDir = Directory(p.join(cacheDir.path, 'updates'));
+    await updatesDir.create(recursive: true);
+    final safeName = p.basename(manifest.apkName).endsWith('.apk')
+        ? p.basename(manifest.apkName)
+        : 'polyglot-pda-arm64.apk';
+    return File(p.join(updatesDir.path, safeName));
+  }
+
+  /// Checks whether the APK on disk already matches [manifest.sha256], so
+  /// retries after Android install friction or permission-grant process
+  /// restarts never re-download the package.
+  Future<String?> _findVerifiedCachedApk(PdaReleaseManifest manifest) async {
+    try {
+      final candidate = await _resolveTargetApkFile(manifest);
+      if (!candidate.existsSync()) return null;
+      final digest = await sha256.bind(candidate.openRead()).first;
+      final actualHex = digest.toString().toLowerCase();
+      if (actualHex == manifest.sha256.toLowerCase()) {
+        return candidate.path;
+      }
+    } catch (_) {}
+    return null;
   }
 
   /// Fetches `version.json` once from the release feed and compares its
@@ -217,7 +253,7 @@ final class PdaSelfUpdater extends ChangeNotifier {
 
     final client = _httpClientFactory();
     try {
-      await ensureLocalVersionLoaded();
+      await ensureLocalVersionLoaded(force: true);
       final uri = Uri.parse(manifestUrl);
       final req = await client.getUrl(uri).timeout(const Duration(seconds: 15));
       req.headers.set(HttpHeaders.userAgentHeader, 'Polyglot-PDA-Updater/1.0');
@@ -241,13 +277,18 @@ final class PdaSelfUpdater extends ChangeNotifier {
         decoded.map((k, v) => MapEntry(k.toString(), v)),
       );
       _latestRelease = manifest;
-      _status = manifest.versionCode > _localVersion.versionCode
-          ? PdaSelfUpdateStatus.available
-          : PdaSelfUpdateStatus.upToDate;
+      if (manifest.versionCode > _localVersion.versionCode) {
+        _downloadedApkPath = await _findVerifiedCachedApk(manifest);
+        _status = PdaSelfUpdateStatus.available;
+      } else {
+        _downloadedApkPath = null;
+        _status = PdaSelfUpdateStatus.upToDate;
+      }
       PdaDiagnosticsLog.instance.info(
         'updater',
         'Checked update: local=${_localVersion.versionName}+${_localVersion.versionCode}, '
-            'remote=${manifest.versionName}+${manifest.versionCode} (${_status.name})',
+            'remote=${manifest.versionName}+${manifest.versionCode} '
+            '(${_status.name}, cached=${_downloadedApkPath != null})',
       );
       _notify();
       return manifest;
@@ -264,6 +305,7 @@ final class PdaSelfUpdater extends ChangeNotifier {
 
   /// Downloads the APK described by [latestRelease], verifies its SHA-256
   /// digest strictly against the manifest, and launches Android's installer.
+  /// Reuses a SHA-256-verified cached APK on disk when available.
   Future<void> downloadAndInstall({bool force = false}) async {
     if (isBusy || _disposed) return;
     final manifest = _latestRelease ?? await checkForUpdate();
@@ -271,6 +313,27 @@ final class PdaSelfUpdater extends ChangeNotifier {
     if (!force && !hasUpdateAvailable) return;
 
     _errorMessage = null;
+    final cachedPath = await _findVerifiedCachedApk(manifest);
+    if (cachedPath != null) {
+      _downloadedApkPath = cachedPath;
+      PdaDiagnosticsLog.instance.info(
+        'updater',
+        'Reusing SHA-256 verified cached APK for ${manifest.versionName}+${manifest.versionCode}',
+      );
+      try {
+        await _launchInstaller(cachedPath);
+      } catch (err) {
+        _errorMessage = err.toString();
+        _status = PdaSelfUpdateStatus.error;
+        PdaDiagnosticsLog.instance.error(
+          'updater',
+          'Cached APK install failed: $err',
+        );
+        _notify();
+      }
+      return;
+    }
+
     _receivedBytes = 0;
     _totalBytes = manifest.sizeBytes;
     _status = PdaSelfUpdateStatus.downloading;
@@ -279,13 +342,7 @@ final class PdaSelfUpdater extends ChangeNotifier {
     final client = _httpClientFactory();
     File? tmpFile;
     try {
-      final cacheDir = await _cacheDirProvider();
-      final updatesDir = Directory(p.join(cacheDir.path, 'updates'));
-      await updatesDir.create(recursive: true);
-      final safeName = p.basename(manifest.apkName).endsWith('.apk')
-          ? p.basename(manifest.apkName)
-          : 'polyglot-pda-arm64.apk';
-      final finalFile = File(p.join(updatesDir.path, safeName));
+      final finalFile = await _resolveTargetApkFile(manifest);
       tmpFile = File('${finalFile.path}.part');
       if (tmpFile.existsSync()) {
         await tmpFile.delete();
