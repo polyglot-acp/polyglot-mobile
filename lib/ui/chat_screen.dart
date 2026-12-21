@@ -1282,11 +1282,16 @@ final class _ChatScreenState extends State<ChatScreen> {
       showModalBottomSheet<void>(
         context: context,
         isScrollControlled: true,
+        useSafeArea: true,
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.85,
+        ),
         backgroundColor: colors.bgElevated,
         shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
         ),
         builder: (sheetCtx) => SafeArea(
+          top: false,
           child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(18, 10, 18, 24),
             child: Column(
@@ -1399,11 +1404,16 @@ final class _ChatScreenState extends State<ChatScreen> {
       showModalBottomSheet<void>(
         context: context,
         isScrollControlled: true,
+        useSafeArea: true,
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.85,
+        ),
         backgroundColor: colors.bgElevated,
         shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
         ),
         builder: (sheetCtx) => SafeArea(
+          top: false,
           child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(18, 10, 18, 28),
             child: Column(

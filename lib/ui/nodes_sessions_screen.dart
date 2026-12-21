@@ -1116,6 +1116,10 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
     final created = await showModalBottomSheet<HubRemoteSession>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.sizeOf(context).height * 0.88,
+      ),
       backgroundColor: colors.bgElevated,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),

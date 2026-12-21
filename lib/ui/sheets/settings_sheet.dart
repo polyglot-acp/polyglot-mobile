@@ -22,6 +22,10 @@ void showPdaSettingsSheet(BuildContext context, PdaController controller) {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.sizeOf(context).height * 0.88,
+      ),
       backgroundColor: colors.bgElevated,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
@@ -35,6 +39,7 @@ void showPdaSettingsSheet(BuildContext context, PdaController controller) {
           final diag = controller.localDiagnostics;
 
           return SafeArea(
+            top: false,
             child: SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(18, 10, 18, 22),
               child: Column(
