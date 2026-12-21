@@ -5,10 +5,14 @@ import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../state/pda_attachments.dart';
+import '../state/pda_branches.dart';
 import '../state/pda_controller.dart';
 import '../state/pda_session_mirror.dart';
+import 'sheets/branch_fanout_sheet.dart';
+import 'sheets/switch_provider_sheet.dart';
 import 'widgets/aerospace_controls.dart';
 import 'widgets/approval_sheet_card.dart';
+import 'widgets/branch_track_bar.dart';
 import 'widgets/code_quick_bar.dart';
 import 'widgets/composer_attachments.dart';
 import 'widgets/transcript_entry_card.dart';
@@ -52,7 +56,11 @@ final class _ChatScreenState extends State<ChatScreen> {
   bool _sending = false;
   bool _pickingAttachment = false;
   bool _composerFocused = false;
+  bool _switchingProvider = false;
+  bool _branchActionInFlight = false;
   String _dispatchMode = 'normal';
+  String? _activeBranchId;
+  PdaFanoutConfig? _armedFanout;
   final List<PdaPendingAttachment> _pendingAttachments =
       <PdaPendingAttachment>[];
   final Map<String, HubRelayCancellationToken> _uploadCancelTokens =
@@ -359,15 +367,39 @@ final class _ChatScreenState extends State<ChatScreen> {
     final effectiveDispatchMode = (resolved.isActive && isLocal)
         ? _dispatchMode
         : 'normal';
+    final activeBranchId = _activeBranchId;
+    final armedFanout = activeBranchId == null ? _armedFanout : null;
     setState(() => _sending = true);
     try {
-      await widget.controller.sendMessage(
-        nodeId: widget.nodeId,
-        sessionId: widget.sessionId,
-        rawInput: text,
-        attachments: prepared.wireAttachments,
-        dispatchMode: effectiveDispatchMode,
-      );
+      if (activeBranchId != null) {
+        if (text.isEmpty) return;
+        await widget.controller.sendBranchPrompt(
+          nodeId: widget.nodeId,
+          sessionId: widget.sessionId,
+          branchId: activeBranchId,
+          prompt: text,
+        );
+      } else if (armedFanout != null && armedFanout.targets.isNotEmpty) {
+        await widget.controller.broadcastBranches(
+          nodeId: widget.nodeId,
+          sessionId: widget.sessionId,
+          prompt: text,
+          targets: armedFanout.targets,
+          attachments: prepared.wireAttachments,
+          returnPolicy: armedFanout.returnPolicy,
+        );
+        if (mounted) {
+          setState(() => _armedFanout = null);
+        }
+      } else {
+        await widget.controller.sendMessage(
+          nodeId: widget.nodeId,
+          sessionId: widget.sessionId,
+          rawInput: text,
+          attachments: prepared.wireAttachments,
+          dispatchMode: effectiveDispatchMode,
+        );
+      }
       if (mounted) {
         _composerController.clear();
         setState(() {
@@ -387,6 +419,142 @@ final class _ChatScreenState extends State<ChatScreen> {
     } finally {
       if (mounted) {
         setState(() => _sending = false);
+      }
+    }
+  }
+
+  Future<void> _handleSwitchProvider(String currentAgentId) async {
+    if (_switchingProvider) return;
+    final selection = await showSwitchProviderSheet(
+      context,
+      controller: widget.controller,
+      nodeId: widget.nodeId,
+      currentAgentId: currentAgentId,
+    );
+    if (selection == null || !mounted) return;
+    setState(() => _switchingProvider = true);
+    try {
+      if (selection.agentId == currentAgentId) {
+        if (selection.modelId != null && selection.modelId!.isNotEmpty) {
+          await widget.controller.setSessionConfig(
+            nodeId: widget.nodeId,
+            sessionId: widget.sessionId,
+            configId: 'model',
+            value: selection.modelId!,
+          );
+        }
+      } else {
+        await widget.controller.switchSessionProvider(
+          nodeId: widget.nodeId,
+          sessionId: widget.sessionId,
+          targetAgentId: selection.agentId,
+          targetAgentName: selection.agentName,
+          targetModelId: selection.modelId,
+          targetModelLabel: selection.modelLabel,
+        );
+        if (mounted) {
+          setState(() => _optimisticConfigValues.clear());
+        }
+      }
+    } catch (err) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Switch provider failed: $err')),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _switchingProvider = false);
+      }
+    }
+  }
+
+  Future<void> _handleConfigureFanout(String currentAgentId) async {
+    final result = await showBranchFanoutSheet(
+      context,
+      controller: widget.controller,
+      nodeId: widget.nodeId,
+      currentAgentId: currentAgentId,
+      initialConfig: _armedFanout,
+    );
+    if (result == null || !mounted) return;
+    setState(() {
+      _armedFanout = result.cleared ? null : result.config;
+      if (_armedFanout != null) {
+        _activeBranchId = null;
+      }
+    });
+  }
+
+  Future<void> _handleLandBranch(PdaSideBranch branch) async {
+    if (_branchActionInFlight) return;
+    setState(() => _branchActionInFlight = true);
+    try {
+      await widget.controller.landBranch(
+        nodeId: widget.nodeId,
+        sessionId: widget.sessionId,
+        branchId: branch.branchId,
+      );
+      if (mounted) {
+        setState(() => _activeBranchId = null);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Landed ${branch.displayLabel} to Main.')),
+        );
+      }
+    } catch (err) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Land failed: $err')),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _branchActionInFlight = false);
+      }
+    }
+  }
+
+  Future<void> _handlePruneBranch(PdaSideBranch branch) async {
+    if (_branchActionInFlight) return;
+    setState(() => _branchActionInFlight = true);
+    try {
+      await widget.controller.pruneBranch(
+        nodeId: widget.nodeId,
+        sessionId: widget.sessionId,
+        branchId: branch.branchId,
+      );
+      if (mounted) {
+        setState(() {
+          if (_activeBranchId == branch.branchId) {
+            _activeBranchId = null;
+          }
+        });
+      }
+    } catch (err) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Prune failed: $err')),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _branchActionInFlight = false);
+      }
+    }
+  }
+
+  Future<void> _handleCancelBranch(PdaSideBranch branch) async {
+    try {
+      await widget.controller.cancelBranch(
+        nodeId: widget.nodeId,
+        sessionId: widget.sessionId,
+        branchId: branch.branchId,
+      );
+    } catch (err) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Cancel failed: $err')),
+        );
       }
     }
   }
@@ -514,7 +682,16 @@ final class _ChatScreenState extends State<ChatScreen> {
   List<HubRemoteConfigOption> _effectiveConfigOptions(
     RemoteSessionMirror? mirror,
   ) {
-    final raw = mirror?.configOptions ?? const <HubRemoteConfigOption>[];
+    final mirrorOpts = mirror?.configOptions ?? const <HubRemoteConfigOption>[];
+    final agentId = mirror?.header?.agentId.trim() ?? '';
+    final raw = mirrorOpts.isNotEmpty
+        ? mirrorOpts
+        : (agentId.isNotEmpty
+              ? widget.controller.cachedConfigOptionsForAgent(
+                  widget.nodeId,
+                  agentId,
+                )
+              : const <HubRemoteConfigOption>[]);
     final headerIsBypass =
         mirror?.header?.currentModeId == _kBypassPermissionsValue;
     final result = <HubRemoteConfigOption>[];
@@ -672,15 +849,47 @@ final class _ChatScreenState extends State<ChatScreen> {
         final statusColor = _statusColor(colors, resolvedStatus.phase);
         final pendingApprovals =
             mirror?.pendingApprovals ?? const <HubRemoteApprovalRequest>[];
-        final entries = mirror?.entries ?? const <HubRemoteTranscriptEntry>[];
+        final sideBranches = widget.controller.sideBranchesFor(
+          widget.nodeId,
+          widget.sessionId,
+        );
+        final visibleBranches = sideBranches
+            .where((b) => !b.isDetached)
+            .toList(growable: false);
+        PdaSideBranch? activeBranch;
+        if (_activeBranchId != null) {
+          for (final b in visibleBranches) {
+            if (b.branchId == _activeBranchId) {
+              activeBranch = b;
+              break;
+            }
+          }
+        }
+        final resolvedBranchId = activeBranch?.branchId;
+        final allEntries =
+            mirror?.entries ?? const <HubRemoteTranscriptEntry>[];
+        final entries = filterEntriesForBranch(
+          allEntries,
+          activeBranchId: resolvedBranchId,
+        );
         final rows = _buildRows(entries);
-        final hasLoadMore = mirror?.hasMoreBefore ?? false;
+        final hasLoadMore =
+            resolvedBranchId == null && (mirror?.hasMoreBefore ?? false);
         final effectiveOptions = _effectiveConfigOptions(mirror);
+        final currentAgentId = header?.agentId.trim() ?? '';
+        final nodeAgents = widget.controller.agentsForNode(widget.nodeId);
+        String currentAgentLabel = currentAgentId;
+        for (final a in nodeAgents) {
+          if (a.id == currentAgentId && a.name.trim().isNotEmpty) {
+            currentAgentLabel = a.name.trim();
+            break;
+          }
+        }
         final fallbackSpeakerLabel =
             (header?.currentModelLabel != null &&
                 header!.currentModelLabel!.isNotEmpty)
             ? header.currentModelLabel!
-            : (header?.agentId.isNotEmpty ?? false ? header!.agentId : null);
+            : (currentAgentLabel.isNotEmpty ? currentAgentLabel : null);
 
         // Surface live non-idle phase first so narrow mobile AppBars always show
         // what the agent is doing right now, followed by model and node name.
@@ -789,6 +998,21 @@ final class _ChatScreenState extends State<ChatScreen> {
             top: false,
             child: Column(
               children: [
+                if (visibleBranches.isNotEmpty)
+                  BranchTrackBar(
+                    branches: visibleBranches,
+                    activeBranchId: resolvedBranchId,
+                    busy: _branchActionInFlight,
+                    onSelectBranch: (branchId) => setState(() {
+                      _activeBranchId = branchId;
+                      if (branchId != null) {
+                        _armedFanout = null;
+                      }
+                    }),
+                    onLandBranch: (b) => unawaited(_handleLandBranch(b)),
+                    onPruneBranch: (b) => unawaited(_handlePruneBranch(b)),
+                    onCancelBranch: (b) => unawaited(_handleCancelBranch(b)),
+                  ),
                 Expanded(
                   child: GestureDetector(
                     behavior: HitTestBehavior.translucent,
@@ -930,9 +1154,15 @@ final class _ChatScreenState extends State<ChatScreen> {
                 ),
                 _buildComposer(
                   context,
-                  isRunning: isRunning,
+                  isRunning: activeBranch != null
+                      ? activeBranch.isRunning
+                      : isRunning,
                   isLocal: isLocal,
                   configOptions: effectiveOptions,
+                  currentAgentId: currentAgentId,
+                  currentAgentLabel: currentAgentLabel,
+                  hasNodeAgents: nodeAgents.isNotEmpty,
+                  activeBranch: activeBranch,
                 ),
               ],
             ),
@@ -1268,9 +1498,22 @@ final class _ChatScreenState extends State<ChatScreen> {
     required bool isRunning,
     required bool isLocal,
     required List<HubRemoteConfigOption> configOptions,
+    required String currentAgentId,
+    required String currentAgentLabel,
+    required bool hasNodeAgents,
+    required PdaSideBranch? activeBranch,
   }) {
     final colors = context.colors;
-    final steerSelected = isRunning && isLocal && _dispatchMode == 'steer';
+    final inSideBranch = activeBranch != null;
+    final steerSelected =
+        !inSideBranch && isRunning && isLocal && _dispatchMode == 'steer';
+    final armedFanout = inSideBranch ? null : _armedFanout;
+    final showConfigBar =
+        !inSideBranch &&
+        (configOptions.isNotEmpty ||
+            hasNodeAgents ||
+            (isRunning && isLocal));
+
     return Container(
       padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
       decoration: BoxDecoration(
@@ -1281,11 +1524,18 @@ final class _ChatScreenState extends State<ChatScreen> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (configOptions.isNotEmpty || (isRunning && isLocal)) ...[
+          if (armedFanout != null) ...[
+            _buildArmedFanoutStrip(colors, armedFanout, currentAgentId),
+            const SizedBox(height: 6),
+          ],
+          if (showConfigBar) ...[
             _buildComposerConfigBar(
               context,
               configOptions,
               showDispatchToggle: isRunning && isLocal,
+              currentAgentId: currentAgentId,
+              currentAgentLabel: currentAgentLabel,
+              hasNodeAgents: hasNodeAgents,
             ),
             const SizedBox(height: 6),
           ],
@@ -1313,39 +1563,42 @@ final class _ChatScreenState extends State<ChatScreen> {
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 2, right: 4),
-                  child: SizedBox(
-                    width: 34,
-                    height: 34,
-                    child: IconButton(
-                      key: const ValueKey<String>('chat-attach-button'),
-                      tooltip: 'Attach photos or files',
-                      padding: EdgeInsets.zero,
-                      style: IconButton.styleFrom(
-                        backgroundColor: _pendingAttachments.isNotEmpty
-                            ? colors.bgAccentSubtle
-                            : Colors.transparent,
-                        foregroundColor: _pendingAttachments.isNotEmpty
-                            ? colors.accentPrimary
-                            : colors.textSecondary,
+                if (!inSideBranch)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 2, right: 4),
+                    child: SizedBox(
+                      width: 34,
+                      height: 34,
+                      child: IconButton(
+                        key: const ValueKey<String>('chat-attach-button'),
+                        tooltip: 'Attach photos or files',
+                        padding: EdgeInsets.zero,
+                        style: IconButton.styleFrom(
+                          backgroundColor: _pendingAttachments.isNotEmpty
+                              ? colors.bgAccentSubtle
+                              : Colors.transparent,
+                          foregroundColor: _pendingAttachments.isNotEmpty
+                              ? colors.accentPrimary
+                              : colors.textSecondary,
+                        ),
+                        onPressed: (_pickingAttachment || _sending)
+                            ? null
+                            : () => _handlePickAttachment(isLocal: isLocal),
+                        icon: _pickingAttachment
+                            ? SizedBox(
+                                width: 15,
+                                height: 15,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: colors.accentPrimary,
+                                ),
+                              )
+                            : const Icon(Icons.add_rounded, size: 20),
                       ),
-                      onPressed: (_pickingAttachment || _sending)
-                          ? null
-                          : () => _handlePickAttachment(isLocal: isLocal),
-                      icon: _pickingAttachment
-                          ? SizedBox(
-                              width: 15,
-                              height: 15,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: colors.accentPrimary,
-                              ),
-                            )
-                          : const Icon(Icons.add_rounded, size: 20),
                     ),
-                  ),
-                ),
+                  )
+                else
+                  const SizedBox(width: 8),
                 Expanded(
                   child: TextField(
                     controller: _composerController,
@@ -1358,7 +1611,11 @@ final class _ChatScreenState extends State<ChatScreen> {
                       size: 14,
                     ).copyWith(height: 1.45),
                     decoration: InputDecoration(
-                      hintText: _pendingAttachments.isNotEmpty
+                      hintText: inSideBranch
+                          ? 'Follow up in ${activeBranch.displayLabel}…'
+                          : armedFanout != null
+                          ? 'Broadcast prompt to ${armedFanout.targets.length} branches…'
+                          : _pendingAttachments.isNotEmpty
                           ? 'Add a caption or tap Send…'
                           : steerSelected
                           ? 'Steer active turn immediately…'
@@ -1393,10 +1650,16 @@ final class _ChatScreenState extends State<ChatScreen> {
                           ),
                           foregroundColor: colors.statusDanger,
                         ),
-                        onPressed: () => widget.controller.cancelTurn(
-                          widget.nodeId,
-                          widget.sessionId,
-                        ),
+                        onPressed: () {
+                          if (inSideBranch) {
+                            unawaited(_handleCancelBranch(activeBranch));
+                          } else {
+                            widget.controller.cancelTurn(
+                              widget.nodeId,
+                              widget.sessionId,
+                            );
+                          }
+                        },
                         icon: const Icon(Icons.stop_rounded, size: 17),
                       ),
                     ),
@@ -1448,10 +1711,79 @@ final class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  Widget _buildArmedFanoutStrip(
+    PolyglotColors colors,
+    PdaFanoutConfig config,
+    String currentAgentId,
+  ) {
+    final labels = config.targets.map((t) => t.displayLabel).join(' · ');
+    return Container(
+      key: const ValueKey<String>('chat-armed-fanout-strip'),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: colors.bgAccentSubtle,
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(color: colors.accentPrimary.withValues(alpha: 0.65)),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            Icons.call_split_rounded,
+            size: 14,
+            color: colors.accentPrimary,
+          ),
+          const SizedBox(width: 7),
+          Expanded(
+            child: Text(
+              'Fanout (${config.targets.length}): $labels',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: PolyglotTypography.monoBadge(
+                colors.accentPrimary,
+                size: 10.5,
+                weight: FontWeight.w600,
+              ),
+            ),
+          ),
+          InkWell(
+            borderRadius: BorderRadius.circular(6),
+            onTap: () => unawaited(_handleConfigureFanout(currentAgentId)),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              child: Text(
+                'Edit',
+                style: PolyglotTypography.monoBadge(
+                  colors.accentPrimary,
+                  size: 10.5,
+                ),
+              ),
+            ),
+          ),
+          InkWell(
+            key: const ValueKey<String>('armed-fanout-dismiss'),
+            borderRadius: BorderRadius.circular(999),
+            onTap: () => setState(() => _armedFanout = null),
+            child: Padding(
+              padding: const EdgeInsets.all(2),
+              child: Icon(
+                Icons.close_rounded,
+                size: 15,
+                color: colors.accentPrimary,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildComposerConfigBar(
     BuildContext context,
     List<HubRemoteConfigOption> options, {
     required bool showDispatchToggle,
+    required String currentAgentId,
+    required String currentAgentLabel,
+    required bool hasNodeAgents,
   }) {
     final colors = context.colors;
     return SingleChildScrollView(
@@ -1460,13 +1792,136 @@ final class _ChatScreenState extends State<ChatScreen> {
         children: [
           if (showDispatchToggle) ...[
             _buildDispatchModePill(colors),
-            if (options.isNotEmpty) const SizedBox(width: 6),
+            const SizedBox(width: 6),
+          ],
+          if (hasNodeAgents) ...[
+            _buildProviderPill(
+              colors,
+              currentAgentId: currentAgentId,
+              label: currentAgentLabel.isNotEmpty
+                  ? currentAgentLabel
+                  : 'Provider',
+            ),
+            const SizedBox(width: 6),
           ],
           for (var i = 0; i < options.length; i++) ...[
             if (i > 0) const SizedBox(width: 6),
             _buildConfigPill(context, colors, options[i]),
           ],
+          if (hasNodeAgents || currentAgentId.isNotEmpty) ...[
+            if (options.isNotEmpty) const SizedBox(width: 6),
+            _buildFanoutPill(colors, currentAgentId: currentAgentId),
+          ],
         ],
+      ),
+    );
+  }
+
+  Widget _buildProviderPill(
+    PolyglotColors colors, {
+    required String currentAgentId,
+    required String label,
+  }) {
+    return Material(
+      color: colors.bgSubtle,
+      borderRadius: BorderRadius.circular(999),
+      child: InkWell(
+        key: const ValueKey<String>('composer-provider-pill'),
+        borderRadius: BorderRadius.circular(999),
+        onTap: _switchingProvider
+            ? null
+            : () => unawaited(_handleSwitchProvider(currentAgentId)),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: colors.borderSubtle),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (_switchingProvider)
+                SizedBox(
+                  width: 11,
+                  height: 11,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 1.8,
+                    color: colors.accentPrimary,
+                  ),
+                )
+              else
+                Icon(
+                  Icons.swap_horiz_rounded,
+                  size: 13,
+                  color: colors.textSecondary,
+                ),
+              const SizedBox(width: 5),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 110),
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: PolyglotTypography.uiLabel(
+                    colors.textSecondary,
+                    size: 11.5,
+                    weight: FontWeight.w500,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 2),
+              Icon(
+                Icons.keyboard_arrow_down_rounded,
+                size: 14,
+                color: colors.textSecondary.withValues(alpha: 0.78),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFanoutPill(
+    PolyglotColors colors, {
+    required String currentAgentId,
+  }) {
+    final armed = _armedFanout;
+    final isArmed = armed != null && armed.targets.isNotEmpty;
+    final fg = isArmed ? colors.accentPrimary : colors.textSecondary;
+    final bg = isArmed ? colors.bgAccentSubtle : colors.bgSubtle;
+    final border = isArmed
+        ? colors.accentPrimary.withValues(alpha: 0.7)
+        : colors.borderSubtle;
+    return Material(
+      color: bg,
+      borderRadius: BorderRadius.circular(999),
+      child: InkWell(
+        key: const ValueKey<String>('composer-fanout-pill'),
+        borderRadius: BorderRadius.circular(999),
+        onTap: () => unawaited(_handleConfigureFanout(currentAgentId)),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: border),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.call_split_rounded, size: 12.5, color: fg),
+              const SizedBox(width: 4),
+              Text(
+                isArmed ? 'Fanout (${armed.targets.length})' : 'Fanout',
+                style: PolyglotTypography.uiLabel(
+                  fg,
+                  size: 11.5,
+                  weight: isArmed ? FontWeight.w600 : FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

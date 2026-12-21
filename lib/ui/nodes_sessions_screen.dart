@@ -1222,6 +1222,8 @@ final class _CreateSessionSheetState extends State<_CreateSessionSheet> {
   late final List<HubRemoteAgent> _agents;
   late final List<_WorkspaceOption> _workspaceOptions;
   String? _selectedAgentId;
+  String? _selectedModelId;
+  String? _selectedThoughtLevel;
   String? _selectedWorkspaceKey;
   bool _bypassPermissions = false;
   bool _submitting = false;
@@ -1233,6 +1235,7 @@ final class _CreateSessionSheetState extends State<_CreateSessionSheet> {
     final installed = widget.node.agents.where((a) => a.installed).toList();
     _agents = installed.isNotEmpty ? installed : widget.node.agents;
     _selectedAgentId = _agents.isNotEmpty ? _agents.first.id : null;
+    _syncCachedConfigDefaults(_selectedAgentId);
 
     final options = <_WorkspaceOption>[];
     String? preselectedKey;
@@ -1303,6 +1306,53 @@ final class _CreateSessionSheetState extends State<_CreateSessionSheet> {
     }
   }
 
+  HubRemoteConfigOption? _cachedOptionFor(
+    String? agentId,
+    bool Function(HubRemoteConfigOption) predicate,
+  ) {
+    if (agentId == null || agentId.isEmpty) return null;
+    final opts = widget.controller.cachedConfigOptionsForAgent(
+      widget.node.nodeId,
+      agentId,
+    );
+    for (final opt in opts) {
+      if (predicate(opt)) return opt;
+    }
+    return null;
+  }
+
+  HubRemoteConfigOption? _modelOptionFor(String? agentId) => _cachedOptionFor(
+    agentId,
+    (opt) => opt.category == 'model' || opt.id == 'model',
+  );
+
+  HubRemoteConfigOption? _thoughtOptionFor(String? agentId) => _cachedOptionFor(
+    agentId,
+    (opt) {
+      final id = opt.id.toLowerCase();
+      return opt.category == 'thought_level' ||
+          id.contains('thought') ||
+          id.contains('reason') ||
+          id.contains('effort');
+    },
+  );
+
+  void _syncCachedConfigDefaults(String? agentId) {
+    final modelOpt = _modelOptionFor(agentId);
+    _selectedModelId = (modelOpt != null && modelOpt.options.isNotEmpty)
+        ? (modelOpt.currentValue.isNotEmpty
+              ? modelOpt.currentValue
+              : modelOpt.options.first.value)
+        : null;
+    final thoughtOpt = _thoughtOptionFor(agentId);
+    _selectedThoughtLevel =
+        (thoughtOpt != null && thoughtOpt.options.isNotEmpty)
+        ? (thoughtOpt.currentValue.isNotEmpty
+              ? thoughtOpt.currentValue
+              : thoughtOpt.options.first.value)
+        : null;
+  }
+
   _WorkspaceOption? get _selectedWorkspace {
     final key = _selectedWorkspaceKey;
     if (key == null) return null;
@@ -1325,6 +1375,8 @@ final class _CreateSessionSheetState extends State<_CreateSessionSheet> {
         agentId: _selectedAgentId,
         projectId: workspace?.projectId,
         workspacePath: workspace?.workspacePath,
+        modelId: _selectedModelId,
+        thoughtLevel: _selectedThoughtLevel,
         bypassPermissions: _bypassPermissions,
       );
       if (mounted) {
@@ -1368,6 +1420,8 @@ final class _CreateSessionSheetState extends State<_CreateSessionSheet> {
   Widget build(BuildContext context) {
     final colors = context.colors;
     final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+    final modelOpt = _modelOptionFor(_selectedAgentId);
+    final thoughtOpt = _thoughtOptionFor(_selectedAgentId);
     return SafeArea(
       child: SingleChildScrollView(
         padding: EdgeInsets.fromLTRB(18, 10, 18, 22 + bottomInset),
@@ -1395,8 +1449,58 @@ final class _CreateSessionSheetState extends State<_CreateSessionSheet> {
                     AerospacePillOption(
                       label: agent.name,
                       selected: _selectedAgentId == agent.id,
+                      onTap: () => setState(() {
+                        _selectedAgentId = agent.id;
+                        _syncCachedConfigDefaults(agent.id);
+                      }),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 16),
+            ],
+            if (modelOpt != null && modelOpt.options.isNotEmpty) ...[
+              Text(
+                modelOpt.name.isNotEmpty ? modelOpt.name : 'Model',
+                style: PolyglotTypography.uiLabel(colors.textSecondary),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final choice in modelOpt.options)
+                    AerospacePillOption(
+                      key: ValueKey<String>(
+                        'create-session-model-${choice.value}',
+                      ),
+                      label: choice.name,
+                      selected: _selectedModelId == choice.value,
                       onTap: () =>
-                          setState(() => _selectedAgentId = agent.id),
+                          setState(() => _selectedModelId = choice.value),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 16),
+            ],
+            if (thoughtOpt != null && thoughtOpt.options.isNotEmpty) ...[
+              Text(
+                thoughtOpt.name.isNotEmpty ? thoughtOpt.name : 'Reasoning',
+                style: PolyglotTypography.uiLabel(colors.textSecondary),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final choice in thoughtOpt.options)
+                    AerospacePillOption(
+                      key: ValueKey<String>(
+                        'create-session-thought-${choice.value}',
+                      ),
+                      label: choice.name,
+                      selected: _selectedThoughtLevel == choice.value,
+                      onTap: () =>
+                          setState(() => _selectedThoughtLevel = choice.value),
                     ),
                 ],
               ),

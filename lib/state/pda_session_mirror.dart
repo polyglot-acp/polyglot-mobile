@@ -1,6 +1,7 @@
 import 'package:polyglot_core/polyglot_core.dart';
 
 import 'pda_attachments.dart';
+import 'pda_branches.dart';
 
 /// A user prompt waiting in `acpd-core`'s FIFO session queue or mid-turn steer
 /// buffer (mirrors `acpd-core` `QueuedPromptItem` wire payload).
@@ -41,6 +42,7 @@ final class PdaSessionRuntimeState {
     this.steerPhase = 'idle',
     this.steerBufferedPrompts = const <PdaQueuedPrompt>[],
     this.plan = const <Map<String, Object?>>[],
+    this.sideBranches = const <PdaSideBranch>[],
   });
 
   final String activityState;
@@ -52,6 +54,7 @@ final class PdaSessionRuntimeState {
   final String steerPhase;
   final List<PdaQueuedPrompt> steerBufferedPrompts;
   final List<Map<String, Object?>> plan;
+  final List<PdaSideBranch> sideBranches;
 
   bool get isSteering => steerPhase.isNotEmpty && steerPhase != 'idle';
   bool get hasQueuedWork =>
@@ -72,6 +75,7 @@ final class PdaSessionRuntimeState {
     String? steerPhase,
     List<PdaQueuedPrompt>? steerBufferedPrompts,
     List<Map<String, Object?>>? plan,
+    List<PdaSideBranch>? sideBranches,
   }) => PdaSessionRuntimeState(
     activityState: activityState ?? this.activityState,
     detail: clearDetail ? null : (detail ?? this.detail),
@@ -86,6 +90,7 @@ final class PdaSessionRuntimeState {
     steerPhase: steerPhase ?? this.steerPhase,
     steerBufferedPrompts: steerBufferedPrompts ?? this.steerBufferedPrompts,
     plan: plan ?? this.plan,
+    sideBranches: sideBranches ?? this.sideBranches,
   );
 }
 
@@ -211,6 +216,63 @@ final class PdaSessionMirrorStore {
   PdaSessionRuntimeState runtimeStateFor(String nodeId, String sessionId) =>
       _runtimeStates[mirrorKey(nodeId, sessionId)] ??
       const PdaSessionRuntimeState();
+
+  /// Returns tracked ADR 0007 side branches for `(nodeId, sessionId)`.
+  List<PdaSideBranch> sideBranchesFor(String nodeId, String sessionId) =>
+      runtimeStateFor(nodeId, sessionId).sideBranches;
+
+  /// Merges freshly spawned side branches returned by
+  /// `session.branch.broadcast.result` so the UI shows branch tabs immediately
+  /// before the follow-up delta arrives.
+  void mergeSideBranches(
+    String nodeId,
+    String sessionId,
+    List<PdaSideBranch> incoming,
+  ) {
+    if (nodeId.isEmpty || sessionId.isEmpty || incoming.isEmpty) return;
+    final key = mirrorKey(nodeId, sessionId);
+    final prev = _runtimeStates[key] ?? const PdaSessionRuntimeState();
+    final merged = List<PdaSideBranch>.of(prev.sideBranches);
+    for (final branch in incoming) {
+      final idx = merged.indexWhere((b) => b.branchId == branch.branchId);
+      if (idx >= 0) {
+        merged[idx] = branch;
+      } else {
+        merged.add(branch);
+      }
+    }
+    _runtimeStates[key] = prev.copyWith(
+      sideBranches: List<PdaSideBranch>.unmodifiable(merged),
+    );
+    onChanged?.call();
+  }
+
+  /// Handles `session.branch.disposed` secondary lifecycle events by updating
+  /// branch status (`landed` / `detached`) if still tracked.
+  void handleBranchDisposed(HubEnvelope env) {
+    final nodeId = (env.payload['nodeId'] as String?) ?? env.nodeId ?? '';
+    final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
+    final branchId = (env.payload['branchId'] as String?)?.trim() ?? '';
+    if (nodeId.isEmpty || sessionId.isEmpty || branchId.isEmpty) return;
+    final key = mirrorKey(nodeId, sessionId);
+    final prev = _runtimeStates[key];
+    if (prev == null || prev.sideBranches.isEmpty) return;
+    final reason = (env.payload['reason'] as String?)?.trim() ?? '';
+    final nextStatus = reason == 'landed' ? 'landed' : 'detached';
+    var changed = false;
+    final next = prev.sideBranches
+        .map((b) {
+          if (b.branchId != branchId) return b;
+          changed = true;
+          return b.copyWith(status: nextStatus, turnStatus: 'idle');
+        })
+        .toList(growable: false);
+    if (!changed) return;
+    _runtimeStates[key] = prev.copyWith(
+      sideBranches: List<PdaSideBranch>.unmodifiable(next),
+    );
+    onChanged?.call();
+  }
 
   /// Updates the live execution plan steps for `(nodeId, sessionId)` (e.g.
   /// from the built-in `polyglot_plan:update_plan` MCP tool).
@@ -806,6 +868,9 @@ final class PdaSessionMirrorStore {
               .map((m) => m.map((k, v) => MapEntry(k.toString(), v)))
               .toList(growable: false)
         : (_runtimeStates[key]?.plan ?? const <Map<String, Object?>>[]);
+    final parsedSideBranches = env.payload.containsKey('sideBranches')
+        ? PdaSideBranch.listFromJson(env.payload['sideBranches'])
+        : (_runtimeStates[key]?.sideBranches ?? const <PdaSideBranch>[]);
 
     _runtimeStates[key] = PdaSessionRuntimeState(
       activityState: rawActivity.isNotEmpty ? rawActivity : 'idle',
@@ -817,6 +882,7 @@ final class PdaSessionMirrorStore {
       steerPhase: steerPhase.isNotEmpty ? steerPhase : 'idle',
       steerBufferedPrompts: steerBuffered,
       plan: List<Map<String, Object?>>.unmodifiable(parsedPlan),
+      sideBranches: parsedSideBranches,
     );
 
     _mirrors[key] =
@@ -1122,6 +1188,12 @@ final class PdaSessionMirrorStore {
                 .toList(growable: false);
             runtimeState = runtimeState.copyWith(
               plan: List<Map<String, Object?>>.unmodifiable(nextPlan),
+            );
+          }
+        case 'side_branches_replace':
+          if (op['sideBranches'] is List) {
+            runtimeState = runtimeState.copyWith(
+              sideBranches: PdaSideBranch.listFromJson(op['sideBranches']),
             );
           }
       }

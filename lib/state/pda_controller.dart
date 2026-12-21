@@ -10,6 +10,7 @@ import 'local_linux_container.dart';
 import 'local_runtime_installer.dart';
 import 'local_session_store.dart';
 import 'pda_attachments.dart';
+import 'pda_branches.dart';
 import 'pda_diagnostics_log.dart';
 import 'pda_keep_alive_coordinator.dart';
 import 'pda_mcp_server.dart';
@@ -667,6 +668,8 @@ final class PdaController extends ChangeNotifier {
     String? projectId,
     String? workspacePath,
     String? title,
+    String? modelId,
+    String? thoughtLevel,
     bool bypassPermissions = false,
   }) async {
     if (isLocalNode(nodeId)) {
@@ -675,6 +678,8 @@ final class PdaController extends ChangeNotifier {
         projectId: projectId,
         workspacePath: workspacePath,
         title: title,
+        modelId: modelId,
+        thoughtLevel: thoughtLevel,
         bypassPermissions: bypassPermissions,
       );
       subscribeSession(nodeId, created.id);
@@ -688,6 +693,32 @@ final class PdaController extends ChangeNotifier {
       title: title,
     );
     subscribeSession(nodeId, created.id);
+    if (modelId != null && modelId.trim().isNotEmpty) {
+      unawaited(
+        setSessionConfig(
+          nodeId: nodeId,
+          sessionId: created.id,
+          configId: 'model',
+          value: modelId.trim(),
+        ).catchError((Object err) {
+          debugPrint('[PdaController] Failed setting initial model: $err');
+        }),
+      );
+    }
+    if (thoughtLevel != null && thoughtLevel.trim().isNotEmpty) {
+      unawaited(
+        setSessionConfig(
+          nodeId: nodeId,
+          sessionId: created.id,
+          configId: 'thought_level',
+          value: thoughtLevel.trim(),
+        ).catchError((Object err) {
+          debugPrint(
+            '[PdaController] Failed setting initial thought level: $err',
+          );
+        }),
+      );
+    }
     if (bypassPermissions) {
       unawaited(
         setSessionConfig(
@@ -701,6 +732,266 @@ final class PdaController extends ChangeNotifier {
       );
     }
     return created;
+  }
+
+  /// Returns the advertised providers on [nodeId], ordered with installed
+  /// providers first.
+  List<HubRemoteAgent> agentsForNode(String nodeId) {
+    final node = nodeById(nodeId);
+    if (node == null || node.agents.isEmpty) return const <HubRemoteAgent>[];
+    final installed = node.agents.where((a) => a.installed).toList();
+    final others = node.agents.where((a) => !a.installed).toList();
+    return List<HubRemoteAgent>.unmodifiable(<HubRemoteAgent>[
+      ...installed,
+      ...others,
+    ]);
+  }
+
+  /// Returns cached ACP `configOptions` (models, reasoning levels, modes) for
+  /// [agentId] on [nodeId] so newly created cold sessions render controls
+  /// immediately before the first prompt spawns an ACP child process.
+  List<HubRemoteConfigOption> cachedConfigOptionsForAgent(
+    String nodeId,
+    String agentId,
+  ) {
+    final cleanAgentId = agentId.trim();
+    if (cleanAgentId.isEmpty) return const <HubRemoteConfigOption>[];
+    final node = nodeById(nodeId);
+    if (node != null) {
+      for (final agent in node.agents) {
+        if (agent.id == cleanAgentId && agent.configOptions.isNotEmpty) {
+          return agent.configOptions;
+        }
+      }
+    }
+    if (isLocalNode(nodeId)) {
+      return _localAcpd?.cachedConfigOptionsForAgent(cleanAgentId) ??
+          const <HubRemoteConfigOption>[];
+    }
+    // Fallback to any already-hydrated mirror on the same remote node with
+    // the same provider.
+    for (final mirror in _mirrors.mirrors.values) {
+      if (mirror.nodeId == nodeId &&
+          mirror.header?.agentId == cleanAgentId &&
+          mirror.configOptions.isNotEmpty) {
+        return mirror.configOptions;
+      }
+    }
+    return const <HubRemoteConfigOption>[];
+  }
+
+  /// Returns tracked ADR 0007 side branches for `(nodeId, sessionId)`.
+  List<PdaSideBranch> sideBranchesFor(String nodeId, String sessionId) =>
+      _mirrors.sideBranchesFor(nodeId, sessionId);
+
+  /// Switches the active ACP provider of `(nodeId, sessionId)` in-thread.
+  Future<void> switchSessionProvider({
+    required String nodeId,
+    required String sessionId,
+    required String targetAgentId,
+    String? targetAgentName,
+    String? targetModelId,
+    String? targetModelLabel,
+    String? summaryNote,
+  }) async {
+    if (isLocalNode(nodeId)) {
+      await _requireLocalAcpd().switchSessionProvider(
+        sessionId: sessionId,
+        targetAgentId: targetAgentId,
+        targetAgentName: targetAgentName,
+        targetModelId: targetModelId,
+        targetModelLabel: targetModelLabel,
+        summaryNote: summaryNote,
+      );
+      subscribeSession(nodeId, sessionId, forceFullSnapshot: true);
+      return;
+    }
+    await _transport.switchRemoteSessionProvider(
+      nodeId: nodeId,
+      sessionId: sessionId,
+      targetAgentId: targetAgentId,
+      targetModelId: targetModelId,
+      summaryNote: summaryNote,
+    );
+    subscribeSession(nodeId, sessionId, forceFullSnapshot: true);
+  }
+
+  /// Spawns parallel ADR 0007 side branches (`session.branch.broadcast`) for
+  /// `(nodeId, sessionId)` on either the local FFI engine or a remote Node.
+  Future<List<PdaSideBranch>> broadcastBranches({
+    required String nodeId,
+    required String sessionId,
+    required String prompt,
+    required List<PdaBranchTargetSpec> targets,
+    List<Map<String, Object?>> attachments = const <Map<String, Object?>>[],
+    String returnPolicy = 'manual',
+  }) async {
+    if (targets.isEmpty) return const <PdaSideBranch>[];
+    if (isLocalNode(nodeId)) {
+      final created = await _requireLocalAcpd().broadcastBranches(
+        sessionId: sessionId,
+        prompt: prompt,
+        targets: targets,
+        attachments: attachments,
+        returnPolicy: returnPolicy,
+      );
+      _mirrors.mergeSideBranches(nodeId, sessionId, created);
+      _syncKeepAliveWorkload();
+      return created;
+    }
+    if (_transport.isConnected) {
+      final stuck = _mirrors.isAwaitingResync(nodeId, sessionId);
+      subscribeSession(nodeId, sessionId, forceFullSnapshot: stuck);
+    }
+    final env = HubEnvelope(
+      type: HubMessageType.sessionBranchBroadcast,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'sessionId': sessionId,
+        'prompt': prompt.trim(),
+        'targets': targets.map((t) => t.toJson()).toList(growable: false),
+        'returnPolicy': returnPolicy,
+        if (attachments.isNotEmpty) 'attachments': attachments,
+      },
+    );
+    final result = await _transport.sendCorrelatedRpc(
+      env,
+      timeoutMessage: 'Timed out broadcasting side branches.',
+    );
+    final created = PdaSideBranch.listFromJson(result['branches']);
+    _mirrors.mergeSideBranches(nodeId, sessionId, created);
+    return created;
+  }
+
+  /// Sends a follow-up prompt directly inside an ADR 0007 side branch
+  /// (`session.branch.send`).
+  Future<void> sendBranchPrompt({
+    required String nodeId,
+    required String sessionId,
+    required String branchId,
+    required String prompt,
+  }) async {
+    final trimmed = prompt.trim();
+    if (trimmed.isEmpty) return;
+    if (isLocalNode(nodeId)) {
+      await _requireLocalAcpd().sendBranchPrompt(
+        sessionId: sessionId,
+        branchId: branchId,
+        prompt: trimmed,
+      );
+      _syncKeepAliveWorkload();
+      return;
+    }
+    if (_transport.isConnected) {
+      final stuck = _mirrors.isAwaitingResync(nodeId, sessionId);
+      subscribeSession(nodeId, sessionId, forceFullSnapshot: stuck);
+    }
+    final env = HubEnvelope(
+      type: HubMessageType.sessionBranchSend,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'sessionId': sessionId,
+        'branchId': branchId,
+        'prompt': trimmed,
+      },
+    );
+    await _transport.sendCorrelatedRpc(
+      env,
+      timeoutMessage: 'Timed out sending branch prompt.',
+    );
+  }
+
+  /// Lands an ADR 0007 side branch onto the mainline (`session.branch.land`).
+  Future<void> landBranch({
+    required String nodeId,
+    required String sessionId,
+    required String branchId,
+    bool switchAdopted = false,
+  }) async {
+    if (isLocalNode(nodeId)) {
+      await _requireLocalAcpd().landBranch(
+        sessionId: sessionId,
+        branchId: branchId,
+        switchAdopted: switchAdopted,
+      );
+      return;
+    }
+    final env = HubEnvelope(
+      type: HubMessageType.sessionBranchLand,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'sessionId': sessionId,
+        'branchId': branchId,
+        'disposeUpstream': true,
+        if (switchAdopted) 'switchAdopted': true,
+        'landedBy': 'user',
+      },
+    );
+    await _transport.sendCorrelatedRpc(
+      env,
+      timeoutMessage: 'Timed out landing side branch.',
+    );
+  }
+
+  /// Prunes and disposes an ADR 0007 side branch (`session.branch.prune`).
+  Future<void> pruneBranch({
+    required String nodeId,
+    required String sessionId,
+    required String branchId,
+  }) async {
+    if (isLocalNode(nodeId)) {
+      await _requireLocalAcpd().pruneBranch(
+        sessionId: sessionId,
+        branchId: branchId,
+      );
+      return;
+    }
+    final env = HubEnvelope(
+      type: HubMessageType.sessionBranchPrune,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'sessionId': sessionId,
+        'branchId': branchId,
+        'reason': 'pruned',
+      },
+    );
+    await _transport.sendCorrelatedRpc(
+      env,
+      timeoutMessage: 'Timed out pruning side branch.',
+    );
+  }
+
+  /// Cancels an active turn inside an ADR 0007 side branch
+  /// (`session.branch.cancel`).
+  Future<void> cancelBranch({
+    required String nodeId,
+    required String sessionId,
+    required String branchId,
+  }) async {
+    if (isLocalNode(nodeId)) {
+      await _requireLocalAcpd().cancelBranch(
+        sessionId: sessionId,
+        branchId: branchId,
+      );
+      return;
+    }
+    final env = HubEnvelope(
+      type: HubMessageType.sessionBranchCancel,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'sessionId': sessionId,
+        'branchId': branchId,
+      },
+    );
+    await _transport.sendCorrelatedRpc(
+      env,
+      timeoutMessage: 'Timed out cancelling side branch.',
+    );
   }
 
   /// Returns the live queue, steer, and activity state for `(nodeId, sessionId)`.
@@ -750,14 +1041,18 @@ final class PdaController extends ChangeNotifier {
       if (!rt.isQueuePaused) {
         queuedLocalCount += rt.queuedPrompts.length;
       }
+      final branchRunning = rt.sideBranches.any((b) => b.isRunning);
       if (resolved.isActive ||
+          branchRunning ||
           resolved.phase == PdaRunPhase.needsApproval ||
           s.status == 'running' ||
           s.status == 'connecting' ||
           s.status == 'needs_permission') {
         activeLocalTurns++;
         if (activeLabel.isEmpty) {
-          activeLabel = resolved.label;
+          activeLabel = resolved.isActive
+              ? resolved.label
+              : 'Running side branch';
         }
       }
     }
@@ -1166,6 +1461,8 @@ final class PdaController extends ChangeNotifier {
         _mirrors.handleApprovalRequested(env);
       case HubMessageType.approvalResolved:
         _mirrors.handleApprovalResolved(env);
+      case HubMessageType.sessionBranchDisposed:
+        _mirrors.handleBranchDisposed(env);
       default:
         break;
     }

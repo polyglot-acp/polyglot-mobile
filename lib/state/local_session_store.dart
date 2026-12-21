@@ -37,6 +37,7 @@ final class LocalSessionRecord {
     List<Map<String, Object?>>? configOptions,
     List<Map<String, Object?>>? availableCommands,
     Map<String, Object?>? providerAffinities,
+    List<Map<String, Object?>>? sideBranches,
     List<Map<String, Object?>>? queuedPrompts,
     this.isQueuePaused = false,
     this.queuePauseReason,
@@ -46,6 +47,7 @@ final class LocalSessionRecord {
        configOptions = configOptions ?? <Map<String, Object?>>[],
        availableCommands = availableCommands ?? <Map<String, Object?>>[],
        providerAffinities = providerAffinities ?? <String, Object?>{},
+       sideBranches = sideBranches ?? <Map<String, Object?>>[],
        queuedPrompts = queuedPrompts ?? <Map<String, Object?>>[];
 
   static const int currentSchemaVersion = 1;
@@ -66,6 +68,7 @@ final class LocalSessionRecord {
   List<Map<String, Object?>> configOptions;
   List<Map<String, Object?>> availableCommands;
   Map<String, Object?> providerAffinities;
+  List<Map<String, Object?>> sideBranches;
   List<Map<String, Object?>> queuedPrompts;
   bool isQueuePaused;
   String? queuePauseReason;
@@ -98,6 +101,7 @@ final class LocalSessionRecord {
     'configOptions': configOptions,
     'availableCommands': availableCommands,
     'providerAffinities': providerAffinities,
+    if (sideBranches.isNotEmpty) 'sideBranches': sideBranches,
     'queuedPrompts': queuedPrompts,
     'isQueuePaused': isQueuePaused,
     'queuePauseReason': ?queuePauseReason,
@@ -134,6 +138,7 @@ final class LocalSessionRecord {
       'configOptions': configOptions,
       'availableCommands': availableCommands,
       'providerAffinities': providerAffinities,
+      if (sideBranches.isNotEmpty) 'sideBranches': sideBranches,
       'initialSeq': seq,
       'bypassPermissions': bypassPermissions,
       'queuedPrompts': queuedPrompts,
@@ -166,6 +171,7 @@ final class LocalSessionRecord {
       configOptions: _copyMapList(json['configOptions']),
       availableCommands: _copyMapList(json['availableCommands']),
       providerAffinities: _copyStringMap(json['providerAffinities']),
+      sideBranches: _copyMapList(json['sideBranches']),
       queuedPrompts: _copyMapList(json['queuedPrompts']),
       isQueuePaused: json['isQueuePaused'] == true,
       queuePauseReason: json['queuePauseReason'] as String?,
@@ -210,11 +216,16 @@ final class LocalSessionStore {
     this.flushDebounce = kLocalSessionFlushDebounce,
   }) : _sessionsDir = sessionsDir ?? '';
 
+  static const String _providerConfigCacheFileName =
+      'provider_config_cache.json';
+
   final Duration flushDebounce;
 
   String _sessionsDir;
   final Map<String, LocalSessionRecord> _records =
       <String, LocalSessionRecord>{};
+  final Map<String, List<Map<String, Object?>>> _providerConfigCache =
+      <String, List<Map<String, Object?>>>{};
   final Set<String> _dirtyIds = <String>{};
   final Map<String, Timer> _flushTimers = <String, Timer>{};
   bool _disposed = false;
@@ -227,6 +238,89 @@ final class LocalSessionStore {
   /// Configures the backing directory (e.g. `<supportDir>/local_sessions`).
   void configureDirectory(String sessionsDir) {
     _sessionsDir = sessionsDir.trim();
+    _loadProviderConfigCache();
+  }
+
+  /// Returns a deep copy of the most recently observed ACP `configOptions`
+  /// (models, reasoning levels, modes) for [agentId], or an empty list if none
+  /// have been cached yet.
+  List<Map<String, Object?>> cachedConfigOptionsForAgent(String agentId) {
+    final cleanId = agentId.trim();
+    if (cleanId.isEmpty) return const <Map<String, Object?>>[];
+    final cached = _providerConfigCache[cleanId];
+    if (cached != null && cached.isNotEmpty) {
+      return _copyMapList(cached);
+    }
+    // Fallback to newest loaded session record for the same provider.
+    LocalSessionRecord? newest;
+    for (final rec in _records.values) {
+      if (rec.agentId.trim() != cleanId || rec.configOptions.isEmpty) continue;
+      if (newest == null ||
+          rec.sortTimestamp().isAfter(newest.sortTimestamp())) {
+        newest = rec;
+      }
+    }
+    if (newest == null) return const <Map<String, Object?>>[];
+    return _copyMapList(newest.configOptions);
+  }
+
+  void _cacheProviderConfigOptions(
+    String agentId,
+    List<Map<String, Object?>> configOptions,
+  ) {
+    final cleanId = agentId.trim();
+    if (_disposed || cleanId.isEmpty || configOptions.isEmpty) return;
+    _providerConfigCache[cleanId] = _copyMapList(configOptions);
+    _writeProviderConfigCacheSync();
+  }
+
+  void _loadProviderConfigCache() {
+    if (_sessionsDir.isEmpty) return;
+    final file = File(p.join(_sessionsDir, _providerConfigCacheFileName));
+    if (!file.existsSync()) return;
+    try {
+      final decoded = jsonDecode(file.readAsStringSync());
+      if (decoded is! Map<Object?, Object?>) return;
+      for (final entry in decoded.entries) {
+        final agentId = entry.key.toString().trim();
+        if (agentId.isEmpty) continue;
+        final list = _copyMapList(entry.value);
+        if (list.isNotEmpty) {
+          _providerConfigCache[agentId] = list;
+        }
+      }
+    } catch (err) {
+      PdaDiagnosticsLog.instance.warn(
+        'local',
+        'Skipped unreadable $_providerConfigCacheFileName: $err',
+      );
+    }
+  }
+
+  void _writeProviderConfigCacheSync() {
+    if (_sessionsDir.isEmpty || _providerConfigCache.isEmpty) return;
+    try {
+      final dir = Directory(_sessionsDir);
+      if (!dir.existsSync()) {
+        dir.createSync(recursive: true);
+      }
+      final target = File(p.join(_sessionsDir, _providerConfigCacheFileName));
+      final tmp = File('${target.path}.tmp');
+      tmp.writeAsStringSync(jsonEncode(_providerConfigCache), flush: true);
+      try {
+        tmp.renameSync(target.path);
+      } on FileSystemException {
+        if (target.existsSync()) {
+          target.deleteSync();
+        }
+        tmp.renameSync(target.path);
+      }
+    } catch (err) {
+      PdaDiagnosticsLog.instance.warn(
+        'local',
+        'Failed persisting $_providerConfigCacheFileName: $err',
+      );
+    }
   }
 
   /// Computes a path-traversal-safe filename for [sessionId].
@@ -246,10 +340,14 @@ final class LocalSessionStore {
     final dir = Directory(_sessionsDir);
     if (!dir.existsSync()) return const <LocalSessionRecord>[];
 
+    _loadProviderConfigCache();
     final loaded = <LocalSessionRecord>[];
     for (final entity in dir.listSync()) {
       if (entity is! File) continue;
-      if (!entity.path.endsWith('.json')) continue;
+      final name = p.basename(entity.path);
+      if (!name.endsWith('.json') || name == _providerConfigCacheFileName) {
+        continue;
+      }
       try {
         final raw = entity.readAsStringSync();
         final decoded = jsonDecode(raw);
@@ -263,12 +361,25 @@ final class LocalSessionStore {
       } catch (err) {
         PdaDiagnosticsLog.instance.warn(
           'local',
-          'Skipped unreadable local session file ${p.basename(entity.path)}: $err',
+          'Skipped unreadable local session file $name: $err',
         );
       }
     }
 
     loaded.sort((a, b) => b.sortTimestamp().compareTo(a.sortTimestamp()));
+    var seededCache = false;
+    for (final rec in loaded) {
+      final agentId = rec.agentId.trim();
+      if (agentId.isNotEmpty &&
+          rec.configOptions.isNotEmpty &&
+          !_providerConfigCache.containsKey(agentId)) {
+        _providerConfigCache[agentId] = _copyMapList(rec.configOptions);
+        seededCache = true;
+      }
+    }
+    if (seededCache) {
+      _writeProviderConfigCacheSync();
+    }
     return List<LocalSessionRecord>.unmodifiable(loaded);
   }
 
@@ -277,6 +388,7 @@ final class LocalSessionStore {
   void recordCreatedSession(
     HubRemoteSession session, {
     bool bypassPermissions = false,
+    List<Map<String, Object?>> configOptions = const <Map<String, Object?>>[],
   }) {
     if (_disposed || session.id.isEmpty) return;
     final nowIso = DateTime.now().toUtc().toIso8601String();
@@ -297,6 +409,9 @@ final class LocalSessionStore {
       if (bypassPermissions) {
         existing.bypassPermissions = true;
       }
+      if (configOptions.isNotEmpty && existing.configOptions.isEmpty) {
+        existing.configOptions = _copyMapList(configOptions);
+      }
       existing.updatedAt = nowIso;
     } else {
       _records[session.id] = LocalSessionRecord(
@@ -308,6 +423,7 @@ final class LocalSessionStore {
         createdAt: session.updatedAt?.toUtc().toIso8601String() ?? nowIso,
         updatedAt: session.updatedAt?.toUtc().toIso8601String() ?? nowIso,
         bypassPermissions: bypassPermissions,
+        configOptions: _copyMapList(configOptions),
       );
     }
     _markDirtyAndFlush(session.id, immediate: true);
@@ -447,6 +563,9 @@ final class LocalSessionStore {
       providerAffinities: payload.containsKey('providerAffinities')
           ? _copyStringMap(payload['providerAffinities'])
           : (existing?.providerAffinities ?? <String, Object?>{}),
+      sideBranches: payload.containsKey('sideBranches')
+          ? _copyMapList(payload['sideBranches'])
+          : (existing?.sideBranches ?? <Map<String, Object?>>[]),
       queuedPrompts: payload.containsKey('queuedPrompts')
           ? _copyMapList(payload['queuedPrompts'])
           : (existing?.queuedPrompts ?? <Map<String, Object?>>[]),
@@ -462,6 +581,9 @@ final class LocalSessionStore {
     );
 
     _records[sessionId] = rec;
+    if (rec.agentId.isNotEmpty && rec.configOptions.isNotEmpty) {
+      _cacheProviderConfigOptions(rec.agentId, rec.configOptions);
+    }
     _markDirtyAndFlush(sessionId, immediate: true);
   }
 
@@ -652,6 +774,9 @@ final class LocalSessionStore {
                 }
               }
             }
+            if (rec.agentId.isNotEmpty && rec.configOptions.isNotEmpty) {
+              _cacheProviderConfigOptions(rec.agentId, rec.configOptions);
+            }
             changed = true;
             flushImmediately = true;
           }
@@ -704,6 +829,12 @@ final class LocalSessionStore {
         case 'affinities_replace':
           if (op['providerAffinities'] is Map) {
             rec.providerAffinities = _copyStringMap(op['providerAffinities']);
+            changed = true;
+            flushImmediately = true;
+          }
+        case 'side_branches_replace':
+          if (op['sideBranches'] is List) {
+            rec.sideBranches = _copyMapList(op['sideBranches']);
             changed = true;
             flushImmediately = true;
           }

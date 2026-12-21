@@ -12,6 +12,7 @@ import 'package:polyglot_core/polyglot_core.dart';
 
 import 'local_linux_container.dart';
 import 'local_session_store.dart';
+import 'pda_branches.dart';
 import 'pda_diagnostics_log.dart';
 
 /// Stable node identifier for the embedded on-device `polyglot-acpd` engine.
@@ -972,6 +973,16 @@ final class LocalAcpdService {
   void handleRawEngineEventForTesting(Map<String, Object?> raw) =>
       _handleRawEngineEvent(raw);
 
+  static const Set<String> _correlatedResultTypes = <String>{
+    HubMessageType.ack,
+    HubMessageType.sessionBranchBroadcastResult,
+    HubMessageType.sessionBranchLandResult,
+    HubMessageType.sessionBranchLandBatchResult,
+    HubMessageType.sessionBranchPeekResult,
+    HubMessageType.sessionBranchDisposed,
+    HubMessageType.sessionMainlineResetResult,
+  };
+
   void _handleRawEngineEvent(Map<String, Object?> raw) {
     if (_disposed) return;
     try {
@@ -992,7 +1003,7 @@ final class LocalAcpdService {
       if (corrId != null && corrId.isNotEmpty) {
         final pending = _pendingRpcs[corrId];
         if (pending != null) {
-          if (env.type == HubMessageType.ack) {
+          if (_correlatedResultTypes.contains(env.type)) {
             _pendingRpcs.remove(corrId);
             if (!pending.isCompleted) {
               pending.complete(env.payload);
@@ -1111,12 +1122,73 @@ final class LocalAcpdService {
   // Typed Local AcpdEngine RPCs (Hub Protocol v1)
   // ---------------------------------------------------------------------------
 
+  /// Returns cached ACP `configOptions` (models, reasoning levels, modes) for
+  /// [agentId] from the live local node descriptor or the persisted
+  /// `provider_config_cache.json` store so cold sessions display controls
+  /// immediately before the first prompt spawns an ACP child process.
+  List<HubRemoteConfigOption> cachedConfigOptionsForAgent(String agentId) {
+    final cleanId = agentId.trim();
+    if (cleanId.isEmpty) return const <HubRemoteConfigOption>[];
+    final localAgents = _localNode?.agents ?? const <HubRemoteAgent>[];
+    for (final agent in localAgents) {
+      if (agent.id == cleanId && agent.configOptions.isNotEmpty) {
+        return agent.configOptions;
+      }
+    }
+    final rawCached = _sessionStore.cachedConfigOptionsForAgent(cleanId);
+    if (rawCached.isEmpty) return const <HubRemoteConfigOption>[];
+    return List<HubRemoteConfigOption>.unmodifiable(
+      rawCached.map(HubRemoteConfigOption.fromJson),
+    );
+  }
+
+  List<Map<String, Object?>> _cachedRawConfigOptionsForAgent(String? agentId) {
+    final cleanId = agentId?.trim() ?? '';
+    if (cleanId.isEmpty) return const <Map<String, Object?>>[];
+    final cached = _sessionStore.cachedConfigOptionsForAgent(cleanId);
+    if (cached.isNotEmpty) return cached;
+    final localAgents = _localNode?.agents ?? const <HubRemoteAgent>[];
+    for (final agent in localAgents) {
+      if (agent.id == cleanId && agent.configOptions.isNotEmpty) {
+        return agent.configOptions
+            .map(_configOptionToWireJson)
+            .toList(growable: false);
+      }
+    }
+    return const <Map<String, Object?>>[];
+  }
+
+  static Map<String, Object?> _configOptionToWireJson(
+    HubRemoteConfigOption opt,
+  ) => <String, Object?>{
+    'id': opt.id,
+    'name': opt.name,
+    if (opt.category != null && opt.category!.isNotEmpty)
+      'category': opt.category,
+    if (opt.description != null && opt.description!.isNotEmpty)
+      'description': opt.description,
+    'type': 'select',
+    'currentValue': opt.currentValue,
+    'options': opt.options
+        .map(
+          (c) => <String, Object?>{
+            'value': c.value,
+            'name': c.name,
+            if (c.description != null && c.description!.isNotEmpty)
+              'description': c.description,
+          },
+        )
+        .toList(growable: false),
+  };
+
   /// Creates a new session on the embedded on-device `AcpdEngine`.
   Future<HubRemoteSession> createSession({
     String? agentId,
     String? projectId,
     String? workspacePath,
     String? title,
+    String? modelId,
+    String? thoughtLevel,
     bool bypassPermissions = false,
   }) async {
     final effectiveWorkspace =
@@ -1128,6 +1200,26 @@ final class LocalAcpdService {
 
     final sessionId = _generateLocalSessionId();
     final mcpServers = await _resolveMcpServers(sessionId);
+    final seededConfigOptions = _cachedRawConfigOptionsForAgent(agentId);
+    for (final opt in seededConfigOptions) {
+      final id = (opt['id'] as String?)?.toLowerCase() ?? '';
+      final cat = (opt['category'] as String?)?.toLowerCase() ?? '';
+      if (modelId != null &&
+          modelId.trim().isNotEmpty &&
+          (cat == 'model' || id == 'model')) {
+        opt['currentValue'] = modelId.trim();
+      } else if (thoughtLevel != null &&
+          thoughtLevel.trim().isNotEmpty &&
+          (cat == 'thought_level' ||
+              id.contains('thought') ||
+              id.contains('reason') ||
+              id.contains('effort'))) {
+        opt['currentValue'] = thoughtLevel.trim();
+      } else if (bypassPermissions &&
+          (cat == 'mode' || id == 'mode' || id.contains('permission'))) {
+        opt['currentValue'] = 'bypass-permissions';
+      }
+    }
 
     final env = HubEnvelope(
       type: HubMessageType.sessionCreate,
@@ -1141,7 +1233,13 @@ final class LocalAcpdService {
           'projectId': projectId.trim(),
         'workspacePath': ?effectiveWorkspace,
         if (title != null && title.trim().isNotEmpty) 'title': title.trim(),
+        if (modelId != null && modelId.trim().isNotEmpty)
+          'modelId': modelId.trim(),
+        if (thoughtLevel != null && thoughtLevel.trim().isNotEmpty)
+          'thoughtLevel': thoughtLevel.trim(),
         if (bypassPermissions) 'bypassPermissions': true,
+        if (seededConfigOptions.isNotEmpty)
+          'configOptions': seededConfigOptions,
         if (mcpServers.isNotEmpty) 'mcpServers': mcpServers,
       },
     );
@@ -1188,6 +1286,7 @@ final class LocalAcpdService {
     _sessionStore.recordCreatedSession(
       created,
       bypassPermissions: bypassPermissions,
+      configOptions: seededConfigOptions,
     );
     _upsertLocalNodeSession(created);
     return created;
@@ -1429,6 +1528,171 @@ final class LocalAcpdService {
         'sessionId': sessionId,
         if (trimmed != null && trimmed.isNotEmpty) 'instructions': trimmed,
         'trigger': trigger,
+      },
+    );
+    await _sendCorrelated(env);
+  }
+
+  /// Switches the active ACP provider of a local session in-thread via
+  /// `session.switch_provider`, optionally applying an initial [targetModelId].
+  Future<HubRemoteSession?> switchSessionProvider({
+    required String sessionId,
+    required String targetAgentId,
+    String? targetAgentName,
+    String? targetModelId,
+    String? targetModelLabel,
+    String? summaryNote,
+  }) async {
+    final cleanSessionId = sessionId.trim();
+    final cleanTargetId = targetAgentId.trim();
+    if (cleanSessionId.isEmpty || cleanTargetId.isEmpty) return null;
+    final mcpServers = await _resolveMcpServers(cleanSessionId);
+    final env = HubEnvelope(
+      type: HubMessageType.sessionSwitchProvider,
+      nodeId: kLocalPhoneNodeId,
+      payload: <String, Object?>{
+        'sessionId': cleanSessionId,
+        'targetAgentId': cleanTargetId,
+        if (targetAgentName != null && targetAgentName.trim().isNotEmpty)
+          'targetAgentName': targetAgentName.trim(),
+        if (targetModelLabel != null && targetModelLabel.trim().isNotEmpty)
+          'targetModelLabel': targetModelLabel.trim(),
+        if (summaryNote != null && summaryNote.trim().isNotEmpty)
+          'summaryNote': summaryNote.trim(),
+        if (mcpServers.isNotEmpty) 'mcpServers': mcpServers,
+      },
+    );
+    final ack = await _sendCorrelated(env);
+    HubRemoteSession? updated;
+    final rawSession = ack['session'];
+    if (rawSession is Map) {
+      updated = HubRemoteSession.fromJson(
+        rawSession.map((k, v) => MapEntry(k.toString(), v)),
+        fallbackNodeId: kLocalPhoneNodeId,
+      );
+      _upsertLocalNodeSession(updated);
+    }
+    if (targetModelId != null && targetModelId.trim().isNotEmpty) {
+      await setSessionConfig(
+        sessionId: cleanSessionId,
+        configId: 'model',
+        value: targetModelId.trim(),
+      );
+    }
+    return updated;
+  }
+
+  /// Spawns parallel ADR 0007 side branches (`session.branch.broadcast`) on a
+  /// local session and returns the created [PdaSideBranch] descriptors.
+  Future<List<PdaSideBranch>> broadcastBranches({
+    required String sessionId,
+    required String prompt,
+    required List<PdaBranchTargetSpec> targets,
+    List<Map<String, Object?>> attachments = const <Map<String, Object?>>[],
+    String returnPolicy = 'manual',
+  }) async {
+    final cleanSessionId = sessionId.trim();
+    final trimmedPrompt = prompt.trim();
+    if (cleanSessionId.isEmpty || targets.isEmpty) {
+      return const <PdaSideBranch>[];
+    }
+    _markSessionActive(cleanSessionId);
+    final mcpServers = await _resolveMcpServers(cleanSessionId);
+    final env = HubEnvelope(
+      type: HubMessageType.sessionBranchBroadcast,
+      nodeId: kLocalPhoneNodeId,
+      payload: <String, Object?>{
+        'sessionId': cleanSessionId,
+        'prompt': trimmedPrompt,
+        'targets': targets.map((t) => t.toJson()).toList(growable: false),
+        'returnPolicy': returnPolicy,
+        if (attachments.isNotEmpty) 'attachments': attachments,
+        if (mcpServers.isNotEmpty) 'mcpServers': mcpServers,
+      },
+    );
+    final result = await _sendCorrelated(env);
+    return PdaSideBranch.listFromJson(result['branches']);
+  }
+
+  /// Sends a multi-turn follow-up prompt directly to an active ADR 0007 side
+  /// branch (`session.branch.send`) on a local session.
+  Future<void> sendBranchPrompt({
+    required String sessionId,
+    required String branchId,
+    required String prompt,
+    bool bypassPermissions = false,
+  }) async {
+    final trimmed = prompt.trim();
+    if (sessionId.trim().isEmpty || branchId.trim().isEmpty || trimmed.isEmpty) {
+      return;
+    }
+    _markSessionActive(sessionId);
+    final mcpServers = await _resolveMcpServers(sessionId);
+    final env = HubEnvelope(
+      type: HubMessageType.sessionBranchSend,
+      nodeId: kLocalPhoneNodeId,
+      payload: <String, Object?>{
+        'sessionId': sessionId.trim(),
+        'branchId': branchId.trim(),
+        'prompt': trimmed,
+        if (bypassPermissions) 'bypassPermissions': true,
+        if (mcpServers.isNotEmpty) 'mcpServers': mcpServers,
+      },
+    );
+    await _sendCorrelated(env);
+  }
+
+  /// Lands an ADR 0007 side branch back onto the session mainline
+  /// (`session.branch.land`).
+  Future<Map<String, Object?>> landBranch({
+    required String sessionId,
+    required String branchId,
+    bool disposeUpstream = true,
+    bool switchAdopted = false,
+  }) async {
+    final env = HubEnvelope(
+      type: HubMessageType.sessionBranchLand,
+      nodeId: kLocalPhoneNodeId,
+      payload: <String, Object?>{
+        'sessionId': sessionId.trim(),
+        'branchId': branchId.trim(),
+        'disposeUpstream': disposeUpstream,
+        if (switchAdopted) 'switchAdopted': true,
+        'landedBy': 'user',
+      },
+    );
+    return _sendCorrelated(env);
+  }
+
+  /// Prunes and disposes an ADR 0007 side branch (`session.branch.prune`).
+  Future<void> pruneBranch({
+    required String sessionId,
+    required String branchId,
+  }) async {
+    final env = HubEnvelope(
+      type: HubMessageType.sessionBranchPrune,
+      nodeId: kLocalPhoneNodeId,
+      payload: <String, Object?>{
+        'sessionId': sessionId.trim(),
+        'branchId': branchId.trim(),
+        'reason': 'pruned',
+      },
+    );
+    await _sendCorrelated(env);
+  }
+
+  /// Cancels an active turn inside an ADR 0007 side branch
+  /// (`session.branch.cancel`).
+  Future<void> cancelBranch({
+    required String sessionId,
+    required String branchId,
+  }) async {
+    final env = HubEnvelope(
+      type: HubMessageType.sessionBranchCancel,
+      nodeId: kLocalPhoneNodeId,
+      payload: <String, Object?>{
+        'sessionId': sessionId.trim(),
+        'branchId': branchId.trim(),
       },
     );
     await _sendCorrelated(env);
