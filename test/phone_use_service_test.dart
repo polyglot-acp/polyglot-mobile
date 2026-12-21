@@ -1147,5 +1147,248 @@ void main() {
         expect(typeLog.detail, isNot(contains(secretMsg)));
       },
     );
+
+    test(
+      'returnScreenshot writes bounded rotating screenshotPath, omits local base64 bloat, preserves remote inline bytes, and honors sensitive-app guards',
+      () async {
+        final tempDir = Directory.systemTemp.createTempSync('pu_shot_cache_');
+        addTearDown(() {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+
+        final backend = _FakePhoneUseBackend();
+        final pu = PhoneUseService(
+          backend: backend,
+          initialEnabled: true,
+          sleep: (_) async {},
+          screenshotDirProvider: () => tempDir.path,
+        );
+        final server = PdaMcpServer(
+          delegate: _MinimalMcpDelegate(),
+          phoneUseService: pu,
+        );
+        await server.ensureStarted();
+        addTearDown(() async {
+          await server.close();
+          pu.dispose();
+        });
+
+        // 1. Local /pu action with returnScreenshot:true -> screenshotPath written,
+        //    no redundant base64 MCP image block.
+        final clickResp = await _postRpc(
+          port: server.port!,
+          token: server.authTokenForTesting!,
+          path: '/pu',
+          body: const <String, Object?>{
+            'jsonrpc': '2.0',
+            'id': 101,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'pu_click',
+              'arguments': <String, Object?>{
+                'normX': 0.5,
+                'normY': 0.5,
+                'returnScreenshot': true,
+              },
+            },
+          },
+        );
+        final clickRpc = (clickResp['result']! as Map).cast<String, Object?>();
+        expect(clickRpc['isError'], isFalse);
+        final clickContent = (clickRpc['content']! as List)
+            .cast<Map<Object?, Object?>>();
+        expect(clickContent, hasLength(1));
+        final clickPayload =
+            jsonDecode(clickContent.first['text']! as String)
+                as Map<String, Object?>;
+        expect(clickPayload['xpiaWarning'], PhoneUseService.xpiaWarningBanner);
+        final shotPath = clickPayload['screenshotPath'] as String?;
+        expect(shotPath, isNotNull);
+        expect(File(shotPath!).existsSync(), isTrue);
+        expect(
+          File(shotPath).readAsBytesSync(),
+          const <int>[0xFF, 0xD8, 0xFF, 0xD9],
+        );
+
+        // 2. Rotating cache stays bounded at <= maxCachedScreenshots (6 files).
+        for (var i = 0; i < 8; i++) {
+          final batchRes = await pu.mcpBatch(
+            returnUiTree: false,
+            returnScreenshot: true,
+            steps: const <Map<String, Object?>>[
+              <String, Object?>{'op': 'click', 'normX': 0.25, 'normY': 0.25},
+            ],
+          );
+          expect(batchRes['ok'], isTrue);
+          expect(batchRes['screenshotPath'], isA<String>());
+          expect(batchRes.containsKey(PhoneUseService.imageBase64Key), isFalse);
+        }
+        final cacheDir = Directory(
+          '${tempDir.path}${Platform.pathSeparator}${PhoneUseService.screenshotCacheSubdir}',
+        );
+        expect(cacheDir.existsSync(), isTrue);
+        expect(
+          cacheDir.listSync().whereType<File>().length,
+          PhoneUseService.maxCachedScreenshots,
+        );
+
+        // 3. pu_screenshot(inlineImage: false) over local /pu omits image block
+        //    while returning screenshotPath.
+        final shotOnlyResp = await _postRpc(
+          port: server.port!,
+          token: server.authTokenForTesting!,
+          path: '/pu',
+          body: const <String, Object?>{
+            'jsonrpc': '2.0',
+            'id': 102,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'pu_screenshot',
+              'arguments': <String, Object?>{'inlineImage': false},
+            },
+          },
+        );
+        final shotOnlyContent =
+            ((shotOnlyResp['result']! as Map)['content']! as List)
+                .cast<Map<Object?, Object?>>();
+        expect(shotOnlyContent, hasLength(1));
+        final shotOnlyMeta =
+            jsonDecode(shotOnlyContent.first['text']! as String)
+                as Map<String, Object?>;
+        expect(shotOnlyMeta['screenshotPath'], isA<String>());
+
+        // 4. Remote Relay executeRemoteMcpTool forces inline image bytes so
+        //    remote Desktop callers always receive the image payload.
+        final remoteRes = await server.executeRemoteMcpTool(
+          toolName: 'pu_click',
+          args: const <String, Object?>{
+            'normX': 0.4,
+            'normY': 0.4,
+            'returnScreenshot': true,
+          },
+        );
+        expect(remoteRes, isNotNull);
+        expect(remoteRes!.isSuccess, isTrue);
+        expect(
+          (remoteRes.body[PhoneUseService.imageBase64Key] as String?)
+              ?.isNotEmpty,
+          isTrue,
+        );
+
+        // 5. Sensitive app transition blocks returnScreenshot completely.
+        final callsBeforeSensitive = backend.calls
+            .where((c) => c == 'takeScreenshot')
+            .length;
+        backend.onClickHook = (_) {
+          backend.status = const PhoneUseStatus(
+            accessibilityEnabled: true,
+            serviceConnected: true,
+            foregroundPackage: 'com.eg.android.AlipayGphone',
+            foregroundClass: 'com.alipay.mobile.quinox.LauncherActivity',
+          );
+        };
+        final blockedRes = await pu.mcpClick(
+          text: 'Pay',
+          returnScreenshot: true,
+        );
+        expect(blockedRes['screenshotBlocked'], isTrue);
+        expect(blockedRes.containsKey('screenshotPath'), isFalse);
+        expect(blockedRes.containsKey(PhoneUseService.imageBase64Key), isFalse);
+        expect(
+          backend.calls.where((c) => c == 'takeScreenshot').length,
+          callsBeforeSensitive,
+        );
+      },
+    );
+
+    test(
+      'pu_status surfaces IME readiness and pu_type logs accessibility_ime & clipboard_staged without leaking text',
+      () async {
+        PdaDiagnosticsLog.instance.clear();
+        final backend = _FakePhoneUseBackend()
+          ..status = PhoneUseStatus.fromMap(const <Object?, Object?>{
+            'accessibilityEnabled': true,
+            'serviceConnected': true,
+            'isAccessibilityTool': true,
+            'imeAvailable': true,
+            'hasInputConnection': true,
+            'sdkInt': 35,
+            'supportsScreenshot': true,
+            'screenWidthPx': 1264,
+            'screenHeightPx': 2780,
+            'density': 3.0,
+            'screenOn': true,
+            'deviceLocked': false,
+            'foregroundPackage': 'com.tencent.mm',
+            'foregroundClass': 'com.tencent.mm.ui.LauncherUI',
+          });
+        final pu = PhoneUseService(backend: backend, initialEnabled: true);
+        addTearDown(pu.dispose);
+
+        final st = await pu.mcpStatus();
+        expect(st['imeAvailable'], isTrue);
+        expect(st['hasInputConnection'], isTrue);
+
+        // Tier-2 Accessibility IME success.
+        const secretIme = 'wechat_direct_ime_secret';
+        backend.typeTextResponseOverride = const <String, Object?>{
+          'ok': true,
+          'method': 'accessibility_ime',
+          'charactersWritten': 24,
+          'submitted': true,
+          'imeAction': 'ime_send',
+          'elapsedMs': 6,
+        };
+        final imeRes = await pu.mcpTypeText(text: secretIme, submit: true);
+        expect(imeRes['ok'], isTrue);
+        expect(imeRes['method'], 'accessibility_ime');
+
+        // Tier-3 Clipboard staged fallback.
+        const secretClip = 'wechat_clipboard_staged_secret';
+        backend.typeTextResponseOverride = const <String, Object?>{
+          'ok': true,
+          'method': 'clipboard_staged',
+          'clipboardSet': true,
+          'pasted': false,
+          'charactersWritten': 30,
+          'warning': 'No active IME InputConnection; text staged in clipboard.',
+          'elapsedMs': 4,
+        };
+        final clipRes = await pu.mcpTypeText(text: secretClip);
+        expect(clipRes['ok'], isTrue);
+        expect(clipRes['pasted'], isFalse);
+
+        final puLogs = PdaDiagnosticsLog.instance.filtered(category: 'pu');
+        final typeLogs = puLogs
+            .where((e) => e.message.contains('[pu_type]'))
+            .toList();
+        expect(typeLogs, hasLength(2));
+        expect(
+          typeLogs.any(
+            (e) =>
+                e.level == PdaLogLevel.info &&
+                e.message.contains('via=accessibility_ime'),
+          ),
+          isTrue,
+        );
+        expect(
+          typeLogs.any(
+            (e) =>
+                e.level == PdaLogLevel.warn &&
+                e.message.contains('via=clipboard_staged') &&
+                e.message.contains('pasted=false'),
+          ),
+          isTrue,
+        );
+        for (final entry in typeLogs) {
+          expect(entry.message, isNot(contains(secretIme)));
+          expect(entry.message, isNot(contains(secretClip)));
+          expect(entry.detail ?? '', isNot(contains(secretIme)));
+          expect(entry.detail ?? '', isNot(contains(secretClip)));
+        }
+      },
+    );
   });
 }

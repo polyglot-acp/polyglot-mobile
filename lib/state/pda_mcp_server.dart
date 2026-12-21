@@ -157,7 +157,12 @@ final class PdaMcpServer {
           'Phone Use is disabled in Polyglot PDA Settings.',
         );
       }
-      final result = await _executePhoneUseTool(pu, clean, args);
+      final result = await _executePhoneUseTool(
+        pu,
+        clean,
+        args,
+        forceInlineImage: true,
+      );
       final ok = result['ok'] != false;
       return PdaMcpToolResult(
         statusCode: ok ? HttpStatus.ok : HttpStatus.badRequest,
@@ -2738,8 +2743,9 @@ final class PdaMcpServer {
   Future<Map<String, Object?>> _executePhoneUseTool(
     PhoneUseService pu,
     String toolName,
-    Map<String, Object?> args,
-  ) async {
+    Map<String, Object?> args, {
+    bool forceInlineImage = false,
+  }) async {
     int? asInt(String key) {
       final v = args[key];
       if (v is int) return v;
@@ -2771,6 +2777,11 @@ final class PdaMcpServer {
       return null;
     }
 
+    final inlineImage = forceInlineImage ? true : asBool('inlineImage');
+    final returnScreenshot = asBool('returnScreenshot') ?? false;
+    final screenshotMaxWidth = asInt('screenshotMaxWidth') ?? 720;
+    final screenshotQuality = asInt('screenshotQuality') ?? 75;
+
     switch (toolName) {
       case 'pu_batch':
         final rawSteps = args['steps'];
@@ -2791,6 +2802,10 @@ final class PdaMcpServer {
           stopOnError: asBool('stopOnError') ?? true,
           stopOnWindowChange: asBool('stopOnWindowChange') ?? true,
           returnUiTree: asBool('returnUiTree') ?? true,
+          returnScreenshot: returnScreenshot,
+          screenshotMaxWidth: screenshotMaxWidth,
+          screenshotQuality: screenshotQuality,
+          inlineImage: inlineImage,
           settleMs: asInt('settleMs'),
           waitTimeoutMs:
               asInt('waitTimeoutMs') ?? PhoneUseService.defaultWaitTimeoutMs,
@@ -2807,6 +2822,7 @@ final class PdaMcpServer {
         return pu.mcpScreenshot(
           maxWidth: asInt('maxWidth') ?? 720,
           quality: asInt('quality') ?? 75,
+          inlineImage: inlineImage,
         );
       case 'pu_click':
         return pu.mcpClick(
@@ -2822,6 +2838,10 @@ final class PdaMcpServer {
           normY: asDouble('normY'),
           longPress: args['longPress'] == true,
           returnUiTree: asBool('returnUiTree') ?? false,
+          returnScreenshot: returnScreenshot,
+          screenshotMaxWidth: screenshotMaxWidth,
+          screenshotQuality: screenshotQuality,
+          inlineImage: inlineImage,
           settleMs: asInt('settleMs'),
           waitForPackage: asString('waitForPackage'),
           waitTimeoutMs:
@@ -2837,6 +2857,10 @@ final class PdaMcpServer {
           direction: asString('direction'),
           durationMs: asInt('durationMs') ?? 320,
           returnUiTree: asBool('returnUiTree') ?? false,
+          returnScreenshot: returnScreenshot,
+          screenshotMaxWidth: screenshotMaxWidth,
+          screenshotQuality: screenshotQuality,
+          inlineImage: inlineImage,
           settleMs: asInt('settleMs'),
           waitForPackage: asString('waitForPackage'),
           waitTimeoutMs:
@@ -2856,6 +2880,10 @@ final class PdaMcpServer {
           clearFirst: args['clearFirst'] == true,
           submit: args['submit'] == true,
           returnUiTree: asBool('returnUiTree') ?? false,
+          returnScreenshot: returnScreenshot,
+          screenshotMaxWidth: screenshotMaxWidth,
+          screenshotQuality: screenshotQuality,
+          inlineImage: inlineImage,
           settleMs: asInt('settleMs'),
           waitForPackage: asString('waitForPackage'),
           waitTimeoutMs:
@@ -2866,6 +2894,10 @@ final class PdaMcpServer {
         return pu.mcpKey(
           asString('action') ?? '',
           returnUiTree: asBool('returnUiTree') ?? false,
+          returnScreenshot: returnScreenshot,
+          screenshotMaxWidth: screenshotMaxWidth,
+          screenshotQuality: screenshotQuality,
+          inlineImage: inlineImage,
           settleMs: asInt('settleMs'),
           waitForPackage: asString('waitForPackage'),
           waitTimeoutMs:
@@ -2882,6 +2914,10 @@ final class PdaMcpServer {
           packageName: asString('packageName'),
           appName: asString('appName'),
           returnUiTree: asBool('returnUiTree') ?? true,
+          returnScreenshot: returnScreenshot,
+          screenshotMaxWidth: screenshotMaxWidth,
+          screenshotQuality: screenshotQuality,
+          inlineImage: inlineImage,
           settleMs: asInt('settleMs'),
           waitTimeoutMs:
               asInt('waitTimeoutMs') ?? PhoneUseService.defaultWaitTimeoutMs,
@@ -3030,9 +3066,27 @@ final class PdaMcpServer {
                 'type': 'boolean',
                 'description': 'Attach post-settle uiTree to the batch response (default true).',
               },
+              'returnScreenshot': <String, Object?>{
+                'type': 'boolean',
+                'description':
+                    'Capture a post-settle screenshot and save it to a rotating cache file (returns screenshotPath for fast read_file without an extra pu_screenshot turn).',
+              },
+              'screenshotMaxWidth': <String, Object?>{
+                'type': 'integer',
+                'description': 'Max width for returnScreenshot (default 720, range 240..1440).',
+              },
+              'screenshotQuality': <String, Object?>{
+                'type': 'integer',
+                'description': 'JPEG quality for returnScreenshot (default 75, range 35..95).',
+              },
+              'inlineImage': <String, Object?>{
+                'type': 'boolean',
+                'description':
+                    'Force including/omitting an inline MCP image block when returnScreenshot is true (defaults to omitting base64 when screenshotPath is written locally).',
+              },
               'settleMs': <String, Object?>{
                 'type': 'integer',
-                'description': 'Post-batch settle wait before reading uiTree (default 300ms).',
+                'description': 'Post-batch settle wait before reading uiTree/screenshot (default 300ms).',
               },
               'waitTimeoutMs': <String, Object?>{'type': 'integer'},
               'maxNodes': <String, Object?>{'type': 'integer'},
@@ -3081,7 +3135,7 @@ final class PdaMcpServer {
         <String, Object?>{
           'name': 'pu_screenshot',
           'description':
-              'Capture a compressed screenshot of the Android display via AccessibilityService (Android 11+, FLAG_SECURE protected). Returns metadata plus a native image block. Prefer pu_ui_tree or returnUiTree:true on action tools when text/structure suffices, as some MCP clients offload image blocks to disk.',
+              'Capture a compressed screenshot of the Android display via AccessibilityService (Android 11+, FLAG_SECURE protected). Also saves to a rotating cache file and returns screenshotPath for direct read_file inspection. Tip: for visual loops after actions, pass returnScreenshot:true on pu_batch/pu_click/pu_swipe/pu_type to save a round trip.',
           'annotations': <String, Object?>{
             'readOnlyHint': true,
             'destructiveHint': false,
@@ -3098,6 +3152,11 @@ final class PdaMcpServer {
               'quality': <String, Object?>{
                 'type': 'integer',
                 'description': 'JPEG compression quality (default 75, range 35..95).',
+              },
+              'inlineImage': <String, Object?>{
+                'type': 'boolean',
+                'description':
+                    'Include native MCP image block alongside screenshotPath (default true; pass false to return only screenshotPath metadata).',
               },
             },
           },
@@ -3159,9 +3218,17 @@ final class PdaMcpServer {
                 'type': 'boolean',
                 'description': 'Settle briefly and attach refreshed uiTree (default false).',
               },
+              'returnScreenshot': <String, Object?>{
+                'type': 'boolean',
+                'description':
+                    'Settle briefly and capture a post-action screenshot to screenshotPath (default false).',
+              },
+              'screenshotMaxWidth': <String, Object?>{'type': 'integer'},
+              'screenshotQuality': <String, Object?>{'type': 'integer'},
+              'inlineImage': <String, Object?>{'type': 'boolean'},
               'settleMs': <String, Object?>{
                 'type': 'integer',
-                'description': 'Settle delay in ms before reading uiTree (default 300ms when returnUiTree is true).',
+                'description': 'Settle delay in ms before reading uiTree/screenshot (default 300ms).',
               },
               'waitForPackage': <String, Object?>{
                 'type': 'string',
@@ -3199,6 +3266,10 @@ final class PdaMcpServer {
                 'description': 'Gesture duration in milliseconds (default 320, range 60..2000).',
               },
               'returnUiTree': <String, Object?>{'type': 'boolean'},
+              'returnScreenshot': <String, Object?>{'type': 'boolean'},
+              'screenshotMaxWidth': <String, Object?>{'type': 'integer'},
+              'screenshotQuality': <String, Object?>{'type': 'integer'},
+              'inlineImage': <String, Object?>{'type': 'boolean'},
               'settleMs': <String, Object?>{'type': 'integer'},
               'waitForPackage': <String, Object?>{'type': 'string'},
               'waitTimeoutMs': <String, Object?>{'type': 'integer'},
@@ -3209,7 +3280,7 @@ final class PdaMcpServer {
         <String, Object?>{
           'name': 'pu_type',
           'description':
-              'Enter Unicode/ASCII text directly into an editable field via Accessibility ACTION_SET_TEXT (supports live selectors viewId/targetText/desc/contains, optional submit via IME Enter, and optional returnUiTree).',
+              'Enter Unicode/ASCII text using a 3-tier input chain: (1) Accessibility ACTION_SET_TEXT with refresh verification, (2) Android 13+ AccessibilityService direct IME commitText (works even in empty-UI-tree apps like WeChat once the input box is focused), (3) Android ClipboardManager paste/staging fallback. Supports live selectors, optional submit, returnUiTree, and returnScreenshot.',
           'annotations': <String, Object?>{
             'readOnlyHint': false,
             'destructiveHint': false,
@@ -3248,9 +3319,13 @@ final class PdaMcpServer {
               },
               'submit': <String, Object?>{
                 'type': 'boolean',
-                'description': 'Trigger IME Enter/Search/Send after setting text (Android 11+, default false).',
+                'description': 'Trigger IME Enter/Search/Send after typing (default false).',
               },
               'returnUiTree': <String, Object?>{'type': 'boolean'},
+              'returnScreenshot': <String, Object?>{'type': 'boolean'},
+              'screenshotMaxWidth': <String, Object?>{'type': 'integer'},
+              'screenshotQuality': <String, Object?>{'type': 'integer'},
+              'inlineImage': <String, Object?>{'type': 'boolean'},
               'settleMs': <String, Object?>{'type': 'integer'},
               'waitForPackage': <String, Object?>{'type': 'string'},
               'waitTimeoutMs': <String, Object?>{'type': 'integer'},
@@ -3261,7 +3336,7 @@ final class PdaMcpServer {
         <String, Object?>{
           'name': 'pu_key',
           'description':
-              'Perform an Android system navigation action: back, home, recents, notifications, or quick_settings. Optionally settle and attach refreshed uiTree.',
+              'Perform an Android system navigation action: back, home, recents, notifications, or quick_settings. Optionally settle and attach refreshed uiTree or screenshotPath.',
           'annotations': <String, Object?>{
             'readOnlyHint': false,
             'destructiveHint': false,
@@ -3283,6 +3358,10 @@ final class PdaMcpServer {
                 ],
               },
               'returnUiTree': <String, Object?>{'type': 'boolean'},
+              'returnScreenshot': <String, Object?>{'type': 'boolean'},
+              'screenshotMaxWidth': <String, Object?>{'type': 'integer'},
+              'screenshotQuality': <String, Object?>{'type': 'integer'},
+              'inlineImage': <String, Object?>{'type': 'boolean'},
               'settleMs': <String, Object?>{'type': 'integer'},
               'waitForPackage': <String, Object?>{'type': 'string'},
               'waitTimeoutMs': <String, Object?>{'type': 'integer'},
@@ -3327,6 +3406,14 @@ final class PdaMcpServer {
                 'type': 'boolean',
                 'description': 'Wait for app window to settle and attach uiTree (default true).',
               },
+              'returnScreenshot': <String, Object?>{
+                'type': 'boolean',
+                'description':
+                    'Wait for app window to settle and save a screenshot to screenshotPath (default false).',
+              },
+              'screenshotMaxWidth': <String, Object?>{'type': 'integer'},
+              'screenshotQuality': <String, Object?>{'type': 'integer'},
+              'inlineImage': <String, Object?>{'type': 'boolean'},
               'settleMs': <String, Object?>{
                 'type': 'integer',
                 'description': 'Post-launch settle delay in ms (default 450ms).',

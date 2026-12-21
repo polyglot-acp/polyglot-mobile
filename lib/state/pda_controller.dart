@@ -49,7 +49,9 @@ final class PdaController extends ChangeNotifier {
       _phoneUse = phoneUseService;
       _ownsPhoneUse = false;
     } else {
-      _phoneUse = PhoneUseService();
+      _phoneUse = PhoneUseService(
+        screenshotDirProvider: () => _localAcpd?.workspacesDir,
+      );
       _ownsPhoneUse = true;
     }
     _phoneUse.addListener(_notifyIfAlive);

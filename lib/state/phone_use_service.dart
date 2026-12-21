@@ -1,7 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
 
 import 'pda_diagnostics_log.dart';
 
@@ -35,6 +38,8 @@ final class PhoneUseStatus {
     this.accessibilityEnabled = false,
     this.serviceConnected = false,
     this.isAccessibilityTool,
+    this.imeAvailable = false,
+    this.hasInputConnection = false,
     this.serviceFlags = 0,
     this.serviceCapabilities = 0,
     this.windowCount = 0,
@@ -71,6 +76,8 @@ final class PhoneUseStatus {
       accessibilityEnabled: raw['accessibilityEnabled'] == true,
       serviceConnected: raw['serviceConnected'] == true,
       isAccessibilityTool: rawA11yTool is bool ? rawA11yTool : null,
+      imeAvailable: raw['imeAvailable'] == true,
+      hasInputConnection: raw['hasInputConnection'] == true,
       serviceFlags: readInt('serviceFlags'),
       serviceCapabilities: readInt('serviceCapabilities'),
       windowCount: readInt('windowCount'),
@@ -92,6 +99,8 @@ final class PhoneUseStatus {
   final bool accessibilityEnabled;
   final bool serviceConnected;
   final bool? isAccessibilityTool;
+  final bool imeAvailable;
+  final bool hasInputConnection;
   final int serviceFlags;
   final int serviceCapabilities;
   final int windowCount;
@@ -454,6 +463,7 @@ final class PhoneUseService extends ChangeNotifier {
     bool initialEnabled = false,
     DateTime Function()? clock,
     Future<void> Function(Duration)? sleep,
+    this.screenshotDirProvider,
   }) : _backend = backend ?? MethodChannelPhoneUseBackend(),
        _enabled = initialEnabled,
        _clock = clock ?? DateTime.now,
@@ -469,6 +479,8 @@ final class PhoneUseService extends ChangeNotifier {
   static const int defaultOpenAppSettleMs = 450;
   static const int defaultWaitTimeoutMs = 3000;
   static const int maxWaitDurationMs = 5000;
+  static const int maxCachedScreenshots = 6;
+  static const String screenshotCacheSubdir = '.pu_screenshots';
 
   /// Internal payload keys extracted by `PdaMcpServer` into native MCP `image`
   /// content blocks (matching Desktop `PolyglotComputerUseMcpServer`).
@@ -563,12 +575,14 @@ final class PhoneUseService extends ChangeNotifier {
   final PhoneUseBackend _backend;
   final DateTime Function() _clock;
   final Future<void> Function(Duration) _sleep;
+  final String? Function()? screenshotDirProvider;
 
   bool _enabled;
   PhoneUseRunState _runState = PhoneUseRunState.idle;
   String? _emergencyStopReason;
   PhoneUseStatus _lastStatus = const PhoneUseStatus();
   final List<PhoneUseAuditEntry> _auditLog = <PhoneUseAuditEntry>[];
+  int _screenshotSlot = 0;
   bool _disposed = false;
 
   bool get isEnabled => _enabled;
@@ -708,7 +722,8 @@ final class PhoneUseService extends ChangeNotifier {
       ready ? PdaLogLevel.debug : PdaLogLevel.warn,
       'pu',
       'pu_status ready=$ready enabled=$_enabled a11y=${status.accessibilityEnabled}/${status.serviceConnected} '
-      'a11yTool=${status.isAccessibilityTool} screenOn=${status.screenOn} locked=${status.deviceLocked} '
+      'a11yTool=${status.isAccessibilityTool} ime=${status.imeAvailable}/${status.hasInputConnection} '
+      'screenOn=${status.screenOn} locked=${status.deviceLocked} '
       'fg=${status.foregroundPackage.isEmpty ? "-" : status.foregroundPackage} windows=${status.windowCount}',
       detail: status.windowsSummary.isNotEmpty ? status.windowsSummary : null,
     );
@@ -724,6 +739,8 @@ final class PhoneUseService extends ChangeNotifier {
       'serviceConnected': status.serviceConnected,
       if (status.isAccessibilityTool != null)
         'isAccessibilityTool': status.isAccessibilityTool,
+      'imeAvailable': status.imeAvailable,
+      'hasInputConnection': status.hasInputConnection,
       if (status.serviceFlags != 0) 'serviceFlags': status.serviceFlags,
       if (status.serviceCapabilities != 0)
         'serviceCapabilities': status.serviceCapabilities,
@@ -813,6 +830,7 @@ final class PhoneUseService extends ChangeNotifier {
   Future<Map<String, Object?>> mcpScreenshot({
     int maxWidth = 720,
     int quality = 75,
+    bool? inlineImage,
   }) async {
     final gate = await _preflightGuard(
       tool: 'pu_screenshot',
@@ -844,24 +862,33 @@ final class PhoneUseService extends ChangeNotifier {
     final ok = raw['ok'] == true;
     final elapsedMs = _readInt(raw, 'elapsedMs');
     final delayMs = _readInt(raw, 'rateLimitDelayMs');
+    final base64 = ok ? (raw['base64'] as String? ?? '') : '';
+    final mimeType = raw['mimeType'] as String? ?? 'image/jpeg';
+    final savedPath = (ok && base64.isNotEmpty)
+        ? await _persistScreenshotToCache(base64)
+        : null;
+
     _recordAudit(
       tool: 'pu_screenshot',
       summary: ok
           ? 'captured ${raw['width']}x${raw['height']} (${raw['bytes']} B'
             '${elapsedMs != null ? ", ${elapsedMs}ms" : ""}'
-            '${delayMs != null && delayMs > 0 ? ", wait=${delayMs}ms" : ""})'
+            '${delayMs != null && delayMs > 0 ? ", wait=${delayMs}ms" : ""}'
+            '${savedPath != null ? ", cached" : ""})'
           : (raw['error']?.toString() ?? 'screenshot failed'),
       allowed: ok,
       foregroundPackage: fgPkg,
-      detail: ok ? null : 'errorCode=${raw['errorCode']} ${raw['error']}',
+      detail: ok ? savedPath : 'errorCode=${raw['errorCode']} ${raw['error']}',
     );
     if (!ok) return raw;
 
-    final base64 = raw['base64'] as String? ?? '';
-    final mimeType = raw['mimeType'] as String? ?? 'image/jpeg';
     final result = Map<String, Object?>.from(raw)..remove('base64');
     result['xpiaWarning'] = xpiaWarningBanner;
-    if (base64.isNotEmpty) {
+    if (savedPath != null) {
+      result['screenshotPath'] = savedPath;
+    }
+    final emitInline = inlineImage != false || savedPath == null;
+    if (emitInline && base64.isNotEmpty) {
       result[imageBase64Key] = base64;
       result[imageMimeTypeKey] = mimeType;
     }
@@ -881,6 +908,10 @@ final class PhoneUseService extends ChangeNotifier {
     double? normY,
     bool longPress = false,
     bool returnUiTree = false,
+    bool returnScreenshot = false,
+    int screenshotMaxWidth = 720,
+    int screenshotQuality = 75,
+    bool? inlineImage,
     int? settleMs,
     String? waitForPackage,
     int waitTimeoutMs = defaultWaitTimeoutMs,
@@ -934,10 +965,14 @@ final class PhoneUseService extends ChangeNotifier {
       allowed: clickOk,
       foregroundPackage: _lastStatus.foregroundPackage,
     );
-    return _attachUiTreeIfRequested(
+    return _attachPostActionObservations(
       payload: raw,
       tool: 'pu_click',
       returnUiTree: returnUiTree,
+      returnScreenshot: returnScreenshot,
+      screenshotMaxWidth: screenshotMaxWidth,
+      screenshotQuality: screenshotQuality,
+      inlineImage: inlineImage,
       settleMs: settleMs,
       waitForPackage: waitForPackage,
       waitTimeoutMs: waitTimeoutMs,
@@ -953,6 +988,10 @@ final class PhoneUseService extends ChangeNotifier {
     String? direction,
     int durationMs = 320,
     bool returnUiTree = false,
+    bool returnScreenshot = false,
+    int screenshotMaxWidth = 720,
+    int screenshotQuality = 75,
+    bool? inlineImage,
     int? settleMs,
     String? waitForPackage,
     int waitTimeoutMs = defaultWaitTimeoutMs,
@@ -988,10 +1027,14 @@ final class PhoneUseService extends ChangeNotifier {
       allowed: swipeOk,
       foregroundPackage: _lastStatus.foregroundPackage,
     );
-    return _attachUiTreeIfRequested(
+    return _attachPostActionObservations(
       payload: raw,
       tool: 'pu_swipe',
       returnUiTree: returnUiTree,
+      returnScreenshot: returnScreenshot,
+      screenshotMaxWidth: screenshotMaxWidth,
+      screenshotQuality: screenshotQuality,
+      inlineImage: inlineImage,
       settleMs: settleMs,
       waitForPackage: waitForPackage,
       waitTimeoutMs: waitTimeoutMs,
@@ -1010,6 +1053,10 @@ final class PhoneUseService extends ChangeNotifier {
     bool clearFirst = false,
     bool submit = false,
     bool returnUiTree = false,
+    bool returnScreenshot = false,
+    int screenshotMaxWidth = 720,
+    int screenshotQuality = 75,
+    bool? inlineImage,
     int? settleMs,
     String? waitForPackage,
     int waitTimeoutMs = defaultWaitTimeoutMs,
@@ -1047,31 +1094,43 @@ final class PhoneUseService extends ChangeNotifier {
       submit: submit,
     );
     final typeOk = raw['ok'] == true;
+    final method = _readString(raw, 'method');
     final beforeLen = _readInt(raw, 'beforeLength');
     final afterLen = _readInt(raw, 'afterLength');
     final verified = raw['verified'];
+    final pasted = raw['pasted'];
     final targetCls = _readString(raw, 'targetClass');
     final targetVid = _readString(raw, 'targetViewId');
     final elapsedMs = _readInt(raw, 'elapsedMs');
-    final verifyWarn = _readString(raw, 'verifyWarning');
-    final submitWarn = _readString(raw, 'submitWarning');
+    final verifyWarn =
+        _readString(raw, 'verifyWarning') ??
+        _readString(raw, 'warning') ??
+        _readString(raw, 'l1FallbackReason') ??
+        _readString(raw, 'submitWarning');
+    final cleanAllowed = typeOk && verified != false && pasted != false;
     _recordAudit(
       tool: 'pu_type',
       summary: typeOk
           ? '$summary'
+            '${method != null ? " via=$method" : ""}'
             '${targetCls != null ? " [$targetCls${targetVid != null ? "/$targetVid" : ""}]" : ""}'
             '${beforeLen != null && afterLen != null ? " len=$beforeLen->$afterLen" : ""}'
             '${verified != null ? " verified=$verified" : ""}'
+            '${pasted != null ? " pasted=$pasted" : ""}'
             '${elapsedMs != null ? " ${elapsedMs}ms" : ""}'
           : '$summary FAILED: ${raw['error'] ?? "unknown"}',
-      allowed: typeOk && verified != false,
+      allowed: cleanAllowed,
       foregroundPackage: _lastStatus.foregroundPackage,
-      detail: verifyWarn ?? submitWarn,
+      detail: verifyWarn,
     );
-    return _attachUiTreeIfRequested(
+    return _attachPostActionObservations(
       payload: raw,
       tool: 'pu_type',
       returnUiTree: returnUiTree,
+      returnScreenshot: returnScreenshot,
+      screenshotMaxWidth: screenshotMaxWidth,
+      screenshotQuality: screenshotQuality,
+      inlineImage: inlineImage,
       settleMs: settleMs,
       waitForPackage: waitForPackage,
       waitTimeoutMs: waitTimeoutMs,
@@ -1082,6 +1141,10 @@ final class PhoneUseService extends ChangeNotifier {
   Future<Map<String, Object?>> mcpKey(
     String action, {
     bool returnUiTree = false,
+    bool returnScreenshot = false,
+    int screenshotMaxWidth = 720,
+    int screenshotQuality = 75,
+    bool? inlineImage,
     int? settleMs,
     String? waitForPackage,
     int waitTimeoutMs = defaultWaitTimeoutMs,
@@ -1107,10 +1170,14 @@ final class PhoneUseService extends ChangeNotifier {
       allowed: raw['ok'] == true,
       foregroundPackage: previousPackage,
     );
-    return _attachUiTreeIfRequested(
+    return _attachPostActionObservations(
       payload: raw,
       tool: 'pu_key',
       returnUiTree: returnUiTree,
+      returnScreenshot: returnScreenshot,
+      screenshotMaxWidth: screenshotMaxWidth,
+      screenshotQuality: screenshotQuality,
+      inlineImage: inlineImage,
       settleMs: settleMs,
       waitForPackage: waitForPackage,
       waitForChangeFrom:
@@ -1151,6 +1218,10 @@ final class PhoneUseService extends ChangeNotifier {
     String? packageName,
     String? appName,
     bool returnUiTree = true,
+    bool returnScreenshot = false,
+    int screenshotMaxWidth = 720,
+    int screenshotQuality = 75,
+    bool? inlineImage,
     int? settleMs,
     int waitTimeoutMs = defaultWaitTimeoutMs,
     int maxNodes = 160,
@@ -1194,10 +1265,14 @@ final class PhoneUseService extends ChangeNotifier {
       allowed: raw['ok'] == true,
       foregroundPackage: launchedPkg,
     );
-    return _attachUiTreeIfRequested(
+    return _attachPostActionObservations(
       payload: raw,
       tool: 'pu_open_app',
       returnUiTree: returnUiTree,
+      returnScreenshot: returnScreenshot,
+      screenshotMaxWidth: screenshotMaxWidth,
+      screenshotQuality: screenshotQuality,
+      inlineImage: inlineImage,
       settleMs: settleMs,
       waitForPackage: launchedPkg.isNotEmpty ? launchedPkg : null,
       waitTimeoutMs: waitTimeoutMs,
@@ -1215,6 +1290,10 @@ final class PhoneUseService extends ChangeNotifier {
     bool stopOnError = true,
     bool stopOnWindowChange = true,
     bool returnUiTree = true,
+    bool returnScreenshot = false,
+    int screenshotMaxWidth = 720,
+    int screenshotQuality = 75,
+    bool? inlineImage,
     int? settleMs,
     int waitTimeoutMs = defaultWaitTimeoutMs,
     int maxNodes = 160,
@@ -1487,8 +1566,15 @@ final class PhoneUseService extends ChangeNotifier {
           'packageName': stepResult['packageName'],
         if (stepResult['submitted'] != null)
           'submitted': stepResult['submitted'],
+        if (stepResult['imeAction'] != null)
+          'imeAction': stepResult['imeAction'],
         if (stepResult['submitWarning'] != null)
           'submitWarning': stepResult['submitWarning'],
+        if (stepResult['clipboardSet'] != null)
+          'clipboardSet': stepResult['clipboardSet'],
+        if (stepResult['pasted'] != null) 'pasted': stepResult['pasted'],
+        if (stepResult['warning'] != null) 'warning': stepResult['warning'],
+        if (stepResult['hint'] != null) 'hint': stepResult['hint'],
         if (stepResult['windowMatched'] != null)
           'windowMatched': stepResult['windowMatched'],
         if (stepResult['waitedMs'] != null) 'waitedMs': stepResult['waitedMs'],
@@ -1543,21 +1629,30 @@ final class PhoneUseService extends ChangeNotifier {
       foregroundPackage: _lastStatus.foregroundPackage,
     );
 
-    if (returnUiTree) {
+    if (returnUiTree || returnScreenshot) {
       if (stoppedReason == 'emergency_stop' ||
           stoppedReason == 'sensitive_app_blocked' ||
           stoppedReason == 'device_locked' ||
           stoppedReason == 'screen_off') {
         payload = <String, Object?>{
           ...payload,
-          'uiTreeBlocked': true,
-          'uiTreeError': haltedError ?? 'UI tree withheld by safety guard.',
+          if (returnUiTree) 'uiTreeBlocked': true,
+          if (returnUiTree)
+            'uiTreeError': haltedError ?? 'UI tree withheld by safety guard.',
+          if (returnScreenshot) 'screenshotBlocked': true,
+          if (returnScreenshot)
+            'screenshotError':
+                haltedError ?? 'Screenshot withheld by safety guard.',
         };
       } else {
-        payload = await _attachUiTreeIfRequested(
+        payload = await _attachPostActionObservations(
           payload: payload,
           tool: 'pu_batch',
-          returnUiTree: true,
+          returnUiTree: returnUiTree,
+          returnScreenshot: returnScreenshot,
+          screenshotMaxWidth: screenshotMaxWidth,
+          screenshotQuality: screenshotQuality,
+          inlineImage: inlineImage,
           settleMs: settleMs,
           waitTimeoutMs: clampedWaitTimeoutMs,
           maxNodes: maxNodes,
@@ -1610,10 +1705,36 @@ final class PhoneUseService extends ChangeNotifier {
     return null;
   }
 
-  Future<Map<String, Object?>> _attachUiTreeIfRequested({
+  Future<String?> _persistScreenshotToCache(String base64Data) async {
+    final rootDir = screenshotDirProvider?.call()?.trim() ?? '';
+    if (rootDir.isEmpty) return null;
+    try {
+      final bytes = base64Decode(base64Data);
+      if (bytes.isEmpty) return null;
+      final cacheDir = Directory(p.join(rootDir, screenshotCacheSubdir));
+      await cacheDir.create(recursive: true);
+      final slot = _screenshotSlot % maxCachedScreenshots;
+      _screenshotSlot += 1;
+      final filePath = p.join(cacheDir.path, 'pu_shot_$slot.jpg');
+      await File(filePath).writeAsBytes(bytes, flush: true);
+      return filePath;
+    } catch (err) {
+      PdaDiagnosticsLog.instance.warn(
+        'pu',
+        'Failed writing rotating screenshot cache: $err',
+      );
+      return null;
+    }
+  }
+
+  Future<Map<String, Object?>> _attachPostActionObservations({
     required Map<String, Object?> payload,
     required String tool,
     required bool returnUiTree,
+    bool returnScreenshot = false,
+    int screenshotMaxWidth = 720,
+    int screenshotQuality = 75,
+    bool? inlineImage,
     int? settleMs,
     String? waitForPackage,
     String? waitForChangeFrom,
@@ -1627,27 +1748,35 @@ final class PhoneUseService extends ChangeNotifier {
       return payload;
     }
 
+    final wantsObservation = returnUiTree || returnScreenshot;
     final normalizedWaitPkg = waitForPackage?.trim();
     final hasWaitPkg = normalizedWaitPkg != null && normalizedWaitPkg.isNotEmpty;
     final hasChangeFrom =
         waitForChangeFrom != null && waitForChangeFrom.trim().isNotEmpty;
     final effectiveSettleMs =
-        (settleMs ?? (returnUiTree ? defaultSettleMs : 0)).clamp(
+        (settleMs ?? (wantsObservation ? defaultSettleMs : 0)).clamp(
           0,
           maxWaitDurationMs,
         );
     final shouldWait =
-        returnUiTree || hasWaitPkg || hasChangeFrom || effectiveSettleMs > 0;
+        wantsObservation || hasWaitPkg || hasChangeFrom || effectiveSettleMs > 0;
 
     final result = Map<String, Object?>.of(payload);
 
+    void markBlocked(String reason) {
+      if (returnUiTree) {
+        result['uiTreeBlocked'] = true;
+        result['uiTreeError'] = reason;
+      }
+      if (returnScreenshot) {
+        result['screenshotBlocked'] = true;
+        result['screenshotError'] = reason;
+      }
+    }
+
     if (shouldWait) {
       if (isEmergencyStopped) {
-        if (returnUiTree) {
-          result['uiTreeBlocked'] = true;
-          result['uiTreeError'] =
-              'Phone Use is halted by Emergency Kill-Switch.';
-        }
+        markBlocked('Phone Use is halted by Emergency Kill-Switch.');
         return result;
       }
       final waitRes = await _backend.waitForWindow(
@@ -1664,26 +1793,24 @@ final class PhoneUseService extends ChangeNotifier {
       }
     }
 
-    if (!returnUiTree) {
+    if (!wantsObservation) {
       return result;
     }
 
     final status = await refreshStatus();
     if (isEmergencyStopped || status.emergencyStopped) {
-      result['uiTreeBlocked'] = true;
-      result['uiTreeError'] = 'Phone Use is halted by Emergency Kill-Switch.';
+      markBlocked('Phone Use is halted by Emergency Kill-Switch.');
       return result;
     }
     if (!status.isReady) {
-      result['uiTreeBlocked'] = true;
-      result['uiTreeError'] =
-          'Android AccessibilityService is not active; unable to capture uiTree.';
+      markBlocked(
+        'Android AccessibilityService is not active; unable to capture screen state.',
+      );
       return result;
     }
     final lockBlock = _lockBlockError(status);
     if (lockBlock != null) {
-      result['uiTreeBlocked'] = true;
-      result['uiTreeError'] = lockBlock.message;
+      markBlocked(lockBlock.message);
       return result;
     }
 
@@ -1693,59 +1820,133 @@ final class PhoneUseService extends ChangeNotifier {
     );
     if (preBlock != null) {
       _recordAudit(
-        tool: '$tool:ui_tree',
+        tool: '$tool:observe',
         summary: preBlock,
         allowed: false,
         foregroundPackage: status.foregroundPackage,
       );
-      result['uiTreeBlocked'] = true;
-      result['uiTreeError'] = preBlock;
+      markBlocked(preBlock);
       return result;
     }
 
-    final tree = await _backend.inspectUiTree(
-      maxNodes: maxNodes,
-      maxDepth: maxDepth,
-    );
-    final fgPkg = (tree['foregroundPackage'] as String?)?.trim() ?? '';
-    final fgCls = (tree['foregroundClass'] as String?)?.trim() ?? '';
-    final postBlock = sensitiveBlockReason(
-      packageName: fgPkg,
-      className: fgCls,
-    );
-    if (postBlock != null) {
-      _recordAudit(
-        tool: '$tool:ui_tree',
-        summary: postBlock,
-        allowed: false,
-        foregroundPackage: fgPkg,
+    if (returnUiTree) {
+      final tree = await _backend.inspectUiTree(
+        maxNodes: maxNodes,
+        maxDepth: maxDepth,
       );
-      result['uiTreeBlocked'] = true;
-      result['uiTreeError'] = postBlock;
-      return result;
+      final fgPkg = (tree['foregroundPackage'] as String?)?.trim() ?? '';
+      final fgCls = (tree['foregroundClass'] as String?)?.trim() ?? '';
+      final postBlock = sensitiveBlockReason(
+        packageName: fgPkg,
+        className: fgCls,
+      );
+      if (postBlock != null) {
+        _recordAudit(
+          tool: '$tool:ui_tree',
+          summary: postBlock,
+          allowed: false,
+          foregroundPackage: fgPkg,
+        );
+        result['uiTreeBlocked'] = true;
+        result['uiTreeError'] = postBlock;
+        if (returnScreenshot) {
+          result['screenshotBlocked'] = true;
+          result['screenshotError'] = postBlock;
+        }
+        return result;
+      }
+
+      final treeOk = tree['ok'] == true;
+      final treeNodes = _readInt(tree, 'nodeCount') ?? 0;
+      final treeDiag = _readString(tree, 'diagnosticsHint') ??
+          _readString(tree, 'windowsSummary');
+      if (!treeOk || treeNodes == 0) {
+        PdaDiagnosticsLog.instance.warn(
+          'pu',
+          '[$tool:ui_tree] ($fgPkg) nodeCount=$treeNodes rootChildren=${tree['rootChildCount']} '
+          'windows=${tree['windowCount']} elapsed=${tree['elapsedMs']}ms',
+          detail: treeDiag ?? tree['error']?.toString(),
+        );
+      } else {
+        PdaDiagnosticsLog.instance.debug(
+          'pu',
+          '[$tool:ui_tree] ($fgPkg) nodeCount=$treeNodes src=${tree['selectedWindowSource']} '
+          'elapsed=${tree['elapsedMs']}ms',
+        );
+      }
+
+      result['uiTree'] = tree;
+      result['xpiaWarning'] = xpiaWarningBanner;
     }
 
-    final treeOk = tree['ok'] == true;
-    final treeNodes = _readInt(tree, 'nodeCount') ?? 0;
-    final treeDiag = _readString(tree, 'diagnosticsHint') ??
-        _readString(tree, 'windowsSummary');
-    if (!treeOk || treeNodes == 0) {
-      PdaDiagnosticsLog.instance.warn(
-        'pu',
-        '[$tool:ui_tree] ($fgPkg) nodeCount=$treeNodes rootChildren=${tree['rootChildCount']} '
-        'windows=${tree['windowCount']} elapsed=${tree['elapsedMs']}ms',
-        detail: treeDiag ?? tree['error']?.toString(),
+    if (returnScreenshot) {
+      final shot = await _backend.takeScreenshot(
+        maxWidth: screenshotMaxWidth,
+        quality: screenshotQuality,
       );
-    } else {
+      final fgPkg = (shot['foregroundPackage'] as String?)?.trim() ?? '';
+      final fgCls = (shot['foregroundClass'] as String?)?.trim() ?? '';
+      final postBlock = sensitiveBlockReason(
+        packageName: fgPkg,
+        className: fgCls,
+      );
+      if (postBlock != null) {
+        _recordAudit(
+          tool: '$tool:screenshot',
+          summary: postBlock,
+          allowed: false,
+          foregroundPackage: fgPkg,
+        );
+        result['screenshotBlocked'] = true;
+        result['screenshotError'] = postBlock;
+        return result;
+      }
+
+      final shotOk = shot['ok'] == true;
+      if (!shotOk) {
+        final err = shot['error']?.toString() ?? 'screenshot failed';
+        PdaDiagnosticsLog.instance.warn(
+          'pu',
+          '[$tool:screenshot] ($fgPkg) FAILED: $err',
+        );
+        result['screenshotError'] = err;
+        return result;
+      }
+
+      final base64 = shot['base64'] as String? ?? '';
+      final mimeType = shot['mimeType'] as String? ?? 'image/jpeg';
+      final savedPath = base64.isNotEmpty
+          ? await _persistScreenshotToCache(base64)
+          : null;
+
+      final shotMeta = Map<String, Object?>.from(shot)..remove('base64');
+      if (savedPath != null) {
+        shotMeta['screenshotPath'] = savedPath;
+        result['screenshotPath'] = savedPath;
+      }
+      result['screenshot'] = shotMeta;
+      result['xpiaWarning'] = xpiaWarningBanner;
+
+      // For action tools with returnScreenshot:true, prefer screenshotPath over
+      // inline base64 by default (avoids MCP image offloading round trips in
+      // local agy), while still emitting inline base64 when explicitly
+      // requested (`inlineImage: true`, e.g. remote Relay calls) or when no
+      // disk cache directory is configured.
+      final emitInline =
+          inlineImage == true || (inlineImage == null && savedPath == null);
+      if (emitInline && base64.isNotEmpty) {
+        result[imageBase64Key] = base64;
+        result[imageMimeTypeKey] = mimeType;
+      }
+
       PdaDiagnosticsLog.instance.debug(
         'pu',
-        '[$tool:ui_tree] ($fgPkg) nodeCount=$treeNodes src=${tree['selectedWindowSource']} '
-        'elapsed=${tree['elapsedMs']}ms',
+        '[$tool:screenshot] ($fgPkg) ${shot['width']}x${shot['height']} '
+        '(${shot['bytes']} B, ${shot['elapsedMs']}ms, inline=$emitInline)',
+        detail: savedPath,
       );
     }
 
-    result['uiTree'] = tree;
-    result['xpiaWarning'] = xpiaWarningBanner;
     return result;
   }
 
