@@ -1,7 +1,11 @@
+import 'dart:io' show File;
+
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
+import '../../state/pda_attachments.dart';
 import 'aerospace_controls.dart';
 
 /// Compact collapsible Aerospace timeline grouping consecutive `thought` and
@@ -158,6 +162,7 @@ final class TranscriptEntryCard extends StatefulWidget {
     this.compact = false,
     this.showSpeakerHeader = true,
     this.fallbackSpeakerLabel,
+    this.attachments = const <PdaEntryAttachmentSummary>[],
   });
 
   final HubRemoteTranscriptEntry entry;
@@ -169,6 +174,9 @@ final class TranscriptEntryCard extends StatefulWidget {
   /// Fallback speaker label when an assistant turn begins with a `thought` or
   /// `tool_call` entry that does not carry its own `modelLabel`.
   final String? fallbackSpeakerLabel;
+
+  /// Optional attachment summaries attached to a `user_prompt` entry.
+  final List<PdaEntryAttachmentSummary> attachments;
 
   @override
   State<TranscriptEntryCard> createState() => _TranscriptEntryCardState();
@@ -242,6 +250,8 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
 
   Widget _buildUserCard(BuildContext context, HubRemoteTranscriptEntry entry) {
     final colors = context.colors;
+    final attachments = widget.attachments;
+    final hasText = entry.text.trim().isNotEmpty;
     return Padding(
       padding: const EdgeInsets.only(top: 12, bottom: 6, left: 32),
       child: Align(
@@ -275,16 +285,107 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
                     ),
                   ),
                 ),
-              SelectableText(
-                entry.text,
-                style: PolyglotTypography.body(
-                  colors.textPrimary,
-                  size: 14,
-                ).copyWith(height: 1.55),
-              ),
+              if (attachments.isNotEmpty)
+                Padding(
+                  padding: EdgeInsets.only(bottom: hasText ? 7 : 0),
+                  child: Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final att in attachments)
+                        _buildUserAttachmentBadge(colors, att),
+                    ],
+                  ),
+                ),
+              if (hasText)
+                SelectableText(
+                  entry.text,
+                  style: PolyglotTypography.body(
+                    colors.textPrimary,
+                    size: 14,
+                  ).copyWith(height: 1.55),
+                ),
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildUserAttachmentBadge(
+    PolyglotColors colors,
+    PdaEntryAttachmentSummary att,
+  ) {
+    File? localImageFile;
+    if (!kIsWeb && att.isImage && att.path != null && att.path!.isNotEmpty) {
+      final candidate = File(att.path!);
+      if (candidate.existsSync()) {
+        localImageFile = candidate;
+      }
+    }
+
+    return Container(
+      constraints: const BoxConstraints(maxWidth: 240),
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
+      decoration: BoxDecoration(
+        color: colors.bgSubtle,
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: colors.borderSubtle),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (localImageFile != null)
+            ClipRRect(
+              borderRadius: BorderRadius.circular(5),
+              child: Image.file(
+                localImageFile,
+                width: 28,
+                height: 28,
+                fit: BoxFit.cover,
+                errorBuilder: (_, _, _) => Icon(
+                  Icons.image_outlined,
+                  size: 15,
+                  color: colors.accentPrimary,
+                ),
+              ),
+            )
+          else
+            Icon(
+              att.isImage
+                  ? Icons.image_outlined
+                  : Icons.description_outlined,
+              size: 15,
+              color: colors.accentPrimary,
+            ),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  att.displayName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: PolyglotTypography.uiLabel(
+                    colors.textPrimary,
+                    size: 11.5,
+                    weight: FontWeight.w500,
+                  ),
+                ),
+                if (att.sizeLabel != null && att.sizeLabel!.isNotEmpty)
+                  Text(
+                    att.sizeLabel!,
+                    style: PolyglotTypography.monoBadge(
+                      colors.textMuted,
+                      size: 9.5,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }

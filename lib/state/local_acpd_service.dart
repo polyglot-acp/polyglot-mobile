@@ -1309,12 +1309,13 @@ final class LocalAcpdService {
   Future<void> sendPrompt({
     required String sessionId,
     required String prompt,
+    List<Map<String, Object?>> attachments = const <Map<String, Object?>>[],
     String? senderDeviceName,
     String dispatchMode = 'normal',
     bool forceInterrupt = false,
   }) async {
     final trimmed = prompt.trim();
-    if (trimmed.isEmpty) return;
+    if (trimmed.isEmpty && attachments.isEmpty) return;
     _markSessionActive(sessionId);
     final normalizedMode = dispatchMode == 'steer' ? 'steer' : 'normal';
     final mcpServers = await _resolveMcpServers(sessionId);
@@ -1325,6 +1326,7 @@ final class LocalAcpdService {
         'sessionId': sessionId,
         'prompt': trimmed,
         'dispatchMode': normalizedMode,
+        if (attachments.isNotEmpty) 'attachments': attachments,
         if (forceInterrupt) 'forceInterrupt': true,
         if (senderDeviceName != null && senderDeviceName.trim().isNotEmpty)
           'senderDeviceName': senderDeviceName.trim(),

@@ -2,12 +2,14 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
 import 'package:polyglot_core/polyglot_core.dart';
 
 import 'local_acpd_service.dart';
 import 'local_linux_container.dart';
 import 'local_runtime_installer.dart';
 import 'local_session_store.dart';
+import 'pda_attachments.dart';
 import 'pda_diagnostics_log.dart';
 import 'pda_keep_alive_coordinator.dart';
 import 'pda_mcp_server.dart';
@@ -32,10 +34,12 @@ final class PdaController extends ChangeNotifier {
     PdaDiagnosticsLog? diagnosticsLog,
     PdaKeepAliveCoordinator? keepAliveCoordinator,
     PhoneUseService? phoneUseService,
+    PdaAttachmentPicker? attachmentPicker,
     bool autoReconnect = true,
     bool enableLocalAcpd = true,
   }) : _settingsStore = settingsStore ?? FilePdaSettingsStore(),
-       _diagnosticsLog = diagnosticsLog ?? PdaDiagnosticsLog.instance {
+       _diagnosticsLog = diagnosticsLog ?? PdaDiagnosticsLog.instance,
+       _attachmentPicker = attachmentPicker ?? AndroidPdaAttachmentPicker() {
     if (phoneUseService != null) {
       _phoneUse = phoneUseService;
       _ownsPhoneUse = false;
@@ -171,6 +175,7 @@ final class PdaController extends ChangeNotifier {
 
   final PdaSettingsStore _settingsStore;
   final PdaDiagnosticsLog _diagnosticsLog;
+  final PdaAttachmentPicker _attachmentPicker;
   LocalAcpdService? _localAcpd;
   late final PdaMcpServer _mcpServer;
   late final LocalRuntimeInstaller _localRuntimeInstaller;
@@ -200,6 +205,7 @@ final class PdaController extends ChangeNotifier {
 
   PdaSettings get settings => _settings;
   PdaDiagnosticsLog get diagnosticsLog => _diagnosticsLog;
+  PdaAttachmentPicker get attachmentPicker => _attachmentPicker;
   PdaKeepAliveCoordinator get keepAlive => _keepAlive;
   PdaMcpServer get mcpServer => _mcpServer;
   PdaSleepTier get sleepTier => PdaSleepTier.fromId(_settings.sleepTier);
@@ -786,19 +792,50 @@ final class PdaController extends ChangeNotifier {
     _keepAlive.updateWorkload(hasActiveWork: busy, activeWorkLabel: summary);
   }
 
+  /// Returns the staging directory for attachments picked inside
+  /// `(nodeId, sessionId)`: local sessions stage into `<workspace>/.attachments`
+  /// so on-device agents (`acpd-ffi` / Ubuntu PRoot) can directly read the
+  /// files, while remote sessions stage into the OS app cache (`null`).
+  String? attachmentStagingDirFor(String nodeId, String sessionId) {
+    if (!isLocalNode(nodeId)) return null;
+    final workspace = _mirrors
+        .mirrorFor(nodeId, sessionId)
+        ?.header
+        ?.workspacePath
+        .trim();
+    if (workspace != null && workspace.isNotEmpty) {
+      return p.join(workspace, '.attachments');
+    }
+    final defaultWorkspaces = _localAcpd?.diagnostics.workspacesDir.trim();
+    if (defaultWorkspaces != null && defaultWorkspaces.isNotEmpty) {
+      return p.join(defaultWorkspaces, '.attachments');
+    }
+    return null;
+  }
+
+  /// Returns attachment summaries attached to transcript entry [entryId] inside
+  /// `(nodeId, sessionId)`.
+  List<PdaEntryAttachmentSummary> entryAttachments(
+    String nodeId,
+    String sessionId,
+    String entryId,
+  ) => _mirrors.attachmentsForEntry(nodeId, sessionId, entryId);
+
   /// Dispatches a user prompt, `/compact`, or inline `!` / `!!` shell
   /// command to `(nodeId, sessionId)`.
   Future<void> sendMessage({
     required String nodeId,
     required String sessionId,
     required String rawInput,
+    List<Map<String, Object?>> attachments = const <Map<String, Object?>>[],
     String dispatchMode = 'normal',
     bool forceInterrupt = false,
   }) async {
     final trimmed = rawInput.trim();
-    if (trimmed.isEmpty) return;
+    if (trimmed.isEmpty && attachments.isEmpty) return;
 
-    if (trimmed == '/compact' || trimmed.startsWith('/compact ')) {
+    if (attachments.isEmpty &&
+        (trimmed == '/compact' || trimmed.startsWith('/compact '))) {
       final instructions = trimmed.length > '/compact'.length
           ? trimmed.substring('/compact'.length).trim()
           : null;
@@ -817,7 +854,7 @@ final class PdaController extends ChangeNotifier {
       return;
     }
 
-    if (trimmed.startsWith('!')) {
+    if (attachments.isEmpty && trimmed.startsWith('!')) {
       final isPrivate = trimmed.startsWith('!!');
       final cmd = trimmed.substring(isPrivate ? 2 : 1).trim();
       if (cmd.isEmpty) return;
@@ -852,6 +889,7 @@ final class PdaController extends ChangeNotifier {
       await _requireLocalAcpd().sendPrompt(
         sessionId: sessionId,
         prompt: trimmed,
+        attachments: attachments,
         senderDeviceName: _settings.deviceName,
         dispatchMode: dispatchMode,
         forceInterrupt: forceInterrupt,
@@ -872,6 +910,7 @@ final class PdaController extends ChangeNotifier {
       nodeId: nodeId,
       sessionId: sessionId,
       prompt: trimmed,
+      attachments: attachments,
       senderDeviceName: _settings.deviceName,
     );
   }

@@ -1,5 +1,7 @@
 import 'package:polyglot_core/polyglot_core.dart';
 
+import 'pda_attachments.dart';
+
 /// A user prompt waiting in `acpd-core`'s FIFO session queue or mid-turn steer
 /// buffer (mirrors `acpd-core` `QueuedPromptItem` wire payload).
 final class PdaQueuedPrompt {
@@ -169,9 +171,36 @@ final class PdaSessionMirrorStore {
   final Map<String, SessionSyncTracker> _trackers =
       <String, SessionSyncTracker>{};
   final Map<String, DateTime> _resyncRequestedAt = <String, DateTime>{};
+  final Map<String, Map<String, List<PdaEntryAttachmentSummary>>>
+  _entryAttachments = <String, Map<String, List<PdaEntryAttachmentSummary>>>{};
 
   static String mirrorKey(String nodeId, String sessionId) =>
       '$nodeId::$sessionId';
+
+  /// Returns normalized attachment summaries attached to transcript entry
+  /// [entryId] inside `(nodeId, sessionId)`.
+  List<PdaEntryAttachmentSummary> attachmentsForEntry(
+    String nodeId,
+    String sessionId,
+    String entryId,
+  ) =>
+      _entryAttachments[mirrorKey(nodeId, sessionId)]?[entryId] ??
+      const <PdaEntryAttachmentSummary>[];
+
+  void _recordEntryAttachments(
+    String key,
+    String entryId,
+    Object? rawAttachments,
+  ) {
+    if (entryId.isEmpty) return;
+    final parsed = PdaEntryAttachmentSummary.listFromJson(rawAttachments);
+    if (parsed.isEmpty) return;
+    final map = _entryAttachments.putIfAbsent(
+      key,
+      () => <String, List<PdaEntryAttachmentSummary>>{},
+    );
+    map[entryId] = parsed;
+  }
 
   Map<String, RemoteSessionMirror> get mirrors =>
       Map<String, RemoteSessionMirror>.unmodifiable(_mirrors);
@@ -500,6 +529,7 @@ final class PdaSessionMirrorStore {
     _runtimeStates.removeWhere((k, _) => !k.startsWith(localPrefix));
     _trackers.removeWhere((k, _) => !k.startsWith(localPrefix));
     _resyncRequestedAt.removeWhere((k, _) => !k.startsWith(localPrefix));
+    _entryAttachments.removeWhere((k, _) => !k.startsWith(localPrefix));
     onChanged?.call();
   }
 
@@ -548,6 +578,7 @@ final class PdaSessionMirrorStore {
     _runtimeStates.clear();
     _trackers.clear();
     _resyncRequestedAt.clear();
+    _entryAttachments.clear();
     onChanged?.call();
   }
 
@@ -668,16 +699,16 @@ final class PdaSessionMirrorStore {
         : (existing?.header ?? findKnownSessionHeader?.call(nodeId, sessionId));
 
     final rawEntries = env.payload['entries'];
-    final entries = rawEntries is List
-        ? rawEntries
-              .whereType<Map<Object?, Object?>>()
-              .map(
-                (m) => HubRemoteTranscriptEntry.fromJson(
-                  m.map((k, v) => MapEntry(k.toString(), v)),
-                ),
-              )
-              .toList(growable: false)
-        : const <HubRemoteTranscriptEntry>[];
+    final entries = <HubRemoteTranscriptEntry>[];
+    if (rawEntries is List) {
+      for (final raw in rawEntries) {
+        if (raw is! Map) continue;
+        final map = raw.map((k, v) => MapEntry(k.toString(), v));
+        final parsed = HubRemoteTranscriptEntry.fromJson(map);
+        entries.add(parsed);
+        _recordEntryAttachments(key, parsed.id, map['attachments']);
+      }
+    }
 
     final providerChanged =
         header != null &&
@@ -887,9 +918,9 @@ final class PdaSessionMirrorStore {
         case 'entry_append':
           final entryRaw = op['entry'];
           if (entryRaw is Map) {
-            final parsed = HubRemoteTranscriptEntry.fromJson(
-              entryRaw.map((k, v) => MapEntry(k.toString(), v)),
-            );
+            final entryMap = entryRaw.map((k, v) => MapEntry(k.toString(), v));
+            final parsed = HubRemoteTranscriptEntry.fromJson(entryMap);
+            _recordEntryAttachments(key, parsed.id, entryMap['attachments']);
             final existingIdx = entries.indexWhere((e) => e.id == parsed.id);
             if (existingIdx >= 0) {
               entries[existingIdx] = parsed;
@@ -986,10 +1017,10 @@ final class PdaSessionMirrorStore {
           final entryId = op['entryId'] as String?;
           final entryRaw = op['entry'];
           if (entryRaw is Map) {
-            final parsed = HubRemoteTranscriptEntry.fromJson(
-              entryRaw.map((k, v) => MapEntry(k.toString(), v)),
-            );
+            final entryMap = entryRaw.map((k, v) => MapEntry(k.toString(), v));
+            final parsed = HubRemoteTranscriptEntry.fromJson(entryMap);
             final targetId = entryId ?? parsed.id;
+            _recordEntryAttachments(key, targetId, entryMap['attachments']);
             final idx = entries.indexWhere((e) => e.id == targetId);
             if (idx >= 0) {
               entries[idx] = parsed;
@@ -1256,6 +1287,10 @@ final class PdaSessionMirrorStore {
       for (final e in cur.entries)
         if (e.id.isNotEmpty) e.id,
     };
+    for (final raw in page.rawEntries) {
+      final id = (raw['id'] as String?) ?? '';
+      _recordEntryAttachments(key, id, raw['attachments']);
+    }
     final prepended = <HubRemoteTranscriptEntry>[
       for (final e in page.entries)
         if (e.id.isEmpty || !existingIds.contains(e.id)) e,

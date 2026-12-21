@@ -4,11 +4,13 @@ import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
+import '../state/pda_attachments.dart';
 import '../state/pda_controller.dart';
 import '../state/pda_session_mirror.dart';
 import 'widgets/aerospace_controls.dart';
 import 'widgets/approval_sheet_card.dart';
 import 'widgets/code_quick_bar.dart';
+import 'widgets/composer_attachments.dart';
 import 'widgets/transcript_entry_card.dart';
 
 /// Display row inside the bottom-anchored mobile transcript list.
@@ -48,8 +50,11 @@ final class _ChatScreenState extends State<ChatScreen> {
 
   bool _atBottom = true;
   bool _sending = false;
+  bool _pickingAttachment = false;
   bool _composerFocused = false;
   String _dispatchMode = 'normal';
+  final List<PdaPendingAttachment> _pendingAttachments =
+      <PdaPendingAttachment>[];
   final Map<String, String> _optimisticConfigValues = <String, String>{};
 
   @override
@@ -99,14 +104,110 @@ final class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
+  Future<void> _handlePickAttachment({required bool isLocal}) async {
+    if (_pickingAttachment || _sending) return;
+    if (_pendingAttachments.length >= kMaxPendingAttachments) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Up to $kMaxPendingAttachments attachments per message.',
+          ),
+        ),
+      );
+      return;
+    }
+
+    final source = await showAttachmentSourceSheet(context, isLocal: isLocal);
+    if (source == null || !mounted) return;
+
+    setState(() => _pickingAttachment = true);
+    try {
+      final stagingDir = widget.controller.attachmentStagingDirFor(
+        widget.nodeId,
+        widget.sessionId,
+      );
+      final picker = widget.controller.attachmentPicker;
+      final result = switch (source) {
+        PdaAttachmentSource.photos => await picker.pickImages(
+          stagingDir: stagingDir,
+        ),
+        PdaAttachmentSource.camera => await picker.capturePhoto(
+          stagingDir: stagingDir,
+        ),
+        PdaAttachmentSource.files => await picker.pickFiles(
+          stagingDir: stagingDir,
+        ),
+      };
+      if (!mounted) return;
+
+      final warnings = <String>[...result.skipped];
+      final accepted = <PdaPendingAttachment>[];
+      final remainingSlots = kMaxPendingAttachments - _pendingAttachments.length;
+
+      for (final item in result.items) {
+        if (!item.supportsTarget(isLocal: isLocal)) {
+          warnings.add(
+            '${item.displayName}: binary files require This Phone (Local); remote sessions accept images & UTF-8 text files.',
+          );
+          continue;
+        }
+        if (accepted.length >= remainingSlots) {
+          warnings.add(
+            'Kept first $kMaxPendingAttachments attachments for this message.',
+          );
+          break;
+        }
+        accepted.add(item);
+      }
+
+      if (accepted.isNotEmpty) {
+        setState(() => _pendingAttachments.addAll(accepted));
+      }
+      if (warnings.isNotEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(warnings.join('\n'))),
+        );
+      }
+    } catch (err) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Attachment failed: $err')),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _pickingAttachment = false);
+      }
+    }
+  }
+
+  void _removePendingAttachment(String id) {
+    setState(() {
+      _pendingAttachments.removeWhere((item) => item.id == id);
+    });
+  }
+
   Future<void> _handleSend() async {
     final text = _composerController.text.trim();
-    if (text.isEmpty || _sending) return;
+    if ((text.isEmpty && _pendingAttachments.isEmpty) || _sending) return;
     final resolved = widget.controller.resolveRunStatus(
       widget.nodeId,
       widget.sessionId,
     );
     final isLocal = widget.controller.isLocalNode(widget.nodeId);
+    final prepared = prepareAttachmentsForWire(
+      _pendingAttachments,
+      isLocal: isLocal,
+    );
+    if (prepared.skippedReasons.isNotEmpty && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(prepared.skippedReasons.join('\n'))),
+      );
+    }
+    if (text.isEmpty && prepared.wireAttachments.isEmpty) {
+      return;
+    }
+
     final effectiveDispatchMode = (resolved.isActive && isLocal)
         ? _dispatchMode
         : 'normal';
@@ -116,13 +217,17 @@ final class _ChatScreenState extends State<ChatScreen> {
         nodeId: widget.nodeId,
         sessionId: widget.sessionId,
         rawInput: text,
+        attachments: prepared.wireAttachments,
         dispatchMode: effectiveDispatchMode,
       );
       if (mounted) {
         _composerController.clear();
-        if (_dispatchMode != 'normal') {
-          setState(() => _dispatchMode = 'normal');
-        }
+        setState(() {
+          _pendingAttachments.clear();
+          if (_dispatchMode != 'normal') {
+            _dispatchMode = 'normal';
+          }
+        });
         _scrollToBottom();
       }
     } catch (err) {
@@ -601,6 +706,11 @@ final class _ChatScreenState extends State<ChatScreen> {
                                 entry: row.entry,
                                 showSpeakerHeader: row.showSpeakerHeader,
                                 fallbackSpeakerLabel: fallbackSpeakerLabel,
+                                attachments: widget.controller.entryAttachments(
+                                  widget.nodeId,
+                                  widget.sessionId,
+                                  row.entry.id,
+                                ),
                               );
                             },
                           ),
@@ -1031,8 +1141,16 @@ final class _ChatScreenState extends State<ChatScreen> {
             ),
             const SizedBox(height: 6),
           ],
+          if (_pendingAttachments.isNotEmpty) ...[
+            ComposerAttachmentStrip(
+              attachments: _pendingAttachments,
+              isLocal: isLocal,
+              onRemove: _removePendingAttachment,
+            ),
+            const SizedBox(height: 6),
+          ],
           Container(
-            padding: const EdgeInsets.fromLTRB(14, 4, 6, 4),
+            padding: const EdgeInsets.fromLTRB(6, 4, 6, 4),
             decoration: BoxDecoration(
               color: colors.bgSubtle,
               borderRadius: BorderRadius.circular(20),
@@ -1047,6 +1165,39 @@ final class _ChatScreenState extends State<ChatScreen> {
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 2, right: 4),
+                  child: SizedBox(
+                    width: 34,
+                    height: 34,
+                    child: IconButton(
+                      key: const ValueKey<String>('chat-attach-button'),
+                      tooltip: 'Attach photos or files',
+                      padding: EdgeInsets.zero,
+                      style: IconButton.styleFrom(
+                        backgroundColor: _pendingAttachments.isNotEmpty
+                            ? colors.bgAccentSubtle
+                            : Colors.transparent,
+                        foregroundColor: _pendingAttachments.isNotEmpty
+                            ? colors.accentPrimary
+                            : colors.textSecondary,
+                      ),
+                      onPressed: (_pickingAttachment || _sending)
+                          ? null
+                          : () => _handlePickAttachment(isLocal: isLocal),
+                      icon: _pickingAttachment
+                          ? SizedBox(
+                              width: 15,
+                              height: 15,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: colors.accentPrimary,
+                              ),
+                            )
+                          : const Icon(Icons.add_rounded, size: 20),
+                    ),
+                  ),
+                ),
                 Expanded(
                   child: TextField(
                     controller: _composerController,
@@ -1059,7 +1210,9 @@ final class _ChatScreenState extends State<ChatScreen> {
                       size: 14,
                     ).copyWith(height: 1.45),
                     decoration: InputDecoration(
-                      hintText: steerSelected
+                      hintText: _pendingAttachments.isNotEmpty
+                          ? 'Add a caption or tap Send…'
+                          : steerSelected
                           ? 'Steer active turn immediately…'
                           : isRunning
                           ? 'Queue follow-up prompt or !cmd…'

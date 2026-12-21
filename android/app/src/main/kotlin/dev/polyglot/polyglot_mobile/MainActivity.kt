@@ -14,8 +14,17 @@ import io.flutter.plugin.common.MethodChannel
 import java.io.File
 
 class MainActivity : FlutterActivity() {
+    private lateinit var attachmentPicker: AttachmentPickerHelper
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        attachmentPicker = AttachmentPickerHelper(this)
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "dev.polyglot.polyglot_mobile/attachments",
+        ).setMethodCallHandler { call, result ->
+            attachmentPicker.handleMethodCall(call, result)
+        }
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "dev.polyglot.polyglot_mobile/browser"
@@ -366,5 +375,15 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (::attachmentPicker.isInitialized &&
+            attachmentPicker.handleActivityResult(requestCode, resultCode, data)
+        ) {
+            return
+        }
+        super.onActivityResult(requestCode, resultCode, data)
     }
 }
