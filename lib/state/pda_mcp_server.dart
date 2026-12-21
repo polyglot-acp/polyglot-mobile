@@ -2709,6 +2709,14 @@ final class PdaMcpServer {
       return null;
     }
 
+    double? asDouble(String key) {
+      final v = args[key];
+      if (v is double) return v;
+      if (v is num) return v.toDouble();
+      if (v is String) return double.tryParse(v.trim());
+      return null;
+    }
+
     switch (toolName) {
       case 'pu_batch':
         final rawSteps = args['steps'];
@@ -2756,6 +2764,8 @@ final class PdaMcpServer {
           index: asInt('index') ?? 0,
           x: asInt('x'),
           y: asInt('y'),
+          normX: asDouble('normX'),
+          normY: asDouble('normY'),
           longPress: args['longPress'] == true,
           returnUiTree: asBool('returnUiTree') ?? false,
           settleMs: asInt('settleMs'),
@@ -2898,6 +2908,16 @@ final class PdaMcpServer {
                     },
                     'x': <String, Object?>{'type': 'integer'},
                     'y': <String, Object?>{'type': 'integer'},
+                    'normX': <String, Object?>{
+                      'type': 'number',
+                      'description':
+                          'Normalized horizontal screen position 0.0..1.0 (resolution-independent).',
+                    },
+                    'normY': <String, Object?>{
+                      'type': 'number',
+                      'description':
+                          'Normalized vertical screen position 0.0..1.0 (resolution-independent).',
+                    },
                     'longPress': <String, Object?>{'type': 'boolean'},
                     'clearFirst': <String, Object?>{'type': 'boolean'},
                     'submit': <String, Object?>{
@@ -3031,7 +3051,7 @@ final class PdaMcpServer {
         <String, Object?>{
           'name': 'pu_click',
           'description':
-              'Tap or long-press a UI element by live selector (viewId/text/desc/contains), elementId from pu_ui_tree, or explicit screen coordinates (x, y). Optionally wait/settle and return the updated uiTree.',
+              'Tap or long-press a UI element by live selector (viewId/text/desc/contains), elementId from pu_ui_tree, normalized coordinates normX/normY (0.0..1.0), or explicit physical screen coordinates (x, y). Optionally wait/settle and return the updated uiTree.',
           'annotations': <String, Object?>{
             'readOnlyHint': false,
             'destructiveHint': false,
@@ -3067,6 +3087,16 @@ final class PdaMcpServer {
               },
               'x': <String, Object?>{'type': 'integer'},
               'y': <String, Object?>{'type': 'integer'},
+              'normX': <String, Object?>{
+                'type': 'number',
+                'description':
+                    'Normalized horizontal coordinate 0.0..1.0 (recommended when clicking from pu_screenshot).',
+              },
+              'normY': <String, Object?>{
+                'type': 'number',
+                'description':
+                    'Normalized vertical coordinate 0.0..1.0 (recommended when clicking from pu_screenshot).',
+              },
               'longPress': <String, Object?>{
                 'type': 'boolean',
                 'description': 'Hold for 650ms instead of a short tap (default false).',

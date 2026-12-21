@@ -109,6 +109,8 @@ final class _FakePhoneUseBackend implements PhoneUseBackend {
     int index = 0,
     int? x,
     int? y,
+    double? normX,
+    double? normY,
     bool longPress = false,
   }) async {
     final callIndex = clickArgs.length;
@@ -121,10 +123,12 @@ final class _FakePhoneUseBackend implements PhoneUseBackend {
       'index': index,
       'x': x,
       'y': y,
+      'normX': normX,
+      'normY': normY,
       'longPress': longPress,
     });
     calls.add(
-      'click:${elementId ?? viewId ?? text ?? desc ?? contains ?? "$x,$y"}',
+      'click:${elementId ?? viewId ?? text ?? desc ?? contains ?? (normX != null ? "norm:$normX,$normY" : "$x,$y")}',
     );
     onClickHook?.call(callIndex);
     return <String, Object?>{
@@ -880,6 +884,65 @@ void main() {
       expect(midBatch['uiTreeBlocked'], isTrue);
       expect(midBatch.containsKey('uiTree'), isFalse);
       expect(backend.clickArgs, hasLength(1));
+    });
+
+    test('pu_click and pu_batch forward normalized normX/normY coordinates over /pu MCP', () async {
+      final backend = _FakePhoneUseBackend();
+      final pu = PhoneUseService(
+        backend: backend,
+        initialEnabled: true,
+        sleep: (_) async {},
+      );
+      final server = PdaMcpServer(
+        delegate: _MinimalMcpDelegate(),
+        phoneUseService: pu,
+      );
+      await server.ensureStarted();
+      addTearDown(() async {
+        await server.close();
+        pu.dispose();
+      });
+
+      final clickResp = await _postRpc(
+        port: server.port!,
+        token: server.authTokenForTesting!,
+        path: '/pu',
+        body: const <String, Object?>{
+          'jsonrpc': '2.0',
+          'id': 41,
+          'method': 'tools/call',
+          'params': <String, Object?>{
+            'name': 'pu_click',
+            'arguments': <String, Object?>{'normX': 0.88, 'normY': 0.08},
+          },
+        },
+      );
+      expect((clickResp['result']! as Map)['isError'], isFalse);
+      expect(backend.clickArgs.single['normX'], closeTo(0.88, 1e-6));
+      expect(backend.clickArgs.single['normY'], closeTo(0.08, 1e-6));
+
+      final batchResp = await _postRpc(
+        port: server.port!,
+        token: server.authTokenForTesting!,
+        path: '/pu',
+        body: const <String, Object?>{
+          'jsonrpc': '2.0',
+          'id': 42,
+          'method': 'tools/call',
+          'params': <String, Object?>{
+            'name': 'pu_batch',
+            'arguments': <String, Object?>{
+              'returnUiTree': false,
+              'steps': <Map<String, Object?>>[
+                <String, Object?>{'op': 'click', 'normX': 0.5, 'normY': 0.15},
+              ],
+            },
+          },
+        },
+      );
+      expect((batchResp['result']! as Map)['isError'], isFalse);
+      expect(backend.clickArgs.last['normX'], closeTo(0.5, 1e-6));
+      expect(backend.clickArgs.last['normY'], closeTo(0.15, 1e-6));
     });
   });
 

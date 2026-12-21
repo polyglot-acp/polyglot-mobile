@@ -268,6 +268,8 @@ class MainActivity : FlutterActivity() {
                     val index = call.argument<Int>("index") ?: 0
                     val x = call.argument<Int>("x")
                     val y = call.argument<Int>("y")
+                    val normX = (call.argument<Any>("normX") as? Number)?.toDouble()
+                    val normY = (call.argument<Any>("normY") as? Number)?.toDouble()
                     val longPress = call.argument<Boolean>("longPress") ?: false
                     svc.performClick(
                         elementId = elementId,
@@ -278,6 +280,8 @@ class MainActivity : FlutterActivity() {
                         index = index,
                         x = x,
                         y = y,
+                        normX = normX,
+                        normY = normY,
                         longPress = longPress,
                     ) { payload ->
                         runOnUiThread { result.success(payload) }

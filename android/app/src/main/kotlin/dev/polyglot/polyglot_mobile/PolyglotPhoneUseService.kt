@@ -25,10 +25,13 @@ import android.util.DisplayMetrics
 import android.util.TypedValue
 import android.view.Display
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.LinearLayout
 import android.widget.TextView
 import java.io.ByteArrayOutputStream
@@ -36,6 +39,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -107,7 +111,17 @@ class PolyglotPhoneUseService : AccessibilityService() {
 
     private var overlayView: View? = null
     private var overlayStatusLabel: TextView? = null
-    private val hideOverlayRunnable = Runnable { removeOverlayOnMainThread() }
+    private var overlayLayoutParams: WindowManager.LayoutParams? = null
+    private var overlayLastLabel: String = "PU Active"
+    private var overlayLastAutoHideMs: Long = 14_000L
+    private var overlaySavedX: Int? = null
+    private var overlaySavedY: Int? = null
+    private var overlaySuspendedCount: Int = 0
+    private var overlayWasVisibleBeforeSuspend: Boolean = false
+    private val hideOverlayRunnable = Runnable {
+        overlayWasVisibleBeforeSuspend = false
+        removeOverlayOnMainThread()
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -268,6 +282,8 @@ class PolyglotPhoneUseService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         failPendingWindowWaiters()
+        overlaySuspendedCount = 0
+        overlayWasVisibleBeforeSuspend = false
         removeOverlayOnMainThread()
         elementCache.clear()
         if (instance === this) {
@@ -279,6 +295,8 @@ class PolyglotPhoneUseService : AccessibilityService() {
     override fun onDestroy() {
         failPendingWindowWaiters()
         mainHandler.removeCallbacksAndMessages(null)
+        overlaySuspendedCount = 0
+        overlayWasVisibleBeforeSuspend = false
         removeOverlayOnMainThread()
         elementCache.clear()
         if (instance === this) {
@@ -321,6 +339,12 @@ class PolyglotPhoneUseService : AccessibilityService() {
     fun showActiveOverlay(statusText: String = "PU Active", autoHideMs: Long = 14_000L) {
         mainHandler.post {
             mainHandler.removeCallbacks(hideOverlayRunnable)
+            overlayLastLabel = statusText
+            overlayLastAutoHideMs = autoHideMs
+            if (overlaySuspendedCount > 0) {
+                overlayWasVisibleBeforeSuspend = true
+                return@post
+            }
             if (overlayView != null) {
                 overlayStatusLabel?.text = statusText
                 if (autoHideMs > 0) {
@@ -332,14 +356,16 @@ class PolyglotPhoneUseService : AccessibilityService() {
                 val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return@post
                 val density = resources.displayMetrics.density
                 fun dp(v: Int): Int = (v * density).roundToInt()
+                val (screenW, screenH) = getDisplaySize()
+                val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
 
                 val container = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    setPadding(dp(10), dp(6), dp(8), dp(6))
+                    setPadding(dp(8), dp(5), dp(7), dp(5))
                     background = GradientDrawable().apply {
-                        setColor(Color.argb(235, 22, 24, 30))
-                        cornerRadius = dp(20).toFloat()
+                        setColor(Color.argb(232, 22, 24, 30))
+                        cornerRadius = dp(18).toFloat()
                         setStroke(dp(1), Color.argb(220, 232, 93, 4))
                     }
                     elevation = dp(6).toFloat()
@@ -350,20 +376,20 @@ class PolyglotPhoneUseService : AccessibilityService() {
                         shape = GradientDrawable.OVAL
                         setColor(Color.rgb(245, 158, 11))
                     }
-                    layoutParams = LinearLayout.LayoutParams(dp(8), dp(8)).apply {
-                        marginEnd = dp(6)
+                    layoutParams = LinearLayout.LayoutParams(dp(7), dp(7)).apply {
+                        marginEnd = dp(5)
                     }
                 }
 
                 val label = TextView(this).apply {
                     text = statusText
                     setTextColor(Color.rgb(245, 245, 247))
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
                     layoutParams = LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.WRAP_CONTENT,
                         LinearLayout.LayoutParams.WRAP_CONTENT,
                     ).apply {
-                        marginEnd = dp(8)
+                        marginEnd = dp(6)
                     }
                 }
                 overlayStatusLabel = label
@@ -371,11 +397,11 @@ class PolyglotPhoneUseService : AccessibilityService() {
                 val stopBtn = TextView(this).apply {
                     text = "STOP"
                     setTextColor(Color.WHITE)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                    setPadding(dp(9), dp(3), dp(9), dp(3))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+                    setPadding(dp(8), dp(3), dp(8), dp(3))
                     background = GradientDrawable().apply {
                         setColor(Color.rgb(220, 38, 38))
-                        cornerRadius = dp(12).toFloat()
+                        cornerRadius = dp(11).toFloat()
                     }
                     setOnClickListener {
                         triggerEmergencyStop("Emergency STOP tapped on floating overlay")
@@ -386,6 +412,10 @@ class PolyglotPhoneUseService : AccessibilityService() {
                 container.addView(label)
                 container.addView(stopBtn)
 
+                // Dock on right edge at ~62% height (clears top app toolbars & bottom
+                // navigation/input bars while remaining easily thumb-reachable).
+                val defaultY = (screenH * 0.62f).roundToInt()
+                    .coerceIn(dp(120), (screenH - dp(160)).coerceAtLeast(dp(120)))
                 val params = WindowManager.LayoutParams(
                     WindowManager.LayoutParams.WRAP_CONTENT,
                     WindowManager.LayoutParams.WRAP_CONTENT,
@@ -396,12 +426,53 @@ class PolyglotPhoneUseService : AccessibilityService() {
                     PixelFormat.TRANSLUCENT,
                 ).apply {
                     gravity = Gravity.TOP or Gravity.END
-                    x = dp(12)
-                    y = dp(44)
+                    x = overlaySavedX ?: dp(4)
+                    y = overlaySavedY ?: defaultY
+                }
+
+                // Allow user to drag the pill anywhere along the screen; STOP stays clickable.
+                var dragStartX = 0
+                var dragStartY = 0
+                var touchStartX = 0f
+                var touchStartY = 0f
+                var isDragging = false
+                container.setOnTouchListener { _, event ->
+                    when (event.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> {
+                            dragStartX = params.x
+                            dragStartY = params.y
+                            touchStartX = event.rawX
+                            touchStartY = event.rawY
+                            isDragging = false
+                            true
+                        }
+                        MotionEvent.ACTION_MOVE -> {
+                            val dx = touchStartX - event.rawX // Gravity.END grows leftward
+                            val dy = event.rawY - touchStartY
+                            if (!isDragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
+                                isDragging = true
+                            }
+                            if (isDragging) {
+                                params.x = (dragStartX + dx).roundToInt()
+                                    .coerceIn(0, (screenW - dp(80)).coerceAtLeast(0))
+                                params.y = (dragStartY + dy).roundToInt()
+                                    .coerceIn(dp(24), (screenH - dp(72)).coerceAtLeast(dp(24)))
+                                overlaySavedX = params.x
+                                overlaySavedY = params.y
+                                try {
+                                    wm.updateViewLayout(container, params)
+                                } catch (_: Exception) {
+                                }
+                            }
+                            true
+                        }
+                        else -> isDragging
+                    }
                 }
 
                 wm.addView(container, params)
                 overlayView = container
+                overlayLayoutParams = params
                 if (autoHideMs > 0) {
                     mainHandler.postDelayed(hideOverlayRunnable, autoHideMs)
                 }
@@ -414,7 +485,47 @@ class PolyglotPhoneUseService : AccessibilityService() {
     fun hideOverlay() {
         mainHandler.post {
             mainHandler.removeCallbacks(hideOverlayRunnable)
+            overlayWasVisibleBeforeSuspend = false
             removeOverlayOnMainThread()
+        }
+    }
+
+    /**
+     * Temporarily detaches the floating overlay during a synthetic gesture or
+     * screenshot capture so agent actions are 100% click-through, screenshots
+     * stay unobstructed, and target apps with `filterTouchesWhenObscured` never
+     * receive `FLAG_WINDOW_IS_PARTIALLY_OBSCURED`.
+     */
+    private fun suspendOverlayForTransientAction(afterDetached: () -> Unit) {
+        mainHandler.post {
+            var detachedNow = false
+            if (overlaySuspendedCount == 0) {
+                overlayWasVisibleBeforeSuspend = (overlayView != null)
+                if (overlayWasVisibleBeforeSuspend) {
+                    mainHandler.removeCallbacks(hideOverlayRunnable)
+                    removeOverlayOnMainThread()
+                    detachedNow = true
+                }
+            }
+            overlaySuspendedCount += 1
+            if (detachedNow) {
+                // Give SurfaceFlinger ~1 frame to commit the overlay-free layer stack.
+                mainHandler.postDelayed(afterDetached, 24L)
+            } else {
+                afterDetached()
+            }
+        }
+    }
+
+    private fun resumeOverlayAfterTransientAction() {
+        mainHandler.post {
+            overlaySuspendedCount = (overlaySuspendedCount - 1).coerceAtLeast(0)
+            if (overlaySuspendedCount == 0 && overlayWasVisibleBeforeSuspend) {
+                overlayWasVisibleBeforeSuspend = false
+                if (!emergencyStopped) {
+                    showActiveOverlay(overlayLastLabel, overlayLastAutoHideMs)
+                }
+            }
         }
     }
 
@@ -422,6 +533,7 @@ class PolyglotPhoneUseService : AccessibilityService() {
         val view = overlayView ?: return
         overlayView = null
         overlayStatusLabel = null
+        overlayLayoutParams = null
         try {
             val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
             wm?.removeView(view)
@@ -433,147 +545,230 @@ class PolyglotPhoneUseService : AccessibilityService() {
     // UI Tree Inspection
     // -------------------------------------------------------------------------
 
+    private fun collectCandidateAppRoots(): Pair<List<AccessibilityNodeInfo>, Int> {
+        val roots = ArrayList<AccessibilityNodeInfo>()
+        val seenWindowIds = HashSet<Int>()
+        var totalWindows = 0
+
+        val activeRoot = try {
+            rootInActiveWindow
+        } catch (_: Exception) {
+            null
+        }
+        if (activeRoot != null) {
+            roots.add(activeRoot)
+            seenWindowIds.add(activeRoot.windowId)
+        }
+
+        val allWindows = try {
+            windows
+        } catch (_: Exception) {
+            emptyList()
+        }
+        totalWindows = allWindows.size
+        // Prefer focused/active TYPE_APPLICATION windows that match the foreground app.
+        val sortedWindows = allWindows
+            .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+            .sortedWith(
+                compareByDescending<AccessibilityWindowInfo> { it.isActive }
+                    .thenByDescending { it.isFocused }
+                    .thenByDescending { it.layer },
+            )
+        for (win in sortedWindows) {
+            if (!seenWindowIds.add(win.id)) continue
+            val root = try {
+                win.root
+            } catch (_: Exception) {
+                null
+            } ?: continue
+            roots.add(root)
+        }
+        return Pair(roots, totalWindows)
+    }
+
     fun inspectUiTree(maxNodes: Int = 160, maxDepth: Int = 18): Map<String, Any?> {
         val boundedMaxNodes = maxNodes.coerceIn(10, 400)
         val boundedMaxDepth = maxDepth.coerceIn(2, 32)
-        val root = rootInActiveWindow
-            ?: return mapOf(
+        val (candidateRoots, windowCount) = collectCandidateAppRoots()
+        if (candidateRoots.isEmpty()) {
+            return mapOf(
                 "ok" to false,
                 "error" to "No active window root available from AccessibilityService",
             )
+        }
 
         val metrics = getDisplaySize()
-        val nodes = ArrayList<Map<String, Any?>>(boundedMaxNodes.coerceAtMost(128))
-        val nextCache = HashMap<String, CachedElement>(boundedMaxNodes)
-        var counter = 0
-        var truncated = false
+        var bestNodes = ArrayList<Map<String, Any?>>()
+        var bestCache = HashMap<String, CachedElement>()
+        var bestTruncated = false
         var fgPkg = lastForegroundPackage
         var fgCls = lastForegroundClass
+        var primaryRootChildCount = 0
 
         try {
-            val rootPkg = root.packageName?.toString()?.trim().orEmpty()
-            if (rootPkg.isNotEmpty()) {
-                fgPkg = rootPkg
-                lastForegroundPackage = rootPkg
-            }
-            val rootCls = root.className?.toString()?.trim().orEmpty()
-            if (fgCls.isEmpty() && rootCls.isNotEmpty()) {
-                fgCls = rootCls
-            }
-
-            fun walk(node: AccessibilityNodeInfo, depth: Int, path: IntArray) {
-                if (depth > boundedMaxDepth || nodes.size >= boundedMaxNodes) {
-                    if (nodes.size >= boundedMaxNodes) truncated = true
-                    return
+            for ((rootIndex, root) in candidateRoots.withIndex()) {
+                if (rootIndex == 0) {
+                    primaryRootChildCount = root.childCount
                 }
+                val nodes = ArrayList<Map<String, Any?>>(boundedMaxNodes.coerceAtMost(128))
+                val nextCache = HashMap<String, CachedElement>(boundedMaxNodes)
+                var counter = 0
+                var truncated = false
+                val rootPkg = root.packageName?.toString()?.trim().orEmpty()
+                val rootCls = root.className?.toString()?.trim().orEmpty()
 
-                val rect = Rect()
-                node.getBoundsInScreen(rect)
-                val visible = node.isVisibleToUser && rect.width() > 0 && rect.height() > 0
-                val text = node.text?.toString()?.trim().orEmpty()
-                val desc = node.contentDescription?.toString()?.trim().orEmpty()
-                val viewId = node.viewIdResourceName?.trim().orEmpty()
-                val cls = node.className?.toString()?.substringAfterLast('.')?.trim().orEmpty()
-                val clickable = node.isClickable
-                val editable = node.isEditable
-                val scrollable = node.isScrollable
-                val checkable = node.isCheckable
-                val focused = node.isFocused
-
-                val meaningful = visible && (
-                    text.isNotEmpty() ||
-                        desc.isNotEmpty() ||
-                        clickable ||
-                        editable ||
-                        scrollable ||
-                        checkable ||
-                        focused
-                    )
-
-                if (meaningful) {
-                    counter += 1
-                    val id = "e$counter"
-                    val clippedText = if (text.length > 180) text.substring(0, 180) + "…" else text
-                    val clippedDesc = if (desc.length > 140) desc.substring(0, 140) + "…" else desc
-                    val shortViewId = viewId.substringAfterLast('/')
-
-                    nextCache[id] = CachedElement(
-                        id = id,
-                        viewId = viewId,
-                        className = node.className?.toString().orEmpty(),
-                        text = text,
-                        contentDesc = desc,
-                        bounds = Rect(rect),
-                        indexPath = path.copyOf(),
-                        clickable = clickable,
-                        editable = editable,
-                        scrollable = scrollable,
-                    )
-
-                    val entry = LinkedHashMap<String, Any?>()
-                    entry["id"] = id
-                    if (cls.isNotEmpty()) entry["class"] = cls
-                    if (shortViewId.isNotEmpty()) entry["viewId"] = shortViewId
-                    if (clippedText.isNotEmpty()) entry["text"] = clippedText
-                    if (clippedDesc.isNotEmpty()) entry["desc"] = clippedDesc
-                    entry["bounds"] = listOf(rect.left, rect.top, rect.right, rect.bottom)
-                    entry["center"] = listOf(rect.centerX(), rect.centerY())
-                    if (clickable) entry["clickable"] = true
-                    if (editable) entry["editable"] = true
-                    if (scrollable) entry["scrollable"] = true
-                    if (checkable) {
-                        entry["checkable"] = true
-                        entry["checked"] = node.isChecked
+                fun walk(node: AccessibilityNodeInfo, depth: Int, path: IntArray) {
+                    if (depth > boundedMaxDepth || nodes.size >= boundedMaxNodes) {
+                        if (nodes.size >= boundedMaxNodes) truncated = true
+                        return
                     }
-                    if (!node.isEnabled) entry["enabled"] = false
-                    if (focused) entry["focused"] = true
-                    nodes.add(entry)
-                }
 
-                val childCount = node.childCount
-                for (i in 0 until childCount) {
-                    if (nodes.size >= boundedMaxNodes) {
-                        truncated = true
-                        break
+                    val rect = Rect()
+                    node.getBoundsInScreen(rect)
+                    val visible = node.isVisibleToUser && rect.width() > 0 && rect.height() > 0
+                    val text = node.text?.toString()?.trim().orEmpty()
+                    val desc = node.contentDescription?.toString()?.trim().orEmpty()
+                    val viewId = node.viewIdResourceName?.trim().orEmpty()
+                    val cls = node.className?.toString()?.substringAfterLast('.')?.trim().orEmpty()
+                    val clickable = node.isClickable
+                    val editable = node.isEditable
+                    val scrollable = node.isScrollable
+                    val checkable = node.isCheckable
+                    val focused = node.isFocused
+
+                    val meaningful = visible && (
+                        text.isNotEmpty() ||
+                            desc.isNotEmpty() ||
+                            clickable ||
+                            editable ||
+                            scrollable ||
+                            checkable ||
+                            focused
+                        )
+
+                    if (meaningful) {
+                        counter += 1
+                        val id = "e$counter"
+                        val clippedText = if (text.length > 180) text.substring(0, 180) + "…" else text
+                        val clippedDesc = if (desc.length > 140) desc.substring(0, 140) + "…" else desc
+                        val shortViewId = viewId.substringAfterLast('/')
+
+                        nextCache[id] = CachedElement(
+                            id = id,
+                            viewId = viewId,
+                            className = node.className?.toString().orEmpty(),
+                            text = text,
+                            contentDesc = desc,
+                            bounds = Rect(rect),
+                            indexPath = path.copyOf(),
+                            clickable = clickable,
+                            editable = editable,
+                            scrollable = scrollable,
+                        )
+
+                        val entry = LinkedHashMap<String, Any?>()
+                        entry["id"] = id
+                        if (cls.isNotEmpty()) entry["class"] = cls
+                        if (shortViewId.isNotEmpty()) entry["viewId"] = shortViewId
+                        if (clippedText.isNotEmpty()) entry["text"] = clippedText
+                        if (clippedDesc.isNotEmpty()) entry["desc"] = clippedDesc
+                        entry["bounds"] = listOf(rect.left, rect.top, rect.right, rect.bottom)
+                        entry["center"] = listOf(rect.centerX(), rect.centerY())
+                        if (clickable) entry["clickable"] = true
+                        if (editable) entry["editable"] = true
+                        if (scrollable) entry["scrollable"] = true
+                        if (checkable) {
+                            entry["checkable"] = true
+                            entry["checked"] = node.isChecked
+                        }
+                        if (!node.isEnabled) entry["enabled"] = false
+                        if (focused) entry["focused"] = true
+                        nodes.add(entry)
                     }
-                    val child = node.getChild(i) ?: continue
-                    try {
-                        val childPath = IntArray(path.size + 1)
-                        System.arraycopy(path, 0, childPath, 0, path.size)
-                        childPath[path.size] = i
-                        walk(child, depth + 1, childPath)
-                    } finally {
-                        @Suppress("DEPRECATION")
+
+                    val childCount = node.childCount
+                    for (i in 0 until childCount) {
+                        if (nodes.size >= boundedMaxNodes) {
+                            truncated = true
+                            break
+                        }
+                        val child = node.getChild(i) ?: continue
                         try {
-                            child.recycle()
-                        } catch (_: Exception) {
+                            val childPath = IntArray(path.size + 1)
+                            System.arraycopy(path, 0, childPath, 0, path.size)
+                            childPath[path.size] = i
+                            walk(child, depth + 1, childPath)
+                        } finally {
+                            @Suppress("DEPRECATION")
+                            try {
+                                child.recycle()
+                            } catch (_: Exception) {
+                            }
                         }
                     }
                 }
-            }
 
-            walk(root, 0, IntArray(0))
+                walk(root, 0, IntArray(0))
+
+                if (rootIndex == 0) {
+                    if (rootPkg.isNotEmpty()) {
+                        fgPkg = rootPkg
+                        lastForegroundPackage = rootPkg
+                    }
+                    if (fgCls.isEmpty() && rootCls.isNotEmpty()) {
+                        fgCls = rootCls
+                    }
+                    bestNodes = nodes
+                    bestCache = nextCache
+                    bestTruncated = truncated
+                    if (bestNodes.isNotEmpty()) {
+                        break
+                    }
+                } else if (nodes.size > bestNodes.size) {
+                    if (rootPkg.isNotEmpty()) {
+                        fgPkg = rootPkg
+                        lastForegroundPackage = rootPkg
+                    }
+                    if (rootCls.isNotEmpty()) {
+                        fgCls = rootCls
+                    }
+                    bestNodes = nodes
+                    bestCache = nextCache
+                    bestTruncated = truncated
+                }
+            }
         } finally {
-            @Suppress("DEPRECATION")
-            try {
-                root.recycle()
-            } catch (_: Exception) {
+            for (root in candidateRoots) {
+                @Suppress("DEPRECATION")
+                try {
+                    root.recycle()
+                } catch (_: Exception) {
+                }
             }
         }
 
         elementCache.clear()
-        elementCache.putAll(nextCache)
+        elementCache.putAll(bestCache)
 
-        return mapOf(
+        val result = linkedMapOf<String, Any?>(
             "ok" to true,
             "foregroundPackage" to fgPkg,
             "foregroundClass" to fgCls,
             "screenWidthPx" to metrics.first,
             "screenHeightPx" to metrics.second,
-            "nodeCount" to nodes.size,
-            "truncated" to truncated,
-            "nodes" to nodes,
+            "nodeCount" to bestNodes.size,
+            "truncated" to bestTruncated,
+            "nodes" to bestNodes,
         )
+        if (bestNodes.isEmpty()) {
+            result["rootChildCount"] = primaryRootChildCount
+            result["windowCount"] = windowCount
+            result["diagnosticsHint"] =
+                "Empty accessibility tree (rootChildCount=$primaryRootChildCount, windows=$windowCount). " +
+                "If this persists right after updating the APK, toggle Polyglot PDA Phone Use off and back on " +
+                "in Android Accessibility Settings to activate isAccessibilityTool, or fall back to pu_screenshot + normX/normY."
+        }
+        return result
     }
 
     // -------------------------------------------------------------------------
@@ -602,104 +797,111 @@ class PolyglotPhoneUseService : AccessibilityService() {
         mainHandler.postDelayed({
             lastScreenshotAtMs.set(System.currentTimeMillis())
             val (fgPkg, fgCls) = refreshForegroundFromRoot()
-            try {
-                takeScreenshot(
-                    Display.DEFAULT_DISPLAY,
-                    mainExecutor,
-                    object : TakeScreenshotCallback {
-                        override fun onSuccess(screenshot: ScreenshotResult) {
-                            val hb = screenshot.hardwareBuffer
-                            val cs = screenshot.colorSpace
-                            var hwBitmap: Bitmap? = null
-                            var swBitmap: Bitmap? = null
-                            var scaledBitmap: Bitmap? = null
-                            try {
-                                hwBitmap = Bitmap.wrapHardwareBuffer(hb, cs)
-                                if (hwBitmap == null) {
+            suspendOverlayForTransientAction {
+                try {
+                    takeScreenshot(
+                        Display.DEFAULT_DISPLAY,
+                        mainExecutor,
+                        object : TakeScreenshotCallback {
+                            override fun onSuccess(screenshot: ScreenshotResult) {
+                                resumeOverlayAfterTransientAction()
+                                val hb = screenshot.hardwareBuffer
+                                val cs = screenshot.colorSpace
+                                var hwBitmap: Bitmap? = null
+                                var swBitmap: Bitmap? = null
+                                var scaledBitmap: Bitmap? = null
+                                try {
+                                    hwBitmap = Bitmap.wrapHardwareBuffer(hb, cs)
+                                    if (hwBitmap == null) {
+                                        onComplete(
+                                            mapOf(
+                                                "ok" to false,
+                                                "error" to "Failed to wrap screenshot hardware buffer",
+                                            ),
+                                        )
+                                        return
+                                    }
+                                    swBitmap = hwBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                                    val origW = swBitmap.width
+                                    val origH = swBitmap.height
+                                    val targetMaxW = maxWidth.coerceIn(240, 1440)
+                                    val finalBitmap = if (origW > targetMaxW) {
+                                        val ratio = targetMaxW.toFloat() / origW.toFloat()
+                                        val targetH = (origH * ratio).roundToInt().coerceAtLeast(1)
+                                        scaledBitmap = Bitmap.createScaledBitmap(swBitmap, targetMaxW, targetH, true)
+                                        scaledBitmap
+                                    } else {
+                                        swBitmap
+                                    }
+
+                                    val out = ByteArrayOutputStream()
+                                    val q = quality.coerceIn(35, 95)
+                                    finalBitmap.compress(Bitmap.CompressFormat.JPEG, q, out)
+                                    val bytes = out.toByteArray()
+                                    val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
+
+                                    onComplete(
+                                        mapOf(
+                                            "ok" to true,
+                                            "mimeType" to "image/jpeg",
+                                            "base64" to encoded,
+                                            "bytes" to bytes.size,
+                                            "width" to finalBitmap.width,
+                                            "height" to finalBitmap.height,
+                                            "originalWidth" to origW,
+                                            "originalHeight" to origH,
+                                            "coordinateHint" to
+                                                "Prefer normX/normY (0.0..1.0) in pu_click/pu_batch, or scale image pixels (${finalBitmap.width}x${finalBitmap.height}) to physical (${origW}x${origH}).",
+                                            "foregroundPackage" to fgPkg,
+                                            "foregroundClass" to fgCls,
+                                        ),
+                                    )
+                                } catch (err: Exception) {
                                     onComplete(
                                         mapOf(
                                             "ok" to false,
-                                            "error" to "Failed to wrap screenshot hardware buffer",
+                                            "error" to (err.message ?: "Screenshot encoding failed"),
                                         ),
                                     )
-                                    return
+                                } finally {
+                                    try {
+                                        hb.close()
+                                    } catch (_: Exception) {
+                                    }
+                                    scaledBitmap?.recycle()
+                                    swBitmap?.recycle()
+                                    hwBitmap?.recycle()
                                 }
-                                swBitmap = hwBitmap.copy(Bitmap.Config.ARGB_8888, false)
-                                val origW = swBitmap.width
-                                val origH = swBitmap.height
-                                val targetMaxW = maxWidth.coerceIn(240, 1440)
-                                val finalBitmap = if (origW > targetMaxW) {
-                                    val ratio = targetMaxW.toFloat() / origW.toFloat()
-                                    val targetH = (origH * ratio).roundToInt().coerceAtLeast(1)
-                                    scaledBitmap = Bitmap.createScaledBitmap(swBitmap, targetMaxW, targetH, true)
-                                    scaledBitmap
-                                } else {
-                                    swBitmap
+                            }
+
+                            override fun onFailure(errorCode: Int) {
+                                resumeOverlayAfterTransientAction()
+                                val reason = when (errorCode) {
+                                    ERROR_TAKE_SCREENSHOT_INTERNAL_ERROR -> "internal_error"
+                                    ERROR_TAKE_SCREENSHOT_NO_ACCESSIBILITY_ACCESS -> "no_accessibility_access"
+                                    ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT -> "rate_limited_try_again_in_1s"
+                                    ERROR_TAKE_SCREENSHOT_INVALID_DISPLAY -> "invalid_display"
+                                    else -> "error_code_$errorCode"
                                 }
-
-                                val out = ByteArrayOutputStream()
-                                val q = quality.coerceIn(35, 95)
-                                finalBitmap.compress(Bitmap.CompressFormat.JPEG, q, out)
-                                val bytes = out.toByteArray()
-                                val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
-
-                                onComplete(
-                                    mapOf(
-                                        "ok" to true,
-                                        "mimeType" to "image/jpeg",
-                                        "base64" to encoded,
-                                        "bytes" to bytes.size,
-                                        "width" to finalBitmap.width,
-                                        "height" to finalBitmap.height,
-                                        "originalWidth" to origW,
-                                        "originalHeight" to origH,
-                                        "foregroundPackage" to fgPkg,
-                                        "foregroundClass" to fgCls,
-                                    ),
-                                )
-                            } catch (err: Exception) {
                                 onComplete(
                                     mapOf(
                                         "ok" to false,
-                                        "error" to (err.message ?: "Screenshot encoding failed"),
+                                        "error" to "takeScreenshot failed ($reason)",
+                                        "errorCode" to errorCode,
                                     ),
                                 )
-                            } finally {
-                                try {
-                                    hb.close()
-                                } catch (_: Exception) {
-                                }
-                                scaledBitmap?.recycle()
-                                swBitmap?.recycle()
-                                hwBitmap?.recycle()
                             }
-                        }
-
-                        override fun onFailure(errorCode: Int) {
-                            val reason = when (errorCode) {
-                                ERROR_TAKE_SCREENSHOT_INTERNAL_ERROR -> "internal_error"
-                                ERROR_TAKE_SCREENSHOT_NO_ACCESSIBILITY_ACCESS -> "no_accessibility_access"
-                                ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT -> "rate_limited_try_again_in_1s"
-                                ERROR_TAKE_SCREENSHOT_INVALID_DISPLAY -> "invalid_display"
-                                else -> "error_code_$errorCode"
-                            }
-                            onComplete(
-                                mapOf(
-                                    "ok" to false,
-                                    "error" to "takeScreenshot failed ($reason)",
-                                    "errorCode" to errorCode,
-                                ),
-                            )
-                        }
-                    },
-                )
-            } catch (err: Exception) {
-                onComplete(
-                    mapOf(
-                        "ok" to false,
-                        "error" to (err.message ?: "takeScreenshot invocation failed"),
-                    ),
-                )
+                        },
+                    )
+                } catch (err: Exception) {
+                    resumeOverlayAfterTransientAction()
+                    onComplete(
+                        mapOf(
+                            "ok" to false,
+                            "error" to (err.message ?: "takeScreenshot invocation failed"),
+                        ),
+                    )
+                }
             }
         }, delayMs)
     }
@@ -717,11 +919,20 @@ class PolyglotPhoneUseService : AccessibilityService() {
         index: Int = 0,
         x: Int?,
         y: Int?,
+        normX: Double? = null,
+        normY: Double? = null,
         longPress: Boolean,
         onComplete: (Map<String, Any?>) -> Unit,
     ) {
+        val (screenW, screenH) = getDisplaySize()
         var targetX = x
         var targetY = y
+        if ((targetX == null || targetY == null) && normX != null && normY != null) {
+            targetX = (normX.coerceIn(0.0, 1.0) * screenW).roundToInt()
+                .coerceIn(0, (screenW - 1).coerceAtLeast(0))
+            targetY = (normY.coerceIn(0.0, 1.0) * screenH).roundToInt()
+                .coerceIn(0, (screenH - 1).coerceAtLeast(0))
+        }
         var matchedText = ""
         val selector = UiSelector(
             viewId = viewId,
@@ -822,27 +1033,35 @@ class PolyglotPhoneUseService : AccessibilityService() {
             onComplete(
                 mapOf(
                     "ok" to false,
-                    "error" to "Provide a selector (viewId/text/desc/contains), elementId, or both x and y coordinates.",
+                    "error" to "Provide a selector (viewId/text/desc/contains), elementId, normX/normY (0..1), or x and y coordinates.",
                 ),
             )
             return
         }
 
-        val durationMs = if (longPress) 650L else 60L
-        val path = Path().apply { moveTo(targetX.toFloat(), targetY.toFloat()) }
+        val clampedX = targetX.coerceIn(0, (screenW - 1).coerceAtLeast(0))
+        val clampedY = targetY.coerceIn(0, (screenH - 1).coerceAtLeast(0))
+        val endX = (clampedX + 1).coerceAtMost((screenW - 1).coerceAtLeast(0)).toFloat()
+        val endY = (clampedY + 1).coerceAtMost((screenH - 1).coerceAtLeast(0)).toFloat()
+        val durationMs = if (longPress) 650L else 85L
+        val path = Path().apply {
+            moveTo(clampedX.toFloat(), clampedY.toFloat())
+            lineTo(endX, endY)
+        }
         val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
 
-        mainHandler.post {
+        suspendOverlayForTransientAction {
             val dispatched = dispatchGesture(
                 gesture,
                 object : GestureResultCallback() {
                     override fun onCompleted(gestureDescription: GestureDescription?) {
+                        resumeOverlayAfterTransientAction()
                         val out = mutableMapOf<String, Any?>(
                             "ok" to true,
                             "method" to if (longPress) "gesture_long_press" else "gesture_tap",
-                            "x" to targetX,
-                            "y" to targetY,
+                            "x" to clampedX,
+                            "y" to clampedY,
                         )
                         if (resolvedViaSelector) {
                             out["selector"] = selector.describe()
@@ -858,6 +1077,7 @@ class PolyglotPhoneUseService : AccessibilityService() {
                     }
 
                     override fun onCancelled(gestureDescription: GestureDescription?) {
+                        resumeOverlayAfterTransientAction()
                         onComplete(
                             mapOf(
                                 "ok" to false,
@@ -869,6 +1089,7 @@ class PolyglotPhoneUseService : AccessibilityService() {
                 mainHandler,
             )
             if (!dispatched) {
+                resumeOverlayAfterTransientAction()
                 onComplete(
                     mapOf(
                         "ok" to false,
@@ -947,11 +1168,12 @@ class PolyglotPhoneUseService : AccessibilityService() {
         val stroke = GestureDescription.StrokeDescription(path, 0L, clampedDuration)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
 
-        mainHandler.post {
+        suspendOverlayForTransientAction {
             val dispatched = dispatchGesture(
                 gesture,
                 object : GestureResultCallback() {
                     override fun onCompleted(gestureDescription: GestureDescription?) {
+                        resumeOverlayAfterTransientAction()
                         onComplete(
                             mapOf(
                                 "ok" to true,
@@ -965,6 +1187,7 @@ class PolyglotPhoneUseService : AccessibilityService() {
                     }
 
                     override fun onCancelled(gestureDescription: GestureDescription?) {
+                        resumeOverlayAfterTransientAction()
                         onComplete(
                             mapOf(
                                 "ok" to false,
@@ -976,6 +1199,7 @@ class PolyglotPhoneUseService : AccessibilityService() {
                 mainHandler,
             )
             if (!dispatched) {
+                resumeOverlayAfterTransientAction()
                 onComplete(
                     mapOf(
                         "ok" to false,
@@ -1025,11 +1249,17 @@ class PolyglotPhoneUseService : AccessibilityService() {
             target = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
         }
         if (target == null) {
-            val root = rootInActiveWindow
-            if (root != null) {
-                try {
-                    target = findFirstEditable(root)
-                } finally {
+            val (roots, _) = collectCandidateAppRoots()
+            try {
+                for (root in roots) {
+                    val candidate = findFirstEditable(root)
+                    if (candidate != null) {
+                        target = candidate
+                        break
+                    }
+                }
+            } finally {
+                for (root in roots) {
                     @Suppress("DEPRECATION")
                     try {
                         root.recycle()
@@ -1235,7 +1465,8 @@ class PolyglotPhoneUseService : AccessibilityService() {
         selector: UiSelector,
         preferEditable: Boolean,
     ): AccessibilityNodeInfo? {
-        val root = rootInActiveWindow ?: return null
+        val (roots, _) = collectCandidateAppRoots()
+        if (roots.isEmpty()) return null
         val exactMatches = ArrayList<AccessibilityNodeInfo>()
         val fallbackMatches = ArrayList<AccessibilityNodeInfo>()
         try {
@@ -1261,7 +1492,10 @@ class PolyglotPhoneUseService : AccessibilityService() {
                     }
                 }
             }
-            walk(root, 0)
+            for (root in roots) {
+                walk(root, 0)
+                if (exactMatches.isNotEmpty()) break
+            }
             val chosenList = if (exactMatches.isNotEmpty()) exactMatches else fallbackMatches
             val targetIdx = selector.index.coerceAtLeast(0)
             val winner = if (targetIdx < chosenList.size) chosenList[targetIdx] else null
@@ -1285,10 +1519,12 @@ class PolyglotPhoneUseService : AccessibilityService() {
             }
             return winner
         } finally {
-            @Suppress("DEPRECATION")
-            try {
-                root.recycle()
-            } catch (_: Exception) {
+            for (root in roots) {
+                @Suppress("DEPRECATION")
+                try {
+                    root.recycle()
+                } catch (_: Exception) {
+                }
             }
         }
     }

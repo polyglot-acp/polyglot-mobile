@@ -119,6 +119,8 @@ abstract interface class PhoneUseBackend {
     int index = 0,
     int? x,
     int? y,
+    double? normX,
+    double? normY,
     bool longPress = false,
   });
   Future<Map<String, Object?>> swipe({
@@ -271,6 +273,8 @@ final class MethodChannelPhoneUseBackend implements PhoneUseBackend {
     int index = 0,
     int? x,
     int? y,
+    double? normX,
+    double? normY,
     bool longPress = false,
   }) => _invokeMap('click', <String, Object?>{
     'elementId': ?elementId,
@@ -281,6 +285,8 @@ final class MethodChannelPhoneUseBackend implements PhoneUseBackend {
     if (index != 0) 'index': index,
     'x': ?x,
     'y': ?y,
+    'normX': ?normX,
+    'normY': ?normY,
     'longPress': longPress,
   });
 
@@ -818,6 +824,8 @@ final class PhoneUseService extends ChangeNotifier {
     int index = 0,
     int? x,
     int? y,
+    double? normX,
+    double? normY,
     bool longPress = false,
     bool returnUiTree = false,
     int? settleMs,
@@ -833,6 +841,8 @@ final class PhoneUseService extends ChangeNotifier {
       contains: contains,
       x: x,
       y: y,
+      normX: normX,
+      normY: normY,
     );
     final summary = 'click $targetSummary${longPress ? " (long)" : ""}';
     final gate = await _preflightGuard(
@@ -852,6 +862,8 @@ final class PhoneUseService extends ChangeNotifier {
       index: index,
       x: x,
       y: y,
+      normX: normX,
+      normY: normY,
       longPress: longPress,
     );
     _recordAudit(
@@ -1233,6 +1245,8 @@ final class PhoneUseService extends ChangeNotifier {
             index: _readInt(step, 'index') ?? 0,
             x: _readInt(step, 'x'),
             y: _readInt(step, 'y'),
+            normX: _readDouble(step, 'normX'),
+            normY: _readDouble(step, 'normY'),
             longPress: step['longPress'] == true,
           );
         case 'type':
@@ -1641,6 +1655,8 @@ final class PhoneUseService extends ChangeNotifier {
     String? contains,
     int? x,
     int? y,
+    double? normX,
+    double? normY,
   }) {
     String clip(String value) =>
         value.length <= 32 ? value : '${value.substring(0, 32)}...';
@@ -1662,8 +1678,19 @@ final class PhoneUseService extends ChangeNotifier {
       parts.add('contains="${clip(contains.trim())}"');
     }
     if (parts.isNotEmpty) return parts.join(',');
+    if (normX != null && normY != null) {
+      return 'norm(${normX.toStringAsFixed(3)}, ${normY.toStringAsFixed(3)})';
+    }
     if (x != null && y != null) return '($x, $y)';
     return '';
+  }
+
+  static double? _readDouble(Map<String, Object?> map, String key) {
+    final v = map[key];
+    if (v is double) return v;
+    if (v is num) return v.toDouble();
+    if (v is String) return double.tryParse(v.trim());
+    return null;
   }
 
   static String? _readString(Map<String, Object?> map, String key) {
