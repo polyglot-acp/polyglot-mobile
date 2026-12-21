@@ -1749,8 +1749,10 @@ final class LocalAcpdService {
     try {
       final binDir = Directory(p.join(rtDir, 'bin'));
       final ipcDir = Directory(p.join(rtDir, '.ipc'));
+      final homeDir = Directory(p.join(rtDir, 'home'));
       if (!binDir.existsSync()) binDir.createSync(recursive: true);
       if (!ipcDir.existsSync()) ipcDir.createSync(recursive: true);
+      if (!homeDir.existsSync()) homeDir.createSync(recursive: true);
 
       final xdgFile = File(p.join(binDir.path, 'xdg-open'));
       final escapedIpc = ipcDir.path.replaceAll("'", "'\\''");
@@ -1805,6 +1807,7 @@ final class LocalAcpdService {
                   '  export PROOT_TMP_DIR="\$RT/tmp"\n'
                   '  if [ -n "\$LOADER" ]; then export PROOT_LOADER="\$LOADER"; fi\n'
                   '  if [ -f "\$RT/.proot_no_seccomp" ]; then export PROOT_NO_SECCOMP=1; fi\n'
+                  '  /system/bin/mkdir -p "\$RT/home" 2>/dev/null || true\n'
                   '  CWD="\$(pwd 2>/dev/null || echo /workspace)"\n'
                   '  case "\$CWD" in\n'
                   '    "\$WS"|"\$WS"/*) WORK="\$CWD" ;;\n'
@@ -1813,6 +1816,7 @@ final class LocalAcpdService {
                   '  exec "\$PROOT" -0 --link2symlink -r "\$ROOTFS" \\\n'
                   '    -b /dev -b /proc -b /sys \\\n'
                   '    -b "\$WS:/workspace" -b "\$WS:\$WS" -b "\$RT:/opt/polyglot-runtime" \\\n'
+                  '    -b "\$RT/home:/root" \\\n'
                   '    -w "\$WORK" \\\n'
                   '    /usr/bin/env -i \\\n'
                   '      HOME=/root USER=root TERM=xterm-256color LANG=C.UTF-8 \\\n'

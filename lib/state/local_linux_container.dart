@@ -204,7 +204,9 @@ final class LocalLinuxContainer {
     if (runtimeDir.isNotEmpty) {
       args
         ..add('-b')
-        ..add('$runtimeDir:/opt/polyglot-runtime');
+        ..add('$runtimeDir:/opt/polyglot-runtime')
+        ..add('-b')
+        ..add('$runtimeDir/home:/root');
     }
     args
       ..add('-w')
@@ -459,6 +461,7 @@ final class LocalLinuxContainer {
     }
     if (runtimeDir.isNotEmpty) {
       Directory(p.join(runtimeDir, 'tmp')).createSync(recursive: true);
+      Directory(p.join(runtimeDir, 'home')).createSync(recursive: true);
     }
   }
 

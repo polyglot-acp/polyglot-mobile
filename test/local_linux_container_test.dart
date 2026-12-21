@@ -97,6 +97,7 @@ void main() {
     expect(spec.executable, '/data/app/lib/arm64/libproot.so');
     expect(spec.arguments, containsAllInOrder(<String>['-0', '--link2symlink', '-r', status.rootfsDir]));
     expect(spec.arguments, contains('/data/user/0/dev.polyglot.polyglot_mobile/files/workspaces:/workspace'));
+    expect(spec.arguments, contains('/data/user/0/dev.polyglot.polyglot_mobile/files/runtime/home:/root'));
     expect(spec.arguments, contains('/usr/bin/env'));
     expect(spec.arguments, contains('-i'));
     expect(spec.arguments.last, 'uname -a');
@@ -182,6 +183,7 @@ void main() {
           .readAsStringSync(),
       contains('APT::Sandbox::User "root";'),
     );
+    expect(Directory(p.join(rtDir, 'home')).existsSync(), isTrue);
     }, _RealHttpOverrides());
   });
 
@@ -216,6 +218,7 @@ void main() {
     expect(bashShim, contains('--link2symlink'));
     expect(bashShim, contains('unset LD_LIBRARY_PATH'));
     expect(bashShim, contains('PROOT_LOADER'));
+    expect(bashShim, contains(r'-b "$RT/home:/root"'));
   });
 
   testWidgets('TerminalScreen shows setup CTA before install and quick presets when ready', (tester) async {
