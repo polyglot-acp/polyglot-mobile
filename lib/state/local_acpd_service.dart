@@ -1141,9 +1141,14 @@ final class LocalAcpdService {
     final completer = Completer<Map<String, Object?>>();
     _pendingRpcs[corrKey] = completer;
 
+    final sw = Stopwatch()..start();
     final sent = sendEnvelope(env);
     if (!sent) {
       _pendingRpcs.remove(corrKey);
+      PdaDiagnosticsLog.instance.error(
+        'local',
+        'Local FFI RPC dispatch failed (${env.type})',
+      );
       throw const HubRelayException(
         'Failed to dispatch envelope to local acpd-ffi engine.',
         code: 'local_send_failed',
@@ -1151,18 +1156,42 @@ final class LocalAcpdService {
     }
 
     try {
-      return await completer.future.timeout(
+      final result = await completer.future.timeout(
         timeout,
         onTimeout: () {
           _pendingRpcs.remove(corrKey);
+          PdaDiagnosticsLog.instance.error(
+            'local',
+            'Local FFI RPC timed out after ${timeout.inSeconds}s (${env.type})',
+          );
           throw HubRelayException(
             'Timed out waiting for local engine reply (${env.type}).',
             code: 'timeout',
           );
         },
       );
-    } catch (_) {
+      sw.stop();
+      if (env.type == HubMessageType.sessionCreate ||
+          env.type == HubMessageType.sessionSwitchProvider ||
+          env.type == HubMessageType.sessionCompact ||
+          env.type == HubMessageType.sessionBranchBroadcast ||
+          env.type == HubMessageType.sessionBranchLand ||
+          env.type == HubMessageType.sessionBranchPrune) {
+        PdaDiagnosticsLog.instance.debug(
+          'local',
+          'Local FFI RPC ${env.type} ok (${sw.elapsedMilliseconds}ms)',
+        );
+      }
+      return result;
+    } catch (err) {
+      sw.stop();
       _pendingRpcs.remove(corrKey);
+      if (err is HubRelayException && err.code != 'timeout') {
+        PdaDiagnosticsLog.instance.warn(
+          'local',
+          'Local FFI RPC ${env.type} failed (${err.code ?? 'error'}, ${sw.elapsedMilliseconds}ms): ${err.message}',
+        );
+      }
       rethrow;
     }
   }

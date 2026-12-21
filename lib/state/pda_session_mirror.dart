@@ -2,6 +2,7 @@ import 'package:polyglot_core/polyglot_core.dart';
 
 import 'pda_attachments.dart';
 import 'pda_branches.dart';
+import 'pda_diagnostics_log.dart';
 
 /// A user prompt waiting in `acpd-core`'s FIFO session queue or mid-turn steer
 /// buffer (mirrors `acpd-core` `QueuedPromptItem` wire payload).
@@ -935,6 +936,10 @@ final class PdaSessionMirrorStore {
               loadingMoreBefore: false,
               clearLoadMoreError: true,
             );
+    PdaDiagnosticsLog.instance.debug(
+      'sync',
+      'Snapshot applied ($nodeId/$sessionId, seq=$seq, entries=${entries.length}, branches=${parsedSideBranches.length})',
+    );
     onChanged?.call();
   }
 
@@ -968,6 +973,10 @@ final class PdaSessionMirrorStore {
         final lastReq = _resyncRequestedAt[key];
         if (lastReq == null || now.difference(lastReq) >= resyncStallTimeout) {
           _resyncRequestedAt[key] = now;
+          PdaDiagnosticsLog.instance.warn(
+            'sync',
+            'Session $nodeId/$sessionId seq reset (incoming=1, local=${tracker.lastSeq}); requesting full snapshot',
+          );
           onRequestResync?.call(nodeId, sessionId, 0);
         }
         return;
@@ -982,15 +991,24 @@ final class PdaSessionMirrorStore {
           if (requestedAt == null ||
               now.difference(requestedAt) >= resyncStallTimeout) {
             _resyncRequestedAt[key] = now;
+            PdaDiagnosticsLog.instance.warn(
+              'sync',
+              'Session $nodeId/$sessionId resync stalled (>=${resyncStallTimeout.inSeconds}s); requesting full snapshot',
+            );
             onRequestResync?.call(nodeId, sessionId, 0);
           }
           return;
         case DeltaIngestKind.requestResync:
           _resyncRequestedAt[key] = _clock();
+          final fromSeq = decision.fromSeq ?? tracker.lastSeq;
+          PdaDiagnosticsLog.instance.warn(
+            'sync',
+            'Session $nodeId/$sessionId delta seq gap (incoming=$incomingSeq, local=${tracker.lastSeq}); requesting catch-up fromSeq=$fromSeq',
+          );
           onRequestResync?.call(
             nodeId,
             sessionId,
-            decision.fromSeq ?? tracker.lastSeq,
+            fromSeq,
           );
           return;
         case DeltaIngestKind.apply:

@@ -432,11 +432,20 @@ final class PdaRelayHostBridge {
   /// Returns `true` if the envelope type is a Host RPC handled by this bridge.
   bool handleIncomingEnvelope(HubEnvelope env) {
     if (_disposed) return false;
+    final sid = (env.payload['sessionId'] as String?)?.trim() ?? '';
     switch (env.type) {
       case HubMessageType.sessionCreate:
+        PdaDiagnosticsLog.instance.debug(
+          'relay',
+          'Inbound ${env.type} (agent=${env.payload['agentId'] ?? '-'})',
+        );
         unawaited(_handleSessionCreate(env));
         return true;
       case HubMessageType.sessionSubscribe:
+        PdaDiagnosticsLog.instance.debug(
+          'relay',
+          'Inbound ${env.type} ($sid, fromSeq=${env.payload['fromSeq'] ?? 0})',
+        );
         _handleSessionSubscribe(env);
         return true;
       case HubMessageType.sessionUnsubscribe:
@@ -446,6 +455,10 @@ final class PdaRelayHostBridge {
         _handleSessionEntriesPage(env);
         return true;
       case HubMessageType.promptSend || HubMessageType.sessionPromptAlias:
+        PdaDiagnosticsLog.instance.debug(
+          'relay',
+          'Inbound ${env.type} ($sid)',
+        );
         unawaited(_handlePromptSend(env));
         return true;
       case HubMessageType.promptCancel:
@@ -941,6 +954,7 @@ final class PdaRelayHostBridge {
         : const <String, Object?>{};
     final callerSessionId = (env.payload['callerSessionId'] as String?)?.trim();
 
+    final sw = Stopwatch()..start();
     try {
       final resp = await getMcpServer().executeRemoteMcpTool(
         toolName: toolName,
@@ -949,6 +963,7 @@ final class PdaRelayHostBridge {
             ? callerSessionId
             : null,
       );
+      sw.stop();
       if (resp == null) {
         _sendError(corr, 'unknown_tool', 'Unknown Polyglot MCP tool: $toolName');
         return;
@@ -956,12 +971,19 @@ final class PdaRelayHostBridge {
       if (resp.isSuccess && _kInventoryMutatingMcpTools.contains(toolName)) {
         sendNodeInventory();
       }
+      PdaDiagnosticsLog.instance.record(
+        resp.isSuccess ? PdaLogLevel.debug : PdaLogLevel.warn,
+        'relay',
+        'Remote MCP $toolName -> status=${resp.statusCode} (${sw.elapsedMilliseconds}ms)',
+        detail: resp.isSuccess ? null : resp.body['error']?.toString(),
+      );
       _sendAck(corr, <String, Object?>{
         'ok': resp.isSuccess,
         'statusCode': resp.statusCode,
         'body': resp.body,
       });
     } catch (err) {
+      sw.stop();
       _sendError(corr, 'mcp_call_failed', err.toString());
     }
   }
@@ -1055,6 +1077,10 @@ final class PdaRelayHostBridge {
   }
 
   void _sendError(String? correlationId, String code, String message) {
+    PdaDiagnosticsLog.instance.warn(
+      'relay',
+      'Host RPC error ($code): $message',
+    );
     final localNodeId = getLocalNodeId().trim();
     sendEnvelope(
       HubEnvelope(

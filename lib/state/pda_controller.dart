@@ -152,6 +152,10 @@ final class PdaController extends ChangeNotifier {
         required isAutoReconnect,
         required preserveMirrors,
       }) {
+        _diagnosticsLog.info(
+          'sync',
+          'Hub connected (${config.serverUrl}, reconnect=$isAutoReconnect, shareNode=${config.registerAsNode})',
+        );
         if (config.registerAsNode) {
           unawaited(_relayHostBridge.registerWithHub());
         }
@@ -584,13 +588,22 @@ final class PdaController extends ChangeNotifier {
       _relayHostBridge.resetConnectionState(clearRoleError: true);
       _localOnlyMode = false;
       await _settingsStore.save(_settings);
+      _diagnosticsLog.info(
+        'sync',
+        'Paired device ${_settings.deviceId} (${_settings.deviceName}) with $normalizedUri as dual role',
+      );
       await _transport.connect(config: _currentConnectionConfig());
       return true;
     } on HubRelayException catch (err) {
       _actionError = err.message;
+      _diagnosticsLog.error(
+        'sync',
+        'Pairing failed (${err.code ?? 'error'}): ${err.message}',
+      );
       return false;
     } catch (err) {
       _actionError = err.toString();
+      _diagnosticsLog.error('sync', 'Pairing failed: $err');
       return false;
     } finally {
       _pairingInFlight = false;
@@ -637,6 +650,7 @@ final class PdaController extends ChangeNotifier {
   /// moves the app to the background or begins process teardown.
   void handleAppBackgrounded() {
     if (_disposed) return;
+    _diagnosticsLog.debug('app', 'App backgrounded; flushing local sessions');
     _localAcpd?.flushPersistedSessions();
   }
 
@@ -740,6 +754,10 @@ final class PdaController extends ChangeNotifier {
   /// Forces a fresh `session.snapshot` (reconnecting first if offline on a
   /// remote node).
   Future<void> forceResyncSession(String nodeId, String sessionId) async {
+    _diagnosticsLog.info(
+      'sync',
+      'Manual resync requested for $nodeId/$sessionId',
+    );
     if (isLocalNode(nodeId)) {
       subscribeSession(nodeId, sessionId, forceFullSnapshot: true);
       return;

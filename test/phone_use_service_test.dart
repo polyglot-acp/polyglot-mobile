@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_mobile/state/local_acpd_service.dart';
 import 'package:polyglot_mobile/state/local_session_store.dart';
+import 'package:polyglot_mobile/state/pda_diagnostics_log.dart';
 import 'package:polyglot_mobile/state/pda_mcp_server.dart';
 import 'package:polyglot_mobile/state/phone_use_service.dart';
 
@@ -30,6 +31,8 @@ final class _FakePhoneUseBackend implements PhoneUseBackend {
   final List<Map<String, Object?>> waitArgs = <Map<String, Object?>>[];
   void Function(int callIndex)? onClickHook;
   void Function(String packageName)? onOpenAppHook;
+  Map<String, Object?>? uiTreeResponseOverride;
+  Map<String, Object?>? typeTextResponseOverride;
 
   @override
   String get backendId => 'fake-android-a11y';
@@ -65,6 +68,9 @@ final class _FakePhoneUseBackend implements PhoneUseBackend {
     int maxDepth = 18,
   }) async {
     calls.add('inspectUiTree');
+    if (uiTreeResponseOverride != null) {
+      return Map<String, Object?>.of(uiTreeResponseOverride!);
+    }
     return <String, Object?>{
       'ok': true,
       'foregroundPackage': status.foregroundPackage,
@@ -175,6 +181,9 @@ final class _FakePhoneUseBackend implements PhoneUseBackend {
       'submit': submit,
     });
     calls.add('typeText:${text.length}${submit ? "+submit" : ""}');
+    if (typeTextResponseOverride != null) {
+      return Map<String, Object?>.of(typeTextResponseOverride!);
+    }
     return <String, Object?>{
       'ok': true,
       'charactersWritten': text.length,
@@ -1040,6 +1049,102 @@ void main() {
 
         service.dispose();
         await events.close();
+      },
+    );
+  });
+
+  group('PhoneUseService detailed diagnostics logging', () {
+    test(
+      'surfaces window diagnostics & isAccessibilityTool in pu_status/pu_ui_tree and redacts raw typed text',
+      () async {
+        PdaDiagnosticsLog.instance.clear();
+        final backend = _FakePhoneUseBackend()
+          ..status = PhoneUseStatus.fromMap(<Object?, Object?>{
+            'accessibilityEnabled': true,
+            'serviceConnected': true,
+            'isAccessibilityTool': true,
+            'serviceFlags': 0x73,
+            'serviceCapabilities': 0x3b,
+            'windowCount': 3,
+            'windowsSummary':
+                'w#12(TYPE_APPLICATION, pkg=com.tencent.mm, root=FrameLayout, childCount=0, active/focused/activeRoot); '
+                'w#3(TYPE_SYSTEM, pkg=com.android.systemui, root=FrameLayout, childCount=2)',
+            'sdkInt': 35,
+            'supportsScreenshot': true,
+            'screenWidthPx': 1264,
+            'screenHeightPx': 2780,
+            'density': 3.0,
+            'screenOn': true,
+            'deviceLocked': false,
+            'foregroundPackage': 'com.tencent.mm',
+            'foregroundClass': 'com.tencent.mm.ui.LauncherUI',
+          })
+          ..uiTreeResponseOverride = <String, Object?>{
+            'ok': true,
+            'foregroundPackage': 'com.tencent.mm',
+            'foregroundClass': 'com.tencent.mm.ui.LauncherUI',
+            'nodeCount': 0,
+            'rootChildCount': 0,
+            'windowCount': 3,
+            'selectedWindowSource': 'rootInActiveWindow',
+            'isAccessibilityTool': true,
+            'elapsedMs': 18,
+            'diagnosticsHint':
+                'Empty accessibility tree (fg=com.tencent.mm, rootChildCount=0, isAccessibilityTool=true, '
+                'windows=3: [w#12(TYPE_APPLICATION, pkg=com.tencent.mm, root=FrameLayout, childCount=0)])',
+            'nodes': const <Object?>[],
+          }
+          ..typeTextResponseOverride = <String, Object?>{
+            'ok': true,
+            'charactersWritten': 11,
+            'clearFirst': false,
+            'targetClass': 'EditText',
+            'targetViewId': 'chat_input',
+            'beforeLength': 0,
+            'afterLength': 0,
+            'verified': false,
+            'verifyWarning':
+                'ACTION_SET_TEXT returned true but refreshed field length was 0 (expected >= 11).',
+            'elapsedMs': 9,
+          };
+
+        final pu = PhoneUseService(backend: backend)..setEnabled(true);
+        addTearDown(pu.dispose);
+
+        final statusResp = await pu.mcpStatus();
+        expect(statusResp['isAccessibilityTool'], isTrue);
+        expect(statusResp['windowCount'], 3);
+        expect(
+          statusResp['windowsSummary'],
+          contains('TYPE_APPLICATION, pkg=com.tencent.mm, root=FrameLayout, childCount=0'),
+        );
+
+        final treeResp = await pu.mcpInspectUiTree();
+        expect(treeResp['nodeCount'], 0);
+
+        const secretMsg = 'super_secret_chat_msg';
+        await pu.mcpTypeText(text: secretMsg);
+
+        final puLogs = PdaDiagnosticsLog.instance.filtered(category: 'pu');
+        expect(puLogs.length, greaterThanOrEqualTo(3));
+
+        final emptyTreeLog = puLogs.firstWhere(
+          (e) => e.message.contains('[pu_ui_tree]'),
+        );
+        expect(emptyTreeLog.level, PdaLogLevel.warn);
+        expect(
+          emptyTreeLog.detail,
+          contains('w#12(TYPE_APPLICATION, pkg=com.tencent.mm, root=FrameLayout, childCount=0)'),
+        );
+
+        final typeLog = puLogs.firstWhere(
+          (e) => e.message.contains('[pu_type]'),
+        );
+        expect(typeLog.level, PdaLogLevel.warn);
+        expect(typeLog.message, contains('len=0->0'));
+        expect(typeLog.message, contains('verified=false'));
+        expect(typeLog.message, isNot(contains(secretMsg)));
+        expect(typeLog.detail, isNot(contains(secretMsg)));
       },
     );
   });

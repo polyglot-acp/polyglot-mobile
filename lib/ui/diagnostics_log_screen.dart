@@ -5,7 +5,7 @@ import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 import '../state/pda_controller.dart';
 import '../state/pda_diagnostics_log.dart';
 
-enum _LogFilter { all, errors, sync, local, updater }
+enum _LogFilter { all, errors, pu, sync, relay, local, updater }
 
 /// Full-screen in-app diagnostics log viewer for ADB-free troubleshooting.
 ///
@@ -31,7 +31,9 @@ final class _DiagnosticsLogScreenState extends State<DiagnosticsLogScreen> {
     final list = switch (_filter) {
       _LogFilter.all => _log.filtered(),
       _LogFilter.errors => _log.filtered(minLevel: PdaLogLevel.warn),
+      _LogFilter.pu => _log.filtered(category: 'pu'),
       _LogFilter.sync => _log.filtered(category: 'sync'),
+      _LogFilter.relay => _log.filtered(category: 'relay'),
       _LogFilter.local => _log.filtered(category: 'local'),
       _LogFilter.updater => _log.filtered(category: 'updater'),
     };
@@ -42,7 +44,9 @@ final class _DiagnosticsLogScreenState extends State<DiagnosticsLogScreen> {
     final (minLevel, category) = switch (_filter) {
       _LogFilter.all => (null, null),
       _LogFilter.errors => (PdaLogLevel.warn, null),
+      _LogFilter.pu => (null, 'pu'),
       _LogFilter.sync => (null, 'sync'),
+      _LogFilter.relay => (null, 'relay'),
       _LogFilter.local => (null, 'local'),
       _LogFilter.updater => (null, 'updater'),
     };
@@ -162,10 +166,30 @@ final class _DiagnosticsLogScreenState extends State<DiagnosticsLogScreen> {
                       ),
                       const SizedBox(width: 8),
                       _FilterChip(
+                        key: const ValueKey<String>('diag-filter-pu'),
+                        label: 'PU',
+                        selected: _filter == _LogFilter.pu,
+                        onTap: () => setState(() {
+                          _filter = _LogFilter.pu;
+                          _expandedIndices.clear();
+                        }),
+                      ),
+                      const SizedBox(width: 8),
+                      _FilterChip(
                         label: 'Sync',
                         selected: _filter == _LogFilter.sync,
                         onTap: () => setState(() {
                           _filter = _LogFilter.sync;
+                          _expandedIndices.clear();
+                        }),
+                      ),
+                      const SizedBox(width: 8),
+                      _FilterChip(
+                        key: const ValueKey<String>('diag-filter-relay'),
+                        label: 'Relay',
+                        selected: _filter == _LogFilter.relay,
+                        onTap: () => setState(() {
+                          _filter = _LogFilter.relay;
                           _expandedIndices.clear();
                         }),
                       ),
@@ -341,6 +365,7 @@ final class _DiagnosticsLogScreenState extends State<DiagnosticsLogScreen> {
 
 final class _FilterChip extends StatelessWidget {
   const _FilterChip({
+    super.key,
     required this.label,
     required this.selected,
     required this.onTap,

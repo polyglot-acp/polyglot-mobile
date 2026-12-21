@@ -6,7 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'pda_self_updater.dart';
 
 /// Maximum number of in-memory diagnostic entries retained in the ring buffer.
-const int kDefaultMaxDiagnosticLogEntries = 500;
+const int kDefaultMaxDiagnosticLogEntries = 1500;
 
 /// Severity level for in-app diagnostic breadcrumbs and captured exceptions.
 enum PdaLogLevel { debug, info, warn, error }
@@ -163,10 +163,17 @@ final class PdaDiagnosticsLog extends ChangeNotifier {
       if (match != null) {
         final rawTag = match.group(1)!.toLowerCase();
         body = match.group(2)!.trim();
-        if (rawTag.contains('local') ||
+        if (rawTag.contains('phoneuse') ||
+            rawTag.contains('phone_use') ||
+            rawTag == 'pu') {
+          category = 'pu';
+        } else if (rawTag.contains('relay')) {
+          category = 'relay';
+        } else if (rawTag.contains('local') ||
             rawTag.contains('acpd') ||
             rawTag.contains('proot') ||
-            rawTag.contains('linux')) {
+            rawTag.contains('linux') ||
+            rawTag.contains('mcp')) {
           category = 'local';
         } else if (rawTag.contains('sync') ||
             rawTag.contains('mirror') ||

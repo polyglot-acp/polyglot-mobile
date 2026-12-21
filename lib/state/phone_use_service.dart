@@ -34,6 +34,11 @@ final class PhoneUseStatus {
   const PhoneUseStatus({
     this.accessibilityEnabled = false,
     this.serviceConnected = false,
+    this.isAccessibilityTool,
+    this.serviceFlags = 0,
+    this.serviceCapabilities = 0,
+    this.windowCount = 0,
+    this.windowsSummary = '',
     this.sdkInt = 0,
     this.supportsScreenshot = false,
     this.screenWidthPx = 0,
@@ -61,9 +66,15 @@ final class PhoneUseStatus {
       return fallback;
     }
 
+    final rawA11yTool = raw['isAccessibilityTool'];
     return PhoneUseStatus(
       accessibilityEnabled: raw['accessibilityEnabled'] == true,
       serviceConnected: raw['serviceConnected'] == true,
+      isAccessibilityTool: rawA11yTool is bool ? rawA11yTool : null,
+      serviceFlags: readInt('serviceFlags'),
+      serviceCapabilities: readInt('serviceCapabilities'),
+      windowCount: readInt('windowCount'),
+      windowsSummary: (raw['windowsSummary'] as String?)?.trim() ?? '',
       sdkInt: readInt('sdkInt'),
       supportsScreenshot: raw['supportsScreenshot'] == true,
       screenWidthPx: readInt('screenWidthPx'),
@@ -80,6 +91,11 @@ final class PhoneUseStatus {
 
   final bool accessibilityEnabled;
   final bool serviceConnected;
+  final bool? isAccessibilityTool;
+  final int serviceFlags;
+  final int serviceCapabilities;
+  final int windowCount;
+  final String windowsSummary;
   final int sdkInt;
   final bool supportsScreenshot;
   final int screenWidthPx;
@@ -575,7 +591,7 @@ final class PhoneUseService extends ChangeNotifier {
       }
     }
     PdaDiagnosticsLog.instance.info(
-      'local',
+      'pu',
       enabled ? 'Phone Use enabled (Tier-1 Accessibility)' : 'Phone Use disabled',
     );
     _notifyIfAlive();
@@ -606,7 +622,6 @@ final class PhoneUseService extends ChangeNotifier {
       allowed: false,
       foregroundPackage: _lastStatus.foregroundPackage,
     );
-    PdaDiagnosticsLog.instance.warn('local', 'Phone Use Kill-Switch: $reason');
     _notifyIfAlive();
   }
 
@@ -619,7 +634,6 @@ final class PhoneUseService extends ChangeNotifier {
       summary: 'User resumed Phone Use after emergency stop',
       allowed: true,
     );
-    PdaDiagnosticsLog.instance.info('local', 'Phone Use resumed by user');
     _notifyIfAlive();
   }
 
@@ -685,6 +699,19 @@ final class PhoneUseService extends ChangeNotifier {
       className: status.foregroundClass,
     );
     final lockBlock = _lockBlockError(status);
+    final ready =
+        _enabled &&
+        status.isReady &&
+        !isEmergencyStopped &&
+        status.isInteractiveUnlocked;
+    PdaDiagnosticsLog.instance.record(
+      ready ? PdaLogLevel.debug : PdaLogLevel.warn,
+      'pu',
+      'pu_status ready=$ready enabled=$_enabled a11y=${status.accessibilityEnabled}/${status.serviceConnected} '
+      'a11yTool=${status.isAccessibilityTool} screenOn=${status.screenOn} locked=${status.deviceLocked} '
+      'fg=${status.foregroundPackage.isEmpty ? "-" : status.foregroundPackage} windows=${status.windowCount}',
+      detail: status.windowsSummary.isNotEmpty ? status.windowsSummary : null,
+    );
     return <String, Object?>{
       'ok': true,
       'enabled': _enabled,
@@ -695,13 +722,17 @@ final class PhoneUseService extends ChangeNotifier {
         'emergencyStopReason': _emergencyStopReason,
       'accessibilityEnabled': status.accessibilityEnabled,
       'serviceConnected': status.serviceConnected,
+      if (status.isAccessibilityTool != null)
+        'isAccessibilityTool': status.isAccessibilityTool,
+      if (status.serviceFlags != 0) 'serviceFlags': status.serviceFlags,
+      if (status.serviceCapabilities != 0)
+        'serviceCapabilities': status.serviceCapabilities,
+      if (status.windowCount > 0) 'windowCount': status.windowCount,
+      if (status.windowsSummary.isNotEmpty)
+        'windowsSummary': status.windowsSummary,
       'screenOn': status.screenOn,
       'deviceLocked': status.deviceLocked,
-      'ready':
-          _enabled &&
-          status.isReady &&
-          !isEmergencyStopped &&
-          status.isInteractiveUnlocked,
+      'ready': ready,
       'sdkInt': status.sdkInt,
       'supportsScreenshot': status.supportsScreenshot,
       'screenWidthPx': status.screenWidthPx,
@@ -750,11 +781,28 @@ final class PhoneUseService extends ChangeNotifier {
       return <String, Object?>{'ok': false, 'error': postBlock};
     }
 
+    final ok = raw['ok'] == true;
+    final nodeCount = _readInt(raw, 'nodeCount') ?? 0;
+    final rootChildren = _readInt(raw, 'rootChildCount');
+    final winCount = _readInt(raw, 'windowCount');
+    final elapsedMs = _readInt(raw, 'elapsedMs');
+    final source = _readString(raw, 'selectedWindowSource');
+    final diagHint = _readString(raw, 'diagnosticsHint');
+    final winSummary = _readString(raw, 'windowsSummary');
+    final summary = ok
+        ? 'inspected $nodeCount nodes'
+          '${rootChildren != null ? " (rootChildren=$rootChildren" : ""}'
+          '${winCount != null ? ", windows=$winCount" : ""}'
+          '${source != null ? ", src=$source" : ""}'
+          '${elapsedMs != null ? ", ${elapsedMs}ms" : ""}'
+          '${rootChildren != null ? ")" : ""}'
+        : (raw['error']?.toString() ?? 'ui_tree failed');
     _recordAudit(
       tool: 'pu_ui_tree',
-      summary: 'inspected ${raw['nodeCount'] ?? 0} nodes',
-      allowed: raw['ok'] == true,
+      summary: summary,
+      allowed: ok && nodeCount > 0,
       foregroundPackage: fgPkg,
+      detail: diagHint ?? winSummary ?? (ok ? null : raw['error']?.toString()),
     );
     return <String, Object?>{
       ...raw,
@@ -794,13 +842,18 @@ final class PhoneUseService extends ChangeNotifier {
     }
 
     final ok = raw['ok'] == true;
+    final elapsedMs = _readInt(raw, 'elapsedMs');
+    final delayMs = _readInt(raw, 'rateLimitDelayMs');
     _recordAudit(
       tool: 'pu_screenshot',
       summary: ok
-          ? 'captured ${raw['width']}x${raw['height']} (${raw['bytes']} B)'
+          ? 'captured ${raw['width']}x${raw['height']} (${raw['bytes']} B'
+            '${elapsedMs != null ? ", ${elapsedMs}ms" : ""}'
+            '${delayMs != null && delayMs > 0 ? ", wait=${delayMs}ms" : ""})'
           : (raw['error']?.toString() ?? 'screenshot failed'),
       allowed: ok,
       foregroundPackage: fgPkg,
+      detail: ok ? null : 'errorCode=${raw['errorCode']} ${raw['error']}',
     );
     if (!ok) return raw;
 
@@ -866,10 +919,19 @@ final class PhoneUseService extends ChangeNotifier {
       normY: normY,
       longPress: longPress,
     );
+    final clickOk = raw['ok'] == true;
+    final method = _readString(raw, 'method');
+    final rx = _readInt(raw, 'x');
+    final ry = _readInt(raw, 'y');
+    final elapsedMs = _readInt(raw, 'elapsedMs');
     _recordAudit(
       tool: 'pu_click',
-      summary: summary,
-      allowed: raw['ok'] == true,
+      summary: clickOk
+          ? '$summary -> ${method ?? "ok"}'
+            '${rx != null && ry != null ? " @($rx,$ry)" : ""}'
+            '${elapsedMs != null ? " ${elapsedMs}ms" : ""}'
+          : '$summary FAILED: ${raw['error'] ?? "unknown"}',
+      allowed: clickOk,
       foregroundPackage: _lastStatus.foregroundPackage,
     );
     return _attachUiTreeIfRequested(
@@ -915,10 +977,15 @@ final class PhoneUseService extends ChangeNotifier {
       direction: direction,
       durationMs: durationMs,
     );
+    final swipeOk = raw['ok'] == true;
+    final elapsedMs = _readInt(raw, 'elapsedMs');
     _recordAudit(
       tool: 'pu_swipe',
-      summary: desc,
-      allowed: raw['ok'] == true,
+      summary: swipeOk
+          ? '$desc (${raw['fromX']},${raw['fromY']})->(${raw['toX']},${raw['toY']})'
+            '${elapsedMs != null ? " ${elapsedMs}ms" : ""}'
+          : '$desc FAILED: ${raw['error'] ?? "unknown"}',
+      allowed: swipeOk,
       foregroundPackage: _lastStatus.foregroundPackage,
     );
     return _attachUiTreeIfRequested(
@@ -979,11 +1046,27 @@ final class PhoneUseService extends ChangeNotifier {
       clearFirst: clearFirst,
       submit: submit,
     );
+    final typeOk = raw['ok'] == true;
+    final beforeLen = _readInt(raw, 'beforeLength');
+    final afterLen = _readInt(raw, 'afterLength');
+    final verified = raw['verified'];
+    final targetCls = _readString(raw, 'targetClass');
+    final targetVid = _readString(raw, 'targetViewId');
+    final elapsedMs = _readInt(raw, 'elapsedMs');
+    final verifyWarn = _readString(raw, 'verifyWarning');
+    final submitWarn = _readString(raw, 'submitWarning');
     _recordAudit(
       tool: 'pu_type',
-      summary: summary,
-      allowed: raw['ok'] == true,
+      summary: typeOk
+          ? '$summary'
+            '${targetCls != null ? " [$targetCls${targetVid != null ? "/$targetVid" : ""}]" : ""}'
+            '${beforeLen != null && afterLen != null ? " len=$beforeLen->$afterLen" : ""}'
+            '${verified != null ? " verified=$verified" : ""}'
+            '${elapsedMs != null ? " ${elapsedMs}ms" : ""}'
+          : '$summary FAILED: ${raw['error'] ?? "unknown"}',
+      allowed: typeOk && verified != false,
       foregroundPackage: _lastStatus.foregroundPackage,
+      detail: verifyWarn ?? submitWarn,
     );
     return _attachUiTreeIfRequested(
       payload: raw,
@@ -1642,6 +1725,25 @@ final class PhoneUseService extends ChangeNotifier {
       return result;
     }
 
+    final treeOk = tree['ok'] == true;
+    final treeNodes = _readInt(tree, 'nodeCount') ?? 0;
+    final treeDiag = _readString(tree, 'diagnosticsHint') ??
+        _readString(tree, 'windowsSummary');
+    if (!treeOk || treeNodes == 0) {
+      PdaDiagnosticsLog.instance.warn(
+        'pu',
+        '[$tool:ui_tree] ($fgPkg) nodeCount=$treeNodes rootChildren=${tree['rootChildCount']} '
+        'windows=${tree['windowCount']} elapsed=${tree['elapsedMs']}ms',
+        detail: treeDiag ?? tree['error']?.toString(),
+      );
+    } else {
+      PdaDiagnosticsLog.instance.debug(
+        'pu',
+        '[$tool:ui_tree] ($fgPkg) nodeCount=$treeNodes src=${tree['selectedWindowSource']} '
+        'elapsed=${tree['elapsedMs']}ms',
+      );
+    }
+
     result['uiTree'] = tree;
     result['xpiaWarning'] = xpiaWarningBanner;
     return result;
@@ -1834,7 +1936,6 @@ final class PhoneUseService extends ChangeNotifier {
       allowed: false,
       foregroundPackage: _lastStatus.foregroundPackage,
     );
-    PdaDiagnosticsLog.instance.warn('local', 'Phone Use overlay STOP: $reason');
     _notifyIfAlive();
   }
 
@@ -1843,6 +1944,7 @@ final class PhoneUseService extends ChangeNotifier {
     required String summary,
     required bool allowed,
     String foregroundPackage = '',
+    String? detail,
   }) {
     _auditLog.insert(
       0,
@@ -1857,6 +1959,15 @@ final class PhoneUseService extends ChangeNotifier {
     if (_auditLog.length > _maxAuditEntries) {
       _auditLog.removeRange(_maxAuditEntries, _auditLog.length);
     }
+    final pkgPart = foregroundPackage.trim().isNotEmpty
+        ? ' (${foregroundPackage.trim()})'
+        : '';
+    PdaDiagnosticsLog.instance.record(
+      allowed ? PdaLogLevel.info : PdaLogLevel.warn,
+      'pu',
+      '[$tool]$pkgPart $summary',
+      detail: detail,
+    );
     _notifyIfAlive();
   }
 

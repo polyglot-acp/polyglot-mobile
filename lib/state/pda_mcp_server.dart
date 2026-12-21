@@ -620,13 +620,20 @@ final class PdaMcpServer {
       };
     }
 
+    final cleanName = toolName.trim();
+    final sw = Stopwatch()..start();
     final PdaMcpToolResult? result = await _executeAppTool(
-      toolName: toolName.trim(),
+      toolName: cleanName,
       args: args,
       callerSessionId: callerSessionId,
     );
+    sw.stop();
 
     if (result == null) {
+      PdaDiagnosticsLog.instance.warn(
+        'local',
+        'MCP app call unknown tool: $cleanName',
+      );
       return <String, Object?>{
         'jsonrpc': '2.0',
         'id': id,
@@ -636,6 +643,13 @@ final class PdaMcpServer {
         },
       };
     }
+
+    PdaDiagnosticsLog.instance.record(
+      result.isSuccess ? PdaLogLevel.debug : PdaLogLevel.warn,
+      'local',
+      'MCP $cleanName -> status=${result.statusCode} (${sw.elapsedMilliseconds}ms)',
+      detail: result.isSuccess ? null : result.body['error']?.toString(),
+    );
 
     return <String, Object?>{
       'jsonrpc': '2.0',
@@ -2674,8 +2688,16 @@ final class PdaMcpServer {
             ? (params['arguments']! as Map<Object?, Object?>)
                   .cast<String, Object?>()
             : const <String, Object?>{};
+        final sw = Stopwatch()..start();
         final payload = await _executePhoneUseTool(pu, name, args);
+        sw.stop();
         final isError = payload['ok'] == false;
+        if (isError) {
+          PdaDiagnosticsLog.instance.warn(
+            'pu',
+            'MCP $name returned error (${sw.elapsedMilliseconds}ms): ${payload['error'] ?? 'unknown'}',
+          );
+        }
 
         final imageBase64 = payload[PhoneUseService.imageBase64Key] as String?;
         final imageMimeType =

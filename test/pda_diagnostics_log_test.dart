@@ -78,6 +78,8 @@ void main() {
     log.captureDebugPrint('[LocalAcpdService] Installed runtime archive');
     log.captureDebugPrint('[PdaController] Failed setting bypass-permissions: boom');
     log.captureDebugPrint('[PdaSelfUpdater] Warn: retrying manifest fetch');
+    log.captureDebugPrint('[PhoneUse] Empty tree on com.tencent.mm');
+    log.captureDebugPrint('[PdaRelayHostBridge] Inbound node.mcp.call');
 
     expect(log.entries[0].category, 'local');
     expect(log.entries[0].level, PdaLogLevel.info);
@@ -85,6 +87,8 @@ void main() {
     expect(log.entries[1].level, PdaLogLevel.error);
     expect(log.entries[2].category, 'updater');
     expect(log.entries[2].level, PdaLogLevel.warn);
+    expect(log.entries[3].category, 'pu');
+    expect(log.entries[4].category, 'relay');
   });
 
   testWidgets('DiagnosticsLogScreen filters errors, expands details, and clears', (
@@ -94,6 +98,12 @@ void main() {
       clock: () => DateTime.utc(2026, 12, 21, 9, 30, 0),
     );
     log.info('sync', 'Subscribed to session alpha');
+    log.warn(
+      'pu',
+      '[pu_ui_tree] (com.tencent.mm) inspected 0 nodes',
+      detail: 'w#12(TYPE_APPLICATION, pkg=com.tencent.mm, root=FrameLayout, childCount=0)',
+    );
+    log.debug('relay', 'Remote MCP pu_status -> status=200 (14ms)');
     log.error(
       'local',
       'PRoot exited with status 127',
@@ -122,8 +132,26 @@ void main() {
     expect(find.text('Subscribed to session alpha'), findsOneWidget);
     expect(find.text('PRoot exited with status 127'), findsOneWidget);
 
-    // Filter to Err/Warn only.
-    await tester.tap(find.text('Err/Warn (1)'));
+    // Filter to PU only and expand window diagnostics detail.
+    await tester.tap(find.byKey(const ValueKey<String>('diag-filter-pu')));
+    await tester.pump();
+    expect(find.text('[pu_ui_tree] (com.tencent.mm) inspected 0 nodes'), findsOneWidget);
+    expect(find.text('Subscribed to session alpha'), findsNothing);
+    await tester.tap(find.text('[pu_ui_tree] (com.tencent.mm) inspected 0 nodes'));
+    await tester.pump();
+    expect(
+      find.text('w#12(TYPE_APPLICATION, pkg=com.tencent.mm, root=FrameLayout, childCount=0)'),
+      findsOneWidget,
+    );
+
+    // Filter to Relay only.
+    await tester.tap(find.byKey(const ValueKey<String>('diag-filter-relay')));
+    await tester.pump();
+    expect(find.text('Remote MCP pu_status -> status=200 (14ms)'), findsOneWidget);
+    expect(find.text('PRoot exited with status 127'), findsNothing);
+
+    // Filter to Err/Warn only (1 error + 1 warn = 2).
+    await tester.tap(find.text('Err/Warn (2)'));
     await tester.pump();
     expect(find.text('Subscribed to session alpha'), findsNothing);
     expect(find.text('PRoot exited with status 127'), findsOneWidget);

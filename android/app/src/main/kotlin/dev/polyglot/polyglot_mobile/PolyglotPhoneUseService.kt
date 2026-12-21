@@ -193,6 +193,7 @@ class PolyglotPhoneUseService : AccessibilityService() {
         settleMs: Int = 250,
         onComplete: (Map<String, Any?>) -> Unit,
     ) {
+        val startedAtMs = System.currentTimeMillis()
         val cleanTarget = targetPackage?.trim()?.takeIf { it.isNotEmpty() }
         val cleanFrom = waitForChangeFrom?.trim()?.takeIf { it.isNotEmpty() }
         val boundedTimeout = timeoutMs.coerceIn(100, 5000).toLong()
@@ -213,8 +214,10 @@ class PolyglotPhoneUseService : AccessibilityService() {
                         "ok" to true,
                         "matched" to true,
                         "timedOut" to false,
+                        "initialPackage" to curPkg,
                         "foregroundPackage" to finalPkg.ifEmpty { curPkg },
                         "foregroundClass" to finalCls.ifEmpty { curCls },
+                        "elapsedMs" to (System.currentTimeMillis() - startedAtMs),
                     ),
                 )
             }
@@ -243,8 +246,10 @@ class PolyglotPhoneUseService : AccessibilityService() {
                         "ok" to true,
                         "matched" to lateMatch,
                         "timedOut" to !lateMatch,
+                        "initialPackage" to curPkg,
                         "foregroundPackage" to finalPkg,
                         "foregroundClass" to finalCls,
+                        "elapsedMs" to (System.currentTimeMillis() - startedAtMs),
                     ),
                 )
             }
@@ -255,7 +260,12 @@ class PolyglotPhoneUseService : AccessibilityService() {
             settleMs = boundedSettle,
             completed = completed,
             timeoutRunnable = timeoutRunnable,
-            onComplete = onComplete,
+            onComplete = { raw ->
+                val enriched = LinkedHashMap<String, Any?>(raw)
+                enriched.putIfAbsent("initialPackage", curPkg)
+                enriched.putIfAbsent("elapsedMs", System.currentTimeMillis() - startedAtMs)
+                onComplete(enriched)
+            },
         )
         windowWaiters.add(waiter)
         mainHandler.postDelayed(timeoutRunnable, boundedTimeout)
@@ -542,22 +552,194 @@ class PolyglotPhoneUseService : AccessibilityService() {
     }
 
     // -------------------------------------------------------------------------
-    // UI Tree Inspection
+    // UI Tree Inspection & Window Diagnostics
     // -------------------------------------------------------------------------
 
-    private fun collectCandidateAppRoots(): Pair<List<AccessibilityNodeInfo>, Int> {
-        val roots = ArrayList<AccessibilityNodeInfo>()
+    private data class WindowDiag(
+        val id: Int,
+        val type: Int,
+        val typeName: String,
+        val packageName: String,
+        val rootClass: String,
+        val childCount: Int,
+        val active: Boolean,
+        val focused: Boolean,
+        val layer: Int,
+        val bounds: List<Int>,
+        val isActiveRoot: Boolean,
+    ) {
+        fun toMap(): Map<String, Any?> = linkedMapOf(
+            "id" to id,
+            "type" to typeName,
+            "packageName" to packageName,
+            "rootClass" to rootClass,
+            "childCount" to childCount,
+            "active" to active,
+            "focused" to focused,
+            "layer" to layer,
+            "bounds" to bounds,
+            "isActiveRoot" to isActiveRoot,
+        )
+
+        fun toCompactString(): String {
+            val flags = ArrayList<String>(3)
+            if (active) flags.add("active")
+            if (focused) flags.add("focused")
+            if (isActiveRoot) flags.add("activeRoot")
+            val flagPart = if (flags.isNotEmpty()) ", ${flags.joinToString("/")}" else ""
+            val pkgPart = packageName.ifEmpty { "?" }
+            val clsPart = rootClass.ifEmpty { "null" }
+            return "w#$id($typeName, pkg=$pkgPart, root=$clsPart, childCount=$childCount$flagPart)"
+        }
+    }
+
+    private data class CandidateRoot(
+        val node: AccessibilityNodeInfo,
+        val windowId: Int,
+        val source: String,
+        val childCount: Int,
+        val packageName: String,
+    )
+
+    private fun windowTypeName(type: Int): String = when (type) {
+        AccessibilityWindowInfo.TYPE_APPLICATION -> "TYPE_APPLICATION"
+        AccessibilityWindowInfo.TYPE_INPUT_METHOD -> "TYPE_INPUT_METHOD"
+        AccessibilityWindowInfo.TYPE_SYSTEM -> "TYPE_SYSTEM"
+        AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY -> "TYPE_ACCESSIBILITY_OVERLAY"
+        AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER -> "TYPE_SPLIT_SCREEN_DIVIDER"
+        else -> "TYPE_$type"
+    }
+
+    private fun isAccessibilityToolActive(): Boolean? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
+        return try {
+            serviceInfo?.isAccessibilityTool
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun snapshotAllWindows(): List<WindowDiag> {
+        val activeRoot = try {
+            rootInActiveWindow
+        } catch (_: Exception) {
+            null
+        }
+        val activeWinId = activeRoot?.windowId ?: -1
+        val out = ArrayList<WindowDiag>()
+        val seenIds = HashSet<Int>()
+
+        val allWindows = try {
+            windows
+        } catch (_: Exception) {
+            emptyList()
+        }
+        for (win in allWindows) {
+            seenIds.add(win.id)
+            val rect = Rect()
+            try {
+                win.getBoundsInScreen(rect)
+            } catch (_: Exception) {
+            }
+            val wRoot = try {
+                win.root
+            } catch (_: Exception) {
+                null
+            }
+            val pkg: String
+            val cls: String
+            val children: Int
+            if (wRoot != null) {
+                try {
+                    pkg = wRoot.packageName?.toString()?.trim().orEmpty()
+                    cls = wRoot.className?.toString()?.substringAfterLast('.')?.trim().orEmpty()
+                    children = wRoot.childCount
+                } finally {
+                    @Suppress("DEPRECATION")
+                    try {
+                        wRoot.recycle()
+                    } catch (_: Exception) {
+                    }
+                }
+            } else {
+                pkg = ""
+                cls = ""
+                children = -1
+            }
+            out.add(
+                WindowDiag(
+                    id = win.id,
+                    type = win.type,
+                    typeName = windowTypeName(win.type),
+                    packageName = pkg,
+                    rootClass = cls,
+                    childCount = children,
+                    active = win.isActive,
+                    focused = win.isFocused,
+                    layer = win.layer,
+                    bounds = listOf(rect.left, rect.top, rect.right, rect.bottom),
+                    isActiveRoot = (win.id == activeWinId),
+                ),
+            )
+        }
+
+        if (activeRoot != null) {
+            try {
+                if (activeWinId >= 0 && !seenIds.contains(activeWinId)) {
+                    val rect = Rect()
+                    activeRoot.getBoundsInScreen(rect)
+                    out.add(
+                        WindowDiag(
+                            id = activeWinId,
+                            type = AccessibilityWindowInfo.TYPE_APPLICATION,
+                            typeName = "ACTIVE_ROOT_ONLY",
+                            packageName = activeRoot.packageName?.toString()?.trim().orEmpty(),
+                            rootClass = activeRoot.className?.toString()?.substringAfterLast('.')?.trim().orEmpty(),
+                            childCount = activeRoot.childCount,
+                            active = true,
+                            focused = true,
+                            layer = 0,
+                            bounds = listOf(rect.left, rect.top, rect.right, rect.bottom),
+                            isActiveRoot = true,
+                        ),
+                    )
+                }
+            } finally {
+                @Suppress("DEPRECATION")
+                try {
+                    activeRoot.recycle()
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        return out
+    }
+
+    private fun collectCandidateAppRoots(): Pair<List<CandidateRoot>, List<WindowDiag>> {
+        val candidates = ArrayList<CandidateRoot>()
         val seenWindowIds = HashSet<Int>()
-        var totalWindows = 0
+        val windowDiags = ArrayList<WindowDiag>()
+        val seenDiagIds = HashSet<Int>()
 
         val activeRoot = try {
             rootInActiveWindow
         } catch (_: Exception) {
             null
         }
+        val activeWinId = activeRoot?.windowId ?: -1
         if (activeRoot != null) {
-            roots.add(activeRoot)
-            seenWindowIds.add(activeRoot.windowId)
+            val pkg = activeRoot.packageName?.toString()?.trim().orEmpty()
+            candidates.add(
+                CandidateRoot(
+                    node = activeRoot,
+                    windowId = activeWinId,
+                    source = "rootInActiveWindow",
+                    childCount = activeRoot.childCount,
+                    packageName = pkg,
+                ),
+            )
+            seenWindowIds.add(activeWinId)
         }
 
         val allWindows = try {
@@ -565,35 +747,130 @@ class PolyglotPhoneUseService : AccessibilityService() {
         } catch (_: Exception) {
             emptyList()
         }
-        totalWindows = allWindows.size
-        // Prefer focused/active TYPE_APPLICATION windows that match the foreground app.
-        val sortedWindows = allWindows
+        val sortedAppWindows = allWindows
             .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
             .sortedWith(
                 compareByDescending<AccessibilityWindowInfo> { it.isActive }
                     .thenByDescending { it.isFocused }
                     .thenByDescending { it.layer },
             )
-        for (win in sortedWindows) {
-            if (!seenWindowIds.add(win.id)) continue
-            val root = try {
+
+        // Record diagnostic metadata for EVERY window in service.windows (APP, SYSTEM, IME, OVERLAY).
+        for (win in allWindows) {
+            seenDiagIds.add(win.id)
+            val rect = Rect()
+            try {
+                win.getBoundsInScreen(rect)
+            } catch (_: Exception) {
+            }
+            val wRoot = try {
                 win.root
             } catch (_: Exception) {
                 null
-            } ?: continue
-            roots.add(root)
+            }
+            val pkg: String
+            val cls: String
+            val children: Int
+            var keepForCandidate = false
+            if (wRoot != null) {
+                pkg = wRoot.packageName?.toString()?.trim().orEmpty()
+                cls = wRoot.className?.toString()?.substringAfterLast('.')?.trim().orEmpty()
+                children = wRoot.childCount
+                if (win.type == AccessibilityWindowInfo.TYPE_APPLICATION && seenWindowIds.add(win.id)) {
+                    candidates.add(
+                        CandidateRoot(
+                            node = wRoot,
+                            windowId = win.id,
+                            source = "windows[${win.id}]",
+                            childCount = children,
+                            packageName = pkg,
+                        ),
+                    )
+                    keepForCandidate = true
+                }
+                if (!keepForCandidate) {
+                    @Suppress("DEPRECATION")
+                    try {
+                        wRoot.recycle()
+                    } catch (_: Exception) {
+                    }
+                }
+            } else {
+                pkg = ""
+                cls = ""
+                children = -1
+            }
+            windowDiags.add(
+                WindowDiag(
+                    id = win.id,
+                    type = win.type,
+                    typeName = windowTypeName(win.type),
+                    packageName = pkg,
+                    rootClass = cls,
+                    childCount = children,
+                    active = win.isActive,
+                    focused = win.isFocused,
+                    layer = win.layer,
+                    bounds = listOf(rect.left, rect.top, rect.right, rect.bottom),
+                    isActiveRoot = (win.id == activeWinId),
+                ),
+            )
         }
-        return Pair(roots, totalWindows)
+
+        // Preserve preferred TYPE_APPLICATION priority order after rootInActiveWindow.
+        if (candidates.size > 2 && sortedAppWindows.isNotEmpty()) {
+            val priorityIndex = HashMap<Int, Int>(sortedAppWindows.size)
+            for ((idx, win) in sortedAppWindows.withIndex()) {
+                priorityIndex[win.id] = idx
+            }
+            val head = candidates.first()
+            val tail = candidates.drop(1).sortedBy { priorityIndex[it.windowId] ?: Int.MAX_VALUE }
+            candidates.clear()
+            candidates.add(head)
+            candidates.addAll(tail)
+        }
+
+        if (activeRoot != null && activeWinId >= 0 && !seenDiagIds.contains(activeWinId)) {
+            val rect = Rect()
+            activeRoot.getBoundsInScreen(rect)
+            windowDiags.add(
+                WindowDiag(
+                    id = activeWinId,
+                    type = AccessibilityWindowInfo.TYPE_APPLICATION,
+                    typeName = "ACTIVE_ROOT_ONLY",
+                    packageName = activeRoot.packageName?.toString()?.trim().orEmpty(),
+                    rootClass = activeRoot.className?.toString()?.substringAfterLast('.')?.trim().orEmpty(),
+                    childCount = activeRoot.childCount,
+                    active = true,
+                    focused = true,
+                    layer = 0,
+                    bounds = listOf(rect.left, rect.top, rect.right, rect.bottom),
+                    isActiveRoot = true,
+                ),
+            )
+        }
+
+        return Pair(candidates, windowDiags)
     }
 
     fun inspectUiTree(maxNodes: Int = 160, maxDepth: Int = 18): Map<String, Any?> {
+        val startedAtMs = System.currentTimeMillis()
         val boundedMaxNodes = maxNodes.coerceIn(10, 400)
         val boundedMaxDepth = maxDepth.coerceIn(2, 32)
-        val (candidateRoots, windowCount) = collectCandidateAppRoots()
+        val (candidateRoots, windowDiags) = collectCandidateAppRoots()
+        val windowCount = windowDiags.size
+        val windowsSummary = windowDiags.joinToString("; ") { it.toCompactString() }
+        val a11yTool = isAccessibilityToolActive()
+
         if (candidateRoots.isEmpty()) {
-            return mapOf(
+            return linkedMapOf(
                 "ok" to false,
                 "error" to "No active window root available from AccessibilityService",
+                "windowCount" to windowCount,
+                "windowsSummary" to windowsSummary,
+                "windows" to windowDiags.map { it.toMap() },
+                "isAccessibilityTool" to a11yTool,
+                "elapsedMs" to (System.currentTimeMillis() - startedAtMs),
             )
         }
 
@@ -604,9 +881,13 @@ class PolyglotPhoneUseService : AccessibilityService() {
         var fgPkg = lastForegroundPackage
         var fgCls = lastForegroundClass
         var primaryRootChildCount = 0
+        var selectedWindowId = candidateRoots.first().windowId
+        var selectedWindowSource = candidateRoots.first().source
+        var selectedRootChildCount = candidateRoots.first().childCount
 
         try {
-            for ((rootIndex, root) in candidateRoots.withIndex()) {
+            for ((rootIndex, candidate) in candidateRoots.withIndex()) {
+                val root = candidate.node
                 if (rootIndex == 0) {
                     primaryRootChildCount = root.childCount
                 }
@@ -721,7 +1002,12 @@ class PolyglotPhoneUseService : AccessibilityService() {
                     bestNodes = nodes
                     bestCache = nextCache
                     bestTruncated = truncated
-                    if (bestNodes.isNotEmpty()) {
+                    selectedWindowId = candidate.windowId
+                    selectedWindowSource = candidate.source
+                    selectedRootChildCount = candidate.childCount
+                    // Keep scanning other TYPE_APPLICATION windows if primary root is empty
+                    // or belongs to our own overlay/host package.
+                    if (bestNodes.isNotEmpty() && rootPkg != packageName) {
                         break
                     }
                 } else if (nodes.size > bestNodes.size) {
@@ -735,13 +1021,16 @@ class PolyglotPhoneUseService : AccessibilityService() {
                     bestNodes = nodes
                     bestCache = nextCache
                     bestTruncated = truncated
+                    selectedWindowId = candidate.windowId
+                    selectedWindowSource = candidate.source
+                    selectedRootChildCount = candidate.childCount
                 }
             }
         } finally {
-            for (root in candidateRoots) {
+            for (candidate in candidateRoots) {
                 @Suppress("DEPRECATION")
                 try {
-                    root.recycle()
+                    candidate.node.recycle()
                 } catch (_: Exception) {
                 }
             }
@@ -758,15 +1047,25 @@ class PolyglotPhoneUseService : AccessibilityService() {
             "screenHeightPx" to metrics.second,
             "nodeCount" to bestNodes.size,
             "truncated" to bestTruncated,
+            "rootChildCount" to selectedRootChildCount,
+            "windowCount" to windowCount,
+            "selectedWindowId" to selectedWindowId,
+            "selectedWindowSource" to selectedWindowSource,
+            "isAccessibilityTool" to a11yTool,
+            "elapsedMs" to (System.currentTimeMillis() - startedAtMs),
             "nodes" to bestNodes,
         )
         if (bestNodes.isEmpty()) {
-            result["rootChildCount"] = primaryRootChildCount
-            result["windowCount"] = windowCount
+            result["primaryRootChildCount"] = primaryRootChildCount
+            result["windowsSummary"] = windowsSummary
+            result["windows"] = windowDiags.map { it.toMap() }
             result["diagnosticsHint"] =
-                "Empty accessibility tree (rootChildCount=$primaryRootChildCount, windows=$windowCount). " +
-                "If this persists right after updating the APK, toggle Polyglot PDA Phone Use off and back on " +
-                "in Android Accessibility Settings to activate isAccessibilityTool, or fall back to pu_screenshot + normX/normY."
+                "Empty accessibility tree (fg=$fgPkg, rootChildCount=$primaryRootChildCount, " +
+                "isAccessibilityTool=$a11yTool, windows=$windowCount: [$windowsSummary]). " +
+                "If TYPE_APPLICATION for $fgPkg shows childCount=0, the app is actively hiding " +
+                "accessibility children (use pu_screenshot + normX/normY). " +
+                "If isAccessibilityTool=false right after updating the APK, toggle Polyglot PDA " +
+                "Phone Use off and back on in Android Accessibility Settings."
         }
         return result
     }
@@ -790,6 +1089,7 @@ class PolyglotPhoneUseService : AccessibilityService() {
             return
         }
 
+        val startedAtMs = System.currentTimeMillis()
         val now = System.currentTimeMillis()
         val elapsed = now - lastScreenshotAtMs.get()
         val delayMs = if (elapsed in 0..1050) (1080L - elapsed) else 0L
@@ -854,6 +1154,8 @@ class PolyglotPhoneUseService : AccessibilityService() {
                                                 "Prefer normX/normY (0.0..1.0) in pu_click/pu_batch, or scale image pixels (${finalBitmap.width}x${finalBitmap.height}) to physical (${origW}x${origH}).",
                                             "foregroundPackage" to fgPkg,
                                             "foregroundClass" to fgCls,
+                                            "elapsedMs" to (System.currentTimeMillis() - startedAtMs),
+                                            "rateLimitDelayMs" to delayMs,
                                         ),
                                     )
                                 } catch (err: Exception) {
@@ -888,6 +1190,7 @@ class PolyglotPhoneUseService : AccessibilityService() {
                                         "ok" to false,
                                         "error" to "takeScreenshot failed ($reason)",
                                         "errorCode" to errorCode,
+                                        "elapsedMs" to (System.currentTimeMillis() - startedAtMs),
                                     ),
                                 )
                             }
@@ -924,14 +1227,17 @@ class PolyglotPhoneUseService : AccessibilityService() {
         longPress: Boolean,
         onComplete: (Map<String, Any?>) -> Unit,
     ) {
+        val startedAtMs = System.currentTimeMillis()
         val (screenW, screenH) = getDisplaySize()
         var targetX = x
         var targetY = y
+        var resolvedVia = if (x != null && y != null) "pxCoord" else ""
         if ((targetX == null || targetY == null) && normX != null && normY != null) {
             targetX = (normX.coerceIn(0.0, 1.0) * screenW).roundToInt()
                 .coerceIn(0, (screenW - 1).coerceAtLeast(0))
             targetY = (normY.coerceIn(0.0, 1.0) * screenH).roundToInt()
                 .coerceIn(0, (screenH - 1).coerceAtLeast(0))
+            resolvedVia = "normCoord"
         }
         var matchedText = ""
         val selector = UiSelector(
@@ -1003,9 +1309,13 @@ class PolyglotPhoneUseService : AccessibilityService() {
                     val out = mutableMapOf<String, Any?>(
                         "ok" to true,
                         "method" to if (longPress) "accessibility_long_click" else "accessibility_click",
+                        "resolvedVia" to if (resolvedViaSelector) "selector" else "elementId",
                         "x" to centerX,
                         "y" to centerY,
+                        "screenWidthPx" to screenW,
+                        "screenHeightPx" to screenH,
                         "targetLabel" to matchedText,
+                        "elapsedMs" to (System.currentTimeMillis() - startedAtMs),
                     )
                     if (!elementId.isNullOrBlank() && !resolvedViaSelector) {
                         out["elementId"] = elementId.trim()
@@ -1060,8 +1370,18 @@ class PolyglotPhoneUseService : AccessibilityService() {
                         val out = mutableMapOf<String, Any?>(
                             "ok" to true,
                             "method" to if (longPress) "gesture_long_press" else "gesture_tap",
+                            "resolvedVia" to when {
+                                resolvedViaSelector -> "selector"
+                                !elementId.isNullOrBlank() -> "elementId"
+                                resolvedVia.isNotEmpty() -> resolvedVia
+                                else -> "coord"
+                            },
                             "x" to clampedX,
                             "y" to clampedY,
+                            "screenWidthPx" to screenW,
+                            "screenHeightPx" to screenH,
+                            "durationMs" to durationMs,
+                            "elapsedMs" to (System.currentTimeMillis() - startedAtMs),
                         )
                         if (resolvedViaSelector) {
                             out["selector"] = selector.describe()
@@ -1078,10 +1398,15 @@ class PolyglotPhoneUseService : AccessibilityService() {
 
                     override fun onCancelled(gestureDescription: GestureDescription?) {
                         resumeOverlayAfterTransientAction()
+                        val (fgPkg, _) = refreshForegroundFromRoot()
                         onComplete(
                             mapOf(
                                 "ok" to false,
                                 "error" to "Touch gesture was cancelled by the system",
+                                "x" to clampedX,
+                                "y" to clampedY,
+                                "foregroundPackage" to fgPkg,
+                                "elapsedMs" to (System.currentTimeMillis() - startedAtMs),
                             ),
                         )
                     }
@@ -1090,10 +1415,15 @@ class PolyglotPhoneUseService : AccessibilityService() {
             )
             if (!dispatched) {
                 resumeOverlayAfterTransientAction()
+                val (fgPkg, _) = refreshForegroundFromRoot()
                 onComplete(
                     mapOf(
                         "ok" to false,
                         "error" to "AccessibilityService rejected dispatchGesture",
+                        "x" to clampedX,
+                        "y" to clampedY,
+                        "foregroundPackage" to fgPkg,
+                        "elapsedMs" to (System.currentTimeMillis() - startedAtMs),
                     ),
                 )
             }
@@ -1109,6 +1439,7 @@ class PolyglotPhoneUseService : AccessibilityService() {
         durationMs: Int = 320,
         onComplete: (Map<String, Any?>) -> Unit,
     ) {
+        val startedAtMs = System.currentTimeMillis()
         val (screenW, screenH) = getDisplaySize()
         val sx: Int
         val sy: Int
@@ -1182,6 +1513,9 @@ class PolyglotPhoneUseService : AccessibilityService() {
                                 "toX" to ex,
                                 "toY" to ey,
                                 "durationMs" to clampedDuration,
+                                "screenWidthPx" to screenW,
+                                "screenHeightPx" to screenH,
+                                "elapsedMs" to (System.currentTimeMillis() - startedAtMs),
                             ),
                         )
                     }
@@ -1221,6 +1555,7 @@ class PolyglotPhoneUseService : AccessibilityService() {
         clearFirst: Boolean,
         submit: Boolean = false,
     ): Map<String, Any?> {
+        val startedAtMs = System.currentTimeMillis()
         val selector = UiSelector(
             viewId = viewId,
             text = targetText,
@@ -1251,18 +1586,18 @@ class PolyglotPhoneUseService : AccessibilityService() {
         if (target == null) {
             val (roots, _) = collectCandidateAppRoots()
             try {
-                for (root in roots) {
-                    val candidate = findFirstEditable(root)
-                    if (candidate != null) {
-                        target = candidate
+                for (candidate in roots) {
+                    val found = findFirstEditable(candidate.node)
+                    if (found != null) {
+                        target = found
                         break
                     }
                 }
             } finally {
-                for (root in roots) {
+                for (candidate in roots) {
                     @Suppress("DEPRECATION")
                     try {
-                        root.recycle()
+                        candidate.node.recycle()
                     } catch (_: Exception) {
                     }
                 }
@@ -1272,12 +1607,17 @@ class PolyglotPhoneUseService : AccessibilityService() {
             return mapOf(
                 "ok" to false,
                 "error" to "No focused or editable text field found. Tap an input field or pass elementId/selector.",
+                "elapsedMs" to (System.currentTimeMillis() - startedAtMs),
             )
         }
 
         try {
+            val targetPackage = target.packageName?.toString()?.trim().orEmpty()
+            val targetClass = target.className?.toString()?.substringAfterLast('.')?.trim().orEmpty()
+            val targetViewId = target.viewIdResourceName?.substringAfterLast('/')?.trim().orEmpty()
             target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
             val existing = target.text?.toString().orEmpty()
+            val beforeLength = existing.length
             val finalText = if (clearFirst || existing.isEmpty()) text else existing + text
             val args = Bundle().apply {
                 putCharSequence(
@@ -1290,13 +1630,43 @@ class PolyglotPhoneUseService : AccessibilityService() {
                 return mapOf(
                     "ok" to false,
                     "error" to "Target node rejected ACTION_SET_TEXT (may not be editable)",
+                    "targetPackage" to targetPackage,
+                    "targetClass" to targetClass,
+                    "targetViewId" to targetViewId,
+                    "elapsedMs" to (System.currentTimeMillis() - startedAtMs),
                 )
+            }
+            val refreshed = try {
+                target.refresh()
+            } catch (_: Exception) {
+                false
+            }
+            val afterLength = if (refreshed) {
+                target.text?.length ?: 0
+            } else {
+                -1
+            }
+            val verified = if (afterLength >= 0) {
+                if (clearFirst) afterLength == text.length else afterLength >= text.length
+            } else {
+                null
             }
             val result = mutableMapOf<String, Any?>(
                 "ok" to true,
                 "charactersWritten" to text.length,
                 "clearFirst" to clearFirst,
+                "targetPackage" to targetPackage,
+                "targetClass" to targetClass,
+                if (targetViewId.isNotEmpty()) "targetViewId" to targetViewId else "targetViewId" to null,
+                "beforeLength" to beforeLength,
+                "afterLength" to afterLength,
+                "verified" to verified,
+                "elapsedMs" to (System.currentTimeMillis() - startedAtMs),
             )
+            if (verified == false) {
+                result["verifyWarning"] =
+                    "ACTION_SET_TEXT returned true but refreshed field length was $afterLength (expected >= ${text.length})."
+            }
             if (submit) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     val submitted = target.performAction(
@@ -1492,8 +1862,8 @@ class PolyglotPhoneUseService : AccessibilityService() {
                     }
                 }
             }
-            for (root in roots) {
-                walk(root, 0)
+            for (candidate in roots) {
+                walk(candidate.node, 0)
                 if (exactMatches.isNotEmpty()) break
             }
             val chosenList = if (exactMatches.isNotEmpty()) exactMatches else fallbackMatches
@@ -1519,10 +1889,10 @@ class PolyglotPhoneUseService : AccessibilityService() {
             }
             return winner
         } finally {
-            for (root in roots) {
+            for (candidate in roots) {
                 @Suppress("DEPRECATION")
                 try {
-                    root.recycle()
+                    candidate.node.recycle()
                 } catch (_: Exception) {
                 }
             }
@@ -1623,9 +1993,22 @@ class PolyglotPhoneUseService : AccessibilityService() {
                 context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
             val screenOn = powerManager?.isInteractive ?: true
             val deviceLocked = keyguardManager?.isKeyguardLocked ?: false
+            val windowDiags = svc?.snapshotAllWindows() ?: emptyList()
+            val windowsSummary = windowDiags.joinToString("; ") { it.toCompactString() }
+            val a11yTool = svc?.isAccessibilityToolActive()
+            val svcInfo = try {
+                svc?.serviceInfo
+            } catch (_: Exception) {
+                null
+            }
             return mapOf(
                 "accessibilityEnabled" to isAccessibilitySettingEnabled(context),
                 "serviceConnected" to (svc != null),
+                "isAccessibilityTool" to a11yTool,
+                "serviceFlags" to (svcInfo?.flags ?: 0),
+                "serviceCapabilities" to (svcInfo?.capabilities ?: 0),
+                "windowCount" to windowDiags.size,
+                "windowsSummary" to windowsSummary,
                 "sdkInt" to Build.VERSION.SDK_INT,
                 "supportsScreenshot" to (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R),
                 "screenWidthPx" to w,
