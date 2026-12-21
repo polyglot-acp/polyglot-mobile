@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
@@ -1217,6 +1218,94 @@ final class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  void _showStatusDetailSheet(
+    BuildContext context, {
+    required PdaResolvedRunStatus resolvedStatus,
+    required String detail,
+  }) {
+    final colors = context.colors;
+    final tint = _statusColor(colors, resolvedStatus.phase);
+    unawaited(
+      showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        backgroundColor: colors.bgElevated,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+        ),
+        builder: (sheetCtx) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    StatusDot(color: tint, size: 8),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        resolvedStatus.label,
+                        style: PolyglotTypography.heading(
+                          colors.textPrimary,
+                          size: 16,
+                        ),
+                      ),
+                    ),
+                    TextButton.icon(
+                      key: const ValueKey<String>('status-detail-copy-btn'),
+                      onPressed: () {
+                        unawaited(
+                          Clipboard.setData(ClipboardData(text: detail)),
+                        );
+                        Navigator.of(sheetCtx).pop();
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('Status detail copied'),
+                            ),
+                          );
+                        }
+                      },
+                      icon: const Icon(Icons.copy_rounded, size: 16),
+                      label: const Text('Copy'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 280),
+                  child: SingleChildScrollView(
+                    child: Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: colors.bgSubtle,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: tint.withValues(alpha: 0.35),
+                        ),
+                      ),
+                      child: SelectableText(
+                        detail,
+                        key: const ValueKey<String>('status-detail-full-text'),
+                        style: PolyglotTypography.mono(
+                          colors.textPrimary,
+                          size: 12,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildLiveStatusBanner(
     BuildContext context, {
     required PdaResolvedRunStatus resolvedStatus,
@@ -1225,8 +1314,9 @@ final class _ChatScreenState extends State<ChatScreen> {
     final colors = context.colors;
     final tint = _statusColor(colors, resolvedStatus.phase);
     final detail = resolvedStatus.detail?.trim();
+    final hasDetail = detail != null && detail.isNotEmpty;
 
-    return Container(
+    final bannerContent = Container(
       key: const ValueKey<String>('chat-live-status-banner'),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
       decoration: BoxDecoration(
@@ -1244,7 +1334,7 @@ final class _ChatScreenState extends State<ChatScreen> {
           ),
           const SizedBox(width: 7),
           Flexible(
-            flex: detail != null && detail.isNotEmpty ? 0 : 1,
+            flex: hasDetail ? 0 : 1,
             child: Text(
               resolvedStatus.label,
               maxLines: 1,
@@ -1252,7 +1342,7 @@ final class _ChatScreenState extends State<ChatScreen> {
               style: PolyglotTypography.monoBadge(tint, size: 10.5),
             ),
           ),
-          if (detail != null && detail.isNotEmpty) ...[
+          if (hasDetail) ...[
             const SizedBox(width: 6),
             Expanded(
               child: Text(
@@ -1265,6 +1355,14 @@ final class _ChatScreenState extends State<ChatScreen> {
                 ),
               ),
             ),
+            if (resolvedStatus.phase == PdaRunPhase.error) ...[
+              const SizedBox(width: 4),
+              Icon(
+                Icons.open_in_full_rounded,
+                size: 12,
+                color: tint.withValues(alpha: 0.8),
+              ),
+            ],
           ] else
             const Spacer(),
           if (resolvedStatus.queuedCount > 0 &&
@@ -1307,6 +1405,17 @@ final class _ChatScreenState extends State<ChatScreen> {
             ),
         ],
       ),
+    );
+
+    if (!hasDetail) return bannerContent;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () => _showStatusDetailSheet(
+        context,
+        resolvedStatus: resolvedStatus,
+        detail: detail,
+      ),
+      child: bannerContent,
     );
   }
 

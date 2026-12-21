@@ -1455,7 +1455,16 @@ final class PdaController extends ChangeNotifier {
       case HubMessageType.sessionSnapshot:
         _mirrors.handleSessionSnapshot(env);
       case HubMessageType.sessionDelta:
+        _logSessionDeltaErrors(env);
         _mirrors.handleSessionDelta(env);
+      case HubMessageType.error:
+        final code = (env.payload['code'] as String?)?.trim() ?? '';
+        final message = (env.payload['message'] as String?)?.trim() ?? '';
+        if (message.isNotEmpty || code.isNotEmpty) {
+          final scope = isLocalNode(env.nodeId ?? '') ? 'local' : 'sync';
+          final prefix = code.isNotEmpty ? '[$code] ' : '';
+          _diagnosticsLog.error(scope, 'Hub error: $prefix$message');
+        }
       case HubMessageType.approvalRequested:
       case HubMessageType.approvalRequestAlias:
         _mirrors.handleApprovalRequested(env);
@@ -1465,6 +1474,27 @@ final class PdaController extends ChangeNotifier {
         _mirrors.handleBranchDisposed(env);
       default:
         break;
+    }
+  }
+
+  void _logSessionDeltaErrors(HubEnvelope env) {
+    final ops = env.payload['ops'];
+    if (ops is! List || ops.isEmpty) return;
+    final nodeId = (env.nodeId ?? '').trim();
+    final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
+    final scope = isLocalNode(nodeId) ? 'local' : 'sync';
+    for (final rawOp in ops) {
+      if (rawOp is! Map) continue;
+      final op = (rawOp['op'] as String?)?.trim();
+      if (op != 'status_update') continue;
+      final status = (rawOp['status'] as String?)?.trim().toLowerCase() ?? '';
+      if (status != 'error') continue;
+      final detail = (rawOp['detail'] as String?)?.trim() ?? '';
+      final sidLabel = sessionId.isNotEmpty ? ' ($sessionId)' : '';
+      _diagnosticsLog.error(
+        scope,
+        'Session error$sidLabel: ${detail.isNotEmpty ? detail : 'unknown error'}',
+      );
     }
   }
 

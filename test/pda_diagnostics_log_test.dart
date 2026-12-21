@@ -1,9 +1,14 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:polyglot_core/polyglot_core.dart';
+import 'package:polyglot_mobile/state/local_acpd_service.dart';
 import 'package:polyglot_mobile/state/pda_controller.dart';
 import 'package:polyglot_mobile/state/pda_diagnostics_log.dart';
 import 'package:polyglot_mobile/state/pda_self_updater.dart';
 import 'package:polyglot_mobile/state/pda_settings_store.dart';
+import 'package:polyglot_mobile/ui/chat_screen.dart';
 import 'package:polyglot_mobile/ui/diagnostics_log_screen.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
@@ -133,4 +138,113 @@ void main() {
     await tester.pump();
     expect(find.text('No matching diagnostic entries yet.'), findsOneWidget);
   });
+
+  testWidgets(
+    'session error delta logs to diagnostics and tapping error banner reveals full detail',
+    (tester) async {
+      final log = PdaDiagnosticsLog(
+        clock: () => DateTime.utc(2026, 12, 21, 16, 4, 26),
+      );
+      final events = StreamController<Map<String, Object?>>.broadcast();
+      addTearDown(events.close);
+
+      final localService = LocalAcpdService(
+        testEnvelopeSender: (_) => true,
+        testEngineEvents: events.stream,
+        initialLocalNode: HubNodeInfo(
+          nodeId: kLocalPhoneNodeId,
+          name: kLocalPhoneNodeName,
+          kind: 'mobile',
+          platform: 'android',
+          arch: 'aarch64',
+          online: true,
+          agents: const <HubRemoteAgent>[
+            HubRemoteAgent(
+              id: 'agy',
+              name: 'Antigravity (AGY)',
+              installed: true,
+            ),
+          ],
+          sessions: const <HubRemoteSession>[
+            HubRemoteSession(
+              id: 'sess-err-1',
+              nodeId: kLocalPhoneNodeId,
+              title: 'Image Test',
+              agentId: 'agy',
+              status: 'idle',
+            ),
+          ],
+        ),
+      );
+
+      final controller = PdaController(
+        settingsStore: _MemorySettingsStore(),
+        diagnosticsLog: log,
+        localAcpdService: localService,
+        autoReconnect: false,
+      );
+      addTearDown(controller.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildPolyglotTheme(
+            brightness: Brightness.light,
+            accentId: AccentPreset.all.first.id,
+          ),
+          home: ChatScreen(
+            controller: controller,
+            nodeId: kLocalPhoneNodeId,
+            sessionId: 'sess-err-1',
+          ),
+        ),
+      );
+      await tester.pump();
+
+      const fullError =
+          'ACP RPC "session/prompt" failed (-32602): Invalid prompt: prompt[1]: '
+          'image: invalid image/jpeg payload: image header format "image/png" '
+          'does not match image/jpeg';
+
+      localService.handleRawEngineEventForTesting(<String, Object?>{
+        'v': 1,
+        'id': 'ev-err-1',
+        'type': HubMessageType.sessionDelta,
+        'ts': '2026-12-21T08:04:26Z',
+        'nodeId': kLocalPhoneNodeId,
+        'payload': <String, Object?>{
+          'sessionId': 'sess-err-1',
+          'baseSeq': 0,
+          'seq': 1,
+          'ops': <Object?>[
+            <String, Object?>{
+              'op': 'status_update',
+              'status': 'error',
+              'activityState': 'error',
+              'detail': fullError,
+            },
+          ],
+        },
+      });
+      await tester.pump();
+
+      expect(log.errorCount, 1);
+      expect(log.entries.last.message, contains(fullError));
+
+      // Tapping the truncated error banner opens the selectable detail sheet.
+      await tester.tap(
+        find.byKey(const ValueKey<String>('chat-live-status-banner')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey<String>('status-detail-full-text')),
+        findsOneWidget,
+      );
+      expect(find.text(fullError), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('status-detail-copy-btn')),
+        findsOneWidget,
+      );
+    },
+  );
 }

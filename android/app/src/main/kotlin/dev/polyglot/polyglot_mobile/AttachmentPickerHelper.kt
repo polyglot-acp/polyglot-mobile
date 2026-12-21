@@ -405,23 +405,30 @@ class AttachmentPickerHelper(private val activity: Activity) {
         val origW = bounds.outWidth
         val origH = bounds.outHeight
         val rotationDegrees = readExifRotation(rawFile)
+        val sniffedMime = sniffImageMime(rawFile)
+        val decodedMime = bounds.outMimeType?.trim()?.lowercase(Locale.US)
+        val detectedMime = sniffedMime
+            ?: decodedMime?.takeIf { it.startsWith("image/") }
+            ?: originalMimeType
 
+        // Only pass raw bytes through when the actual binary magic header is a
+        // standard web/ACP image format. Gallery/messenger apps frequently save
+        // PNG/WebP/HEIF bytes under a `.jpg` filename, which causes strict ACP
+        // servers (e.g. Antigravity) to reject `session/prompt` (-32602) if the
+        // declared MIME type disagrees with the payload header.
         val canPassthrough = origW > 0 &&
             origH > 0 &&
             max(origW, origH) <= MAX_IMAGE_EDGE_PX &&
             rawLength <= IMAGE_PASSTHROUGH_MAX_BYTES &&
             rotationDegrees == 0 &&
-            (originalMimeType == "image/jpeg" ||
-                originalMimeType == "image/png" ||
-                originalMimeType == "image/webp" ||
-                originalMimeType == "image/gif")
+            sniffedMime != null
 
         val finalMime: String
         val finalDisplayName: String
         val stagedFile: File
 
         if (canPassthrough) {
-            finalMime = originalMimeType
+            finalMime = sniffedMime!!
             finalDisplayName = originalDisplayName
             stagedFile = File(
                 destDir,
@@ -431,7 +438,7 @@ class AttachmentPickerHelper(private val activity: Activity) {
         } else {
             val decoded = decodeSampledBitmap(rawFile, origW, origH, MAX_IMAGE_EDGE_PX)
             if (decoded == null) {
-                finalMime = originalMimeType
+                finalMime = detectedMime
                 finalDisplayName = originalDisplayName
                 stagedFile = File(
                     destDir,
@@ -444,13 +451,13 @@ class AttachmentPickerHelper(private val activity: Activity) {
                     decoded.recycle()
                 }
                 val out = ByteArrayOutputStream()
-                val keepPng = originalMimeType == "image/png" &&
+                val keepPng = detectedMime == "image/png" &&
                     oriented.hasAlpha() &&
                     rawLength <= IMAGE_PASSTHROUGH_MAX_BYTES
                 if (keepPng) {
                     oriented.compress(Bitmap.CompressFormat.PNG, 100, out)
                     finalMime = "image/png"
-                    finalDisplayName = originalDisplayName
+                    finalDisplayName = replaceExtension(originalDisplayName, "png")
                 } else {
                     oriented.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
                     finalMime = "image/jpeg"
@@ -619,6 +626,57 @@ class AttachmentPickerHelper(private val activity: Activity) {
         } else {
             "$name.$newExt"
         }
+    }
+
+    private fun sniffImageMime(file: File): String? {
+        val header = ByteArray(12)
+        val n = try {
+            FileInputStream(file).use { it.read(header) }
+        } catch (_: Exception) {
+            return null
+        }
+        if (n >= 8 &&
+            header[0] == 0x89.toByte() &&
+            header[1] == 0x50.toByte() &&
+            header[2] == 0x4E.toByte() &&
+            header[3] == 0x47.toByte() &&
+            header[4] == 0x0D.toByte() &&
+            header[5] == 0x0A.toByte() &&
+            header[6] == 0x1A.toByte() &&
+            header[7] == 0x0A.toByte()
+        ) {
+            return "image/png"
+        }
+        if (n >= 3 &&
+            header[0] == 0xFF.toByte() &&
+            header[1] == 0xD8.toByte() &&
+            header[2] == 0xFF.toByte()
+        ) {
+            return "image/jpeg"
+        }
+        if (n >= 12 &&
+            header[0] == 'R'.code.toByte() &&
+            header[1] == 'I'.code.toByte() &&
+            header[2] == 'F'.code.toByte() &&
+            header[3] == 'F'.code.toByte() &&
+            header[8] == 'W'.code.toByte() &&
+            header[9] == 'E'.code.toByte() &&
+            header[10] == 'B'.code.toByte() &&
+            header[11] == 'P'.code.toByte()
+        ) {
+            return "image/webp"
+        }
+        if (n >= 6 &&
+            header[0] == 'G'.code.toByte() &&
+            header[1] == 'I'.code.toByte() &&
+            header[2] == 'F'.code.toByte() &&
+            header[3] == '8'.code.toByte() &&
+            (header[4] == '7'.code.toByte() || header[4] == '9'.code.toByte()) &&
+            header[5] == 'a'.code.toByte()
+        ) {
+            return "image/gif"
+        }
+        return null
     }
 
     private fun guessImageMime(ext: String): String = when (ext) {

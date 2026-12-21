@@ -1010,11 +1010,15 @@ final class LocalAcpdService {
             }
           } else if (env.type == HubMessageType.error) {
             _pendingRpcs.remove(corrId);
+            final code = (env.payload['code'] as String?)?.trim();
+            final msg =
+                (env.payload['message'] as String?)?.trim() ??
+                'Local engine RPC failed';
+            PdaDiagnosticsLog.instance.error(
+              'local',
+              'RPC error${code != null && code.isNotEmpty ? ' [$code]' : ''}: $msg',
+            );
             if (!pending.isCompleted) {
-              final code = (env.payload['code'] as String?)?.trim();
-              final msg =
-                  (env.payload['message'] as String?)?.trim() ??
-                  'Local engine RPC failed';
               pending.completeError(
                 HubRelayException(
                   msg.isNotEmpty ? msg : 'Local engine RPC failed',
