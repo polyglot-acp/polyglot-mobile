@@ -84,6 +84,8 @@ void showPdaSettingsSheet(BuildContext context, PdaController controller) {
                   const SizedBox(height: 12),
                   _KeepAliveTierCard(controller: controller),
                   const SizedBox(height: 12),
+                  _AutoCompactCard(controller: controller),
+                  const SizedBox(height: 12),
                   _SelfUpdateCard(updater: controller.selfUpdater),
                   const SizedBox(height: 12),
                   _DiagnosticsLogCard(
@@ -235,6 +237,202 @@ void showPdaSettingsSheet(BuildContext context, PdaController controller) {
       ),
     ),
   );
+}
+
+final class _AutoCompactCard extends StatelessWidget {
+  const _AutoCompactCard({required this.controller});
+
+  final PdaController controller;
+
+  static const List<({String id, String label, int? percent, int? tokens})>
+  _presets = <({String id, String label, int? percent, int? tokens})>[
+    (id: 'pct-70', label: '70%', percent: 70, tokens: null),
+    (id: 'pct-80', label: '80%', percent: 80, tokens: null),
+    (id: 'pct-90', label: '90%', percent: 90, tokens: null),
+    (id: 'tok-128k', label: '128k', percent: null, tokens: 128000),
+    (id: 'tok-200k', label: '200k', percent: null, tokens: 200000),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final s = controller.settings;
+    final enabled = s.autoCompactEnabled;
+
+    return Container(
+      key: const ValueKey<String>('settings-auto-compact-card'),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: c.bgSubtle,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: c.borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.compress_rounded,
+                size: 15,
+                color: enabled ? c.accentPrimary : c.textSecondary,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'Auto-Compact (Local)',
+                  style: PolyglotTypography.uiLabel(
+                    c.textPrimary,
+                    size: 12.5,
+                    weight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              Text(
+                s.autoCompactSummaryLabel,
+                style: PolyglotTypography.monoBadge(
+                  enabled ? c.accentPrimary : c.textMuted,
+                  size: 10.5,
+                ),
+              ),
+              const SizedBox(width: 8),
+              SizedBox(
+                height: 26,
+                child: Switch(
+                  key: const ValueKey<String>('settings-auto-compact-switch'),
+                  value: enabled,
+                  onChanged: (v) =>
+                      unawaited(controller.setAutoCompactPolicy(enabled: v)),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            enabled
+                ? 'Automatically compacts context when usage reaches the selected budget.'
+                : 'Off · Trigger compaction manually with /compact or enable a budget below.',
+            style: PolyglotTypography.uiLabel(c.textMuted, size: 11),
+          ),
+          const SizedBox(height: 9),
+          Row(
+            children: [
+              for (var i = 0; i < _presets.length; i++) ...[
+                if (i > 0) const SizedBox(width: 6),
+                Expanded(
+                  child: _AutoCompactPresetChip(
+                    presetKey: 'auto-compact-${_presets[i].id}',
+                    label: _presets[i].label,
+                    selected:
+                        enabled &&
+                        (_presets[i].tokens != null
+                            ? s.autoCompactBudgetTokens == _presets[i].tokens
+                            : (s.autoCompactBudgetTokens == null &&
+                                  s.autoCompactBudgetPercent ==
+                                      _presets[i].percent)),
+                    onTap: () => unawaited(
+                      controller.setAutoCompactPolicy(
+                        enabled: true,
+                        budgetPercent: _presets[i].percent,
+                        clearBudgetPercent: _presets[i].percent == null,
+                        budgetTokens: _presets[i].tokens,
+                        clearBudgetTokens: _presets[i].tokens == null,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          if (enabled) ...[
+            const SizedBox(height: 8),
+            InkWell(
+              key: const ValueKey<String>(
+                'settings-auto-compact-native-env-toggle',
+              ),
+              borderRadius: BorderRadius.circular(8),
+              onTap: () => unawaited(
+                controller.setAutoCompactPolicy(
+                  forwardNativeEnv: !s.autoCompactForwardNativeEnv,
+                ),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 3),
+                child: Row(
+                  children: [
+                    Icon(
+                      s.autoCompactForwardNativeEnv
+                          ? Icons.check_box_rounded
+                          : Icons.check_box_outline_blank_rounded,
+                      size: 16,
+                      color: s.autoCompactForwardNativeEnv
+                          ? c.accentPrimary
+                          : c.textMuted,
+                    ),
+                    const SizedBox(width: 7),
+                    Expanded(
+                      child: Text(
+                        'Forward budget to provider native auto-compact env',
+                        style: PolyglotTypography.uiLabel(
+                          c.textSecondary,
+                          size: 11,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+final class _AutoCompactPresetChip extends StatelessWidget {
+  const _AutoCompactPresetChip({
+    required this.presetKey,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String presetKey;
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Material(
+      color: selected ? c.bgAccentSubtle : c.bgElevated,
+      borderRadius: BorderRadius.circular(8),
+      child: InkWell(
+        key: ValueKey<String>(presetKey),
+        borderRadius: BorderRadius.circular(8),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 7),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(
+              color: selected ? c.accentPrimary : c.borderSubtle,
+            ),
+          ),
+          child: Text(
+            label,
+            style: PolyglotTypography.monoBadge(
+              selected ? c.accentPrimary : c.textSecondary,
+              size: 10.5,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 final class _KeepAliveTierCard extends StatelessWidget {

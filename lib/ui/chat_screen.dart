@@ -16,6 +16,7 @@ import 'widgets/approval_sheet_card.dart';
 import 'widgets/branch_track_bar.dart';
 import 'widgets/code_quick_bar.dart';
 import 'widgets/composer_attachments.dart';
+import 'widgets/composer_intellisense.dart';
 import 'widgets/transcript_entry_card.dart';
 
 /// Display row inside the bottom-anchored mobile transcript list.
@@ -62,6 +63,12 @@ final class _ChatScreenState extends State<ChatScreen> {
   String _dispatchMode = 'normal';
   String? _activeBranchId;
   PdaFanoutConfig? _armedFanout;
+  PdaComposerShellMode _shellMode = PdaComposerShellMode.none;
+  ComposerTrigger? _activeTrigger;
+  bool _popoverDismissed = false;
+  String _dismissedTriggerKey = '';
+  List<String> _workspaceFiles = const <String>[];
+  bool _loadingSuggestions = false;
   final List<PdaPendingAttachment> _pendingAttachments =
       <PdaPendingAttachment>[];
   final Map<String, HubRelayCancellationToken> _uploadCancelTokens =
@@ -73,6 +80,7 @@ final class _ChatScreenState extends State<ChatScreen> {
     super.initState();
     _scrollController.addListener(_onScroll);
     _composerFocusNode.addListener(_onFocusChanged);
+    _composerController.addListener(_onComposerChanged);
   }
 
   @override
@@ -93,12 +101,126 @@ final class _ChatScreenState extends State<ChatScreen> {
         );
       }
     }
+    _composerController.removeListener(_onComposerChanged);
     _composerFocusNode.removeListener(_onFocusChanged);
     _scrollController.removeListener(_onScroll);
     _scrollController.dispose();
     _composerController.dispose();
     _composerFocusNode.dispose();
     super.dispose();
+  }
+
+  void _onComposerChanged() {
+    final text = _composerController.text;
+    final sel = _composerController.selection;
+    final caret = sel.isValid ? sel.baseOffset : text.length;
+    final nextShellMode = detectComposerShellMode(text);
+    final parsedTrigger = parseComposerTrigger(text, caret);
+    final triggerKey = parsedTrigger == null
+        ? ''
+        : '${parsedTrigger.kind.name}:${parsedTrigger.replaceStart}';
+
+    var nextDismissed = _popoverDismissed;
+    var nextDismissedKey = _dismissedTriggerKey;
+    if (parsedTrigger == null || triggerKey != _dismissedTriggerKey) {
+      nextDismissed = false;
+      nextDismissedKey = '';
+    }
+
+    final shouldFetch =
+        parsedTrigger != null &&
+        !nextDismissed &&
+        (_activeTrigger?.kind != parsedTrigger.kind);
+
+    if (nextShellMode != _shellMode ||
+        parsedTrigger?.kind != _activeTrigger?.kind ||
+        parsedTrigger?.query != _activeTrigger?.query ||
+        parsedTrigger?.replaceStart != _activeTrigger?.replaceStart ||
+        parsedTrigger?.replaceEnd != _activeTrigger?.replaceEnd ||
+        nextDismissed != _popoverDismissed) {
+      setState(() {
+        _shellMode = nextShellMode;
+        _activeTrigger = parsedTrigger;
+        _popoverDismissed = nextDismissed;
+        _dismissedTriggerKey = nextDismissedKey;
+      });
+    }
+
+    if (shouldFetch) {
+      unawaited(_loadSuggestionsFor(parsedTrigger.kind));
+    }
+  }
+
+  Future<void> _loadSuggestionsFor(ComposerTriggerKind kind) async {
+    if (!mounted) return;
+    setState(() => _loadingSuggestions = true);
+    try {
+      if (kind == ComposerTriggerKind.slash) {
+        await widget.controller.ensureSkillsAndCommandsLoaded(
+          widget.nodeId,
+          widget.sessionId,
+        );
+      } else {
+        final files = await widget.controller.listWorkspaceFilesFor(
+          widget.nodeId,
+          widget.sessionId,
+        );
+        if (mounted) {
+          setState(() => _workspaceFiles = files);
+        }
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _loadingSuggestions = false);
+      }
+    }
+  }
+
+  void _toggleShellMode() {
+    final next = toggleComposerShellPrefix(_composerController.text);
+    _composerController.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: next.length),
+    );
+    _composerFocusNode.requestFocus();
+  }
+
+  void _exitShellMode() {
+    final next = stripComposerShellPrefix(_composerController.text);
+    _composerController.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: next.length),
+    );
+    _composerFocusNode.requestFocus();
+  }
+
+  void _applyTriggerReplacement(String insertText) {
+    final trigger = _activeTrigger;
+    if (trigger == null) return;
+    final text = _composerController.text;
+    final start = trigger.replaceStart.clamp(0, text.length);
+    final end = trigger.replaceEnd.clamp(start, text.length);
+    final nextText = text.replaceRange(start, end, insertText);
+    final nextOffset = start + insertText.length;
+    setState(() {
+      _activeTrigger = null;
+      _popoverDismissed = false;
+      _dismissedTriggerKey = '';
+    });
+    _composerController.value = TextEditingValue(
+      text: nextText,
+      selection: TextSelection.collapsed(offset: nextOffset),
+    );
+    _composerFocusNode.requestFocus();
+  }
+
+  void _dismissPopover() {
+    final trigger = _activeTrigger;
+    if (trigger == null) return;
+    setState(() {
+      _popoverDismissed = true;
+      _dismissedTriggerKey = '${trigger.kind.name}:${trigger.replaceStart}';
+    });
   }
 
   void _onFocusChanged() {
@@ -370,6 +492,11 @@ final class _ChatScreenState extends State<ChatScreen> {
         : 'normal';
     final activeBranchId = _activeBranchId;
     final armedFanout = activeBranchId == null ? _armedFanout : null;
+    final sessionMirror = widget.controller.mirrorFor(
+      widget.nodeId,
+      widget.sessionId,
+    );
+    final sessionBypassPermissions = _isSessionBypassPermissions(sessionMirror);
     setState(() => _sending = true);
     try {
       if (activeBranchId != null) {
@@ -379,6 +506,7 @@ final class _ChatScreenState extends State<ChatScreen> {
           sessionId: widget.sessionId,
           branchId: activeBranchId,
           prompt: text,
+          bypassPermissions: sessionBypassPermissions,
         );
       } else if (armedFanout != null && armedFanout.targets.isNotEmpty) {
         await widget.controller.broadcastBranches(
@@ -471,12 +599,17 @@ final class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _handleConfigureFanout(String currentAgentId) async {
+    final mirror = widget.controller.mirrorFor(
+      widget.nodeId,
+      widget.sessionId,
+    );
     final result = await showBranchFanoutSheet(
       context,
       controller: widget.controller,
       nodeId: widget.nodeId,
       currentAgentId: currentAgentId,
       initialConfig: _armedFanout,
+      defaultBypassPermissions: _isSessionBypassPermissions(mirror),
     );
     if (result == null || !mounted) return;
     setState(() {
@@ -774,6 +907,15 @@ final class _ChatScreenState extends State<ChatScreen> {
     return result;
   }
 
+  bool _isSessionBypassPermissions(RemoteSessionMirror? mirror) {
+    for (final opt in _effectiveConfigOptions(mirror)) {
+      if (_isModeOption(opt) && opt.currentValue == _kBypassPermissionsValue) {
+        return true;
+      }
+    }
+    return mirror?.header?.currentModeId == _kBypassPermissionsValue;
+  }
+
   Future<void> _applyConfigOption(
     HubRemoteConfigOption opt,
     String value,
@@ -904,8 +1046,40 @@ final class _ChatScreenState extends State<ChatScreen> {
           if (node != null && node.name.isNotEmpty) node.name,
         ];
 
+        final showCompletionPopover =
+            activeBranch == null &&
+            _activeTrigger != null &&
+            !_popoverDismissed;
+        final slashSuggestions =
+            showCompletionPopover &&
+                _activeTrigger!.kind == ComposerTriggerKind.slash
+            ? buildSlashSuggestions(
+                query: _activeTrigger!.query,
+                availableCommands: widget.controller.availableCommandsFor(
+                  widget.nodeId,
+                  widget.sessionId,
+                ),
+                skills: widget.controller.availableSkillsFor(
+                  widget.nodeId,
+                  widget.sessionId,
+                ),
+              )
+            : const <PdaSlashSuggestion>[];
+        final atSuggestions =
+            showCompletionPopover &&
+                _activeTrigger!.kind == ComposerTriggerKind.at
+            ? buildAtSuggestions(
+                query: _activeTrigger!.query,
+                workspaceFiles: _workspaceFiles,
+                sessions: widget.controller.mentionableSessionsFor(
+                  widget.nodeId,
+                  widget.sessionId,
+                ),
+              )
+            : const <PdaAtSuggestion>[];
         final showQuickBar =
-            _composerFocused || MediaQuery.viewInsetsOf(context).bottom > 80;
+            !showCompletionPopover &&
+            (_composerFocused || MediaQuery.viewInsetsOf(context).bottom > 80);
 
         return Scaffold(
           backgroundColor: colors.bgCanvas,
@@ -1143,6 +1317,19 @@ final class _ChatScreenState extends State<ChatScreen> {
                     runtimeState: runtimeState,
                     isLocal: isLocal,
                   ),
+                if (showCompletionPopover)
+                  PdaComposerCompletionPopover(
+                    kind: _activeTrigger!.kind,
+                    query: _activeTrigger!.query,
+                    slashItems: slashSuggestions,
+                    atItems: atSuggestions,
+                    loading: _loadingSuggestions,
+                    onSelectSlash: (item) =>
+                        _applyTriggerReplacement(item.insertText),
+                    onSelectAt: (item) =>
+                        _applyTriggerReplacement(item.insertText),
+                    onDismiss: _dismissPopover,
+                  ),
                 AnimatedSize(
                   duration: PolyglotMotion.fast(context),
                   curve: PolyglotMotion.easeOut,
@@ -1159,6 +1346,7 @@ final class _ChatScreenState extends State<ChatScreen> {
                       ? activeBranch.isRunning
                       : isRunning,
                   isLocal: isLocal,
+                  remoteNodeName: isLocal ? null : node?.name,
                   configOptions: effectiveOptions,
                   currentAgentId: currentAgentId,
                   currentAgentLabel: currentAgentLabel,
@@ -1606,6 +1794,7 @@ final class _ChatScreenState extends State<ChatScreen> {
     BuildContext context, {
     required bool isRunning,
     required bool isLocal,
+    String? remoteNodeName,
     required List<HubRemoteConfigOption> configOptions,
     required String currentAgentId,
     required String currentAgentLabel,
@@ -1614,8 +1803,17 @@ final class _ChatScreenState extends State<ChatScreen> {
   }) {
     final colors = context.colors;
     final inSideBranch = activeBranch != null;
+    final shellMode = inSideBranch ? PdaComposerShellMode.none : _shellMode;
+    final inShellMode = shellMode != PdaComposerShellMode.none;
+    final shellAccent = shellMode == PdaComposerShellMode.localOnly
+        ? colors.accentSecondary
+        : colors.accentPrimary;
     final steerSelected =
-        !inSideBranch && isRunning && isLocal && _dispatchMode == 'steer';
+        !inSideBranch &&
+        !inShellMode &&
+        isRunning &&
+        isLocal &&
+        _dispatchMode == 'steer';
     final armedFanout = inSideBranch ? null : _armedFanout;
     final showConfigBar =
         !inSideBranch &&
@@ -1633,6 +1831,15 @@ final class _ChatScreenState extends State<ChatScreen> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (inShellMode) ...[
+            PdaComposerShellPill(
+              mode: shellMode,
+              remoteNodeName: remoteNodeName,
+              onToggleMode: _toggleShellMode,
+              onExit: _exitShellMode,
+            ),
+            const SizedBox(height: 6),
+          ],
           if (armedFanout != null) ...[
             _buildArmedFanoutStrip(colors, armedFanout, currentAgentId),
             const SizedBox(height: 6),
@@ -1659,10 +1866,17 @@ final class _ChatScreenState extends State<ChatScreen> {
           Container(
             padding: const EdgeInsets.fromLTRB(6, 4, 6, 4),
             decoration: BoxDecoration(
-              color: colors.bgSubtle,
+              color: inShellMode
+                  ? Color.alphaBlend(
+                      shellAccent.withValues(alpha: context.isDark ? 0.08 : 0.05),
+                      colors.bgSubtle,
+                    )
+                  : colors.bgSubtle,
               borderRadius: BorderRadius.circular(20),
               border: Border.all(
-                color: steerSelected
+                color: inShellMode
+                    ? shellAccent.withValues(alpha: 0.85)
+                    : steerSelected
                     ? colors.accentPrimary
                     : _composerFocused
                     ? colors.accentPrimary.withValues(alpha: 0.75)
@@ -1672,7 +1886,22 @@ final class _ChatScreenState extends State<ChatScreen> {
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
-                if (!inSideBranch)
+                if (inShellMode)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(6, 0, 6, 9),
+                    child: Text(
+                      shellMode == PdaComposerShellMode.localOnly
+                          ? '!! \$'
+                          : '! \$',
+                      key: const ValueKey<String>('composer-shell-prefix-badge'),
+                      style: PolyglotTypography.mono(
+                        shellAccent,
+                        size: 13,
+                        weight: FontWeight.w700,
+                      ),
+                    ),
+                  )
+                else if (!inSideBranch)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 2, right: 4),
                     child: SizedBox(
@@ -1715,12 +1944,23 @@ final class _ChatScreenState extends State<ChatScreen> {
                     minLines: 1,
                     maxLines: 5,
                     textInputAction: TextInputAction.newline,
-                    style: PolyglotTypography.body(
-                      colors.textPrimary,
-                      size: 14,
-                    ).copyWith(height: 1.45),
+                    style:
+                        (inShellMode
+                                ? PolyglotTypography.mono(
+                                    colors.textPrimary,
+                                    size: 13.5,
+                                  )
+                                : PolyglotTypography.body(
+                                    colors.textPrimary,
+                                    size: 14,
+                                  ))
+                            .copyWith(height: 1.45),
                     decoration: InputDecoration(
-                      hintText: inSideBranch
+                      hintText: inShellMode
+                          ? (shellMode == PdaComposerShellMode.localOnly
+                                ? 'Run private shell command…'
+                                : 'Run shell command (shared with agent)…')
+                          : inSideBranch
                           ? 'Follow up in ${activeBranch.displayLabel}…'
                           : armedFanout != null
                           ? 'Broadcast prompt to ${armedFanout.targets.length} branches…'
@@ -1730,7 +1970,7 @@ final class _ChatScreenState extends State<ChatScreen> {
                           ? 'Steer active turn immediately…'
                           : isRunning
                           ? 'Queue follow-up prompt or !cmd…'
-                          : 'Ask or type /compact, !cmd…',
+                          : 'Ask or type /cmd, @file, !cmd…',
                       hintStyle: PolyglotTypography.body(
                         colors.textMuted,
                         size: 13.5,
@@ -1781,14 +2021,18 @@ final class _ChatScreenState extends State<ChatScreen> {
                     width: 34,
                     height: 34,
                     child: IconButton(
-                      tooltip: steerSelected
+                      tooltip: inShellMode
+                          ? 'Run shell command'
+                          : steerSelected
                           ? 'Steer turn'
                           : isRunning
                           ? 'Queue prompt'
                           : 'Send',
                       padding: EdgeInsets.zero,
                       style: IconButton.styleFrom(
-                        backgroundColor: colors.accentPrimary,
+                        backgroundColor: inShellMode
+                            ? shellAccent
+                            : colors.accentPrimary,
                         foregroundColor: colors.accentOnPrimary,
                       ),
                       onPressed: _sending ? null : _handleSend,
@@ -1802,7 +2046,9 @@ final class _ChatScreenState extends State<ChatScreen> {
                               ),
                             )
                           : Icon(
-                              steerSelected
+                              inShellMode
+                                  ? Icons.play_arrow_rounded
+                                  : steerSelected
                                   ? Icons.bolt_rounded
                                   : isRunning
                                   ? Icons.playlist_add_rounded

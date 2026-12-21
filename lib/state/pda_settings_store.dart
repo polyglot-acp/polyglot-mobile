@@ -18,31 +18,55 @@ final class PdaSettings {
     this.accentId = 'supernova',
     this.sleepTier = 'l1',
     this.phoneUseEnabled = false,
+    this.autoCompactEnabled = false,
+    this.autoCompactBudgetPercent,
+    this.autoCompactBudgetTokens,
+    this.autoCompactForwardNativeEnv = true,
   });
 
-  factory PdaSettings.fromJson(Map<String, Object?> json) => PdaSettings(
-    serverUrl: (json['serverUrl'] as String?)?.trim() ?? '',
-    token: (json['token'] as String?)?.trim() ?? '',
-    deviceId: (json['deviceId'] as String?)?.trim() ?? '',
-    deviceName: ((json['deviceName'] as String?)?.trim().isNotEmpty ?? false)
-        ? (json['deviceName']! as String).trim()
-        : 'Polyglot PDA',
-    themeMode: switch (json['themeMode']) {
-      'light' => 'light',
-      'system' => 'system',
-      _ => 'dark',
-    },
-    accentId: ((json['accentId'] as String?)?.trim().isNotEmpty ?? false)
-        ? (json['accentId']! as String).trim()
-        : 'supernova',
-    sleepTier: switch (json['sleepTier']) {
-      'l0' => 'l0',
-      'l2' => 'l2',
-      'l3' => 'l3',
-      _ => 'l1',
-    },
-    phoneUseEnabled: json['phoneUseEnabled'] == true,
-  );
+  factory PdaSettings.fromJson(Map<String, Object?> json) {
+    final rawPct = json['autoCompactBudgetPercent'];
+    final parsedPct = rawPct is num ? rawPct.toInt() : null;
+    final budgetPercent = (parsedPct != null && parsedPct >= 1 && parsedPct <= 99)
+        ? parsedPct
+        : null;
+    final rawTokens = json['autoCompactBudgetTokens'];
+    final parsedTokens = rawTokens is num ? rawTokens.toInt() : null;
+    final budgetTokens = (parsedTokens != null && parsedTokens > 0)
+        ? parsedTokens
+        : null;
+
+    return PdaSettings(
+      serverUrl: (json['serverUrl'] as String?)?.trim() ?? '',
+      token: (json['token'] as String?)?.trim() ?? '',
+      deviceId: (json['deviceId'] as String?)?.trim() ?? '',
+      deviceName: ((json['deviceName'] as String?)?.trim().isNotEmpty ?? false)
+          ? (json['deviceName']! as String).trim()
+          : 'Polyglot PDA',
+      themeMode: switch (json['themeMode']) {
+        'light' => 'light',
+        'system' => 'system',
+        _ => 'dark',
+      },
+      accentId: ((json['accentId'] as String?)?.trim().isNotEmpty ?? false)
+          ? (json['accentId']! as String).trim()
+          : 'supernova',
+      sleepTier: switch (json['sleepTier']) {
+        'l0' => 'l0',
+        'l2' => 'l2',
+        'l3' => 'l3',
+        _ => 'l1',
+      },
+      phoneUseEnabled: json['phoneUseEnabled'] == true,
+      autoCompactEnabled: json['autoCompactEnabled'] == true,
+      autoCompactBudgetPercent: budgetPercent,
+      autoCompactBudgetTokens: budgetTokens,
+      autoCompactForwardNativeEnv:
+          json['autoCompactForwardNativeEnv'] is bool
+              ? json['autoCompactForwardNativeEnv']! as bool
+              : true,
+    );
+  }
 
   /// Normalized Relay Hub base URL (for example `https://hub.example.com`).
   final String serverUrl;
@@ -69,7 +93,50 @@ final class PdaSettings {
   /// Opt-in master switch for on-device Phone Use (`polyglot_phone_use` MCP).
   final bool phoneUseEnabled;
 
+  /// Enables deterministic post-turn/mid-turn auto-compaction in `acpd-core`
+  /// (ADR 0004 `CompactionPolicy.postTurnAutoCompact`).
+  final bool autoCompactEnabled;
+
+  /// Optional context window percentage threshold (`1..99`) used when
+  /// [autoCompactBudgetTokens] is unset.
+  final int? autoCompactBudgetPercent;
+
+  /// Optional absolute token budget (e.g. `128000`, `200000`); takes
+  /// precedence over [autoCompactBudgetPercent] when set.
+  final int? autoCompactBudgetTokens;
+
+  /// When `true` (default), forwards the configured budget into the provider's
+  /// native auto-compact environment variable when declared.
+  final bool autoCompactForwardNativeEnv;
+
   bool get isPaired => serverUrl.trim().isNotEmpty && token.trim().isNotEmpty;
+
+  /// Serializes the active auto-compaction policy into the exact camelCase wire
+  /// payload consumed by `acpd-core`'s `CompactionPolicy`.
+  Map<String, Object?> toCompactionPolicyJson() => <String, Object?>{
+    'postTurnAutoCompact': autoCompactEnabled,
+    if (autoCompactBudgetTokens != null && autoCompactBudgetTokens! > 0)
+      'budgetTokens': autoCompactBudgetTokens,
+    if (autoCompactBudgetTokens == null &&
+        autoCompactBudgetPercent != null &&
+        autoCompactBudgetPercent! >= 1 &&
+        autoCompactBudgetPercent! <= 99)
+      'budgetPercent': autoCompactBudgetPercent,
+    'forwardNativeEnv': autoCompactForwardNativeEnv,
+  };
+
+  /// Concise human-readable badge summarizing the configured auto-compact rule.
+  String get autoCompactSummaryLabel {
+    if (!autoCompactEnabled) return 'Off';
+    if (autoCompactBudgetTokens != null && autoCompactBudgetTokens! > 0) {
+      final k = autoCompactBudgetTokens! ~/ 1000;
+      return k > 0 ? 'On · ${k}k' : 'On · ${autoCompactBudgetTokens!}';
+    }
+    if (autoCompactBudgetPercent != null) {
+      return 'On · $autoCompactBudgetPercent%';
+    }
+    return 'On · Native';
+  }
 
   PdaSettings copyWith({
     String? serverUrl,
@@ -80,6 +147,12 @@ final class PdaSettings {
     String? accentId,
     String? sleepTier,
     bool? phoneUseEnabled,
+    bool? autoCompactEnabled,
+    int? autoCompactBudgetPercent,
+    bool clearAutoCompactBudgetPercent = false,
+    int? autoCompactBudgetTokens,
+    bool clearAutoCompactBudgetTokens = false,
+    bool? autoCompactForwardNativeEnv,
   }) => PdaSettings(
     serverUrl: serverUrl ?? this.serverUrl,
     token: token ?? this.token,
@@ -89,6 +162,15 @@ final class PdaSettings {
     accentId: accentId ?? this.accentId,
     sleepTier: sleepTier ?? this.sleepTier,
     phoneUseEnabled: phoneUseEnabled ?? this.phoneUseEnabled,
+    autoCompactEnabled: autoCompactEnabled ?? this.autoCompactEnabled,
+    autoCompactBudgetPercent: clearAutoCompactBudgetPercent
+        ? null
+        : (autoCompactBudgetPercent ?? this.autoCompactBudgetPercent),
+    autoCompactBudgetTokens: clearAutoCompactBudgetTokens
+        ? null
+        : (autoCompactBudgetTokens ?? this.autoCompactBudgetTokens),
+    autoCompactForwardNativeEnv:
+        autoCompactForwardNativeEnv ?? this.autoCompactForwardNativeEnv,
   );
 
   PdaSettings clearPairing() => copyWith(
@@ -105,6 +187,12 @@ final class PdaSettings {
     'accentId': accentId,
     'sleepTier': sleepTier,
     'phoneUseEnabled': phoneUseEnabled,
+    'autoCompactEnabled': autoCompactEnabled,
+    if (autoCompactBudgetPercent != null)
+      'autoCompactBudgetPercent': autoCompactBudgetPercent,
+    if (autoCompactBudgetTokens != null)
+      'autoCompactBudgetTokens': autoCompactBudgetTokens,
+    'autoCompactForwardNativeEnv': autoCompactForwardNativeEnv,
   };
 }
 

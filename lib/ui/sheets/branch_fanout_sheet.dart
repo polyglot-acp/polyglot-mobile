@@ -40,6 +40,7 @@ Future<PdaFanoutSheetResult?> showBranchFanoutSheet(
   required String nodeId,
   required String currentAgentId,
   PdaFanoutConfig? initialConfig,
+  bool defaultBypassPermissions = false,
 }) {
   final colors = context.colors;
   return showModalBottomSheet<PdaFanoutSheetResult>(
@@ -58,6 +59,7 @@ Future<PdaFanoutSheetResult?> showBranchFanoutSheet(
       nodeId: nodeId,
       currentAgentId: currentAgentId,
       initialConfig: initialConfig,
+      defaultBypassPermissions: defaultBypassPermissions,
     ),
   );
 }
@@ -82,12 +84,14 @@ final class _BranchFanoutSheet extends StatefulWidget {
     required this.nodeId,
     required this.currentAgentId,
     this.initialConfig,
+    this.defaultBypassPermissions = false,
   });
 
   final PdaController controller;
   final String nodeId;
   final String currentAgentId;
   final PdaFanoutConfig? initialConfig;
+  final bool defaultBypassPermissions;
 
   @override
   State<_BranchFanoutSheet> createState() => _BranchFanoutSheetState();
@@ -142,6 +146,7 @@ final class _BranchFanoutSheetState extends State<_BranchFanoutSheet> {
               agentId: fallbackId,
               modelId: models[0].value,
               thoughtLevel: _defaultThoughtFor(fallbackId),
+              bypassPermissions: widget.defaultBypassPermissions,
             ),
           );
           _targets.add(
@@ -149,6 +154,7 @@ final class _BranchFanoutSheetState extends State<_BranchFanoutSheet> {
               agentId: fallbackId,
               modelId: models[1].value,
               thoughtLevel: _defaultThoughtFor(fallbackId),
+              bypassPermissions: widget.defaultBypassPermissions,
             ),
           );
         } else {
@@ -206,6 +212,7 @@ final class _BranchFanoutSheetState extends State<_BranchFanoutSheet> {
       agentId: agentId,
       modelId: modelId,
       thoughtLevel: _defaultThoughtFor(agentId),
+      bypassPermissions: widget.defaultBypassPermissions,
     );
   }
 
@@ -453,6 +460,7 @@ final class _BranchFanoutSheetState extends State<_BranchFanoutSheet> {
                 ),
               ),
               InkWell(
+                key: ValueKey<String>('fanout-bypass-$index'),
                 borderRadius: BorderRadius.circular(999),
                 onTap: () => setState(
                   () => target.bypassPermissions = !target.bypassPermissions,
@@ -474,7 +482,7 @@ final class _BranchFanoutSheetState extends State<_BranchFanoutSheet> {
                     ),
                   ),
                   child: Text(
-                    target.bypassPermissions ? '⚡ Bypass' : 'Ask',
+                    target.bypassPermissions ? '⚡ Bypass' : 'Read-only',
                     style: PolyglotTypography.monoBadge(
                       target.bypassPermissions
                           ? colors.accentPrimary

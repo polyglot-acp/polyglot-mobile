@@ -206,7 +206,7 @@ void main() {
       expect(find.text('Run unit tests'), findsOneWidget);
       expect(find.text('Thought'), findsOneWidget);
       expect(find.text('flutter test'), findsOneWidget);
-      expect(find.text('\$ git status -s'), findsOneWidget);
+      expect(find.text('! \$ git status -s'), findsOneWidget);
       expect(find.text('Permission Required'), findsOneWidget);
       expect(find.text('Allow once'), findsOneWidget);
       expect(find.text('Reject'), findsOneWidget);

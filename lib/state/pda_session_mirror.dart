@@ -43,6 +43,7 @@ final class PdaSessionRuntimeState {
     this.steerBufferedPrompts = const <PdaQueuedPrompt>[],
     this.plan = const <Map<String, Object?>>[],
     this.sideBranches = const <PdaSideBranch>[],
+    this.availableCommands = const <HubRemoteCommandSummary>[],
   });
 
   final String activityState;
@@ -55,6 +56,7 @@ final class PdaSessionRuntimeState {
   final List<PdaQueuedPrompt> steerBufferedPrompts;
   final List<Map<String, Object?>> plan;
   final List<PdaSideBranch> sideBranches;
+  final List<HubRemoteCommandSummary> availableCommands;
 
   bool get isSteering => steerPhase.isNotEmpty && steerPhase != 'idle';
   bool get hasQueuedWork =>
@@ -76,6 +78,7 @@ final class PdaSessionRuntimeState {
     List<PdaQueuedPrompt>? steerBufferedPrompts,
     List<Map<String, Object?>>? plan,
     List<PdaSideBranch>? sideBranches,
+    List<HubRemoteCommandSummary>? availableCommands,
   }) => PdaSessionRuntimeState(
     activityState: activityState ?? this.activityState,
     detail: clearDetail ? null : (detail ?? this.detail),
@@ -91,6 +94,7 @@ final class PdaSessionRuntimeState {
     steerBufferedPrompts: steerBufferedPrompts ?? this.steerBufferedPrompts,
     plan: plan ?? this.plan,
     sideBranches: sideBranches ?? this.sideBranches,
+    availableCommands: availableCommands ?? this.availableCommands,
   );
 }
 
@@ -220,6 +224,29 @@ final class PdaSessionMirrorStore {
   /// Returns tracked ADR 0007 side branches for `(nodeId, sessionId)`.
   List<PdaSideBranch> sideBranchesFor(String nodeId, String sessionId) =>
       runtimeStateFor(nodeId, sessionId).sideBranches;
+
+  /// Returns tracked ACP slash commands (`availableCommands`) for
+  /// `(nodeId, sessionId)`.
+  List<HubRemoteCommandSummary> availableCommandsFor(
+    String nodeId,
+    String sessionId,
+  ) => runtimeStateFor(nodeId, sessionId).availableCommands;
+
+  static List<HubRemoteCommandSummary> _parseCommands(Object? raw) {
+    if (raw is! List) return const <HubRemoteCommandSummary>[];
+    final cmds = <HubRemoteCommandSummary>[];
+    final seen = <String>{};
+    for (final entry in raw) {
+      if (entry is! Map) continue;
+      final parsed = HubRemoteCommandSummary.fromJson(
+        entry.map((k, v) => MapEntry(k.toString(), v)),
+      );
+      final name = parsed.name.trim();
+      if (name.isEmpty || !seen.add(name.toLowerCase())) continue;
+      cmds.add(parsed);
+    }
+    return List<HubRemoteCommandSummary>.unmodifiable(cmds);
+  }
 
   /// Merges freshly spawned side branches returned by
   /// `session.branch.broadcast.result` so the UI shows branch tabs immediately
@@ -871,6 +898,12 @@ final class PdaSessionMirrorStore {
     final parsedSideBranches = env.payload.containsKey('sideBranches')
         ? PdaSideBranch.listFromJson(env.payload['sideBranches'])
         : (_runtimeStates[key]?.sideBranches ?? const <PdaSideBranch>[]);
+    final parsedCommands = env.payload.containsKey('availableCommands')
+        ? _parseCommands(env.payload['availableCommands'])
+        : (providerChanged
+              ? const <HubRemoteCommandSummary>[]
+              : (_runtimeStates[key]?.availableCommands ??
+                    const <HubRemoteCommandSummary>[]));
 
     _runtimeStates[key] = PdaSessionRuntimeState(
       activityState: rawActivity.isNotEmpty ? rawActivity : 'idle',
@@ -883,6 +916,7 @@ final class PdaSessionMirrorStore {
       steerBufferedPrompts: steerBuffered,
       plan: List<Map<String, Object?>>.unmodifiable(parsedPlan),
       sideBranches: parsedSideBranches,
+      availableCommands: parsedCommands,
     );
 
     _mirrors[key] =
@@ -1077,6 +1111,12 @@ final class PdaSessionMirrorStore {
                       m.map((k, v) => MapEntry(k.toString(), v)),
                     ),
                   ),
+            );
+          }
+        case 'commands_replace':
+          if (op['commands'] is List) {
+            runtimeState = runtimeState.copyWith(
+              availableCommands: _parseCommands(op['commands']),
             );
           }
         case 'entry_update':

@@ -701,6 +701,14 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
     final colors = context.colors;
     final exitCode = entry.exitCode;
     final failed = exitCode != null && exitCode != 0;
+    final isLocalOnly = !entry.sharedWithAgent;
+    final modeAccent = isLocalOnly
+        ? colors.accentSecondary
+        : colors.accentPrimary;
+    final modePrefix = isLocalOnly ? '!!' : '!';
+    final visibilityLabel = isLocalOnly
+        ? 'Local only'
+        : (entry.contextDelivered ? 'Shared' : 'Queued');
     final combinedOutput = <String>[
       if (entry.stdout.isNotEmpty) entry.stdout,
       if (entry.stderr.isNotEmpty) entry.stderr,
@@ -709,11 +717,14 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 6),
       child: Container(
+        key: ValueKey<String>('shell-card-${entry.id}'),
         decoration: BoxDecoration(
           color: PolyglotTypography.codeBlockCanvas(isDark: context.isDark),
           borderRadius: BorderRadius.circular(10),
           border: Border.all(
-            color: failed ? colors.statusDanger : colors.borderSubtle,
+            color: failed
+                ? colors.statusDanger
+                : modeAccent.withValues(alpha: 0.38),
           ),
         ),
         child: Column(
@@ -722,8 +733,9 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
               decoration: BoxDecoration(
-                color: PolyglotTypography.codeBlockHeader(
-                  isDark: context.isDark,
+                color: Color.alphaBlend(
+                  modeAccent.withValues(alpha: context.isDark ? 0.08 : 0.06),
+                  PolyglotTypography.codeBlockHeader(isDark: context.isDark),
                 ),
                 borderRadius: const BorderRadius.vertical(
                   top: Radius.circular(9),
@@ -731,19 +743,27 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
               ),
               child: Row(
                 children: [
+                  Icon(
+                    isLocalOnly
+                        ? Icons.visibility_off_outlined
+                        : Icons.terminal_rounded,
+                    size: 13.5,
+                    color: failed ? colors.statusDanger : modeAccent,
+                  ),
+                  const SizedBox(width: 6),
                   StatusDot(
                     color: entry.isRunning
-                        ? colors.accentPrimary
+                        ? modeAccent
                         : failed
                         ? colors.statusDanger
                         : colors.statusOk,
-                    size: 6,
+                    size: 5.5,
                     pulsing: entry.isRunning,
                   ),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 7),
                   Expanded(
                     child: Text(
-                      '\$ ${entry.command ?? entry.text}',
+                      '$modePrefix \$ ${entry.command ?? entry.text}',
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: PolyglotTypography.mono(
@@ -753,8 +773,33 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
                       ),
                     ),
                   ),
+                  const SizedBox(width: 6),
+                  Container(
+                    key: ValueKey<String>('shell-visibility-${entry.id}'),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: modeAccent.withValues(
+                        alpha: context.isDark ? 0.16 : 0.11,
+                      ),
+                      borderRadius: BorderRadius.circular(5),
+                      border: Border.all(
+                        color: modeAccent.withValues(alpha: 0.35),
+                      ),
+                    ),
+                    child: Text(
+                      visibilityLabel,
+                      style: PolyglotTypography.monoBadge(
+                        modeAccent,
+                        size: 9.5,
+                        weight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
                   if (exitCode != null) ...[
-                    const SizedBox(width: 8),
+                    const SizedBox(width: 6),
                     KbdBadge(label: 'exit $exitCode', highlight: failed),
                   ],
                 ],

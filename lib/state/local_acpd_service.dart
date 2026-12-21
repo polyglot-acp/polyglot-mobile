@@ -400,6 +400,44 @@ final class LocalAcpdService {
   bool _initialized = false;
   bool _disposed = false;
   int _shellEntrySeq = 0;
+  Map<String, Object?> _compactionPolicy = const <String, Object?>{
+    'postTurnAutoCompact': false,
+    'forwardNativeEnv': true,
+  };
+
+  /// Updates the active `CompactionPolicy` applied to newly created, hydrated,
+  /// provider-switched, and (optionally) currently loaded local sessions.
+  void setCompactionPolicy(
+    Map<String, Object?> policy, {
+    bool syncExistingSessions = true,
+  }) {
+    _compactionPolicy = Map<String, Object?>.unmodifiable(policy);
+    if (!syncExistingSessions || !isAvailable || _disposed) return;
+    final sessions = _localNode?.sessions ?? const <HubRemoteSession>[];
+    for (final s in sessions) {
+      if (s.id.trim().isEmpty) continue;
+      unawaited(_syncSessionCompactionPolicy(s.id));
+    }
+  }
+
+  Future<void> _syncSessionCompactionPolicy(String sessionId) async {
+    try {
+      final env = HubEnvelope(
+        type: LocalHubMessageType.sessionUpdate,
+        nodeId: kLocalPhoneNodeId,
+        payload: <String, Object?>{
+          'sessionId': sessionId,
+          'compactionPolicy': _compactionPolicy,
+        },
+      );
+      await _sendCorrelated(env);
+    } catch (err) {
+      PdaDiagnosticsLog.instance.warn(
+        'local',
+        'Failed syncing compactionPolicy for $sessionId: $err',
+      );
+    }
+  }
 
   LocalRuntimeDiagnostics get diagnostics => _diagnostics;
   LocalRuntimeStatus get runtimeStatus => _runtimeStatus;
@@ -805,6 +843,7 @@ final class LocalAcpdService {
       try {
         final mcpServers = await _resolveMcpServers(rec.sessionId);
         final hydratePayload = rec.toHydratePayload();
+        hydratePayload['compactionPolicy'] = _compactionPolicy;
         if (mcpServers.isNotEmpty) {
           hydratePayload['mcpServers'] = mcpServers;
         }
@@ -1244,6 +1283,7 @@ final class LocalAcpdService {
         if (bypassPermissions) 'bypassPermissions': true,
         if (seededConfigOptions.isNotEmpty)
           'configOptions': seededConfigOptions,
+        'compactionPolicy': _compactionPolicy,
         if (mcpServers.isNotEmpty) 'mcpServers': mcpServers,
       },
     );
@@ -1563,6 +1603,7 @@ final class LocalAcpdService {
           'targetModelLabel': targetModelLabel.trim(),
         if (summaryNote != null && summaryNote.trim().isNotEmpty)
           'summaryNote': summaryNote.trim(),
+        'compactionPolicy': _compactionPolicy,
         if (mcpServers.isNotEmpty) 'mcpServers': mcpServers,
       },
     );
