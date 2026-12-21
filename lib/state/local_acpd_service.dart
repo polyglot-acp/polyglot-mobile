@@ -344,6 +344,12 @@ final class LocalAcpdService {
     _mcpServersProvider = provider;
   }
 
+  /// Resolves the active loopback MCP server specs for [sessionId] (used both
+  /// by local UI prompts and by `PdaRelayHostBridge` when forwarding remote
+  /// peer prompts into this phone's embedded engine).
+  Future<List<Map<String, Object?>>> resolveMcpServers(String? sessionId) =>
+      _resolveMcpServers(sessionId);
+
   Future<List<Map<String, Object?>>> _resolveMcpServers(
     String? sessionId,
   ) async {

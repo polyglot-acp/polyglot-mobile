@@ -82,6 +82,8 @@ void showPdaSettingsSheet(BuildContext context, PdaController controller) {
                   const SizedBox(height: 12),
                   _PhoneUseCard(controller: controller),
                   const SizedBox(height: 12),
+                  _RelayNodeModeCard(controller: controller),
+                  const SizedBox(height: 12),
                   _KeepAliveTierCard(controller: controller),
                   const SizedBox(height: 12),
                   _AutoCompactCard(controller: controller),
@@ -237,6 +239,135 @@ void showPdaSettingsSheet(BuildContext context, PdaController controller) {
       ),
     ),
   );
+}
+
+final class _RelayNodeModeCard extends StatelessWidget {
+  const _RelayNodeModeCard({required this.controller});
+
+  final PdaController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final enabled = controller.shareAsRelayNode;
+    final paired = controller.isPaired;
+    final registered = controller.isRegisteredAsRelayNode;
+    final registering = controller.relayNodeRegistering;
+    final roleUpgradeRequired = controller.relayNodeRoleUpgradeRequired;
+    final regError = controller.relayNodeRegistrationError;
+
+    final String statusLabel;
+    final Color statusColor;
+    if (!enabled) {
+      statusLabel = 'Off';
+      statusColor = c.textMuted;
+    } else if (!paired) {
+      statusLabel = 'Not paired';
+      statusColor = c.textMuted;
+    } else if (roleUpgradeRequired) {
+      statusLabel = 'Re-pair needed';
+      statusColor = c.accentSecondary;
+    } else if (registering) {
+      statusLabel = 'Registering…';
+      statusColor = c.accentPrimary;
+    } else if (registered && controller.isConnected) {
+      statusLabel = 'Online · Node';
+      statusColor = c.statusOk;
+    } else if (regError != null && regError.isNotEmpty) {
+      statusLabel = 'Error';
+      statusColor = c.statusDanger;
+    } else {
+      statusLabel = 'Standby';
+      statusColor = c.accentPrimary;
+    }
+
+    return Container(
+      key: const ValueKey<String>('settings-relay-node-card'),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: c.bgSubtle,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: registered && enabled
+              ? c.statusOk.withValues(alpha: 0.45)
+              : c.borderSubtle,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.hub_outlined,
+                size: 15,
+                color: registered && enabled
+                    ? c.statusOk
+                    : (enabled ? c.accentPrimary : c.textSecondary),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'Expose Phone as Relay Node',
+                  style: PolyglotTypography.uiLabel(
+                    c.textPrimary,
+                    size: 12.5,
+                    weight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              Text(
+                statusLabel,
+                style: PolyglotTypography.monoBadge(statusColor, size: 10.5),
+              ),
+              const SizedBox(width: 8),
+              SizedBox(
+                height: 26,
+                child: Switch(
+                  key: const ValueKey<String>('settings-relay-node-switch'),
+                  value: enabled,
+                  onChanged: controller.canUseLocalMode
+                      ? (v) => unawaited(controller.setShareAsRelayNode(v))
+                      : null,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            enabled
+                ? 'Registers this phone as a controllable Node on the Relay Hub so Desktop/Web peers can view sessions, run local agents, and invoke MCP tools (including Phone Use when enabled). Pair with L2 Standby Node for background availability.'
+                : 'Off · Phone acts as a Relay client only. Enable to let your Desktop or Web Polyglot control this phone symmetrically.',
+            style: PolyglotTypography.uiLabel(c.textMuted, size: 11),
+          ),
+          if (regError != null && regError.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
+              decoration: BoxDecoration(
+                color: (roleUpgradeRequired ? c.accentSecondary : c.statusDanger)
+                    .withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color:
+                      (roleUpgradeRequired ? c.accentSecondary : c.statusDanger)
+                          .withValues(alpha: 0.4),
+                ),
+              ),
+              child: Text(
+                regError,
+                style: PolyglotTypography.uiLabel(
+                  roleUpgradeRequired ? c.accentSecondary : c.statusDanger,
+                  size: 11,
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
 }
 
 final class _AutoCompactCard extends StatelessWidget {

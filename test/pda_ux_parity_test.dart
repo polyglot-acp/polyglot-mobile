@@ -316,15 +316,21 @@ void main() {
         await tester.tap(find.text('Open Settings'));
         await tester.pumpAndSettle();
 
+        final compactCard = find.byKey(
+          const ValueKey<String>('settings-auto-compact-card'),
+        );
+        expect(compactCard, findsOneWidget);
         expect(
-          find.byKey(const ValueKey<String>('settings-auto-compact-card')),
+          find.descendant(of: compactCard, matching: find.text('Off')),
           findsOneWidget,
         );
-        expect(find.text('Off'), findsOneWidget);
 
-        await tester.tap(
-          find.byKey(const ValueKey<String>('settings-auto-compact-switch')),
+        final compactSwitch = find.byKey(
+          const ValueKey<String>('settings-auto-compact-switch'),
         );
+        await tester.ensureVisible(compactSwitch);
+        await tester.pumpAndSettle();
+        await tester.tap(compactSwitch);
         await tester.pumpAndSettle();
         expect(controller.settings.autoCompactEnabled, isTrue);
         expect(controller.settings.autoCompactBudgetPercent, 80);

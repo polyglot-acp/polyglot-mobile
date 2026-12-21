@@ -138,6 +138,38 @@ final class PdaMcpServer {
   int? get port => _server?.port;
   int get appToolCount => _appToolDefinitions.length;
   int get phoneUseToolCount => _phoneUseToolDefinitions.length;
+
+  /// Executes a local `polyglot_*` or `pu_*` MCP tool on behalf of an inbound
+  /// Relay Hub `node.mcp.call` request when this phone is registered as a
+  /// controllable Node.
+  Future<PdaMcpToolResult?> executeRemoteMcpTool({
+    required String toolName,
+    required Map<String, Object?> args,
+    String? callerSessionId,
+  }) async {
+    final clean = toolName.trim();
+    if (clean.isEmpty) return null;
+    if (clean.startsWith('pu_')) {
+      final pu = phoneUseService;
+      if (pu == null || !pu.isEnabled) {
+        return PdaMcpToolResult.error(
+          HttpStatus.forbidden,
+          'Phone Use is disabled in Polyglot PDA Settings.',
+        );
+      }
+      final result = await _executePhoneUseTool(pu, clean, args);
+      final ok = result['ok'] != false;
+      return PdaMcpToolResult(
+        statusCode: ok ? HttpStatus.ok : HttpStatus.badRequest,
+        body: result,
+      );
+    }
+    return _executeAppTool(
+      toolName: clean,
+      args: args,
+      callerSessionId: callerSessionId,
+    );
+  }
   bool get isPhoneUseExposed => phoneUseService?.isEnabled == true;
 
   @visibleForTesting

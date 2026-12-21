@@ -18,6 +18,7 @@ final class PdaSettings {
     this.accentId = 'supernova',
     this.sleepTier = 'l1',
     this.phoneUseEnabled = false,
+    this.shareAsRelayNode = false,
     this.autoCompactEnabled = false,
     this.autoCompactBudgetPercent,
     this.autoCompactBudgetTokens,
@@ -58,6 +59,7 @@ final class PdaSettings {
         _ => 'l1',
       },
       phoneUseEnabled: json['phoneUseEnabled'] == true,
+      shareAsRelayNode: json['shareAsRelayNode'] == true,
       autoCompactEnabled: json['autoCompactEnabled'] == true,
       autoCompactBudgetPercent: budgetPercent,
       autoCompactBudgetTokens: budgetTokens,
@@ -92,6 +94,10 @@ final class PdaSettings {
 
   /// Opt-in master switch for on-device Phone Use (`polyglot_phone_use` MCP).
   final bool phoneUseEnabled;
+
+  /// Opt-in switch that registers this phone's embedded `acpd-ffi` engine as a
+  /// controllable `dual` Node on the paired Relay Hub (`node.register`).
+  final bool shareAsRelayNode;
 
   /// Enables deterministic post-turn/mid-turn auto-compaction in `acpd-core`
   /// (ADR 0004 `CompactionPolicy.postTurnAutoCompact`).
@@ -147,6 +153,7 @@ final class PdaSettings {
     String? accentId,
     String? sleepTier,
     bool? phoneUseEnabled,
+    bool? shareAsRelayNode,
     bool? autoCompactEnabled,
     int? autoCompactBudgetPercent,
     bool clearAutoCompactBudgetPercent = false,
@@ -162,6 +169,7 @@ final class PdaSettings {
     accentId: accentId ?? this.accentId,
     sleepTier: sleepTier ?? this.sleepTier,
     phoneUseEnabled: phoneUseEnabled ?? this.phoneUseEnabled,
+    shareAsRelayNode: shareAsRelayNode ?? this.shareAsRelayNode,
     autoCompactEnabled: autoCompactEnabled ?? this.autoCompactEnabled,
     autoCompactBudgetPercent: clearAutoCompactBudgetPercent
         ? null
@@ -187,6 +195,7 @@ final class PdaSettings {
     'accentId': accentId,
     'sleepTier': sleepTier,
     'phoneUseEnabled': phoneUseEnabled,
+    'shareAsRelayNode': shareAsRelayNode,
     'autoCompactEnabled': autoCompactEnabled,
     if (autoCompactBudgetPercent != null)
       'autoCompactBudgetPercent': autoCompactBudgetPercent,

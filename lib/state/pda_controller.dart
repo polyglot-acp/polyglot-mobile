@@ -14,6 +14,7 @@ import 'pda_branches.dart';
 import 'pda_diagnostics_log.dart';
 import 'pda_keep_alive_coordinator.dart';
 import 'pda_mcp_server.dart';
+import 'pda_relay_host_bridge.dart';
 import 'pda_self_updater.dart';
 import 'pda_session_mirror.dart';
 import 'pda_settings_store.dart';
@@ -72,9 +73,20 @@ final class PdaController extends ChangeNotifier {
       _localAcpd = localAcpdService ?? LocalAcpdService();
       _localChangeSub = _localAcpd!.changeStream.listen((_) {
         _syncKeepAliveWorkload();
+        if (_settings.shareAsRelayNode &&
+            _transport.isConnected &&
+            !_transport.isRegisteredAsNode &&
+            !_relayHostBridge.roleUpgradeRequired &&
+            !_relayHostBridge.isRegistering) {
+          unawaited(_relayHostBridge.registerWithHub());
+        } else {
+          _relayHostBridge.scheduleInventoryPush();
+        }
         _notifyIfAlive();
       });
-      _localEnvelopeSub = _localAcpd!.envelopeStream.listen(_handleEnvelope);
+      _localEnvelopeSub = _localAcpd!.envelopeStream.listen(
+        _handleLocalEngineEnvelope,
+      );
     }
     _mcpServer = PdaMcpServer(
       delegate: _PdaControllerMcpDelegate(this),
@@ -135,10 +147,20 @@ final class PdaController extends ChangeNotifier {
       configProvider: _currentConnectionConfig,
       shouldReconnect: () => _settings.isPaired && !_disposed,
       onStateChanged: _handleTransportStateChanged,
+      onConnected: ({
+        required config,
+        required isAutoReconnect,
+        required preserveMirrors,
+      }) {
+        if (config.registerAsNode) {
+          unawaited(_relayHostBridge.registerWithHub());
+        }
+      },
       onSubscribeUpToDate: _mirrors.handleSubscribeUpToDate,
       onNodeInventorySessions: _mirrors.syncHeadersFromInventory,
       onTeardown: ({required preserveMirrors}) {
         _knownOnlineRemoteNodeIds.clear();
+        _relayHostBridge.resetConnectionState();
         if (!preserveMirrors) {
           _mirrors.clearRemoteMirrors(localNodeId: kLocalPhoneNodeId);
         }
@@ -148,6 +170,7 @@ final class PdaController extends ChangeNotifier {
           'sync',
           'Hub WebSocket disconnected unexpectedly; marking remote mirrors for resync',
         );
+        _relayHostBridge.resetConnectionState();
         _mirrors.beginReconnectResyncAll(excludeNodeId: kLocalPhoneNodeId);
       },
       onAfterConnectedRefresh: ({
@@ -173,7 +196,31 @@ final class PdaController extends ChangeNotifier {
           }
         }
       },
-      onUnhandledEnvelope: _handleEnvelope,
+      buildHeartbeatPayload: (nodeId) =>
+          _relayHostBridge.buildHeartbeatPayload(nodeId),
+      onUnhandledEnvelope: _handleRemoteHubEnvelope,
+    );
+    _relayHostBridge = PdaRelayHostBridge(
+      getLocalAcpd: () => _localAcpd,
+      getMcpServer: () => _mcpServer,
+      isConnected: () => _transport.isConnected,
+      isRegisteredAsNode: () => _transport.isRegisteredAsNode,
+      isShareEnabled: () => _settings.shareAsRelayNode && _localAcpd != null,
+      getLocalNodeId: () => _settings.deviceId,
+      getLocalDeviceName: () => _settings.deviceName,
+      getAppVersion: () {
+        final v = _selfUpdater.localVersion.versionName.trim();
+        return v.isNotEmpty ? v : '0.1.0';
+      },
+      isPhoneUseExposed: () => _mcpServer.isPhoneUseExposed,
+      sendEnvelope: _transport.sendIfOpen,
+      sendCorrelatedRpc: _transport.sendCorrelatedRpc,
+      markRegisteredAsNode: _transport.markRegisteredAsNode,
+      listLocalSkills: ({String? workspacePath}) =>
+          _scanLocalSkills(workspacePath),
+      availableCommandsForLocal: ({String? agentId}) =>
+          _localCommandsForAgent(agentId),
+      onStateChanged: _notifyIfAlive,
     );
   }
 
@@ -198,6 +245,7 @@ final class PdaController extends ChangeNotifier {
   StreamSubscription<void>? _localChangeSub;
   StreamSubscription<HubEnvelope>? _localEnvelopeSub;
   late final HubClientTransport _transport;
+  late final PdaRelayHostBridge _relayHostBridge;
   late final PdaSessionMirrorStore _mirrors;
 
   PdaSettings _settings = const PdaSettings();
@@ -257,14 +305,23 @@ final class PdaController extends ChangeNotifier {
 
   HubRelayConnectionState get connectionState => _transport.connectionState;
   bool get isConnected => _transport.isConnected;
+  bool get isRegisteredAsRelayNode => _transport.isRegisteredAsNode;
+  bool get shareAsRelayNode => _settings.shareAsRelayNode;
+  bool get relayNodeRegistering => _relayHostBridge.isRegistering;
+  bool get relayNodeRoleUpgradeRequired => _relayHostBridge.roleUpgradeRequired;
+  String? get relayNodeRegistrationError => _relayHostBridge.registrationError;
+  PdaRelayHostBridge get relayHostBridge => _relayHostBridge;
   String? get connectionError => _transport.lastError;
   HubHealthInfo? get lastHealth => _transport.lastHealth;
 
   List<HubNodeInfo> get nodes {
     final override = _nodesOverride;
     if (override != null) return override;
-    final remote = _transport.allNodes;
     final local = _localAcpd?.localNode;
+    final selfHubId = local != null ? _settings.deviceId.trim() : '';
+    final remote = selfHubId.isNotEmpty
+        ? _transport.remoteNodes(localNodeId: selfHubId)
+        : _transport.allNodes;
     if (local == null) return remote;
     return <HubNodeInfo>[...remote, local];
   }
@@ -445,8 +502,9 @@ final class PdaController extends ChangeNotifier {
     return HubClientConnectionConfig(
       serverUrl: _settings.serverUrl,
       token: _settings.token,
+      localNodeId: _settings.deviceId,
       localDeviceName: _settings.deviceName,
-      registerAsNode: false,
+      registerAsNode: _settings.shareAsRelayNode && _localAcpd != null,
     );
   }
 
@@ -492,8 +550,10 @@ final class PdaController extends ChangeNotifier {
     }
   }
 
-  /// Redeems a short-lived pairing code (`role: 'client'`), persists the
-  /// issued bearer token, and opens the authenticated Relay WebSocket.
+  /// Redeems a short-lived pairing code (`role: 'dual'`), persists the
+  /// issued bearer token, and opens the authenticated Relay WebSocket so this
+  /// phone can act both as a remote controller and (when enabled in Settings)
+  /// as a controllable Relay Node.
   Future<bool> pairAndConnect({
     required String serverUrl,
     required String pairingCode,
@@ -511,7 +571,7 @@ final class PdaController extends ChangeNotifier {
         serverUrl: normalizedUri.toString(),
         pairingCode: pairingCode.trim(),
         deviceName: cleanName,
-        role: 'client',
+        role: 'dual',
       );
       _settings = _settings.copyWith(
         serverUrl: normalizedUri.toString(),
@@ -521,6 +581,7 @@ final class PdaController extends ChangeNotifier {
             ? response.deviceName
             : cleanName,
       );
+      _relayHostBridge.resetConnectionState(clearRoleError: true);
       _localOnlyMode = false;
       await _settingsStore.save(_settings);
       await _transport.connect(config: _currentConnectionConfig());
@@ -553,6 +614,7 @@ final class PdaController extends ChangeNotifier {
   /// Clears stored pairing credentials and disconnects cleanly.
   Future<void> unpair() async {
     await _transport.disconnect(clearError: true, clearConfig: true);
+    _relayHostBridge.resetConnectionState(clearRoleError: true);
     _transport.clearLastHealth();
     _mirrors.clearRemoteMirrors(localNodeId: kLocalPhoneNodeId);
     _settings = _settings.clearPairing();
@@ -619,9 +681,13 @@ final class PdaController extends ChangeNotifier {
   void _handleTransportStateChanged() {
     if (_disposed) return;
     if (_transport.isConnected) {
+      final selfHubId = _settings.deviceId.trim();
       final currentOnline = <String>{
         for (final node in _transport.allNodes)
-          if (node.online && !isLocalNode(node.nodeId)) node.nodeId,
+          if (node.online &&
+              !isLocalNode(node.nodeId) &&
+              (selfHubId.isEmpty || node.nodeId != selfHubId))
+            node.nodeId,
       };
       for (final nodeId in currentOnline) {
         if (!_knownOnlineRemoteNodeIds.contains(nodeId)) {
@@ -1806,6 +1872,11 @@ final class PdaController extends ChangeNotifier {
     if (enabled) {
       unawaited(_phoneUse.refreshStatus());
     }
+    if (_settings.shareAsRelayNode &&
+        _transport.isConnected &&
+        _transport.isRegisteredAsNode) {
+      unawaited(_relayHostBridge.registerWithHub());
+    }
   }
 
   /// Updates the persisted Auto-Compact policy (`ADR 0004 CompactionPolicy`)
@@ -1847,10 +1918,71 @@ final class PdaController extends ChangeNotifier {
     await _settingsStore.save(_settings);
   }
 
+  /// Toggles exposing this phone's embedded `acpd-ffi` engine as a controllable
+  /// Relay Node on the paired Hub (`node.register`).
+  Future<void> setShareAsRelayNode(bool enabled) async {
+    if (_settings.shareAsRelayNode == enabled) return;
+    _settings = _settings.copyWith(shareAsRelayNode: enabled);
+    if (!enabled) {
+      _relayHostBridge.resetConnectionState(clearRoleError: true);
+    }
+    _notifyIfAlive();
+    await _settingsStore.save(_settings);
+    if (!_settings.isPaired) return;
+    if (enabled) {
+      if (_transport.isConnected) {
+        await _relayHostBridge.registerWithHub();
+      } else {
+        await connect(preserveMirrors: true);
+      }
+    } else if (_transport.isConnected && _transport.isRegisteredAsNode) {
+      // Reconnect as client-only so the Hub immediately drops this node from
+      // peer presence lists.
+      await _transport.disconnect(clearError: true);
+      await connect(preserveMirrors: true);
+    }
+  }
+
   void clearActionError() {
     if (_actionError == null) return;
     _actionError = null;
     _notifyIfAlive();
+  }
+
+  List<HubRemoteCommandSummary> _localCommandsForAgent(String? agentId) {
+    final merged = <HubRemoteCommandSummary>[];
+    final seen = <String>{};
+    final agents = _localAcpd?.localNode?.agents ?? const <HubRemoteAgent>[];
+    for (final agent in agents) {
+      if (agentId != null && agentId.isNotEmpty && agent.id != agentId) {
+        continue;
+      }
+      for (final cmd in agent.availableCommands) {
+        final key = cmd.name.trim().toLowerCase();
+        if (key.isNotEmpty && seen.add(key)) {
+          merged.add(cmd);
+        }
+      }
+    }
+    return List<HubRemoteCommandSummary>.unmodifiable(merged);
+  }
+
+  void _handleLocalEngineEnvelope(HubEnvelope env) {
+    _handleEnvelope(env);
+    _relayHostBridge.handleLocalEngineEnvelope(env);
+  }
+
+  void _handleRemoteHubEnvelope(HubEnvelope env) {
+    if (_relayHostBridge.handleIncomingEnvelope(env)) {
+      return;
+    }
+    final selfHubId = _settings.deviceId.trim();
+    if (_localAcpd != null &&
+        selfHubId.isNotEmpty &&
+        env.nodeId == selfHubId) {
+      return;
+    }
+    _handleEnvelope(env);
   }
 
   void _handleEnvelope(HubEnvelope env) {
@@ -1942,6 +2074,7 @@ final class PdaController extends ChangeNotifier {
     }
     unawaited(_localChangeSub?.cancel());
     unawaited(_localEnvelopeSub?.cancel());
+    _relayHostBridge.dispose();
     unawaited(_mcpServer.close());
     _localAcpd?.dispose();
     _transport.dispose();
