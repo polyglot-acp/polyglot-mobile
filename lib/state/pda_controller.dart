@@ -35,6 +35,9 @@ final class PdaController extends ChangeNotifier {
     PdaKeepAliveCoordinator? keepAliveCoordinator,
     PhoneUseService? phoneUseService,
     PdaAttachmentPicker? attachmentPicker,
+    this.remoteFileUploaderOverride,
+    this.remoteFileAborterOverride,
+    this.fileBytesReaderOverride,
     bool autoReconnect = true,
     bool enableLocalAcpd = true,
   }) : _settingsStore = settingsStore ?? FilePdaSettingsStore(),
@@ -176,6 +179,9 @@ final class PdaController extends ChangeNotifier {
   final PdaSettingsStore _settingsStore;
   final PdaDiagnosticsLog _diagnosticsLog;
   final PdaAttachmentPicker _attachmentPicker;
+  final RemoteFileUploader? remoteFileUploaderOverride;
+  final RemoteFileTransferAborter? remoteFileAborterOverride;
+  final Future<List<int>> Function(String path)? fileBytesReaderOverride;
   LocalAcpdService? _localAcpd;
   late final PdaMcpServer _mcpServer;
   late final LocalRuntimeInstaller _localRuntimeInstaller;
@@ -811,6 +817,73 @@ final class PdaController extends ChangeNotifier {
       return p.join(defaultWorkspaces, '.attachments');
     }
     return null;
+  }
+
+  /// Uploads a locally staged file to a remote peer node via the canonical
+  /// `node.file.transfer.*` zero-disk chunked HTTP binary transfer protocol.
+  Future<HubFileTransferResultFile> uploadAttachmentToRemoteNode({
+    required String nodeId,
+    required String sessionId,
+    required String localPath,
+    required String filename,
+    String? mimeType,
+    String? transferId,
+    void Function(int percent)? onProgress,
+    HubRelayCancellationToken? cancelToken,
+  }) async {
+    final bytes = fileBytesReaderOverride != null
+        ? await fileBytesReaderOverride!(localPath)
+        : await File(localPath).readAsBytes();
+    if (cancelToken?.isCancelled == true) {
+      throw const HubRelayCancelledException();
+    }
+    final uploader = remoteFileUploaderOverride;
+    if (uploader != null) {
+      return uploader(
+        filename: filename,
+        bytes: bytes,
+        mimeType: mimeType,
+        transferId: transferId,
+        onProgress: onProgress,
+        cancelToken: cancelToken,
+      );
+    }
+    final workspacePath = _mirrors
+        .mirrorFor(nodeId, sessionId)
+        ?.header
+        ?.workspacePath
+        .trim();
+    return _transport.uploadFileToRemoteNode(
+      nodeId: nodeId,
+      filename: filename,
+      bytes: bytes,
+      mimeType: mimeType,
+      sessionId: sessionId,
+      workspacePath: (workspacePath != null && workspacePath.isNotEmpty)
+          ? workspacePath
+          : null,
+      transferId: transferId,
+      onProgress: onProgress,
+      cancelToken: cancelToken,
+    );
+  }
+
+  /// Best-effort cancellation of an in-flight remote file transfer when the
+  /// user removes an uploading attachment or leaves the screen.
+  Future<void> abortRemoteAttachmentUpload({
+    required String nodeId,
+    required String transferId,
+    String? reason,
+  }) {
+    final aborter = remoteFileAborterOverride;
+    if (aborter != null) {
+      return aborter(transferId, reason: reason);
+    }
+    return _transport.abortRemoteFileTransfer(
+      nodeId: nodeId,
+      transferId: transferId,
+      reason: reason,
+    );
   }
 
   /// Returns attachment summaries attached to transcript entry [entryId] inside

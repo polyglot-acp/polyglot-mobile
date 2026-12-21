@@ -55,6 +55,8 @@ final class _ChatScreenState extends State<ChatScreen> {
   String _dispatchMode = 'normal';
   final List<PdaPendingAttachment> _pendingAttachments =
       <PdaPendingAttachment>[];
+  final Map<String, HubRelayCancellationToken> _uploadCancelTokens =
+      <String, HubRelayCancellationToken>{};
   final Map<String, String> _optimisticConfigValues = <String, String>{};
 
   @override
@@ -66,6 +68,22 @@ final class _ChatScreenState extends State<ChatScreen> {
 
   @override
   void dispose() {
+    for (final token in _uploadCancelTokens.values) {
+      token.cancel();
+    }
+    _uploadCancelTokens.clear();
+    for (final item in _pendingAttachments) {
+      final transferId = item.transferId;
+      if (item.isUploading && transferId != null && transferId.isNotEmpty) {
+        unawaited(
+          widget.controller.abortRemoteAttachmentUpload(
+            nodeId: widget.nodeId,
+            transferId: transferId,
+            reason: 'chat_screen_disposed',
+          ),
+        );
+      }
+    }
     _composerFocusNode.removeListener(_onFocusChanged);
     _scrollController.removeListener(_onScroll);
     _scrollController.dispose();
@@ -145,23 +163,33 @@ final class _ChatScreenState extends State<ChatScreen> {
       final remainingSlots = kMaxPendingAttachments - _pendingAttachments.length;
 
       for (final item in result.items) {
-        if (!item.supportsTarget(isLocal: isLocal)) {
-          warnings.add(
-            '${item.displayName}: binary files require This Phone (Local); remote sessions accept images & UTF-8 text files.',
-          );
-          continue;
-        }
         if (accepted.length >= remainingSlots) {
           warnings.add(
             'Kept first $kMaxPendingAttachments attachments for this message.',
           );
           break;
         }
-        accepted.add(item);
+        if (isLocal) {
+          accepted.add(item);
+        } else {
+          accepted.add(
+            item.copyWith(
+              transferId: generateHubTransferId(),
+              uploadStatus: PdaAttachmentUploadStatus.uploading,
+              uploadProgress: 0,
+              clearUploadError: true,
+            ),
+          );
+        }
       }
 
       if (accepted.isNotEmpty) {
         setState(() => _pendingAttachments.addAll(accepted));
+        if (!isLocal) {
+          for (final item in accepted) {
+            unawaited(_uploadPendingAttachment(item));
+          }
+        }
       }
       if (warnings.isNotEmpty) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -181,10 +209,111 @@ final class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  void _removePendingAttachment(String id) {
+  void _updatePendingAttachment(
+    String id,
+    PdaPendingAttachment Function(PdaPendingAttachment current) transform,
+  ) {
+    final idx = _pendingAttachments.indexWhere((item) => item.id == id);
+    if (idx < 0 || !mounted) return;
     setState(() {
-      _pendingAttachments.removeWhere((item) => item.id == id);
+      _pendingAttachments[idx] = transform(_pendingAttachments[idx]);
     });
+  }
+
+  Future<void> _uploadPendingAttachment(PdaPendingAttachment item) async {
+    final transferId = item.transferId ?? generateHubTransferId();
+    final cancelToken = HubRelayCancellationToken();
+    _uploadCancelTokens[item.id]?.cancel();
+    _uploadCancelTokens[item.id] = cancelToken;
+
+    try {
+      final uploaded = await widget.controller.uploadAttachmentToRemoteNode(
+        nodeId: widget.nodeId,
+        sessionId: widget.sessionId,
+        localPath: item.localPath,
+        filename: item.displayName,
+        mimeType: item.mimeType,
+        transferId: transferId,
+        cancelToken: cancelToken,
+        onProgress: (percent) {
+          if (cancelToken.isCancelled || !mounted) return;
+          _updatePendingAttachment(
+            item.id,
+            (cur) => cur.copyWith(uploadProgress: percent.clamp(0, 100)),
+          );
+        },
+      );
+      if (cancelToken.isCancelled || !mounted) return;
+
+      _updatePendingAttachment(
+        item.id,
+        (cur) => cur.copyWith(
+          kind: uploaded.isImage ? 'image' : cur.kind,
+          displayName: uploaded.displayName.isNotEmpty
+              ? uploaded.displayName
+              : cur.displayName,
+          mimeType: (uploaded.mimeType != null && uploaded.mimeType!.isNotEmpty)
+              ? uploaded.mimeType
+              : cur.mimeType,
+          byteSize: uploaded.byteSize > 0 ? uploaded.byteSize : cur.byteSize,
+          remotePath: uploaded.resolvedPath,
+          uploadStatus: PdaAttachmentUploadStatus.ready,
+          uploadProgress: 100,
+          clearUploadError: true,
+        ),
+      );
+    } on HubRelayCancelledException {
+      // User removed the attachment or left the screen.
+    } catch (err) {
+      if (cancelToken.isCancelled || !mounted) return;
+      _updatePendingAttachment(
+        item.id,
+        (cur) => cur.copyWith(
+          uploadStatus: PdaAttachmentUploadStatus.failed,
+          uploadError: err.toString(),
+        ),
+      );
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Upload failed (${item.displayName}): $err')),
+      );
+    } finally {
+      if (identical(_uploadCancelTokens[item.id], cancelToken)) {
+        _uploadCancelTokens.remove(item.id);
+      }
+    }
+  }
+
+  void _retryPendingAttachment(String id) {
+    final idx = _pendingAttachments.indexWhere((item) => item.id == id);
+    if (idx < 0) return;
+    final next = _pendingAttachments[idx].copyWith(
+      transferId: generateHubTransferId(),
+      uploadStatus: PdaAttachmentUploadStatus.uploading,
+      uploadProgress: 0,
+      clearUploadError: true,
+    );
+    setState(() => _pendingAttachments[idx] = next);
+    unawaited(_uploadPendingAttachment(next));
+  }
+
+  void _removePendingAttachment(String id) {
+    final idx = _pendingAttachments.indexWhere((item) => item.id == id);
+    if (idx < 0) return;
+    final removed = _pendingAttachments[idx];
+    _uploadCancelTokens.remove(id)?.cancel();
+    setState(() {
+      _pendingAttachments.removeAt(idx);
+    });
+    final transferId = removed.transferId;
+    if (removed.isUploading && transferId != null && transferId.isNotEmpty) {
+      unawaited(
+        widget.controller.abortRemoteAttachmentUpload(
+          nodeId: widget.nodeId,
+          transferId: transferId,
+          reason: 'user_removed_attachment',
+        ),
+      );
+    }
   }
 
   Future<void> _handleSend() async {
@@ -199,10 +328,29 @@ final class _ChatScreenState extends State<ChatScreen> {
       _pendingAttachments,
       isLocal: isLocal,
     );
-    if (prepared.skippedReasons.isNotEmpty && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(prepared.skippedReasons.join('\n'))),
-      );
+    if (prepared.uploadingCount > 0) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Waiting for ${prepared.uploadingCount} attachment upload${prepared.uploadingCount == 1 ? '' : 's'} to finish…',
+            ),
+          ),
+        );
+      }
+      return;
+    }
+    if (prepared.failedCount > 0) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Tap failed attachments to retry upload, or remove them before sending.',
+            ),
+          ),
+        );
+      }
+      return;
     }
     if (text.isEmpty && prepared.wireAttachments.isEmpty) {
       return;
@@ -1144,8 +1292,8 @@ final class _ChatScreenState extends State<ChatScreen> {
           if (_pendingAttachments.isNotEmpty) ...[
             ComposerAttachmentStrip(
               attachments: _pendingAttachments,
-              isLocal: isLocal,
               onRemove: _removePendingAttachment,
+              onRetry: isLocal ? null : _retryPendingAttachment,
             ),
             const SizedBox(height: 6),
           ],

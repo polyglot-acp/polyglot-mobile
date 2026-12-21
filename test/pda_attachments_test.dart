@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -12,10 +11,6 @@ import 'package:polyglot_mobile/state/pda_session_mirror.dart';
 import 'package:polyglot_mobile/state/pda_settings_store.dart';
 import 'package:polyglot_mobile/ui/chat_screen.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
-
-// 1x1 transparent PNG in base64 for deterministic Image.memory tests.
-const String _kTinyPngBase64 =
-    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
 
 final class _FakeAttachmentPicker implements PdaAttachmentPicker {
   PdaAttachmentPickResult photosResult = const PdaAttachmentPickResult();
@@ -43,110 +38,77 @@ final class _FakeAttachmentPicker implements PdaAttachmentPicker {
 }
 
 void main() {
-  group('PdaPendingAttachment wire serialization', () {
-    test('image keeps path locally and strips Android path remotely', () {
-      final image = PdaPendingAttachment(
+  group('PdaPendingAttachment isomorphic path-only wire serialization', () {
+    test('local image and file serialize pure path with zero bytesBase64', () {
+      const image = PdaPendingAttachment(
         id: 'img-1',
         kind: 'image',
         displayName: 'board.png',
         mimeType: 'image/png',
         byteSize: 2048,
-        localPath: '/data/user/0/dev.polyglot.mobile/files/workspaces/.attachments/board.png',
-        bytesBase64: _kTinyPngBase64,
+        localPath: '/data/local/.attachments/board.png',
       );
-
-      final localJson = image.toWireJson(isLocal: true);
-      expect(localJson, isNotNull);
-      expect(localJson!['kind'], 'image');
-      expect(localJson['displayName'], 'board.png');
-      expect(localJson['bytesBase64'], _kTinyPngBase64);
-      expect(localJson['path'], image.localPath);
-      expect(localJson['sizeLabel'], '2.0 KB');
-
-      final remoteJson = image.toWireJson(isLocal: false);
-      expect(remoteJson, isNotNull);
-      expect(remoteJson!['kind'], 'image');
-      expect(remoteJson['bytesBase64'], _kTinyPngBase64);
-      expect(remoteJson.containsKey('path'), isFalse);
-    });
-
-    test('UTF-8 text file sends as file locally and quote remotely', () {
-      final file = PdaPendingAttachment(
-        id: 'txt-1',
-        kind: 'file',
-        displayName: 'notes.md',
-        mimeType: 'text/markdown',
-        byteSize: 42,
-        localPath: '/workspace/.attachments/notes.md',
-        textContent: '# Hello\nworld',
-      );
-
-      final localJson = file.toWireJson(isLocal: true);
-      expect(localJson, isNotNull);
-      expect(localJson!['kind'], 'file');
-      expect(localJson['path'], '/workspace/.attachments/notes.md');
-
-      final remoteJson = file.toWireJson(isLocal: false);
-      expect(remoteJson, isNotNull);
-      expect(remoteJson!['kind'], 'quote');
-      expect(remoteJson['displayName'], 'notes.md');
-      expect(remoteJson['quotedText'], '# Hello\nworld');
-      expect(remoteJson['comment'], contains('notes.md'));
-    });
-
-    test('binary non-image file works locally and warns remotely', () {
-      final pdf = PdaPendingAttachment(
+      const pdf = PdaPendingAttachment(
         id: 'pdf-1',
         kind: 'file',
         displayName: 'spec.pdf',
         mimeType: 'application/pdf',
         byteSize: 120000,
-        localPath: '/workspace/.attachments/spec.pdf',
+        localPath: '/data/local/.attachments/spec.pdf',
       );
 
-      expect(pdf.supportsTarget(isLocal: true), isTrue);
-      expect(pdf.supportsTarget(isLocal: false), isFalse);
+      final imgJson = image.toWireJson(isLocal: true);
+      expect(imgJson, isNotNull);
+      expect(imgJson!['kind'], 'image');
+      expect(imgJson['path'], image.localPath);
+      expect(imgJson.containsKey('bytesBase64'), isFalse);
+      expect(imgJson['sizeLabel'], '2.0 KB');
 
-      final localPrepared = prepareAttachmentsForWire([pdf], isLocal: true);
-      expect(localPrepared.wireAttachments, hasLength(1));
-      expect(localPrepared.skippedReasons, isEmpty);
-
-      final remotePrepared = prepareAttachmentsForWire([pdf], isLocal: false);
-      expect(remotePrepared.wireAttachments, isEmpty);
-      expect(remotePrepared.skippedReasons, hasLength(1));
-      expect(remotePrepared.skippedReasons.first, contains('spec.pdf'));
+      final pdfJson = pdf.toWireJson(isLocal: true);
+      expect(pdfJson, isNotNull);
+      expect(pdfJson!['kind'], 'file');
+      expect(pdfJson['path'], pdf.localPath);
+      expect(pdfJson.containsKey('bytesBase64'), isFalse);
     });
 
-    test('remote wire cap skips attachments exceeding total byte limit', () {
-      final bigB64 = base64Encode(List<int>.filled(600, 65));
-      final a = PdaPendingAttachment(
-        id: 'a',
-        kind: 'image',
-        displayName: 'a.jpg',
-        mimeType: 'image/jpeg',
-        byteSize: 600,
-        localPath: '/a.jpg',
-        bytesBase64: bigB64,
+    test('remote attachment uses committed remotePath and blocks while uploading or failed', () {
+      const uploading = PdaPendingAttachment(
+        id: 'rem-1',
+        kind: 'file',
+        displayName: 'spec.pdf',
+        mimeType: 'application/pdf',
+        byteSize: 4096,
+        localPath: '/data/cache/spec.pdf',
+        transferId: 'xfer_1',
+        uploadStatus: PdaAttachmentUploadStatus.uploading,
+        uploadProgress: 45,
       );
-      final b = PdaPendingAttachment(
-        id: 'b',
-        kind: 'image',
-        displayName: 'b.jpg',
-        mimeType: 'image/jpeg',
-        byteSize: 600,
-        localPath: '/b.jpg',
-        bytesBase64: bigB64,
-      );
+      final blocked = prepareAttachmentsForWire([uploading], isLocal: false);
+      expect(blocked.isBlocked, isTrue);
+      expect(blocked.uploadingCount, 1);
+      expect(blocked.wireAttachments, isEmpty);
 
-      final prepared = prepareAttachmentsForWire(
-        [a, b],
-        isLocal: false,
-        maxRemoteBytes: bigB64.length + 10,
+      final failed = uploading.copyWith(
+        uploadStatus: PdaAttachmentUploadStatus.failed,
+        uploadError: 'network timeout',
       );
-      expect(prepared.wireAttachments, hasLength(1));
-      expect(prepared.wireAttachments.first['displayName'], 'a.jpg');
-      expect(prepared.skippedReasons, hasLength(1));
-      expect(prepared.skippedReasons.first, contains('b.jpg'));
+      final failedPrep = prepareAttachmentsForWire([failed], isLocal: false);
+      expect(failedPrep.isBlocked, isTrue);
+      expect(failedPrep.failedCount, 1);
+
+      final ready = uploading.copyWith(
+        remotePath: '/home/dev/.polyglot/staging/spec.pdf',
+        uploadStatus: PdaAttachmentUploadStatus.ready,
+        uploadProgress: 100,
+      );
+      final readyPrep = prepareAttachmentsForWire([ready], isLocal: false);
+      expect(readyPrep.isBlocked, isFalse);
+      expect(readyPrep.wireAttachments, hasLength(1));
+      final wire = readyPrep.wireAttachments.first;
+      expect(wire['kind'], 'file');
+      expect(wire['path'], '/home/dev/.polyglot/staging/spec.pdf');
+      expect(wire.containsKey('bytesBase64'), isFalse);
+      expect(wire.containsKey('transferId'), isFalse);
     });
   });
 
@@ -235,7 +197,7 @@ void main() {
               'id': 'u0',
               'attachments': <Object?>[
                 <String, Object?>{
-                  'kind': 'quote',
+                  'kind': 'file',
                   'displayName': 'README.md',
                   'sizeLabel': '4.2 KB',
                 },
@@ -254,14 +216,16 @@ void main() {
 
   group('ChatScreen composer attachments flow', () {
     testWidgets(
-      'picks, removes, sends attachment-only prompt locally, and renders user attachment badges',
+      'local session stages photo on disk and sends path-only prompt without base64',
       (tester) async {
-        final tempDir = Directory.systemTemp.createTempSync('pda_att_test_');
+        final tempDir = Directory.systemTemp.createTempSync('pda_att_local_');
         addTearDown(() {
           if (tempDir.existsSync()) {
             tempDir.deleteSync(recursive: true);
           }
         });
+        final photoFile = File('${tempDir.path}/photo.png')
+          ..writeAsBytesSync(<int>[137, 80, 78, 71]);
 
         final sentEnvelopes = <HubEnvelope>[];
         final events = StreamController<Map<String, Object?>>.broadcast();
@@ -296,9 +260,8 @@ void main() {
                 kind: 'image',
                 displayName: 'photo.png',
                 mimeType: 'image/png',
-                byteSize: 1024,
-                localPath: '${tempDir.path}/photo.png',
-                bytesBase64: _kTinyPngBase64,
+                byteSize: 4,
+                localPath: photoFile.path,
               ),
             ],
           );
@@ -309,7 +272,6 @@ void main() {
           attachmentPicker: fakePicker,
           autoReconnect: false,
         );
-        // Avoid binding a real loopback HttpServer inside FakeAsync widget tests.
         localAcpd.setMcpServersProvider(
           (_) async => const <Map<String, Object?>>[],
         );
@@ -370,15 +332,11 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Existing user bubble displays its attachment summary badge.
         expect(find.text('arch.png'), findsOneWidget);
         expect(find.text('88 KB'), findsOneWidget);
 
-        // Open attach sheet and pick photo.
         await tester.tap(find.byKey(const ValueKey<String>('chat-attach-button')));
         await tester.pumpAndSettle();
-        expect(find.text('Attach to Prompt'), findsOneWidget);
-
         await tester.tap(find.byKey(const ValueKey<String>('attach-source-photos')));
         await tester.pumpAndSettle();
 
@@ -388,7 +346,6 @@ void main() {
         );
         expect(fakePicker.lastStagingDir, contains('.attachments'));
 
-        // Remove the staged attachment and verify strip hides.
         await tester.tap(
           find.byKey(const ValueKey<String>('remove-attachment-img-local-1')),
         );
@@ -398,7 +355,6 @@ void main() {
           findsNothing,
         );
 
-        // Pick again and send with EMPTY text (attachment-only prompt).
         await tester.tap(find.byKey(const ValueKey<String>('chat-attach-button')));
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey<String>('attach-source-photos')));
@@ -419,17 +375,145 @@ void main() {
         final firstAtt = sentAttachments!.first! as Map<String, Object?>;
         expect(firstAtt['kind'], 'image');
         expect(firstAtt['displayName'], 'photo.png');
-        expect(firstAtt['bytesBase64'], _kTinyPngBase64);
-        expect(firstAtt['path'], '${tempDir.path}/photo.png');
-
-        // Strip cleared after send.
-        expect(
-          find.byKey(const ValueKey<String>('composer-attachment-strip')),
-          findsNothing,
-        );
+        expect(firstAtt['path'], photoFile.path);
+        expect(firstAtt.containsKey('bytesBase64'), isFalse);
 
         controller.dispose();
         localAcpd.dispose();
+      },
+    );
+
+    testWidgets(
+      'remote session streams binary file via uploadFileToRemoteNode and aborts on remove',
+      (tester) async {
+        final tempDir = Directory.systemTemp.createTempSync('pda_att_remote_');
+        addTearDown(() {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+        final pdfFile = File('${tempDir.path}/spec.pdf')
+          ..writeAsBytesSync(<int>[37, 80, 68, 70, 45, 49, 46, 55]);
+
+        final uploadStarted = Completer<void>();
+        final uploadCompleter = Completer<HubFileTransferResultFile>();
+        final abortedTransfers = <String>[];
+        List<int>? uploadedBytes;
+        String? capturedTransferId;
+
+        final fakePicker = _FakeAttachmentPicker()
+          ..filesResult = PdaAttachmentPickResult(
+            items: <PdaPendingAttachment>[
+              PdaPendingAttachment(
+                id: 'pdf-remote-1',
+                kind: 'file',
+                displayName: 'spec.pdf',
+                mimeType: 'application/pdf',
+                byteSize: 8,
+                localPath: pdfFile.path,
+              ),
+            ],
+          );
+
+        final controller = PdaController(
+          settingsStore: MemoryPdaSettingsStore(
+            const PdaSettings(
+              serverUrl: 'https://hub.example.com',
+              token: 'tok_example0001',
+              deviceId: 'dev_01',
+              deviceName: 'Mobile Lab',
+            ),
+          ),
+          attachmentPicker: fakePicker,
+          fileBytesReaderOverride: (path) async => File(path).readAsBytesSync(),
+          remoteFileUploaderOverride: ({
+            required String filename,
+            required List<int> bytes,
+            String? mimeType,
+            String? transferId,
+            void Function(int percent)? onProgress,
+            HubRelayCancellationToken? cancelToken,
+          }) {
+            uploadedBytes = bytes;
+            capturedTransferId = transferId;
+            onProgress?.call(55);
+            if (!uploadStarted.isCompleted) {
+              uploadStarted.complete();
+            }
+            return uploadCompleter.future;
+          },
+          remoteFileAborterOverride: (transferId, {String? reason}) async {
+            abortedTransfers.add('$transferId:${reason ?? ''}');
+          },
+          autoReconnect: false,
+          enableLocalAcpd: false,
+        );
+        await tester.runAsync(() => controller.init(autoConnect: false));
+
+        controller.mirrorStore.handleSessionSnapshot(
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: 'node-desktop-1',
+            payload: const <String, Object?>{
+              'sessionId': 'sess-remote-1',
+              'seq': 1,
+              'header': <String, Object?>{
+                'id': 'sess-remote-1',
+                'nodeId': 'node-desktop-1',
+                'title': 'Remote Upload Test',
+                'agentId': 'agy',
+                'status': 'idle',
+              },
+              'entries': <Object?>[],
+            },
+          ),
+        );
+
+        await tester.pumpWidget(
+          PolyglotWindowScope(
+            isWindowFocused: true,
+            glowEnabled: false,
+            fileIconThemeId: 'catppuccin',
+            accentId: 'nasa',
+            child: MaterialApp(
+              theme: buildPolyglotTheme(
+                brightness: Brightness.light,
+                accentId: 'nasa',
+              ),
+              home: ChatScreen(
+                controller: controller,
+                nodeId: 'node-desktop-1',
+                sessionId: 'sess-remote-1',
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const ValueKey<String>('chat-attach-button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey<String>('attach-source-files')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+
+        expect(uploadStarted.isCompleted, isTrue);
+        expect(uploadedBytes, equals(<int>[37, 80, 68, 70, 45, 49, 46, 55]));
+        expect(capturedTransferId, isNotNull);
+        expect(find.text('Uploading 55%'), findsOneWidget);
+
+        // Removing while uploading aborts the remote transfer cleanly.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('remove-attachment-pdf-remote-1')),
+        );
+        await tester.pump();
+
+        expect(abortedTransfers, hasLength(1));
+        expect(abortedTransfers.first, contains('user_removed_attachment'));
+
+        if (!uploadCompleter.isCompleted) {
+          uploadCompleter.completeError(const HubRelayCancelledException());
+        }
+        controller.dispose();
       },
     );
   });

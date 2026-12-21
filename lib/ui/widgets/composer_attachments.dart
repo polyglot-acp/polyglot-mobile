@@ -1,3 +1,6 @@
+import 'dart:io' show File;
+
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
@@ -50,8 +53,8 @@ Future<PdaAttachmentSource?> showAttachmentSourceSheet(
               const SizedBox(height: 4),
               Text(
                 isLocal
-                    ? 'Files are staged into this session workspace for on-device agents.'
-                    : 'Images upload directly; UTF-8 code, logs, JSON & Markdown (≤ 256 KB) attach as text.',
+                    ? 'Files are staged directly into this session workspace for on-device agents.'
+                    : 'Files stream via chunked binary transfer to the remote node (up to 50 MB).',
                 style: PolyglotTypography.uiLabel(
                   colors.textMuted,
                   size: 11.5,
@@ -80,9 +83,7 @@ Future<PdaAttachmentSource?> showAttachmentSourceSheet(
                 key: const ValueKey<String>('attach-source-files'),
                 icon: Icons.insert_drive_file_outlined,
                 title: 'Files',
-                subtitle: isLocal
-                    ? 'Attach documents, code, or data files (≤ 12 MB)'
-                    : 'Attach UTF-8 text, code, logs, or JSON (≤ 256 KB)',
+                subtitle: 'Attach PDFs, code, logs, archives, or data (≤ 50 MB)',
                 onTap: () =>
                     Navigator.of(sheetContext).pop(PdaAttachmentSource.files),
               ),
@@ -171,19 +172,19 @@ final class _AttachmentSourceTile extends StatelessWidget {
   }
 }
 
-/// Horizontal preview strip of staged composer attachments with image
-/// thumbnails, file badges, and one-tap removal.
+/// Horizontal preview strip of staged composer attachments with disk-backed
+/// image thumbnails, live chunked upload progress, retry tap, and removal.
 final class ComposerAttachmentStrip extends StatelessWidget {
   const ComposerAttachmentStrip({
     super.key,
     required this.attachments,
-    required this.isLocal,
     required this.onRemove,
+    this.onRetry,
   });
 
   final List<PdaPendingAttachment> attachments;
-  final bool isLocal;
   final ValueChanged<String> onRemove;
+  final ValueChanged<String>? onRetry;
 
   @override
   Widget build(BuildContext context) {
@@ -201,11 +202,16 @@ final class ComposerAttachmentStrip extends StatelessWidget {
               ? _ImageAttachmentChip(
                   item: item,
                   onRemove: () => onRemove(item.id),
+                  onRetry: item.isFailed && onRetry != null
+                      ? () => onRetry!(item.id)
+                      : null,
                 )
               : _FileAttachmentChip(
                   item: item,
-                  supported: item.supportsTarget(isLocal: isLocal),
                   onRemove: () => onRemove(item.id),
+                  onRetry: item.isFailed && onRetry != null
+                      ? () => onRetry!(item.id)
+                      : null,
                 );
         },
       ),
@@ -217,15 +223,24 @@ final class _ImageAttachmentChip extends StatelessWidget {
   const _ImageAttachmentChip({
     required this.item,
     required this.onRemove,
+    this.onRetry,
   });
 
   final PdaPendingAttachment item;
   final VoidCallback onRemove;
+  final VoidCallback? onRetry;
 
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    final bytes = item.previewBytes;
+    File? localFile;
+    if (!kIsWeb && item.localPath.isNotEmpty) {
+      final candidate = File(item.localPath);
+      if (candidate.existsSync()) {
+        localFile = candidate;
+      }
+    }
+
     return SizedBox(
       width: 60,
       height: 60,
@@ -233,34 +248,100 @@ final class _ImageAttachmentChip extends StatelessWidget {
         clipBehavior: Clip.none,
         children: [
           Positioned.fill(
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(12),
-              child: Container(
-                decoration: BoxDecoration(
-                  color: colors.bgSubtle,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: colors.borderStrong),
-                ),
-                child: bytes != null
-                    ? Image.memory(
-                        bytes,
-                        fit: BoxFit.cover,
-                        gaplessPlayback: true,
-                        errorBuilder: (_, _, _) => Center(
+            child: GestureDetector(
+              onTap: onRetry,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: colors.bgSubtle,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: item.isFailed
+                          ? colors.statusDanger
+                          : colors.borderStrong,
+                    ),
+                  ),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      if (localFile != null)
+                        Image.file(
+                          localFile,
+                          fit: BoxFit.cover,
+                          gaplessPlayback: true,
+                          errorBuilder: (_, _, _) => Center(
+                            child: Icon(
+                              Icons.image_outlined,
+                              size: 22,
+                              color: colors.textMuted,
+                            ),
+                          ),
+                        )
+                      else
+                        Center(
                           child: Icon(
                             Icons.image_outlined,
                             size: 22,
                             color: colors.textMuted,
                           ),
                         ),
-                      )
-                    : Center(
-                        child: Icon(
-                          Icons.image_outlined,
-                          size: 22,
-                          color: colors.textMuted,
+                      if (item.isUploading)
+                        Container(
+                          color: colors.bgCanvas.withValues(alpha: 0.72),
+                          alignment: Alignment.center,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  value: item.uploadProgress > 0
+                                      ? (item.uploadProgress / 100.0)
+                                            .clamp(0.05, 1.0)
+                                      : null,
+                                  strokeWidth: 2,
+                                  color: colors.accentPrimary,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                '${item.uploadProgress}%',
+                                style: PolyglotTypography.monoBadge(
+                                  colors.textPrimary,
+                                  size: 9,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
+                      if (item.isFailed)
+                        Container(
+                          key: ValueKey<String>('retry-attachment-${item.id}'),
+                          color: colors.statusDanger.withValues(alpha: 0.78),
+                          alignment: Alignment.center,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.refresh_rounded,
+                                size: 17,
+                                color: colors.accentOnPrimary,
+                              ),
+                              Text(
+                                'Retry',
+                                style: PolyglotTypography.monoBadge(
+                                  colors.accentOnPrimary,
+                                  size: 9,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
               ),
             ),
           ),
@@ -295,97 +376,127 @@ final class _ImageAttachmentChip extends StatelessWidget {
 final class _FileAttachmentChip extends StatelessWidget {
   const _FileAttachmentChip({
     required this.item,
-    required this.supported,
     required this.onRemove,
+    this.onRetry,
   });
 
   final PdaPendingAttachment item;
-  final bool supported;
   final VoidCallback onRemove;
+  final VoidCallback? onRetry;
 
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    final borderColor = supported
-        ? colors.borderStrong
-        : colors.statusDanger.withValues(alpha: 0.7);
-    final iconColor = supported ? colors.accentPrimary : colors.statusDanger;
-    final metaLine = supported
-        ? (item.sizeLabel.isNotEmpty ? item.sizeLabel : 'File')
-        : 'Local only';
+    final borderColor = item.isFailed
+        ? colors.statusDanger.withValues(alpha: 0.8)
+        : colors.borderStrong;
+    final metaLine = item.isUploading
+        ? 'Uploading ${item.uploadProgress}%'
+        : item.isFailed
+        ? 'Failed · Tap to retry'
+        : (item.sizeLabel.isNotEmpty ? item.sizeLabel : 'File');
 
-    return Container(
-      constraints: const BoxConstraints(maxWidth: 196),
-      padding: const EdgeInsets.fromLTRB(9, 6, 6, 6),
-      decoration: BoxDecoration(
-        color: colors.bgSubtle,
+    return Material(
+      color: colors.bgSubtle,
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        key: item.isFailed
+            ? ValueKey<String>('retry-attachment-${item.id}')
+            : null,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: borderColor),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            width: 30,
-            height: 30,
-            decoration: BoxDecoration(
-              color: supported
-                  ? colors.bgAccentSubtle
-                  : colors.statusDanger.withValues(alpha: 0.14),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Icon(
-              supported
-                  ? Icons.description_outlined
-                  : Icons.warning_amber_rounded,
-              size: 16,
-              color: iconColor,
-            ),
+        onTap: onRetry,
+        child: Container(
+          constraints: const BoxConstraints(maxWidth: 210),
+          padding: const EdgeInsets.fromLTRB(9, 6, 6, 6),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: borderColor),
           ),
-          const SizedBox(width: 8),
-          Flexible(
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  item.displayName,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: PolyglotTypography.uiLabel(
-                    colors.textPrimary,
-                    size: 12,
-                    weight: FontWeight.w600,
-                  ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 30,
+                height: 30,
+                decoration: BoxDecoration(
+                  color: item.isFailed
+                      ? colors.statusDanger.withValues(alpha: 0.14)
+                      : colors.bgAccentSubtle,
+                  borderRadius: BorderRadius.circular(8),
                 ),
-                const SizedBox(height: 1),
-                Text(
-                  metaLine,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: PolyglotTypography.monoBadge(
-                    supported ? colors.textMuted : colors.statusDanger,
-                    size: 9.5,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 4),
-          InkWell(
-            key: ValueKey<String>('remove-attachment-${item.id}'),
-            borderRadius: BorderRadius.circular(999),
-            onTap: onRemove,
-            child: Padding(
-              padding: const EdgeInsets.all(4),
-              child: Icon(
-                Icons.close_rounded,
-                size: 14,
-                color: colors.textMuted,
+                alignment: Alignment.center,
+                child: item.isUploading
+                    ? SizedBox(
+                        width: 15,
+                        height: 15,
+                        child: CircularProgressIndicator(
+                          value: item.uploadProgress > 0
+                              ? (item.uploadProgress / 100.0).clamp(0.05, 1.0)
+                              : null,
+                          strokeWidth: 2,
+                          color: colors.accentPrimary,
+                        ),
+                      )
+                    : Icon(
+                        item.isFailed
+                            ? Icons.refresh_rounded
+                            : Icons.description_outlined,
+                        size: 16,
+                        color: item.isFailed
+                            ? colors.statusDanger
+                            : colors.accentPrimary,
+                      ),
               ),
-            ),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      item.displayName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: PolyglotTypography.uiLabel(
+                        colors.textPrimary,
+                        size: 12,
+                        weight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 1),
+                    Text(
+                      metaLine,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: PolyglotTypography.monoBadge(
+                        item.isFailed
+                            ? colors.statusDanger
+                            : item.isUploading
+                            ? colors.accentPrimary
+                            : colors.textMuted,
+                        size: 9.5,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 4),
+              InkWell(
+                key: ValueKey<String>('remove-attachment-${item.id}'),
+                borderRadius: BorderRadius.circular(999),
+                onTap: onRemove,
+                child: Padding(
+                  padding: const EdgeInsets.all(4),
+                  child: Icon(
+                    Icons.close_rounded,
+                    size: 14,
+                    color: colors.textMuted,
+                  ),
+                ),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }

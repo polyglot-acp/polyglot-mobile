@@ -1,6 +1,3 @@
-import 'dart:convert';
-import 'dart:typed_data';
-
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart' show MethodChannel, PlatformException;
 import 'package:meta/meta.dart';
@@ -8,9 +5,20 @@ import 'package:meta/meta.dart';
 /// Maximum number of attachments queued in a single composer message.
 const int kMaxPendingAttachments = 8;
 
-/// Safety cap for combined encoded payload bytes in one remote `prompt.send`
-/// message so it remains comfortably under the Relay Hub 16 MiB frame limit.
-const int kMaxTotalRemoteAttachmentBytes = 10 * 1024 * 1024;
+/// Upload lifecycle state for a composer attachment (client-only; never
+/// serialized to `prompt.send`).
+enum PdaAttachmentUploadStatus {
+  /// Ready to send (either staged locally for an on-device session or
+  /// committed on the remote node via `node.file.transfer.commit`).
+  ready,
+
+  /// Currently uploading binary chunks to a remote node via
+  /// `PUT /v1/nodes/{nodeId}/transfers/{transferId}/chunks`.
+  uploading,
+
+  /// Remote chunked transfer failed; user can tap to retry or remove.
+  failed,
+}
 
 /// Formats a byte count into a compact human-readable label (e.g. `184 KB`).
 String formatAttachmentSize(int? bytes) {
@@ -82,16 +90,24 @@ final class PdaEntryAttachmentSummary {
 }
 
 /// Staged attachment waiting inside the mobile composer before dispatch.
+///
+/// Mirrors Desktop `ComposerAttachment` and `polyglot-web`: files always stay
+/// on disk locally (no inline Base64), and remote sessions stream binary chunks
+/// via `HubClientTransport.uploadFileToRemoteNode` to obtain [remotePath].
+@immutable
 final class PdaPendingAttachment {
-  PdaPendingAttachment({
+  const PdaPendingAttachment({
     required this.id,
     required this.kind,
     required this.displayName,
     required this.mimeType,
     required this.byteSize,
     required this.localPath,
-    this.bytesBase64,
-    this.textContent,
+    this.remotePath,
+    this.transferId,
+    this.uploadStatus = PdaAttachmentUploadStatus.ready,
+    this.uploadProgress = 100,
+    this.uploadError,
   });
 
   factory PdaPendingAttachment.fromPlatformMap(
@@ -113,8 +129,6 @@ final class PdaPendingAttachment {
     final byteSizeRaw = map['byteSize'];
     final byteSize = byteSizeRaw is num ? byteSizeRaw.toInt() : 0;
     final localPath = (map['localPath'] as String?)?.trim() ?? '';
-    final bytesBase64 = (map['bytesBase64'] as String?)?.trim();
-    final textContent = map['textContent'] as String?;
     return PdaPendingAttachment(
       id: id,
       kind: kind,
@@ -122,12 +136,6 @@ final class PdaPendingAttachment {
       mimeType: mimeType,
       byteSize: byteSize,
       localPath: localPath,
-      bytesBase64: (bytesBase64 != null && bytesBase64.isNotEmpty)
-          ? bytesBase64
-          : null,
-      textContent: (textContent != null && textContent.isNotEmpty)
-          ? textContent
-          : null,
     );
   }
 
@@ -137,104 +145,65 @@ final class PdaPendingAttachment {
   final String mimeType;
   final int byteSize;
   final String localPath;
-  final String? bytesBase64;
-  final String? textContent;
-
-  Uint8List? _cachedPreviewBytes;
-  bool _decodedPreview = false;
+  final String? remotePath;
+  final String? transferId;
+  final PdaAttachmentUploadStatus uploadStatus;
+  final int uploadProgress;
+  final String? uploadError;
 
   bool get isImage => kind == 'image';
-  bool get hasTextContent => textContent != null && textContent!.isNotEmpty;
+  bool get isUploading => uploadStatus == PdaAttachmentUploadStatus.uploading;
+  bool get isFailed => uploadStatus == PdaAttachmentUploadStatus.failed;
+  bool get isReady => uploadStatus == PdaAttachmentUploadStatus.ready;
   String get sizeLabel => formatAttachmentSize(byteSize);
 
-  /// Decoded image bytes cached once for smooth composer thumbnail rendering.
-  Uint8List? get previewBytes {
-    if (!isImage) return null;
-    if (!_decodedPreview) {
-      _decodedPreview = true;
-      final b64 = bytesBase64;
-      if (b64 != null && b64.isNotEmpty) {
-        try {
-          _cachedPreviewBytes = base64Decode(b64);
-        } catch (_) {
-          _cachedPreviewBytes = null;
-        }
-      }
-    }
-    return _cachedPreviewBytes;
+  PdaPendingAttachment copyWith({
+    String? kind,
+    String? displayName,
+    String? mimeType,
+    int? byteSize,
+    String? remotePath,
+    String? transferId,
+    PdaAttachmentUploadStatus? uploadStatus,
+    int? uploadProgress,
+    String? uploadError,
+    bool clearUploadError = false,
+  }) => PdaPendingAttachment(
+    id: id,
+    kind: kind ?? this.kind,
+    displayName: displayName ?? this.displayName,
+    mimeType: mimeType ?? this.mimeType,
+    byteSize: byteSize ?? this.byteSize,
+    localPath: localPath,
+    remotePath: remotePath ?? this.remotePath,
+    transferId: transferId ?? this.transferId,
+    uploadStatus: uploadStatus ?? this.uploadStatus,
+    uploadProgress: uploadProgress ?? this.uploadProgress,
+    uploadError: clearUploadError ? null : (uploadError ?? this.uploadError),
+  );
+
+  /// Target filesystem path on the executing node (on-device path for local
+  /// sessions; committed staging `resolvedPath` for remote nodes).
+  String? targetPath({required bool isLocal}) {
+    final raw = isLocal ? localPath : remotePath;
+    if (raw == null || raw.trim().isEmpty) return null;
+    return raw.trim();
   }
 
-  /// Whether this attachment can be delivered cleanly to the target session.
+  /// Serializes this attachment into the canonical Hub / `acpd-core`
+  /// `PromptAttachmentInput` wire shape (pure path metadata, zero Base64).
   ///
-  /// - Local sessions (`android-local`) receive images (`bytesBase64` + staged
-  ///   `path`) and any local file via `path`.
-  /// - Remote Desktop / C2S sessions receive images (`bytesBase64`, cached by
-  ///   Desktop `RelayHostHandler`) and UTF-8 text/code files (`<= 256 KB`,
-  ///   forwarded as `kind: 'quote'`). Remote binary non-image files cannot be
-  ///   resolved via Android's sandbox path.
-  bool supportsTarget({required bool isLocal}) {
-    if (isLocal) {
-      if (isImage) {
-        return (bytesBase64 != null && bytesBase64!.isNotEmpty) ||
-            localPath.isNotEmpty;
-      }
-      return localPath.isNotEmpty;
-    }
-    if (isImage) {
-      return bytesBase64 != null && bytesBase64!.isNotEmpty;
-    }
-    return hasTextContent;
-  }
-
-  /// Estimated encoded payload contribution in bytes for remote Hub transfer.
-  int get estimatedRemoteWireBytes {
-    if (isImage) return bytesBase64?.length ?? 0;
-    if (hasTextContent) return utf8.encode(textContent!).length;
-    return 0;
-  }
-
-  /// Serializes this attachment into the Hub / `acpd-core`
-  /// `PromptAttachmentInput` JSON wire shape for either a local or remote turn.
-  ///
-  /// Returns `null` if the attachment is unsupported for the target node.
+  /// Returns `null` if the attachment is not yet ready or has no target path.
   Map<String, Object?>? toWireJson({required bool isLocal}) {
-    if (!supportsTarget(isLocal: isLocal)) return null;
+    if (!isReady) return null;
+    final path = targetPath(isLocal: isLocal);
+    if (path == null) return null;
     final label = sizeLabel;
-    if (isImage) {
-      return <String, Object?>{
-        'kind': 'image',
-        'displayName': displayName,
-        'mimeType': mimeType,
-        'byteSize': byteSize,
-        if (label.isNotEmpty) 'sizeLabel': label,
-        if (bytesBase64 != null && bytesBase64!.isNotEmpty)
-          'bytesBase64': bytesBase64,
-        // Omit Android sandbox path on remote sends so Desktop RelayHostHandler
-        // materializes the image into its own clipboard_cache cleanly.
-        if (isLocal && localPath.isNotEmpty) 'path': localPath,
-      };
-    }
-
-    if (isLocal) {
-      return <String, Object?>{
-        'kind': 'file',
-        'displayName': displayName,
-        'path': localPath,
-        'mimeType': mimeType,
-        'byteSize': byteSize,
-        if (label.isNotEmpty) 'sizeLabel': label,
-      };
-    }
-
-    // Remote UTF-8 text/code file: deliver full content as a structured quote
-    // block so remote agents receive the file contents without local path IO.
     return <String, Object?>{
-      'kind': 'quote',
+      'id': id,
+      'kind': isImage ? 'image' : 'file',
       'displayName': displayName,
-      'quotedText': textContent,
-      'comment': label.isNotEmpty
-          ? 'Attached file: $displayName ($label)'
-          : 'Attached file: $displayName',
+      'path': path,
       'mimeType': mimeType,
       'byteSize': byteSize,
       if (label.isNotEmpty) 'sizeLabel': label,
@@ -262,48 +231,49 @@ final class PdaAttachmentPickResult {
 final class PdaPreparedAttachments {
   const PdaPreparedAttachments({
     required this.wireAttachments,
-    this.skippedReasons = const <String>[],
+    this.uploadingCount = 0,
+    this.failedCount = 0,
   });
 
   final List<Map<String, Object?>> wireAttachments;
-  final List<String> skippedReasons;
+  final int uploadingCount;
+  final int failedCount;
+
+  bool get isBlocked => uploadingCount > 0 || failedCount > 0;
 }
 
-/// Converts [pending] attachments into `prompt.send` wire payloads, checking
-/// target compatibility and the combined remote frame size ceiling.
+/// Converts [pending] attachments into canonical path-only `prompt.send` wire
+/// payloads and surfaces whether any remote chunked uploads are still in flight
+/// or failed.
 PdaPreparedAttachments prepareAttachmentsForWire(
   List<PdaPendingAttachment> pending, {
   required bool isLocal,
-  int maxRemoteBytes = kMaxTotalRemoteAttachmentBytes,
 }) {
   final wire = <Map<String, Object?>>[];
-  final skipped = <String>[];
-  var remoteBytes = 0;
+  var uploading = 0;
+  var failed = 0;
 
   for (final item in pending) {
-    final json = item.toWireJson(isLocal: isLocal);
-    if (json == null) {
-      skipped.add(
-        '${item.displayName}: binary files can only be attached to This Phone (Local) sessions (images & UTF-8 text files work remotely).',
-      );
+    if (item.isUploading) {
+      uploading++;
       continue;
     }
-    if (!isLocal) {
-      final itemBytes = item.estimatedRemoteWireBytes;
-      if (remoteBytes + itemBytes > maxRemoteBytes) {
-        skipped.add(
-          '${item.displayName}: skipped to stay within the remote upload size limit.',
-        );
-        continue;
-      }
-      remoteBytes += itemBytes;
+    if (item.isFailed) {
+      failed++;
+      continue;
     }
-    wire.add(json);
+    final json = item.toWireJson(isLocal: isLocal);
+    if (json != null) {
+      wire.add(json);
+    } else {
+      failed++;
+    }
   }
 
   return PdaPreparedAttachments(
     wireAttachments: List<Map<String, Object?>>.unmodifiable(wire),
-    skippedReasons: List<String>.unmodifiable(skipped),
+    uploadingCount: uploading,
+    failedCount: failed,
   );
 }
 

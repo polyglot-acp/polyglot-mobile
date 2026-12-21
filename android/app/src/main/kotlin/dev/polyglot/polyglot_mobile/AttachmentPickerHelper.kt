@@ -9,7 +9,6 @@ import android.media.ExifInterface
 import android.net.Uri
 import android.provider.MediaStore
 import android.provider.OpenableColumns
-import android.util.Base64
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import io.flutter.plugin.common.MethodCall
@@ -19,10 +18,6 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
-import java.nio.ByteBuffer
-import java.nio.charset.CharacterCodingException
-import java.nio.charset.CodingErrorAction
-import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.max
@@ -33,10 +28,10 @@ import kotlin.math.max
  * Uses system `ACTION_OPEN_DOCUMENT` (gallery & files, multi-select, no
  * storage permissions required) and `MediaStore.ACTION_IMAGE_CAPTURE` via
  * `FileProvider` (delegated to system camera app, no CAMERA permission
- * required), stages copies inside the app sandbox/workspace so on-device
- * local agents (`acpd-ffi` / Ubuntu PRoot) can read them directly, and
- * downscales/EXIF-orients large images off the UI thread so remote Hub
- * WebSocket uploads stay fast and well below the 16 MiB frame limit.
+ * required). Staged files are written directly to disk (no Base64 encoding)
+ * so both local on-device agents (`acpd-ffi` / Ubuntu PRoot) and remote
+ * `node.file.transfer.*` chunked binary uploads consume the exact same file
+ * path cleanly.
  */
 class AttachmentPickerHelper(private val activity: Activity) {
 
@@ -45,11 +40,11 @@ class AttachmentPickerHelper(private val activity: Activity) {
         private const val REQ_CAPTURE_PHOTO = 4102
         private const val REQ_PICK_FILES = 4103
 
-        private const val MAX_RAW_FILE_BYTES = 12L * 1024L * 1024L // 12 MiB
+        // Matches HubClientTransport.maxUploadFileBytes (50 MiB).
+        private const val MAX_RAW_FILE_BYTES = 50L * 1024L * 1024L
         private const val MAX_IMAGE_EDGE_PX = 2048
         private const val IMAGE_PASSTHROUGH_MAX_BYTES = 1500 * 1024 // 1.5 MiB
         private const val JPEG_QUALITY = 85
-        private const val MAX_REMOTE_TEXT_BYTES = 256 * 1024 // 256 KiB
 
         private val IMAGE_EXTENSIONS = setOf(
             "jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "bmp",
@@ -341,7 +336,7 @@ class AttachmentPickerHelper(private val activity: Activity) {
         val mimeType = meta.mimeType
         if (meta.declaredSize > MAX_RAW_FILE_BYTES) {
             return ProcessOutcome(
-                skipReason = "$displayName exceeds 12 MB limit (${formatSize(meta.declaredSize)})",
+                skipReason = "$displayName exceeds 50 MB limit (${formatSize(meta.declaredSize)})",
             )
         }
 
@@ -352,7 +347,7 @@ class AttachmentPickerHelper(private val activity: Activity) {
         try {
             val copiedBytes = copyUriWithCap(uri, tempFile, MAX_RAW_FILE_BYTES)
                 ?: return ProcessOutcome(
-                    skipReason = "$displayName exceeds 12 MB limit",
+                    skipReason = "$displayName exceeds 50 MB limit",
                 )
             if (copiedBytes <= 0L) {
                 return ProcessOutcome(skipReason = "$displayName is empty")
@@ -377,13 +372,11 @@ class AttachmentPickerHelper(private val activity: Activity) {
             val stagedFile = File(destDir, stagedName)
             copyFile(tempFile, stagedFile)
 
-            val textContent = tryReadUtf8Text(stagedFile)
-            val resolvedMime = if (mimeType.isNotBlank() && mimeType != "application/octet-stream") {
+            val resolvedMime = if (mimeType.isNotBlank()) {
                 mimeType
-            } else if (textContent != null) {
-                "text/plain"
             } else {
-                "application/octet-stream"
+                MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+                    ?: "application/octet-stream"
             }
 
             return ProcessOutcome(
@@ -393,8 +386,6 @@ class AttachmentPickerHelper(private val activity: Activity) {
                     "mimeType" to resolvedMime,
                     "byteSize" to stagedFile.length().toInt(),
                     "localPath" to stagedFile.absolutePath,
-                    "bytesBase64" to null,
-                    "textContent" to textContent,
                 ),
             )
         } finally {
@@ -425,21 +416,28 @@ class AttachmentPickerHelper(private val activity: Activity) {
                 originalMimeType == "image/webp" ||
                 originalMimeType == "image/gif")
 
-        val finalBytes: ByteArray
         val finalMime: String
         val finalDisplayName: String
+        val stagedFile: File
 
         if (canPassthrough) {
-            finalBytes = rawFile.readBytes()
             finalMime = originalMimeType
             finalDisplayName = originalDisplayName
+            stagedFile = File(
+                destDir,
+                "${System.currentTimeMillis()}_${sanitizeFileName(finalDisplayName)}",
+            )
+            copyFile(rawFile, stagedFile)
         } else {
             val decoded = decodeSampledBitmap(rawFile, origW, origH, MAX_IMAGE_EDGE_PX)
             if (decoded == null) {
-                // Fallback: preserve original bytes if Android cannot decode (e.g. exotic format)
-                finalBytes = rawFile.readBytes()
                 finalMime = originalMimeType
                 finalDisplayName = originalDisplayName
+                stagedFile = File(
+                    destDir,
+                    "${System.currentTimeMillis()}_${sanitizeFileName(finalDisplayName)}",
+                )
+                copyFile(rawFile, stagedFile)
             } else {
                 val oriented = applyTransform(decoded, rotationDegrees, MAX_IMAGE_EDGE_PX)
                 if (oriented !== decoded) {
@@ -459,23 +457,20 @@ class AttachmentPickerHelper(private val activity: Activity) {
                     finalDisplayName = replaceExtension(originalDisplayName, "jpg")
                 }
                 oriented.recycle()
-                finalBytes = out.toByteArray()
+                stagedFile = File(
+                    destDir,
+                    "${System.currentTimeMillis()}_${sanitizeFileName(finalDisplayName)}",
+                )
+                FileOutputStream(stagedFile).use { it.write(out.toByteArray()) }
             }
         }
 
-        val stagedName = "${System.currentTimeMillis()}_${sanitizeFileName(finalDisplayName)}"
-        val stagedFile = File(destDir, stagedName)
-        FileOutputStream(stagedFile).use { it.write(finalBytes) }
-
-        val b64 = Base64.encodeToString(finalBytes, Base64.NO_WRAP)
         return mapOf(
             "kind" to "image",
             "displayName" to finalDisplayName,
             "mimeType" to finalMime,
-            "byteSize" to finalBytes.size,
+            "byteSize" to stagedFile.length().toInt(),
             "localPath" to stagedFile.absolutePath,
-            "bytesBase64" to b64,
-            "textContent" to null,
         )
     }
 
@@ -609,23 +604,6 @@ class AttachmentPickerHelper(private val activity: Activity) {
         }
     }
 
-    private fun tryReadUtf8Text(file: File): String? {
-        val len = file.length()
-        if (len <= 0L || len > MAX_REMOTE_TEXT_BYTES) return null
-        val bytes = file.readBytes()
-        for (b in bytes) {
-            if (b == 0.toByte()) return null
-        }
-        return try {
-            val decoder = StandardCharsets.UTF_8.newDecoder()
-                .onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT)
-            decoder.decode(ByteBuffer.wrap(bytes)).toString()
-        } catch (_: CharacterCodingException) {
-            null
-        }
-    }
-
     private fun sanitizeFileName(raw: String): String {
         val base = raw.substringAfterLast('/').substringAfterLast('\\').trim()
         val cleaned = base.replace(Regex("[^A-Za-z0-9._\\-\\u4E00-\\u9FFF]"), "_")
@@ -652,7 +630,7 @@ class AttachmentPickerHelper(private val activity: Activity) {
     }
 
     private fun formatSize(bytes: Long): String {
-        if (bytes < 1024L) return "${bytes} B"
+        if (bytes < 1024L) return "$bytes B"
         val kb = bytes / 1024.0
         if (kb < 1024.0) return String.format(Locale.US, "%.1f KB", kb)
         return String.format(Locale.US, "%.1f MB", kb / 1024.0)
