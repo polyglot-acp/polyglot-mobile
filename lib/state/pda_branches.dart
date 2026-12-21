@@ -167,3 +167,36 @@ List<HubRemoteTranscriptEntry> filterEntriesForBranch(
       .where((e) => !e.detached && e.branchId?.trim() == target)
       .toList(growable: false);
 }
+
+/// Returns `true` when an anchor's inline side-branch strip should be rendered.
+///
+/// Mirrors Desktop ADR 0007 v2's zero-double-vision rule: once every
+/// non-detached branch at an anchor is `landed` and has no unlanded follow-up
+/// updates, its content already lives on the mainline, so the inline branch
+/// strip auto-collapses out of the way.
+bool shouldShowAnchorBranchStrip(List<PdaSideBranch> branches) {
+  final visible = branches.where((b) => !b.isDetached);
+  if (visible.isEmpty) return false;
+  return visible.any((b) => !b.isLanded || b.hasUnlandedUpdates);
+}
+
+/// Groups visible ADR 0007 side branches by their `anchorEntryId` in
+/// chronological order, omitting anchors that should auto-collapse under
+/// [shouldShowAnchorBranchStrip].
+Map<String, List<PdaSideBranch>> groupSideBranchesByAnchor(
+  List<PdaSideBranch> branches,
+) {
+  final raw = <String, List<PdaSideBranch>>{};
+  for (final branch in branches) {
+    if (branch.isDetached) continue;
+    final key = branch.anchorEntryId.trim();
+    raw.putIfAbsent(key, () => <PdaSideBranch>[]).add(branch);
+  }
+  final out = <String, List<PdaSideBranch>>{};
+  for (final entry in raw.entries) {
+    if (shouldShowAnchorBranchStrip(entry.value)) {
+      out[entry.key] = List<PdaSideBranch>.unmodifiable(entry.value);
+    }
+  }
+  return out;
+}

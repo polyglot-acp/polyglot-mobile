@@ -490,16 +490,30 @@ void main() {
           find.byKey(const ValueKey('chat-armed-fanout-strip')),
           findsNothing,
         );
-        // BranchTrackBar appears with the created branches.
+        // Fixed top BranchTrackBar is replaced by inline anchor branch strip.
         expect(
           find.byKey(const ValueKey('chat-branch-track-bar')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('inline-branch-strip-e-anchor')),
           findsOneWidget,
         );
         expect(find.byKey(const ValueKey('branch-tab-br-neon')), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('branch-tab-br-codex')),
+          findsOneWidget,
+        );
 
-        // 4. Switch to side branch tab, send follow-up prompt, then Land branch.
+        // 4. Select side branch tab, arm Follow up, send prompt, then Land branch.
         await tester.tap(find.byKey(const ValueKey('branch-tab-br-neon')));
         await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('branch-reply-br-neon')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('chat-branch-reply-strip')),
+          findsOneWidget,
+        );
 
         await tester.enterText(find.byType(TextField), 'Dig deeper');
         await tester.pump();
@@ -520,6 +534,276 @@ void main() {
         );
         expect(landEnv.payload['branchId'], 'br-neon');
         expect(landEnv.payload['landedBy'], 'user');
+        expect(
+          find.byKey(const ValueKey('chat-branch-reply-strip')),
+          findsNothing,
+        );
+
+        // 5. Zero double-vision: once all non-detached branches at an anchor
+        // are landed with no unlanded updates, the inline strip auto-collapses.
+        localAcpd.handleRawEngineEventForTesting(<String, Object?>{
+          'v': 1,
+          'id': 'delta-landed',
+          'type': HubMessageType.sessionDelta,
+          'ts': DateTime.now().toUtc().toIso8601String(),
+          'nodeId': kLocalPhoneNodeId,
+          'payload': <String, Object?>{
+            'sessionId': created.id,
+            'seq': 2,
+            'ops': <Map<String, Object?>>[
+              <String, Object?>{
+                'op': 'side_branches_replace',
+                'sideBranches': <Map<String, Object?>>[
+                  <String, Object?>{
+                    'branchId': 'br-neon',
+                    'anchorEntryId': 'e-anchor',
+                    'agentProfileId': 'agy',
+                    'status': 'landed',
+                    'hasUnlandedUpdates': false,
+                    'title': 'Antigravity · Gemini Neon',
+                  },
+                  <String, Object?>{
+                    'branchId': 'br-codex',
+                    'anchorEntryId': 'e-anchor',
+                    'agentProfileId': 'codex',
+                    'status': 'landed',
+                    'hasUnlandedUpdates': false,
+                    'title': 'Codex',
+                  },
+                ],
+              },
+            ],
+          },
+        });
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('inline-branch-strip-e-anchor')),
+          findsNothing,
+        );
+      },
+    );
+
+    test(
+      'groupSideBranchesByAnchor enforces zero double-vision and anchor grouping',
+      () {
+        final grouped = groupSideBranchesByAnchor(const <PdaSideBranch>[
+          PdaSideBranch(
+            branchId: 'b-landed-clean',
+            anchorEntryId: 'u-done',
+            agentProfileId: 'agy',
+            status: 'landed',
+            hasUnlandedUpdates: false,
+          ),
+          PdaSideBranch(
+            branchId: 'b-detached',
+            anchorEntryId: 'u-done',
+            agentProfileId: 'codex',
+            status: 'detached',
+          ),
+          PdaSideBranch(
+            branchId: 'b-landed-dirty',
+            anchorEntryId: 'u-reland',
+            agentProfileId: 'agy',
+            status: 'landed',
+            hasUnlandedUpdates: true,
+          ),
+          PdaSideBranch(
+            branchId: 'b-mixed-landed',
+            anchorEntryId: 'u-mixed',
+            agentProfileId: 'agy',
+            status: 'landed',
+          ),
+          PdaSideBranch(
+            branchId: 'b-mixed-active',
+            anchorEntryId: 'u-mixed',
+            agentProfileId: 'codex',
+            status: 'active',
+          ),
+        ]);
+
+        expect(grouped.containsKey('u-done'), isFalse);
+        expect(grouped.keys.toList(), <String>['u-reland', 'u-mixed']);
+        expect(grouped['u-mixed']!.map((b) => b.branchId), <String>[
+          'b-mixed-landed',
+          'b-mixed-active',
+        ]);
+      },
+    );
+
+    testWidgets(
+      'ChatScreen anchors inline strips beneath each prompt and renders orphan fallback',
+      (tester) async {
+        final tempDir = Directory.systemTemp.createTempSync(
+          'pda_inline_branch_ui_',
+        );
+        addTearDown(() {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+
+        final localAcpd = LocalAcpdService(
+          supportDirProvider: () async => tempDir,
+          nativeLibDirProvider: () async => '',
+          testEnvelopeSender: (_) {},
+        );
+        final controller = PdaController(
+          settingsStore: MemoryPdaSettingsStore(),
+          localAcpdService: localAcpd,
+          autoReconnect: false,
+        );
+        localAcpd.setMcpServersProvider(
+          (_) async => const <Map<String, Object?>>[],
+        );
+        addTearDown(controller.dispose);
+
+        await tester.runAsync(() async {
+          await localAcpd.init();
+        });
+
+        localAcpd.handleRawEngineEventForTesting(<String, Object?>{
+          'v': 1,
+          'id': 'snap-multi-anchor',
+          'type': HubMessageType.sessionSnapshot,
+          'ts': DateTime.now().toUtc().toIso8601String(),
+          'nodeId': kLocalPhoneNodeId,
+          'payload': <String, Object?>{
+            'header': <String, Object?>{
+              'id': 'sess-inline',
+              'agentId': 'agy',
+              'title': 'Inline Branch Session',
+            },
+            'seq': 4,
+            'entries': <Map<String, Object?>>[
+              <String, Object?>{
+                'id': 'u1',
+                'type': 'user_prompt',
+                'text': 'First prompt',
+              },
+              <String, Object?>{
+                'id': 'b1-msg',
+                'type': 'agent_message',
+                'branchId': 'br-a',
+                'text': 'Branch A response',
+              },
+              <String, Object?>{
+                'id': 'm1',
+                'type': 'agent_message',
+                'text': 'Mainline answer',
+              },
+              <String, Object?>{
+                'id': 'u2',
+                'type': 'user_prompt',
+                'text': 'Second prompt',
+              },
+              <String, Object?>{
+                'id': 'b2-msg',
+                'type': 'agent_message',
+                'branchId': 'br-b',
+                'text': 'Branch B response',
+              },
+            ],
+            'sideBranches': <Map<String, Object?>>[
+              <String, Object?>{
+                'branchId': 'br-a',
+                'anchorEntryId': 'u1',
+                'agentProfileId': 'agy',
+                'status': 'active',
+                'title': 'Neon A',
+              },
+              <String, Object?>{
+                'branchId': 'br-b',
+                'anchorEntryId': 'u2',
+                'agentProfileId': 'codex',
+                'status': 'active',
+                'title': 'Codex B',
+              },
+              <String, Object?>{
+                'branchId': 'br-orphan',
+                'anchorEntryId': 'u-older-page',
+                'agentProfileId': 'claude',
+                'status': 'active',
+                'title': 'Orphan C',
+              },
+            ],
+          },
+        });
+
+        await tester.binding.setSurfaceSize(const Size(412, 1200));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        await tester.pumpWidget(
+          PolyglotWindowScope(
+            isWindowFocused: true,
+            glowEnabled: false,
+            fileIconThemeId: 'catppuccin',
+            accentId: 'nasa',
+            child: MaterialApp(
+              theme: buildPolyglotTheme(
+                brightness: Brightness.dark,
+                accentId: 'nasa',
+              ),
+              home: ChatScreen(
+                controller: controller,
+                nodeId: kLocalPhoneNodeId,
+                sessionId: 'sess-inline',
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Mainline messages and all inline strips stay visible together.
+        expect(find.text('First prompt'), findsOneWidget);
+        expect(find.text('Mainline answer'), findsOneWidget);
+        expect(find.text('Second prompt'), findsOneWidget);
+        expect(find.text('Branch A response'), findsOneWidget);
+        expect(find.text('Branch B response'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('inline-branch-strip-u1')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('inline-branch-strip-u2')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('inline-branch-strip-u-older-page')),
+          findsOneWidget,
+        );
+
+        // Verify top-to-bottom visual anchoring:
+        // u1 -> strip(u1) -> m1 -> u2 -> strip(u2) -> orphan strip.
+        final u1Y = tester.getTopLeft(find.text('First prompt')).dy;
+        final strip1Y = tester
+            .getTopLeft(find.byKey(const ValueKey('inline-branch-strip-u1')))
+            .dy;
+        final m1Y = tester.getTopLeft(find.text('Mainline answer')).dy;
+        final u2Y = tester.getTopLeft(find.text('Second prompt')).dy;
+        final strip2Y = tester
+            .getTopLeft(find.byKey(const ValueKey('inline-branch-strip-u2')))
+            .dy;
+        final orphanY = tester
+            .getTopLeft(
+              find.byKey(const ValueKey('inline-branch-strip-u-older-page')),
+            )
+            .dy;
+        expect(u1Y, lessThan(strip1Y));
+        expect(strip1Y, lessThan(m1Y));
+        expect(m1Y, lessThan(u2Y));
+        expect(u2Y, lessThan(strip2Y));
+        expect(strip2Y, lessThan(orphanY));
+
+        // Collapse and re-expand the first inline strip.
+        await tester.tap(find.byKey(const ValueKey('branch-strip-toggle-u1')));
+        await tester.pumpAndSettle();
+        expect(find.text('Branch A response'), findsNothing);
+        expect(find.byKey(const ValueKey('branch-tab-br-a')), findsOneWidget);
+
+        await tester.tap(find.byKey(const ValueKey('branch-strip-toggle-u1')));
+        await tester.pumpAndSettle();
+        expect(find.text('Branch A response'), findsOneWidget);
       },
     );
   });

@@ -13,10 +13,10 @@ import 'sheets/branch_fanout_sheet.dart';
 import 'sheets/switch_provider_sheet.dart';
 import 'widgets/aerospace_controls.dart';
 import 'widgets/approval_sheet_card.dart';
-import 'widgets/branch_track_bar.dart';
 import 'widgets/code_quick_bar.dart';
 import 'widgets/composer_attachments.dart';
 import 'widgets/composer_intellisense.dart';
+import 'widgets/inline_anchor_branch_strip.dart';
 import 'widgets/transcript_entry_card.dart';
 
 /// Display row inside the bottom-anchored mobile transcript list.
@@ -28,6 +28,29 @@ final class _TranscriptRow {
 
   final HubRemoteTranscriptEntry entry;
   final bool showSpeakerHeader;
+}
+
+/// Chronological item rendered inside the mobile transcript `ListView`,
+/// interleaving mainline entries with ADR 0007 inline side-branch strips.
+sealed class _ChatTimelineItem {
+  const _ChatTimelineItem();
+}
+
+final class _EntryTimelineItem extends _ChatTimelineItem {
+  const _EntryTimelineItem(this.row);
+  final _TranscriptRow row;
+}
+
+final class _BranchStripTimelineItem extends _ChatTimelineItem {
+  const _BranchStripTimelineItem({
+    required this.anchorEntryId,
+    required this.branches,
+    required this.isOrphan,
+  });
+
+  final String anchorEntryId;
+  final List<PdaSideBranch> branches;
+  final bool isOrphan;
 }
 
 /// Full-screen Aerospace streaming session screen for Polyglot PDA.
@@ -61,7 +84,7 @@ final class _ChatScreenState extends State<ChatScreen> {
   bool _switchingProvider = false;
   bool _branchActionInFlight = false;
   String _dispatchMode = 'normal';
-  String? _activeBranchId;
+  String? _replyBranchId;
   PdaFanoutConfig? _armedFanout;
   PdaComposerShellMode _shellMode = PdaComposerShellMode.none;
   ComposerTrigger? _activeTrigger;
@@ -490,8 +513,8 @@ final class _ChatScreenState extends State<ChatScreen> {
     final effectiveDispatchMode = (resolved.isActive && isLocal)
         ? _dispatchMode
         : 'normal';
-    final activeBranchId = _activeBranchId;
-    final armedFanout = activeBranchId == null ? _armedFanout : null;
+    final replyBranchId = _replyBranchId;
+    final armedFanout = replyBranchId == null ? _armedFanout : null;
     final sessionMirror = widget.controller.mirrorFor(
       widget.nodeId,
       widget.sessionId,
@@ -499,12 +522,12 @@ final class _ChatScreenState extends State<ChatScreen> {
     final sessionBypassPermissions = _isSessionBypassPermissions(sessionMirror);
     setState(() => _sending = true);
     try {
-      if (activeBranchId != null) {
+      if (replyBranchId != null) {
         if (text.isEmpty) return;
         await widget.controller.sendBranchPrompt(
           nodeId: widget.nodeId,
           sessionId: widget.sessionId,
-          branchId: activeBranchId,
+          branchId: replyBranchId,
           prompt: text,
           bypassPermissions: sessionBypassPermissions,
         );
@@ -615,7 +638,7 @@ final class _ChatScreenState extends State<ChatScreen> {
     setState(() {
       _armedFanout = result.cleared ? null : result.config;
       if (_armedFanout != null) {
-        _activeBranchId = null;
+        _replyBranchId = null;
       }
     });
   }
@@ -630,7 +653,11 @@ final class _ChatScreenState extends State<ChatScreen> {
         branchId: branch.branchId,
       );
       if (mounted) {
-        setState(() => _activeBranchId = null);
+        setState(() {
+          if (_replyBranchId == branch.branchId) {
+            _replyBranchId = null;
+          }
+        });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Landed ${branch.displayLabel} to Main.')),
         );
@@ -659,8 +686,8 @@ final class _ChatScreenState extends State<ChatScreen> {
       );
       if (mounted) {
         setState(() {
-          if (_activeBranchId == branch.branchId) {
-            _activeBranchId = null;
+          if (_replyBranchId == branch.branchId) {
+            _replyBranchId = null;
           }
         });
       }
@@ -784,6 +811,39 @@ final class _ChatScreenState extends State<ChatScreen> {
       }
     }
     return rows;
+  }
+
+  static List<_ChatTimelineItem> _buildTimelineItems({
+    required List<_TranscriptRow> mainlineRows,
+    required Map<String, List<PdaSideBranch>> groupedBranches,
+  }) {
+    final items = <_ChatTimelineItem>[];
+    final anchoredKeys = <String>{};
+    for (final row in mainlineRows) {
+      items.add(_EntryTimelineItem(row));
+      final anchored = groupedBranches[row.entry.id];
+      if (anchored != null && anchored.isNotEmpty) {
+        items.add(
+          _BranchStripTimelineItem(
+            anchorEntryId: row.entry.id,
+            branches: anchored,
+            isOrphan: false,
+          ),
+        );
+        anchoredKeys.add(row.entry.id);
+      }
+    }
+    for (final entry in groupedBranches.entries) {
+      if (anchoredKeys.contains(entry.key)) continue;
+      items.add(
+        _BranchStripTimelineItem(
+          anchorEntryId: entry.key,
+          branches: entry.value,
+          isOrphan: true,
+        ),
+      );
+    }
+    return items;
   }
 
   static bool _isModelOption(HubRemoteConfigOption opt) =>
@@ -996,28 +1056,31 @@ final class _ChatScreenState extends State<ChatScreen> {
           widget.nodeId,
           widget.sessionId,
         );
-        final visibleBranches = sideBranches
-            .where((b) => !b.isDetached)
-            .toList(growable: false);
-        PdaSideBranch? activeBranch;
-        if (_activeBranchId != null) {
-          for (final b in visibleBranches) {
-            if (b.branchId == _activeBranchId) {
-              activeBranch = b;
-              break;
+        final groupedBranches = groupSideBranchesByAnchor(sideBranches);
+        PdaSideBranch? replyBranch;
+        if (_replyBranchId != null) {
+          for (final group in groupedBranches.values) {
+            for (final b in group) {
+              if (b.branchId == _replyBranchId) {
+                replyBranch = b;
+                break;
+              }
             }
+            if (replyBranch != null) break;
           }
         }
-        final resolvedBranchId = activeBranch?.branchId;
         final allEntries =
             mirror?.entries ?? const <HubRemoteTranscriptEntry>[];
-        final entries = filterEntriesForBranch(
+        final mainlineEntries = filterEntriesForBranch(
           allEntries,
-          activeBranchId: resolvedBranchId,
+          activeBranchId: null,
         );
-        final rows = _buildRows(entries);
-        final hasLoadMore =
-            resolvedBranchId == null && (mirror?.hasMoreBefore ?? false);
+        final rows = _buildRows(mainlineEntries);
+        final timelineItems = _buildTimelineItems(
+          mainlineRows: rows,
+          groupedBranches: groupedBranches,
+        );
+        final hasLoadMore = mirror?.hasMoreBefore ?? false;
         final effectiveOptions = _effectiveConfigOptions(mirror);
         final currentAgentId = header?.agentId.trim() ?? '';
         final nodeAgents = widget.controller.agentsForNode(widget.nodeId);
@@ -1047,7 +1110,7 @@ final class _ChatScreenState extends State<ChatScreen> {
         ];
 
         final showCompletionPopover =
-            activeBranch == null &&
+            replyBranch == null &&
             _activeTrigger != null &&
             !_popoverDismissed;
         final slashSuggestions =
@@ -1173,28 +1236,13 @@ final class _ChatScreenState extends State<ChatScreen> {
             top: false,
             child: Column(
               children: [
-                if (visibleBranches.isNotEmpty)
-                  BranchTrackBar(
-                    branches: visibleBranches,
-                    activeBranchId: resolvedBranchId,
-                    busy: _branchActionInFlight,
-                    onSelectBranch: (branchId) => setState(() {
-                      _activeBranchId = branchId;
-                      if (branchId != null) {
-                        _armedFanout = null;
-                      }
-                    }),
-                    onLandBranch: (b) => unawaited(_handleLandBranch(b)),
-                    onPruneBranch: (b) => unawaited(_handlePruneBranch(b)),
-                    onCancelBranch: (b) => unawaited(_handleCancelBranch(b)),
-                  ),
                 Expanded(
                   child: GestureDetector(
                     behavior: HitTestBehavior.translucent,
                     onTap: () => FocusScope.of(context).unfocus(),
                     child: Stack(
                       children: [
-                        if (rows.isEmpty)
+                        if (timelineItems.isEmpty)
                           Center(
                             child: Padding(
                               padding: const EdgeInsets.all(24),
@@ -1239,29 +1287,78 @@ final class _ChatScreenState extends State<ChatScreen> {
                             controller: _scrollController,
                             reverse: true,
                             padding: const EdgeInsets.fromLTRB(14, 10, 14, 14),
-                            itemCount: rows.length + (hasLoadMore ? 1 : 0),
+                            itemCount:
+                                timelineItems.length + (hasLoadMore ? 1 : 0),
                             itemBuilder: (context, reverseIndex) {
-                              if (hasLoadMore && reverseIndex == rows.length) {
+                              if (hasLoadMore &&
+                                  reverseIndex == timelineItems.length) {
                                 return _buildLoadEarlierButton(
                                   context,
                                   mirror!,
                                 );
                               }
-                              final row = rows[rows.length - 1 - reverseIndex];
-                              return TranscriptEntryCard(
-                                key: ValueKey(row.entry.id),
-                                entry: row.entry,
-                                showSpeakerHeader: row.showSpeakerHeader,
-                                fallbackSpeakerLabel: fallbackSpeakerLabel,
-                                attachments: widget.controller.entryAttachments(
-                                  widget.nodeId,
-                                  widget.sessionId,
-                                  row.entry.id,
-                                ),
-                              );
+                              final item =
+                                  timelineItems[timelineItems.length -
+                                      1 -
+                                      reverseIndex];
+                              return switch (item) {
+                                _EntryTimelineItem(:final row) =>
+                                  TranscriptEntryCard(
+                                    key: ValueKey(row.entry.id),
+                                    entry: row.entry,
+                                    showSpeakerHeader: row.showSpeakerHeader,
+                                    fallbackSpeakerLabel: fallbackSpeakerLabel,
+                                    attachments: widget.controller
+                                        .entryAttachments(
+                                          widget.nodeId,
+                                          widget.sessionId,
+                                          row.entry.id,
+                                        ),
+                                  ),
+                                _BranchStripTimelineItem(
+                                  :final anchorEntryId,
+                                  :final branches,
+                                  :final isOrphan,
+                                ) =>
+                                  InlineAnchorBranchStrip(
+                                    key: ValueKey<String>(
+                                      'branch-strip-host-${anchorEntryId.isEmpty ? 'orphan' : anchorEntryId}',
+                                    ),
+                                    anchorEntryId: anchorEntryId,
+                                    branches: branches,
+                                    allEntries: allEntries,
+                                    replyTargetBranchId: replyBranch?.branchId,
+                                    busy: _branchActionInFlight,
+                                    isOrphan: isOrphan,
+                                    attachmentsForEntry: (entryId) => widget
+                                        .controller
+                                        .entryAttachments(
+                                          widget.nodeId,
+                                          widget.sessionId,
+                                          entryId,
+                                        ),
+                                    onToggleReplyTarget: (branch) {
+                                      setState(() {
+                                        _replyBranchId = branch?.branchId;
+                                        if (branch != null) {
+                                          _armedFanout = null;
+                                        }
+                                      });
+                                      if (branch != null) {
+                                        _composerFocusNode.requestFocus();
+                                      }
+                                    },
+                                    onLandBranch: (b) =>
+                                        unawaited(_handleLandBranch(b)),
+                                    onPruneBranch: (b) =>
+                                        unawaited(_handlePruneBranch(b)),
+                                    onCancelBranch: (b) =>
+                                        unawaited(_handleCancelBranch(b)),
+                                  ),
+                              };
                             },
                           ),
-                        if (!_atBottom && rows.isNotEmpty)
+                        if (!_atBottom && timelineItems.isNotEmpty)
                           Positioned(
                             right: 14,
                             bottom: 12,
@@ -1342,8 +1439,8 @@ final class _ChatScreenState extends State<ChatScreen> {
                 ),
                 _buildComposer(
                   context,
-                  isRunning: activeBranch != null
-                      ? activeBranch.isRunning
+                  isRunning: replyBranch != null
+                      ? replyBranch.isRunning
                       : isRunning,
                   isLocal: isLocal,
                   remoteNodeName: isLocal ? null : node?.name,
@@ -1351,7 +1448,7 @@ final class _ChatScreenState extends State<ChatScreen> {
                   currentAgentId: currentAgentId,
                   currentAgentLabel: currentAgentLabel,
                   hasNodeAgents: nodeAgents.isNotEmpty,
-                  activeBranch: activeBranch,
+                  replyBranch: replyBranch,
                 ),
               ],
             ),
@@ -1799,10 +1896,10 @@ final class _ChatScreenState extends State<ChatScreen> {
     required String currentAgentId,
     required String currentAgentLabel,
     required bool hasNodeAgents,
-    required PdaSideBranch? activeBranch,
+    required PdaSideBranch? replyBranch,
   }) {
     final colors = context.colors;
-    final inSideBranch = activeBranch != null;
+    final inSideBranch = replyBranch != null;
     final shellMode = inSideBranch ? PdaComposerShellMode.none : _shellMode;
     final inShellMode = shellMode != PdaComposerShellMode.none;
     final shellAccent = shellMode == PdaComposerShellMode.localOnly
@@ -1831,6 +1928,10 @@ final class _ChatScreenState extends State<ChatScreen> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (inSideBranch) ...[
+            _buildBranchReplyStrip(colors, replyBranch),
+            const SizedBox(height: 6),
+          ],
           if (inShellMode) ...[
             PdaComposerShellPill(
               mode: shellMode,
@@ -1961,7 +2062,7 @@ final class _ChatScreenState extends State<ChatScreen> {
                                 ? 'Run private shell command…'
                                 : 'Run shell command (shared with agent)…')
                           : inSideBranch
-                          ? 'Follow up in ${activeBranch.displayLabel}…'
+                          ? 'Follow up in ${replyBranch.displayLabel}…'
                           : armedFanout != null
                           ? 'Broadcast prompt to ${armedFanout.targets.length} branches…'
                           : _pendingAttachments.isNotEmpty
@@ -2001,7 +2102,7 @@ final class _ChatScreenState extends State<ChatScreen> {
                         ),
                         onPressed: () {
                           if (inSideBranch) {
-                            unawaited(_handleCancelBranch(activeBranch));
+                            unawaited(_handleCancelBranch(replyBranch));
                           } else {
                             widget.controller.cancelTurn(
                               widget.nodeId,
@@ -2059,6 +2160,56 @@ final class _ChatScreenState extends State<ChatScreen> {
                   ),
                 ),
               ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBranchReplyStrip(
+    PolyglotColors colors,
+    PdaSideBranch branch,
+  ) {
+    return Container(
+      key: const ValueKey<String>('chat-branch-reply-strip'),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: colors.bgAccentSubtle,
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(color: colors.accentPrimary.withValues(alpha: 0.65)),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            Icons.reply_rounded,
+            size: 14,
+            color: colors.accentPrimary,
+          ),
+          const SizedBox(width: 7),
+          Expanded(
+            child: Text(
+              'Following up in ${branch.displayLabel}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: PolyglotTypography.monoBadge(
+                colors.accentPrimary,
+                size: 10.5,
+                weight: FontWeight.w600,
+              ),
+            ),
+          ),
+          InkWell(
+            key: const ValueKey<String>('chat-branch-reply-clear'),
+            borderRadius: BorderRadius.circular(8),
+            onTap: () => setState(() => _replyBranchId = null),
+            child: Padding(
+              padding: const EdgeInsets.all(2),
+              child: Icon(
+                Icons.close_rounded,
+                size: 15,
+                color: colors.textSecondary,
+              ),
             ),
           ),
         ],
