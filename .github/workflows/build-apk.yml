@@ -34,7 +34,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup Java 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
@@ -167,7 +167,7 @@ jobs:
             exit 1
           fi
           KEYSTORE_FILE="$RUNNER_TEMP/polyglot-pda-release.jks"
-          printf '%s' "$ANDROID_KEYSTORE_B64" | base64 --decode > "$KEYSTORE_FILE"
+          printf '%s' "$ANDROID_KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_FILE"
           chmod 600 "$KEYSTORE_FILE"
           VERSION_NAME="$(awk '/^version:/ { split($2, a, "+"); print a[1]; exit }' pubspec.yaml)"
           BUILD_NUMBER=$((1000 + GITHUB_RUN_NUMBER))
