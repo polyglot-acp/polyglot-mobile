@@ -32,6 +32,9 @@ final class _FakeMcpDelegate implements PdaMcpDelegate {
   String localWorkspacesDir = '/data/local/workspaces';
 
   @override
+  bool showChainOfThought = true;
+
+  @override
   List<HubNodeInfo> allNodes;
 
   @override
@@ -79,6 +82,11 @@ final class _FakeMcpDelegate implements PdaMcpDelegate {
 
   @override
   Future<void> addLocalProject({required String rootPath, String? name}) async {}
+
+  @override
+  Future<void> setShowChainOfThought(bool visible) async {
+    showChainOfThought = visible;
+  }
 
   @override
   Future<HubRemoteSession> createSession({
@@ -348,8 +356,65 @@ void main() {
           'polyglot_search_sessions',
           'polyglot_send_to_session',
           'polyglot_create_session',
+          'polyglot_set_cot_visibility',
         ]),
       );
+
+      final cotQuery = await _postJson(
+        url,
+        authHeader: auth,
+        payload: <String, Object?>{
+          'jsonrpc': '2.0',
+          'id': 11,
+          'method': 'tools/call',
+          'params': <String, Object?>{
+            'name': 'polyglot_set_cot_visibility',
+            'arguments': <String, Object?>{},
+          },
+        },
+      );
+      final cotQueryBody = _decodeToolResultJson(cotQuery.body);
+      expect(cotQueryBody['ok'], isTrue);
+      expect(cotQueryBody['showChainOfThought'], isTrue);
+      expect(cotQueryBody['changed'], isFalse);
+
+      final cotHide = await _postJson(
+        url,
+        authHeader: auth,
+        payload: <String, Object?>{
+          'jsonrpc': '2.0',
+          'id': 12,
+          'method': 'tools/call',
+          'params': <String, Object?>{
+            'name': 'polyglot_set_cot_visibility',
+            'arguments': <String, Object?>{'visible': false},
+          },
+        },
+      );
+      final cotHideBody = _decodeToolResultJson(cotHide.body);
+      expect(cotHideBody['ok'], isTrue);
+      expect(cotHideBody['showChainOfThought'], isFalse);
+      expect(cotHideBody['previous'], isTrue);
+      expect(cotHideBody['changed'], isTrue);
+      expect(delegate.showChainOfThought, isFalse);
+
+      final cotShow = await _postJson(
+        url,
+        authHeader: auth,
+        payload: <String, Object?>{
+          'jsonrpc': '2.0',
+          'id': 13,
+          'method': 'tools/call',
+          'params': <String, Object?>{
+            'name': 'polyglot_set_cot_visibility',
+            'arguments': <String, Object?>{'visible': true},
+          },
+        },
+      );
+      final cotShowBody = _decodeToolResultJson(cotShow.body);
+      expect(cotShowBody['ok'], isTrue);
+      expect(cotShowBody['showChainOfThought'], isTrue);
+      expect(delegate.showChainOfThought, isTrue);
 
       final listNodes = await _postJson(
         url,

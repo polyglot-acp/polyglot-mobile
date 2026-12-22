@@ -335,6 +335,8 @@ final class _MinimalMcpDelegate implements PdaMcpDelegate {
   @override
   String get localWorkspacesDir => '/tmp';
   @override
+  bool get showChainOfThought => true;
+  @override
   List<HubNodeInfo> get allNodes => const <HubNodeInfo>[];
   @override
   HubNodeInfo? get localNode => null;
@@ -367,6 +369,8 @@ final class _MinimalMcpDelegate implements PdaMcpDelegate {
     String? title,
     bool? pinned,
   }) async {}
+  @override
+  Future<void> setShowChainOfThought(bool visible) async {}
   @override
   Future<void> sendLocalPrompt({
     required String sessionId,
