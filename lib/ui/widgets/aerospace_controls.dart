@@ -42,47 +42,55 @@ final class AerospacePillOption extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = context.colors;
     final activeColor = swatchColor ?? colors.accentPrimary;
-    return Material(
-      color: selected ? colors.bgAccentSubtle : colors.bgSubtle,
-      borderRadius: BorderRadius.circular(10),
-      child: InkWell(
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: label,
+      child: Material(
+        color: selected ? colors.bgAccentSubtle : colors.bgSubtle,
         borderRadius: BorderRadius.circular(10),
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(
-              color: selected ? activeColor : colors.borderSubtle,
-              width: selected ? 1.2 : 1.0,
-            ),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (swatchColor != null) ...[
-                Container(
-                  width: 9,
-                  height: 9,
-                  decoration: BoxDecoration(
-                    color: swatchColor,
-                    shape: BoxShape.circle,
-                  ),
-                ),
-                const SizedBox(width: 7),
-              ] else if (selected) ...[
-                Icon(Icons.check_rounded, size: 14, color: activeColor),
-                const SizedBox(width: 5),
-              ],
-              Text(
-                label,
-                style: PolyglotTypography.uiLabel(
-                  selected ? colors.textPrimary : colors.textSecondary,
-                  size: 12.5,
-                  weight: selected ? FontWeight.w600 : FontWeight.w500,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: onTap,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 44),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: selected ? activeColor : colors.borderSubtle,
+                  width: selected ? 1.2 : 1.0,
                 ),
               ),
-            ],
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (swatchColor != null) ...[
+                    Container(
+                      width: 9,
+                      height: 9,
+                      decoration: BoxDecoration(
+                        color: swatchColor,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 7),
+                  ] else if (selected) ...[
+                    Icon(Icons.check_rounded, size: 14, color: activeColor),
+                    const SizedBox(width: 5),
+                  ],
+                  Text(
+                    label,
+                    style: PolyglotTypography.uiLabel(
+                      selected ? colors.textPrimary : colors.textSecondary,
+                      size: 12.5,
+                      weight: selected ? FontWeight.w600 : FontWeight.w500,
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
         ),
       ),
@@ -147,44 +155,52 @@ final class _SegmentTile<T> extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: PolyglotMotion.fast(context),
-        curve: PolyglotMotion.easeOut,
-        padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 6),
-        decoration: BoxDecoration(
-          color: selected ? colors.bgElevated : Colors.transparent,
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(
-            color: selected
-                ? colors.accentPrimary.withValues(alpha: 0.65)
-                : Colors.transparent,
-          ),
-        ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(
-              icon,
-              size: 14,
-              color: selected ? colors.accentPrimary : colors.textMuted,
-            ),
-            const SizedBox(width: 5),
-            Flexible(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: PolyglotTypography.uiLabel(
-                  selected ? colors.textPrimary : colors.textSecondary,
-                  size: 12.5,
-                  weight: selected ? FontWeight.w600 : FontWeight.w500,
-                ),
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: label,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 44),
+          child: AnimatedContainer(
+            duration: PolyglotMotion.fast(context),
+            curve: PolyglotMotion.easeOut,
+            padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 6),
+            decoration: BoxDecoration(
+              color: selected ? colors.bgElevated : Colors.transparent,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: selected
+                    ? colors.accentPrimary.withValues(alpha: 0.65)
+                    : Colors.transparent,
               ),
             ),
-          ],
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(
+                  icon,
+                  size: 14,
+                  color: selected ? colors.accentPrimary : colors.textMuted,
+                ),
+                const SizedBox(width: 5),
+                Flexible(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: PolyglotTypography.uiLabel(
+                      selected ? colors.textPrimary : colors.textSecondary,
+                      size: 12.5,
+                      weight: selected ? FontWeight.w600 : FontWeight.w500,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -223,4 +239,70 @@ String formatToolStepLabel(String rawTitle, {String? kind}) {
     }
   }
   return trimmed;
+}
+
+/// Horizontally scrollable strip wrapped in a subtle right-edge [ShaderMask]
+/// fade whenever more content extends off-screen to the right.
+final class HorizontalFadeStrip extends StatefulWidget {
+  const HorizontalFadeStrip({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  State<HorizontalFadeStrip> createState() => _HorizontalFadeStripState();
+}
+
+final class _HorizontalFadeStripState extends State<HorizontalFadeStrip> {
+  final ScrollController _controller = ScrollController();
+  bool _canScrollRight = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.addListener(_updateScrollState);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _updateScrollState());
+  }
+
+  @override
+  void didUpdateWidget(covariant HorizontalFadeStrip oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _updateScrollState());
+  }
+
+  @override
+  void dispose() {
+    _controller.removeListener(_updateScrollState);
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _updateScrollState() {
+    if (!mounted || !_controller.hasClients) return;
+    final pos = _controller.position;
+    final next = pos.maxScrollExtent > 2 && pos.pixels < pos.maxScrollExtent - 2;
+    if (next != _canScrollRight) {
+      setState(() => _canScrollRight = next);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scrollView = SingleChildScrollView(
+      controller: _controller,
+      scrollDirection: Axis.horizontal,
+      child: widget.child,
+    );
+    if (!_canScrollRight) return scrollView;
+    return ShaderMask(
+      key: const ValueKey<String>('composer-pills-fade-mask'),
+      shaderCallback: (bounds) => const LinearGradient(
+        begin: Alignment.centerLeft,
+        end: Alignment.centerRight,
+        stops: <double>[0.0, 0.88, 1.0],
+        colors: <Color>[Colors.white, Colors.white, Colors.transparent],
+      ).createShader(bounds),
+      blendMode: BlendMode.dstIn,
+      child: scrollView,
+    );
+  }
 }

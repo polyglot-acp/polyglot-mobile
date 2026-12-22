@@ -510,6 +510,17 @@ void main() {
         await tester.tap(find.text('Open Settings'));
         await tester.pumpAndSettle();
 
+        final devRow = find.byKey(
+          const ValueKey<String>('settings-developer-diagnostics-row'),
+        );
+        await tester.scrollUntilVisible(
+          devRow,
+          250,
+          scrollable: find.byType(Scrollable).last,
+        );
+        await tester.tap(devRow);
+        await tester.pumpAndSettle();
+
         final expectedText =
             '${controller.mcpPhoneUseToolCount} pu_* MCP tools';
         final scrollable = find.byType(Scrollable).last;

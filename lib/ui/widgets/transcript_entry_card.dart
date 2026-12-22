@@ -12,9 +12,18 @@ import 'aerospace_controls.dart';
 /// `tool_call` entries into a single quiet bar so tool-heavy turns stay easy to
 /// scan on mobile screens.
 final class ActivityStepGroupCard extends StatefulWidget {
-  const ActivityStepGroupCard({super.key, required this.entries});
+  const ActivityStepGroupCard({
+    super.key,
+    required this.entries,
+    this.showSpeakerHeader = false,
+    this.fallbackSpeakerLabel,
+    this.onTapLink,
+  });
 
   final List<HubRemoteTranscriptEntry> entries;
+  final bool showSpeakerHeader;
+  final String? fallbackSpeakerLabel;
+  final void Function(String url, String title)? onTapLink;
 
   @override
   State<ActivityStepGroupCard> createState() => _ActivityStepGroupCardState();
@@ -53,78 +62,128 @@ final class _ActivityStepGroupCardState extends State<ActivityStepGroupCard> {
       anyRunning: anyRunning,
     );
 
+    final firstEntry = entries.isNotEmpty ? entries.first : null;
+    final speakerLabel =
+        (firstEntry?.modelLabel != null && firstEntry!.modelLabel!.isNotEmpty)
+        ? firstEntry.modelLabel!
+        : (widget.fallbackSpeakerLabel?.trim() ?? '');
+
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Container(
-        decoration: BoxDecoration(
-          color: colors.bgSubtle.withValues(alpha: 0.72),
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(
-            color: anyFailed
-                ? colors.statusDanger.withValues(alpha: 0.65)
-                : colors.borderSubtle,
-          ),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            InkWell(
-              borderRadius: BorderRadius.circular(10),
-              onTap: () => setState(() => _expanded = !_expanded),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 11,
-                  vertical: 8,
-                ),
-                child: Row(
-                  children: [
-                    StatusDot(
-                      color: dotColor,
-                      size: 5.5,
-                      pulsing: anyRunning,
-                      glow: anyRunning,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (widget.showSpeakerHeader &&
+              (speakerLabel.isNotEmpty || anyRunning))
+            Padding(
+              padding: const EdgeInsets.only(top: 6, bottom: 5),
+              child: Row(
+                children: [
+                  StatusDot(
+                    color: anyRunning ? colors.accentPrimary : colors.textMuted,
+                    size: 5.5,
+                    pulsing: anyRunning,
+                    glow: anyRunning,
+                  ),
+                  const SizedBox(width: 7),
+                  Flexible(
+                    child: Text(
+                      speakerLabel.isNotEmpty ? speakerLabel : 'Working…',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: PolyglotTypography.monoBadge(
+                        anyRunning && speakerLabel.isEmpty
+                            ? colors.accentPrimary
+                            : colors.textMuted,
+                        size: 10.5,
+                      ),
                     ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        summary,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: PolyglotTypography.uiLabel(
-                          colors.textSecondary,
-                          size: 12,
+                  ),
+                ],
+              ),
+            ),
+          Container(
+            decoration: BoxDecoration(
+              color: colors.bgSubtle.withValues(alpha: 0.72),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: anyFailed
+                    ? colors.statusDanger.withValues(alpha: 0.65)
+                    : colors.borderSubtle,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Semantics(
+                  button: true,
+                  expanded: _expanded,
+                  label: '$summary, ${_expanded ? "expanded" : "collapsed"}',
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(10),
+                    onTap: () => setState(() => _expanded = !_expanded),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 44),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 11,
+                          vertical: 8,
+                        ),
+                        child: Row(
+                          children: [
+                            StatusDot(
+                              color: dotColor,
+                              size: 5.5,
+                              pulsing: anyRunning,
+                              glow: anyRunning,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                summary,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: PolyglotTypography.uiLabel(
+                                  colors.textSecondary,
+                                  size: 12,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Icon(
+                              _expanded
+                                  ? Icons.keyboard_arrow_down_rounded
+                                  : Icons.keyboard_arrow_right_rounded,
+                              size: 18,
+                              color: colors.textMuted,
+                            ),
+                          ],
                         ),
                       ),
                     ),
-                    const SizedBox(width: 6),
-                    Icon(
-                      _expanded
-                          ? Icons.expand_more_rounded
-                          : Icons.chevron_right_rounded,
-                      size: 16,
-                      color: colors.textMuted,
+                  ),
+                ),
+                if (_expanded)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (final entry in entries)
+                          TranscriptEntryCard(
+                            key: ValueKey('step_${entry.id}'),
+                            entry: entry,
+                            compact: true,
+                            showSpeakerHeader: false,
+                            onTapLink: widget.onTapLink,
+                          ),
+                      ],
                     ),
-                  ],
-                ),
-              ),
+                  ),
+              ],
             ),
-            if (_expanded)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    for (final entry in entries)
-                      TranscriptEntryCard(
-                        key: ValueKey('step_${entry.id}'),
-                        entry: entry,
-                        compact: true,
-                      ),
-                  ],
-                ),
-              ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -468,9 +527,9 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
                     const SizedBox(width: 3),
                     Icon(
                       _expanded
-                          ? Icons.expand_more_rounded
-                          : Icons.chevron_right_rounded,
-                      size: 15,
+                          ? Icons.keyboard_arrow_down_rounded
+                          : Icons.keyboard_arrow_right_rounded,
+                      size: 16,
                       color: colors.textMuted,
                     ),
                   ],
@@ -568,9 +627,9 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
                     const SizedBox(width: 4),
                     Icon(
                       _expanded
-                          ? Icons.expand_more_rounded
-                          : Icons.chevron_right_rounded,
-                      size: 15,
+                          ? Icons.keyboard_arrow_down_rounded
+                          : Icons.keyboard_arrow_right_rounded,
+                      size: 16,
                       color: colors.textMuted,
                     ),
                   ],

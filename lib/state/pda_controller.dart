@@ -22,6 +22,7 @@ import 'pda_settings_store.dart';
 import 'phone_use_service.dart';
 
 part 'pda_controller_mcp_delegate.dart';
+part 'pda_controller_session_actions.dart';
 
 /// Discovered local `(agentId, modelId)` choice presented in Auto-Compact
 /// settings (`ADR 0009 v2`).
@@ -344,16 +345,32 @@ final class PdaController extends ChangeNotifier {
   String? get connectionError => _transport.lastError;
   HubHealthInfo? get lastHealth => _transport.lastHealth;
 
+  static List<HubNodeInfo> _orderLocalFirst(List<HubNodeInfo> list) {
+    if (list.length <= 1) return list;
+    final locals = <HubNodeInfo>[];
+    final remotes = <HubNodeInfo>[];
+    for (final node in list) {
+      if (node.kind.toLowerCase() == 'local' ||
+          node.nodeId == kLocalPhoneNodeId) {
+        locals.add(node);
+      } else {
+        remotes.add(node);
+      }
+    }
+    if (locals.isEmpty) return list;
+    return List<HubNodeInfo>.unmodifiable(<HubNodeInfo>[...locals, ...remotes]);
+  }
+
   List<HubNodeInfo> get nodes {
     final override = _nodesOverride;
-    if (override != null) return override;
+    if (override != null) return _orderLocalFirst(override);
     final local = _localAcpd?.localNode;
     final selfHubId = local != null ? _settings.deviceId.trim() : '';
     final remote = selfHubId.isNotEmpty
         ? _transport.remoteNodes(localNodeId: selfHubId)
         : _transport.allNodes;
     if (local == null) return remote;
-    return <HubNodeInfo>[...remote, local];
+    return <HubNodeInfo>[local, ...remote];
   }
 
   HubNodeInfo? get localNode => _localAcpd?.localNode;

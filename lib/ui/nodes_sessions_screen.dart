@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_core/polyglot_core.dart';
@@ -7,13 +6,13 @@ import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../state/local_acpd_service.dart';
 import '../state/pda_controller.dart';
-import '../state/pda_session_mirror.dart';
 import 'chat_screen.dart';
 import 'project_folder_groups.dart';
 import 'sheets/local_providers_sheet.dart';
 import 'sheets/settings_sheet.dart';
 import 'terminal_screen.dart';
-import 'widgets/aerospace_controls.dart';
+import 'widgets/create_session_sheet.dart';
+import 'widgets/home_session_widgets.dart';
 
 /// Main Mission Control screen listing online Cloud Sandbox and Desktop Nodes
 /// with their remote sessions organized into collapsible Aerospace Project
@@ -48,14 +47,105 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
   /// Per-node visible project folder caps keyed by `<nodeId>`.
   final Map<String, int> _nodeVisibleFolderLimits = <String, int>{};
 
+  /// Node IDs whose "Empty workspaces" footer is currently expanded.
+  final Set<String> _expandedEmptyFolderNodes = <String>{};
+
+  final TextEditingController _searchController = TextEditingController();
+  String _searchQuery = '';
+
   PdaController get _controller => widget.controller;
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
 
   String _folderStateKey(String nodeId, String folderId) =>
       '$nodeId::$folderId';
 
   bool _isFolderExpanded(String nodeId, NodeProjectFolderGroup folder) {
+    if (_searchQuery.trim().isNotEmpty) return true;
     final key = _folderStateKey(nodeId, folder.id);
     return _folderExpandedOverrides[key] ?? folder.sessions.isNotEmpty;
+  }
+
+  bool _sessionMatchesQuery(
+    HubNodeInfo node,
+    NodeProjectFolderGroup folder,
+    HubRemoteSession session,
+    String queryLower,
+  ) {
+    final mirror = _controller.mirrorFor(node.nodeId, session.id);
+    final title = (mirror?.header?.title ?? session.title).toLowerCase();
+    if (title.contains(queryLower)) return true;
+    if (folder.displayName.toLowerCase().contains(queryLower)) return true;
+    if (session.workspacePath.toLowerCase().contains(queryLower)) return true;
+    if (session.agentId.toLowerCase().contains(queryLower)) return true;
+    final model =
+        (mirror?.header?.currentModelLabel ?? session.currentModelLabel ?? '')
+            .toLowerCase();
+    if (model.contains(queryLower)) return true;
+    final branch = (session.worktreeBranch ?? '').toLowerCase();
+    if (branch.contains(queryLower)) return true;
+    return false;
+  }
+
+  List<NodeProjectFolderGroup> _filterFoldersForQuery(
+    HubNodeInfo node,
+    List<NodeProjectFolderGroup> folders,
+    String queryLower,
+  ) {
+    if (queryLower.isEmpty) return folders;
+    final out = <NodeProjectFolderGroup>[];
+    for (final folder in folders) {
+      final matched = folder.sessions
+          .where((s) => _sessionMatchesQuery(node, folder, s, queryLower))
+          .toList(growable: false);
+      if (matched.isNotEmpty) {
+        out.add(
+          NodeProjectFolderGroup(
+            id: folder.id,
+            displayName: folder.displayName,
+            sessions: matched,
+            project: folder.project,
+            workspacePath: folder.workspacePath,
+            isGeneral: folder.isGeneral,
+            pinned: folder.pinned,
+          ),
+        );
+      }
+    }
+    return out;
+  }
+
+  HubNodeInfo? _defaultNewChatNode(List<HubNodeInfo> nodes) {
+    HubNodeInfo? firstOnline;
+    for (final node in nodes) {
+      if (!node.online) continue;
+      firstOnline ??= node;
+      final isLocal =
+          node.kind.toLowerCase() == 'local' ||
+          node.nodeId == kLocalPhoneNodeId;
+      if (isLocal && node.agents.isNotEmpty) return node;
+    }
+    for (final node in nodes) {
+      if (node.online && node.agents.isNotEmpty) return node;
+    }
+    return firstOnline;
+  }
+
+  void _handleNewChatFab(BuildContext context, List<HubNodeInfo> nodes) {
+    final target = _defaultNewChatNode(nodes);
+    if (target == null) return;
+    final isLocal =
+        target.kind.toLowerCase() == 'local' ||
+        target.nodeId == kLocalPhoneNodeId;
+    if (isLocal && target.agents.isEmpty) {
+      showLocalProvidersSheet(context, _controller);
+      return;
+    }
+    unawaited(_showCreateSessionSheet(context, target));
   }
 
   void _toggleFolderExpanded(String nodeId, NodeProjectFolderGroup folder) {
@@ -133,6 +223,24 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
             HubRelayConnectionState.disconnected => 'Offline',
           };
 
+    final queryLower = _searchQuery.trim().toLowerCase();
+    final isSearching = queryLower.isNotEmpty;
+    final filteredNodeEntries =
+        <({HubNodeInfo node, List<NodeProjectFolderGroup> folders})>[
+          for (final node in nodes)
+            () {
+              final all = groupNodeSessionsIntoFolders(node);
+              final filtered = _filterFoldersForQuery(node, all, queryLower);
+              return (node: node, folders: filtered);
+            }(),
+        ];
+    final visibleEntries = isSearching
+        ? filteredNodeEntries
+              .where((e) => e.folders.isNotEmpty)
+              .toList(growable: false)
+        : filteredNodeEntries;
+    final fabTarget = _defaultNewChatNode(nodes);
+
     return Scaffold(
       backgroundColor: colors.bgCanvas,
       appBar: AppBar(
@@ -140,51 +248,65 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         titleSpacing: 16,
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Polyglot PDA',
-              style: PolyglotTypography.displayTitle(colors.textPrimary),
-            ),
-            const SizedBox(height: 1),
-            Row(
-              children: [
-                StatusDot(
-                  color: statusColor,
-                  size: 6,
-                  pulsing: state == HubRelayConnectionState.connecting,
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  '$statusLabel · ${nodes.length} node${nodes.length == 1 ? '' : 's'}',
-                  style: PolyglotTypography.monoBadge(
-                    colors.textMuted,
-                    size: 10.5,
+        title: Semantics(
+          header: true,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Polyglot PDA',
+                style: PolyglotTypography.displayTitle(colors.textPrimary),
+              ),
+              const SizedBox(height: 1),
+              Row(
+                children: [
+                  StatusDot(
+                    color: statusColor,
+                    size: 6,
+                    pulsing: state == HubRelayConnectionState.connecting,
                   ),
-                ),
-              ],
-            ),
-          ],
+                  const SizedBox(width: 6),
+                  Text(
+                    '$statusLabel · ${nodes.length} device${nodes.length == 1 ? '' : 's'}',
+                    style: PolyglotTypography.monoBadge(
+                      colors.textMuted,
+                      size: 10.5,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
         actions: [
-          IconButton(
-            tooltip: 'Refresh nodes',
-            icon: Icon(
-              Icons.refresh_rounded,
-              size: 20,
-              color: colors.textSecondary,
+          Semantics(
+            button: true,
+            label: 'Refresh nodes',
+            child: IconButton(
+              tooltip: 'Refresh nodes',
+              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+              icon: Icon(
+                Icons.refresh_rounded,
+                size: 20,
+                color: colors.textSecondary,
+              ),
+              onPressed: () => unawaited(_controller.refreshNodes()),
             ),
-            onPressed: () => unawaited(_controller.refreshNodes()),
           ),
-          IconButton(
-            tooltip: 'Settings',
-            icon: Icon(
-              Icons.tune_rounded,
-              size: 20,
-              color: colors.textSecondary,
+          Semantics(
+            button: true,
+            label: 'Settings',
+            child: IconButton(
+              key: const ValueKey<String>('home-settings-button'),
+              tooltip: 'Settings',
+              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+              icon: Icon(
+                Icons.settings_outlined,
+                size: 20,
+                color: colors.textSecondary,
+              ),
+              onPressed: () => _showSettingsSheet(context),
             ),
-            onPressed: () => _showSettingsSheet(context),
           ),
           const SizedBox(width: 4),
         ],
@@ -193,10 +315,35 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
           child: Divider(height: 1, thickness: 1, color: colors.borderSubtle),
         ),
       ),
+      floatingActionButton: fabTarget == null
+          ? null
+          : Semantics(
+              button: true,
+              label: 'New Chat',
+              child: FloatingActionButton.extended(
+                key: const ValueKey<String>('home-new-chat-fab'),
+                backgroundColor: colors.accentPrimary,
+                foregroundColor: colors.accentOnPrimary,
+                elevation: 2,
+                onPressed: () => _handleNewChatFab(context, nodes),
+                icon: const Icon(Icons.add_rounded, size: 20),
+                label: const Text('New Chat'),
+              ),
+            ),
       body: Column(
         children: [
           if (!isLocalOnly && state != HubRelayConnectionState.connected)
             _buildConnectionBanner(context),
+          if (nodes.isNotEmpty || isSearching)
+            HomeSearchBar(
+              controller: _searchController,
+              query: _searchQuery,
+              onChanged: (value) => setState(() => _searchQuery = value),
+              onClear: () {
+                _searchController.clear();
+                setState(() => _searchQuery = '');
+              },
+            ),
           Expanded(
             child: RefreshIndicator(
               color: colors.accentPrimary,
@@ -212,12 +359,18 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
               },
               child: nodes.isEmpty
                   ? _buildEmptyState(context)
+                  : visibleEntries.isEmpty
+                  ? _buildNoSearchMatches(context)
                   : ListView.builder(
                       physics: const AlwaysScrollableScrollPhysics(),
-                      padding: const EdgeInsets.fromLTRB(14, 12, 14, 28),
-                      itemCount: nodes.length,
-                      itemBuilder: (context, index) =>
-                          _buildNodeSection(context, nodes[index]),
+                      padding: const EdgeInsets.fromLTRB(14, 10, 14, 88),
+                      itemCount: visibleEntries.length,
+                      itemBuilder: (context, index) => _buildNodeSection(
+                        context,
+                        visibleEntries[index].node,
+                        folders: visibleEntries[index].folders,
+                        isSearching: isSearching,
+                      ),
                     ),
             ),
           ),
@@ -293,201 +446,283 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
     );
   }
 
-  Widget _buildNodeSection(BuildContext context, HubNodeInfo node) {
+  Widget _buildNoSearchMatches(BuildContext context) {
+    final colors = context.colors;
+    return ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 56),
+      children: [
+        Icon(Icons.search_off_rounded, size: 40, color: colors.textMuted),
+        const SizedBox(height: 12),
+        Text(
+          'No chats match "${_searchQuery.trim()}"',
+          textAlign: TextAlign.center,
+          style: PolyglotTypography.uiLabel(
+            colors.textPrimary,
+            size: 15,
+            weight: FontWeight.w600,
+          ),
+        ),
+        const SizedBox(height: 12),
+        Center(
+          child: OutlinedButton(
+            onPressed: () {
+              _searchController.clear();
+              setState(() => _searchQuery = '');
+            },
+            child: const Text('Clear search'),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildNodeSection(
+    BuildContext context,
+    HubNodeInfo node, {
+    required List<NodeProjectFolderGroup> folders,
+    required bool isSearching,
+  }) {
     final colors = context.colors;
     final kindLower = node.kind.toLowerCase();
     final isCloud = kindLower == 'cloud';
-    final isLocal = kindLower == 'local';
-    final nodeKindLabel = isLocal
-        ? 'Local Node'
-        : (isCloud ? 'Cloud Node' : 'Desktop Node');
-    final folders = groupNodeSessionsIntoFolders(node);
+    final isLocal = kindLower == 'local' || node.nodeId == kLocalPhoneNodeId;
+    final nodeSubtitle = isLocal
+        ? (node.online ? 'On this phone · Online' : 'On this phone · Offline')
+        : '${isCloud ? 'Cloud' : 'Desktop'} · ${node.online ? 'Online' : 'Offline'}';
+
+    final nonEmptyFolders = folders
+        .where((f) => f.sessions.isNotEmpty)
+        .toList(growable: false);
+    final emptyFolders = isSearching
+        ? const <NodeProjectFolderGroup>[]
+        : folders.where((f) => f.sessions.isEmpty).toList(growable: false);
     final folderLimit = _visibleFolderLimit(node.nodeId);
-    final visibleFolders = folders.length > folderLimit
-        ? folders.sublist(0, folderLimit)
-        : folders;
-    final hiddenFoldersCount = folders.length - visibleFolders.length;
+    final visibleFolders = (!isSearching && nonEmptyFolders.length > folderLimit)
+        ? nonEmptyFolders.sublist(0, folderLimit)
+        : nonEmptyFolders;
+    final hiddenFoldersCount = nonEmptyFolders.length - visibleFolders.length;
+    final emptyExpanded = _expandedEmptyFolderNodes.contains(node.nodeId);
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 18),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(2, 2, 2, 10),
-            child: Row(
-              children: [
-                StatusDot(
-                  color: node.online ? colors.statusOk : colors.textMuted,
-                  size: 6.5,
-                  glow: node.online,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        node.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: PolyglotTypography.uiLabel(
-                          colors.textPrimary,
-                          size: 13.5,
-                          weight: FontWeight.w600,
-                        ),
-                      ),
-                      Text(
-                        '$nodeKindLabel'
-                        '${node.platform.isNotEmpty ? ' · ${node.platform}' : ''}'
-                        '${isLocal && node.arch.isNotEmpty ? ' · ${node.arch}' : ''}',
-                        style: PolyglotTypography.monoBadge(
-                          colors.textMuted,
-                          size: 10.5,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                if (node.pendingApprovalCount > 0) ...[
-                  KbdBadge(
-                    label: '${node.pendingApprovalCount} approval',
-                    highlight: true,
+          Semantics(
+            header: true,
+            label: '${node.name}, $nodeSubtitle',
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(2, 2, 2, 10),
+              child: Row(
+                children: [
+                  StatusDot(
+                    color: node.online ? colors.statusOk : colors.textMuted,
+                    size: 6.5,
+                    glow: node.online,
                   ),
                   const SizedBox(width: 8),
-                ],
-                if (isLocal) ...[
-                  Material(
-                    color: _controller.localLinuxContainerStatus.isReady
-                        ? colors.bgAccentSubtle
-                        : colors.bgSubtle,
-                    borderRadius: BorderRadius.circular(8),
-                    child: Tooltip(
-                      message: 'Linux Terminal',
-                      child: InkWell(
-                        key: const ValueKey<String>('local-terminal-button'),
-                        borderRadius: BorderRadius.circular(8),
-                        splashColor:
-                            colors.accentPrimary.withValues(alpha: 0.12),
-                        onTap: () => unawaited(
-                          Navigator.of(context).push(
-                            MaterialPageRoute<void>(
-                              builder: (_) =>
-                                  TerminalScreen(controller: _controller),
-                            ),
-                          ),
-                        ),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 6,
-                          ),
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(
-                              color:
-                                  _controller.localLinuxContainerStatus.isReady
-                                  ? colors.accentPrimary.withValues(alpha: 0.5)
-                                  : colors.borderStrong,
-                            ),
-                          ),
-                          child: Icon(
-                            Icons.terminal_rounded,
-                            size: 14,
-                            color: _controller.localLinuxContainerStatus.isReady
-                                ? colors.accentPrimary
-                                : colors.textSecondary,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Material(
-                    color: colors.bgSubtle,
-                    borderRadius: BorderRadius.circular(8),
-                    child: InkWell(
-                      key: const ValueKey<String>('local-providers-button'),
-                      borderRadius: BorderRadius.circular(8),
-                      splashColor: colors.accentPrimary.withValues(alpha: 0.12),
-                      onTap: () =>
-                          showLocalProvidersSheet(context, _controller),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 9,
-                          vertical: 6,
-                        ),
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: colors.borderStrong),
-                        ),
-                        child: Text(
-                          'Providers',
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          node.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: PolyglotTypography.uiLabel(
-                            colors.textSecondary,
-                            size: 11.5,
+                            colors.textPrimary,
+                            size: 13.5,
                             weight: FontWeight.w600,
                           ),
                         ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                ],
-                if (isLocal && node.agents.isEmpty)
-                  KbdBadge(
-                    label:
-                        'FFI v${_controller.localDiagnostics.protocolVersion ?? 1}',
-                  )
-                else
-                  Material(
-                    color: colors.bgAccentSubtle,
-                    borderRadius: BorderRadius.circular(8),
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(8),
-                      splashColor: colors.accentPrimary.withValues(alpha: 0.14),
-                      highlightColor:
-                          colors.accentPrimary.withValues(alpha: 0.08),
-                      onTap: node.online
-                          ? () => _showCreateSessionSheet(context, node)
-                          : null,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 6,
-                        ),
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(
-                            color: colors.accentPrimary.withValues(alpha: 0.45),
+                        Text(
+                          nodeSubtitle,
+                          style: PolyglotTypography.uiLabel(
+                            colors.textMuted,
+                            size: 11,
                           ),
                         ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.add_rounded,
-                              size: 14,
-                              color: colors.accentPrimary,
+                      ],
+                    ),
+                  ),
+                  if (node.pendingApprovalCount > 0) ...[
+                    KbdBadge(
+                      label: '${node.pendingApprovalCount} approval',
+                      highlight: true,
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                  if (isLocal) ...[
+                    Semantics(
+                      button: true,
+                      label: 'Linux Terminal',
+                      child: Material(
+                        color: _controller.localLinuxContainerStatus.isReady
+                            ? colors.bgAccentSubtle
+                            : colors.bgSubtle,
+                        borderRadius: BorderRadius.circular(8),
+                        child: Tooltip(
+                          message: 'Linux Terminal',
+                          child: InkWell(
+                            key: const ValueKey<String>(
+                              'local-terminal-button',
                             ),
-                            const SizedBox(width: 3),
-                            Text(
-                              'New',
-                              style: PolyglotTypography.uiLabel(
-                                colors.accentPrimary,
-                                size: 12,
-                                weight: FontWeight.w600,
+                            borderRadius: BorderRadius.circular(8),
+                            splashColor: colors.accentPrimary.withValues(
+                              alpha: 0.12,
+                            ),
+                            onTap: () => unawaited(
+                              Navigator.of(context).push(
+                                MaterialPageRoute<void>(
+                                  builder: (_) =>
+                                      TerminalScreen(controller: _controller),
+                                ),
                               ),
                             ),
-                          ],
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(
+                                minWidth: 44,
+                                minHeight: 36,
+                              ),
+                              child: Container(
+                                alignment: Alignment.center,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 7,
+                                ),
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(
+                                    color: _controller
+                                            .localLinuxContainerStatus
+                                            .isReady
+                                        ? colors.accentPrimary.withValues(
+                                            alpha: 0.5,
+                                          )
+                                        : colors.borderStrong,
+                                  ),
+                                ),
+                                child: Icon(
+                                  Icons.terminal_rounded,
+                                  size: 15,
+                                  color: _controller
+                                          .localLinuxContainerStatus
+                                          .isReady
+                                      ? colors.accentPrimary
+                                      : colors.textSecondary,
+                                ),
+                              ),
+                            ),
+                          ),
                         ),
                       ),
                     ),
-                  ),
-              ],
+                    const SizedBox(width: 6),
+                    Semantics(
+                      button: true,
+                      label: 'Manage Local Providers',
+                      child: Material(
+                        color: colors.bgSubtle,
+                        borderRadius: BorderRadius.circular(8),
+                        child: InkWell(
+                          key: const ValueKey<String>('local-providers-button'),
+                          borderRadius: BorderRadius.circular(8),
+                          splashColor: colors.accentPrimary.withValues(
+                            alpha: 0.12,
+                          ),
+                          onTap: () =>
+                              showLocalProvidersSheet(context, _controller),
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(minHeight: 36),
+                            child: Container(
+                              alignment: Alignment.center,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 7,
+                              ),
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(color: colors.borderStrong),
+                              ),
+                              child: Text(
+                                'Providers',
+                                style: PolyglotTypography.uiLabel(
+                                  colors.textSecondary,
+                                  size: 11.5,
+                                  weight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                  if (!isLocal || node.agents.isNotEmpty)
+                    Semantics(
+                      button: true,
+                      label: 'New session on ${node.name}',
+                      child: Material(
+                        color: colors.bgAccentSubtle,
+                        borderRadius: BorderRadius.circular(8),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(8),
+                          splashColor: colors.accentPrimary.withValues(
+                            alpha: 0.14,
+                          ),
+                          highlightColor: colors.accentPrimary.withValues(
+                            alpha: 0.08,
+                          ),
+                          onTap: node.online
+                              ? () => _showCreateSessionSheet(context, node)
+                              : null,
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(minHeight: 36),
+                            child: Container(
+                              alignment: Alignment.center,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 7,
+                              ),
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(
+                                  color: colors.accentPrimary.withValues(
+                                    alpha: 0.45,
+                                  ),
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.add_rounded,
+                                    size: 14,
+                                    color: colors.accentPrimary,
+                                  ),
+                                  const SizedBox(width: 3),
+                                  Text(
+                                    'New',
+                                    style: PolyglotTypography.uiLabel(
+                                      colors.accentPrimary,
+                                      size: 12,
+                                      weight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
             ),
           ),
-          if (folders.isEmpty)
+          if (nonEmptyFolders.isEmpty && emptyFolders.isEmpty)
             Container(
               width: double.infinity,
               padding: const EdgeInsets.all(14),
@@ -499,7 +734,7 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
               child: isLocal
                   ? _buildLocalRuntimeStatusRow(context)
                   : Text(
-                      'No active sessions on this node. Tap + New to start one.',
+                      'No active sessions on this device. Tap + New to start one.',
                       style: PolyglotTypography.uiLabel(
                         colors.textMuted,
                         size: 12.5,
@@ -509,15 +744,35 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
           else ...[
             for (final folder in visibleFolders)
               _buildProjectFolderCard(context, node, folder),
-            if (hiddenFoldersCount > 0 ||
-                (folders.length > kDefaultVisibleFoldersPerNode &&
-                    folderLimit > kDefaultVisibleFoldersPerNode))
+            if (!isSearching &&
+                (hiddenFoldersCount > 0 ||
+                    (nonEmptyFolders.length > kDefaultVisibleFoldersPerNode &&
+                        folderLimit > kDefaultVisibleFoldersPerNode)))
               _buildNodeFoldersPaginationBar(
                 context,
                 nodeId: node.nodeId,
                 hiddenCount: hiddenFoldersCount,
                 canCollapse: folderLimit > kDefaultVisibleFoldersPerNode,
               ),
+            if (emptyFolders.isNotEmpty) ...[
+              EmptyWorkspacesFooter(
+                nodeId: node.nodeId,
+                count: emptyFolders.length,
+                expanded: emptyExpanded,
+                onToggle: () {
+                  setState(() {
+                    if (emptyExpanded) {
+                      _expandedEmptyFolderNodes.remove(node.nodeId);
+                    } else {
+                      _expandedEmptyFolderNodes.add(node.nodeId);
+                    }
+                  });
+                },
+              ),
+              if (emptyExpanded)
+                for (final folder in emptyFolders)
+                  _buildProjectFolderCard(context, node, folder),
+            ],
           ],
         ],
       ),
@@ -661,41 +916,45 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
                       ),
                     ),
                     Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: Tooltip(
-                        message: 'New session in ${folder.displayName}',
-                        child: InkWell(
-                          key: ValueKey<String>(
-                            'folder-add-${node.nodeId}-${folder.id}',
-                          ),
-                          borderRadius: BorderRadius.circular(7),
-                          splashColor: colors.accentPrimary.withValues(
-                            alpha: 0.14,
-                          ),
-                          highlightColor: colors.bgHover.withValues(
-                            alpha: 0.45,
-                          ),
-                          onTap: node.online
-                              ? () => _showCreateSessionSheet(
-                                  context,
-                                  node,
-                                  initialProject: folder.project,
-                                  initialWorkspacePath: folder.isGeneral
-                                      ? null
-                                      : folder.workspacePath,
-                                  startInGeneral: folder.isGeneral,
-                                )
-                              : null,
-                          child: SizedBox(
-                            width: 32,
-                            height: 32,
-                            child: Center(
-                              child: Icon(
-                                PolyglotIcons.newSession,
-                                size: 16,
-                                color: node.online
-                                    ? colors.accentPrimary
-                                    : colors.textMuted.withValues(alpha: 0.5),
+                      padding: const EdgeInsets.only(right: 2),
+                      child: Semantics(
+                        button: true,
+                        label: 'New session in ${folder.displayName}',
+                        child: Tooltip(
+                          message: 'New session in ${folder.displayName}',
+                          child: InkWell(
+                            key: ValueKey<String>(
+                              'folder-add-${node.nodeId}-${folder.id}',
+                            ),
+                            borderRadius: BorderRadius.circular(8),
+                            splashColor: colors.accentPrimary.withValues(
+                              alpha: 0.14,
+                            ),
+                            highlightColor: colors.bgHover.withValues(
+                              alpha: 0.45,
+                            ),
+                            onTap: node.online
+                                ? () => _showCreateSessionSheet(
+                                    context,
+                                    node,
+                                    initialProject: folder.project,
+                                    initialWorkspacePath: folder.isGeneral
+                                        ? null
+                                        : folder.workspacePath,
+                                    startInGeneral: folder.isGeneral,
+                                  )
+                                : null,
+                            child: SizedBox(
+                              width: 44,
+                              height: 44,
+                              child: Center(
+                                child: Icon(
+                                  PolyglotIcons.newSession,
+                                  size: 16,
+                                  color: node.online
+                                      ? colors.accentPrimary
+                                      : colors.textMuted.withValues(alpha: 0.5),
+                                ),
                               ),
                             ),
                           ),
@@ -767,170 +1026,32 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
     required NodeProjectFolderGroup folder,
     required HubRemoteSession session,
   }) {
-    final colors = context.colors;
     final mirror = widget.controller.mirrorFor(node.nodeId, session.id);
-    final resolved = widget.controller.resolveRunStatus(
-      node.nodeId,
-      session.id,
-    );
-    final liveHeader = mirror?.header;
-
-    final liveTitle = liveHeader?.title.trim();
+    final liveTitle = mirror?.header?.title.trim();
     final effectiveTitle = (liveTitle != null && liveTitle.isNotEmpty)
         ? liveTitle
         : (session.title.trim().isEmpty
               ? 'Untitled session'
               : session.title.trim());
+    final canManage = widget.controller.canManageSession(node.nodeId);
 
-    final effectiveEntryCount = math.max(
-      session.entryCount,
-      math.max(liveHeader?.entryCount ?? 0, mirror?.entries.length ?? 0),
-    );
-
-    final liveModelLabel = liveHeader?.currentModelLabel?.trim();
-    final effectiveModelLabel =
-        (liveModelLabel != null && liveModelLabel.isNotEmpty)
-        ? liveModelLabel
-        : session.currentModelLabel;
-
-    final liveUpdatedAt = liveHeader?.updatedAt;
-    final effectiveUpdatedAt =
-        (liveUpdatedAt != null &&
-            (session.updatedAt == null ||
-                liveUpdatedAt.isAfter(session.updatedAt!)))
-        ? liveUpdatedAt
-        : session.updatedAt;
-
-    final needsAction =
-        isSessionNeedsAction(session) ||
-        (mirror != null && mirror.pendingApprovals.isNotEmpty) ||
-        resolved.phase == PdaRunPhase.needsApproval;
-    final isRunning =
-        !needsAction && (isSessionRunning(session) || resolved.isActive);
-    final isError =
-        resolved.phase == PdaRunPhase.error || session.status == 'error';
-    final dotColor = needsAction
-        ? colors.accentPrimary
-        : isRunning
-        ? colors.accentSecondary
-        : isError
-        ? colors.statusDanger
-        : colors.statusOk;
-
-    final metaParts = <String>[];
-    if (effectiveModelLabel != null && effectiveModelLabel.isNotEmpty) {
-      metaParts.add(effectiveModelLabel);
-    } else if (session.agentId.isNotEmpty) {
-      metaParts.add(session.agentId);
-    }
-
-    if (session.worktreeBranch != null &&
-        session.worktreeBranch!.trim().isNotEmpty) {
-      metaParts.add(session.worktreeBranch!.trim());
-    } else {
-      final workspaceLabel = formatCrossPlatformWorkspaceName(
-        session.workspacePath,
-      );
-      if (folder.isGeneral) {
-        if (workspaceLabel == 'Scratch') {
-          metaParts.add('Scratch');
-        }
-      } else if (workspaceLabel.isNotEmpty &&
-          workspaceLabel.toLowerCase() != folder.displayName.toLowerCase()) {
-        metaParts.add(workspaceLabel);
-      }
-    }
-
-    final relTime = formatCompactRelativeTime(effectiveUpdatedAt);
-    if (relTime.isNotEmpty && !isRunning && !needsAction) {
-      metaParts.add(relTime);
-    }
-
-    return Material(
-      color: needsAction
-          ? colors.bgAccentSubtle.withValues(alpha: 0.24)
-          : colors.bgElevated,
-      child: InkWell(
-        splashColor: colors.bgHover,
-        highlightColor: colors.bgHover.withValues(alpha: 0.45),
-        onTap: () => _openSession(context, node.nodeId, session.id),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  StatusDot(
-                    color: dotColor,
-                    size: 6.5,
-                    pulsing: isRunning || needsAction,
-                    glow: isRunning || needsAction,
-                  ),
-                  const SizedBox(width: 9),
-                  Expanded(
-                    child: Text(
-                      effectiveTitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: PolyglotTypography.body(
-                        colors.textPrimary,
-                        size: 13.5,
-                        weight: FontWeight.w600,
-                      ).copyWith(height: 1.3),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    '$effectiveEntryCount',
-                    style: PolyglotTypography.monoBadge(
-                      colors.textMuted,
-                      size: 10.5,
-                    ),
-                  ),
-                  const SizedBox(width: 2),
-                  Icon(
-                    Icons.chevron_right_rounded,
-                    size: 15,
-                    color: colors.textMuted,
-                  ),
-                ],
+    return HomeSessionRow(
+      controller: widget.controller,
+      node: node,
+      folder: folder,
+      session: session,
+      onTap: () => _openSession(context, node.nodeId, session.id),
+      onMoreActions: canManage
+          ? () => unawaited(
+              showHomeSessionActionsSheet(
+                context,
+                controller: widget.controller,
+                node: node,
+                session: session,
+                currentTitle: effectiveTitle,
               ),
-              const SizedBox(height: 4),
-              Row(
-                children: [
-                  const SizedBox(width: 15.5),
-                  Expanded(
-                    child: Text(
-                      metaParts.join(' · '),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: PolyglotTypography.monoBadge(
-                        colors.textSecondary,
-                        size: 10.5,
-                      ),
-                    ),
-                  ),
-                  if (needsAction) ...[
-                    const SizedBox(width: 8),
-                    const KbdBadge(label: 'Needs approval', highlight: true),
-                  ] else if (isRunning) ...[
-                    const SizedBox(width: 8),
-                    Text(
-                      'Running',
-                      style: PolyglotTypography.monoBadge(
-                        colors.accentSecondary,
-                        size: 10.5,
-                        weight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
+            )
+          : null,
     );
   }
 
@@ -1150,25 +1271,13 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
     String? initialWorkspacePath,
     bool startInGeneral = false,
   }) async {
-    final colors = context.colors;
-    final created = await showModalBottomSheet<HubRemoteSession>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      constraints: BoxConstraints(
-        maxHeight: MediaQuery.sizeOf(context).height * 0.88,
-      ),
-      backgroundColor: colors.bgElevated,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (_) => _CreateSessionSheet(
-        controller: _controller,
-        node: node,
-        initialProject: initialProject,
-        initialWorkspacePath: initialWorkspacePath,
-        startInGeneral: startInGeneral,
-      ),
+    final created = await showCreateSessionSheet(
+      context,
+      controller: _controller,
+      node: node,
+      initialProject: initialProject,
+      initialWorkspacePath: initialWorkspacePath,
+      startInGeneral: startInGeneral,
     );
     if (created != null && context.mounted) {
       _openSession(context, node.nodeId, created.id);
@@ -1177,41 +1286,15 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
 
   Widget _buildLocalRuntimeStatusRow(BuildContext context) {
     final colors = context.colors;
-    final diag = _controller.localDiagnostics;
-    final execOk = diag.execProbeState == LocalExecProbeState.passed;
-    final execStatus = switch (diag.execProbeState) {
-      LocalExecProbeState.passed => 'filesDir execve OK',
-      LocalExecProbeState.failed => 'filesDir execve blocked',
-      LocalExecProbeState.untested => 'probing sandbox…',
-      LocalExecProbeState.unsupported => 'non-Android host',
-    };
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    return Row(
       children: [
-        Row(
-          children: [
-            StatusDot(
-              color: diag.ffiLoaded && execOk
-                  ? colors.statusOk
-                  : colors.accentSecondary,
-              size: 6,
-            ),
-            const SizedBox(width: 7),
-            Expanded(
-              child: Text(
-                'acpd-ffi v${diag.protocolVersion ?? 1} · $execStatus',
-                style: PolyglotTypography.monoBadge(
-                  colors.textSecondary,
-                  size: 11,
-                ),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 5),
-        Text(
-          'Embedded on-device Rust engine ready. Tap Settings to inspect or re-test sandbox diagnostics.',
-          style: PolyglotTypography.uiLabel(colors.textMuted, size: 12),
+        StatusDot(color: colors.statusOk, size: 6),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            'Ready on this phone. Tap Providers to set up a local assistant or start a new chat.',
+            style: PolyglotTypography.uiLabel(colors.textSecondary, size: 12.5),
+          ),
         ),
       ],
     );
@@ -1219,425 +1302,4 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
 
   void _showSettingsSheet(BuildContext context) =>
       showPdaSettingsSheet(context, _controller);
-}
-
-final class _WorkspaceOption {
-  const _WorkspaceOption({
-    required this.key,
-    required this.label,
-    this.projectId,
-    this.workspacePath,
-  });
-
-  final String key;
-  final String label;
-  final String? projectId;
-  final String? workspacePath;
-}
-
-final class _CreateSessionSheet extends StatefulWidget {
-  const _CreateSessionSheet({
-    required this.controller,
-    required this.node,
-    this.initialProject,
-    this.initialWorkspacePath,
-    this.startInGeneral = false,
-  });
-
-  final PdaController controller;
-  final HubNodeInfo node;
-  final HubRemoteProject? initialProject;
-  final String? initialWorkspacePath;
-  final bool startInGeneral;
-
-  @override
-  State<_CreateSessionSheet> createState() => _CreateSessionSheetState();
-}
-
-final class _CreateSessionSheetState extends State<_CreateSessionSheet> {
-  static const String _generalOptionKey = '__general__';
-
-  late final List<HubRemoteAgent> _agents;
-  late final List<_WorkspaceOption> _workspaceOptions;
-  String? _selectedAgentId;
-  String? _selectedModelId;
-  String? _selectedThoughtLevel;
-  String? _selectedWorkspaceKey;
-  bool _bypassPermissions = false;
-  bool _submitting = false;
-  String? _submitError;
-
-  @override
-  void initState() {
-    super.initState();
-    final installed = widget.node.agents.where((a) => a.installed).toList();
-    _agents = installed.isNotEmpty ? installed : widget.node.agents;
-    _selectedAgentId = _agents.isNotEmpty ? _agents.first.id : null;
-    _syncCachedConfigDefaults(_selectedAgentId);
-
-    final options = <_WorkspaceOption>[];
-    String? preselectedKey;
-
-    for (final project in widget.node.projects) {
-      final label = project.displayName.trim().isNotEmpty
-          ? project.displayName.trim()
-          : formatCrossPlatformWorkspaceName(project.rootPath);
-      final key = 'proj:${project.id}';
-      options.add(
-        _WorkspaceOption(
-          key: key,
-          label: label.isNotEmpty ? label : 'Project',
-          projectId: project.id,
-          workspacePath: project.rootPath,
-        ),
-      );
-      if (widget.initialProject != null &&
-          widget.initialProject!.id == project.id) {
-        preselectedKey = key;
-      }
-    }
-
-    final customPath = widget.initialWorkspacePath?.trim() ?? '';
-    if (!widget.startInGeneral &&
-        preselectedKey == null &&
-        customPath.isNotEmpty &&
-        !isScratchOrEmptyWorkspacePath(customPath)) {
-      final normCustom = normalizeCrossPlatformPath(customPath);
-      for (final opt in options) {
-        if (opt.workspacePath != null &&
-            normalizeCrossPlatformPath(opt.workspacePath!) == normCustom) {
-          preselectedKey = opt.key;
-          break;
-        }
-      }
-      if (preselectedKey == null) {
-        final key = 'ws:$normCustom';
-        final label = formatCrossPlatformWorkspaceName(customPath);
-        options.insert(
-          0,
-          _WorkspaceOption(
-            key: key,
-            label: label.isNotEmpty ? label : customPath,
-            workspacePath: customPath,
-          ),
-        );
-        preselectedKey = key;
-      }
-    }
-
-    if (options.isNotEmpty) {
-      options.add(
-        const _WorkspaceOption(
-          key: _generalOptionKey,
-          label: 'General (No workspace)',
-        ),
-      );
-    }
-
-    _workspaceOptions = List<_WorkspaceOption>.unmodifiable(options);
-    if (widget.startInGeneral) {
-      _selectedWorkspaceKey = options.isNotEmpty ? _generalOptionKey : null;
-    } else if (preselectedKey != null) {
-      _selectedWorkspaceKey = preselectedKey;
-    } else if (options.isNotEmpty) {
-      _selectedWorkspaceKey = options.first.key;
-    }
-  }
-
-  HubRemoteConfigOption? _cachedOptionFor(
-    String? agentId,
-    bool Function(HubRemoteConfigOption) predicate,
-  ) {
-    if (agentId == null || agentId.isEmpty) return null;
-    final opts = widget.controller.cachedConfigOptionsForAgent(
-      widget.node.nodeId,
-      agentId,
-    );
-    for (final opt in opts) {
-      if (predicate(opt)) return opt;
-    }
-    return null;
-  }
-
-  HubRemoteConfigOption? _modelOptionFor(String? agentId) => _cachedOptionFor(
-    agentId,
-    (opt) => opt.category == 'model' || opt.id == 'model',
-  );
-
-  HubRemoteConfigOption? _thoughtOptionFor(String? agentId) => _cachedOptionFor(
-    agentId,
-    (opt) {
-      final id = opt.id.toLowerCase();
-      return opt.category == 'thought_level' ||
-          id.contains('thought') ||
-          id.contains('reason') ||
-          id.contains('effort');
-    },
-  );
-
-  void _syncCachedConfigDefaults(String? agentId) {
-    final modelOpt = _modelOptionFor(agentId);
-    _selectedModelId = (modelOpt != null && modelOpt.options.isNotEmpty)
-        ? (modelOpt.currentValue.isNotEmpty
-              ? modelOpt.currentValue
-              : modelOpt.options.first.value)
-        : null;
-    final thoughtOpt = _thoughtOptionFor(agentId);
-    _selectedThoughtLevel =
-        (thoughtOpt != null && thoughtOpt.options.isNotEmpty)
-        ? (thoughtOpt.currentValue.isNotEmpty
-              ? thoughtOpt.currentValue
-              : thoughtOpt.options.first.value)
-        : null;
-  }
-
-  _WorkspaceOption? get _selectedWorkspace {
-    final key = _selectedWorkspaceKey;
-    if (key == null) return null;
-    for (final opt in _workspaceOptions) {
-      if (opt.key == key) return opt;
-    }
-    return null;
-  }
-
-  Future<void> _submit() async {
-    if (_submitting) return;
-    setState(() {
-      _submitting = true;
-      _submitError = null;
-    });
-    final workspace = _selectedWorkspace;
-    try {
-      final created = await widget.controller.createRemoteSession(
-        nodeId: widget.node.nodeId,
-        agentId: _selectedAgentId,
-        projectId: workspace?.projectId,
-        workspacePath: workspace?.workspacePath,
-        modelId: _selectedModelId,
-        thoughtLevel: _selectedThoughtLevel,
-        bypassPermissions: _bypassPermissions,
-      );
-      if (mounted) {
-        Navigator.of(context).pop(created);
-      }
-    } catch (err) {
-      if (mounted) {
-        setState(() {
-          _submitting = false;
-          _submitError = err.toString();
-        });
-      }
-    }
-  }
-
-  InputDecoration _fieldDecoration(PolyglotColors colors, {String? hint}) =>
-      InputDecoration(
-        hintText: hint,
-        hintStyle: PolyglotTypography.body(colors.textMuted, size: 13.5),
-        filled: true,
-        fillColor: colors.bgSubtle,
-        contentPadding: const EdgeInsets.symmetric(
-          horizontal: 12,
-          vertical: 12,
-        ),
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(11),
-          borderSide: BorderSide(color: colors.borderSubtle),
-        ),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(11),
-          borderSide: BorderSide(color: colors.borderSubtle),
-        ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(11),
-          borderSide: BorderSide(color: colors.accentPrimary),
-        ),
-      );
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.colors;
-    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
-    final modelOpt = _modelOptionFor(_selectedAgentId);
-    final thoughtOpt = _thoughtOptionFor(_selectedAgentId);
-    return SafeArea(
-      child: SingleChildScrollView(
-        padding: EdgeInsets.fromLTRB(18, 10, 18, 22 + bottomInset),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const AerospaceSheetHandle(),
-            Text(
-              'New Session on ${widget.node.name}',
-              style: PolyglotTypography.displayTitle(colors.textPrimary),
-            ),
-            const SizedBox(height: 16),
-            if (_agents.isNotEmpty) ...[
-              Text(
-                'Provider',
-                style: PolyglotTypography.uiLabel(colors.textSecondary),
-              ),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final agent in _agents)
-                    AerospacePillOption(
-                      label: agent.name,
-                      selected: _selectedAgentId == agent.id,
-                      onTap: () => setState(() {
-                        _selectedAgentId = agent.id;
-                        _syncCachedConfigDefaults(agent.id);
-                      }),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 16),
-            ],
-            if (modelOpt != null && modelOpt.options.isNotEmpty) ...[
-              Text(
-                modelOpt.name.isNotEmpty ? modelOpt.name : 'Model',
-                style: PolyglotTypography.uiLabel(colors.textSecondary),
-              ),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final choice in modelOpt.options)
-                    AerospacePillOption(
-                      key: ValueKey<String>(
-                        'create-session-model-${choice.value}',
-                      ),
-                      label: choice.name,
-                      selected: _selectedModelId == choice.value,
-                      onTap: () =>
-                          setState(() => _selectedModelId = choice.value),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 16),
-            ],
-            if (thoughtOpt != null && thoughtOpt.options.isNotEmpty) ...[
-              Text(
-                thoughtOpt.name.isNotEmpty ? thoughtOpt.name : 'Reasoning',
-                style: PolyglotTypography.uiLabel(colors.textSecondary),
-              ),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final choice in thoughtOpt.options)
-                    AerospacePillOption(
-                      key: ValueKey<String>(
-                        'create-session-thought-${choice.value}',
-                      ),
-                      label: choice.name,
-                      selected: _selectedThoughtLevel == choice.value,
-                      onTap: () =>
-                          setState(() => _selectedThoughtLevel = choice.value),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 16),
-            ],
-            Text(
-              'Permission Mode',
-              style: PolyglotTypography.uiLabel(colors.textSecondary),
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                AerospacePillOption(
-                  key: const ValueKey<String>('create-session-perm-ask'),
-                  label: 'Ask Permissions',
-                  selected: !_bypassPermissions,
-                  onTap: () => setState(() => _bypassPermissions = false),
-                ),
-                AerospacePillOption(
-                  key: const ValueKey<String>('create-session-perm-bypass'),
-                  label: '⚡ Bypass Permissions',
-                  selected: _bypassPermissions,
-                  onTap: () => setState(() => _bypassPermissions = true),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            Text(
-              'Switch model, reasoning effort, or permission mode anytime above the chat input.',
-              style: PolyglotTypography.uiLabel(colors.textMuted, size: 11.5),
-            ),
-            const SizedBox(height: 16),
-            if (_workspaceOptions.isNotEmpty) ...[
-              Text(
-                'Workspace',
-                style: PolyglotTypography.uiLabel(colors.textSecondary),
-              ),
-              const SizedBox(height: 8),
-              DropdownButtonFormField<String>(
-                key: const ValueKey<String>('create-session-workspace-field'),
-                initialValue: _selectedWorkspaceKey,
-                dropdownColor: colors.bgElevated,
-                decoration: _fieldDecoration(colors),
-                items: [
-                  for (final opt in _workspaceOptions)
-                    DropdownMenuItem<String>(
-                      value: opt.key,
-                      child: Text(
-                        opt.label,
-                        overflow: TextOverflow.ellipsis,
-                        style: PolyglotTypography.body(
-                          colors.textPrimary,
-                          size: 13.5,
-                        ),
-                      ),
-                    ),
-                ],
-                onChanged: (val) =>
-                    setState(() => _selectedWorkspaceKey = val),
-              ),
-              const SizedBox(height: 16),
-            ],
-            if (_submitError != null) ...[
-              const SizedBox(height: 6),
-              Text(
-                _submitError!,
-                style: PolyglotTypography.uiLabel(
-                  colors.statusDanger,
-                  size: 12,
-                ),
-              ),
-            ],
-            const SizedBox(height: 4),
-            FilledButton(
-              onPressed: _submitting ? null : _submit,
-              style: FilledButton.styleFrom(
-                backgroundColor: colors.accentPrimary,
-                foregroundColor: colors.accentOnPrimary,
-                minimumSize: const Size.fromHeight(46),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-              ),
-              child: _submitting
-                  ? SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: colors.accentOnPrimary,
-                      ),
-                    )
-                  : const Text('Start Chat'),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
 }

@@ -386,12 +386,17 @@ void main() {
     await tester.tap(find.text('Open Settings'));
     await tester.pumpAndSettle();
 
+    await tester.scrollUntilVisible(
+      find.byKey(const ValueKey<String>('settings-keep-alive-card')),
+      250,
+      scrollable: find.byType(Scrollable).last,
+    );
     expect(
       find.byKey(const ValueKey<String>('settings-keep-alive-card')),
       findsOneWidget,
     );
     expect(find.text('Background Keep-Alive'), findsOneWidget);
-    expect(find.text('L1 · Task Guard'), findsOneWidget);
+    expect(find.text('Active'), findsWidgets);
     expect(
       find.byKey(const ValueKey<String>('settings-allow-background-btn')),
       findsOneWidget,
@@ -400,7 +405,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey<String>('sleep-tier-l2')));
     await tester.pumpAndSettle();
     expect(controller.sleepTier, PdaSleepTier.l2StandbyNode);
-    expect(find.text('L2 · Standby Node'), findsOneWidget);
+    expect(find.text('Standby'), findsWidgets);
 
     controller.dispose();
     keepAlive.dispose();

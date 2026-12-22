@@ -7,6 +7,7 @@ import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 import '../../state/pda_branches.dart';
 import '../../state/pda_controller.dart';
 import '../widgets/aerospace_controls.dart';
+import '../widgets/aerospace_sheet.dart';
 
 /// Maximum parallel targets configurable per mobile ADR 0007 broadcast.
 const int kMaxFanoutTargets = 6;
@@ -44,18 +45,8 @@ Future<PdaFanoutSheetResult?> showBranchFanoutSheet(
   PdaFanoutConfig? initialConfig,
   bool defaultBypassPermissions = false,
 }) {
-  final colors = context.colors;
-  return showModalBottomSheet<PdaFanoutSheetResult>(
+  return showAerospaceSheet<PdaFanoutSheetResult>(
     context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    constraints: BoxConstraints(
-      maxHeight: MediaQuery.sizeOf(context).height * 0.88,
-    ),
-    backgroundColor: colors.bgElevated,
-    shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-    ),
     builder: (_) => _BranchFanoutSheet(
       controller: controller,
       nodeId: nodeId,

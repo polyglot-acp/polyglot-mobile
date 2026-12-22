@@ -567,6 +567,11 @@ void main() {
         final compactCard = find.byKey(
           const ValueKey<String>('settings-auto-compact-card'),
         );
+        await tester.scrollUntilVisible(
+          compactCard,
+          250,
+          scrollable: find.byType(Scrollable).last,
+        );
         expect(compactCard, findsOneWidget);
         expect(
           find.descendant(of: compactCard, matching: find.text('Native')),

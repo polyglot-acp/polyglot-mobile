@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../../state/pda_attachments.dart';
+import 'aerospace_sheet.dart';
 
 /// Picker source chosen from the mobile composer attachment sheet.
 enum PdaAttachmentSource { photos, camera, files }
@@ -15,14 +16,11 @@ Future<PdaAttachmentSource?> showAttachmentSourceSheet(
   BuildContext context, {
   required bool isLocal,
 }) {
-  final colors = context.colors;
-  return showModalBottomSheet<PdaAttachmentSource>(
+  return showAerospaceSheet<PdaAttachmentSource>(
     context: context,
-    backgroundColor: colors.bgElevated,
-    shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-    ),
+    maxHeightFactor: null,
     builder: (sheetContext) {
+      final colors = sheetContext.colors;
       return SafeArea(
         top: false,
         child: Padding(

@@ -4,6 +4,7 @@ import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../../state/pda_controller.dart';
 import '../widgets/aerospace_controls.dart';
+import '../widgets/aerospace_sheet.dart';
 
 /// Selection returned by [showSwitchProviderSheet].
 @immutable
@@ -29,18 +30,9 @@ Future<PdaProviderSwitchSelection?> showSwitchProviderSheet(
   required String nodeId,
   required String currentAgentId,
 }) {
-  final colors = context.colors;
-  return showModalBottomSheet<PdaProviderSwitchSelection>(
+  return showAerospaceSheet<PdaProviderSwitchSelection>(
     context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    constraints: BoxConstraints(
-      maxHeight: MediaQuery.sizeOf(context).height * 0.84,
-    ),
-    backgroundColor: colors.bgElevated,
-    shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-    ),
+    maxHeightFactor: 0.84,
     builder: (_) => _SwitchProviderSheet(
       controller: controller,
       nodeId: nodeId,
