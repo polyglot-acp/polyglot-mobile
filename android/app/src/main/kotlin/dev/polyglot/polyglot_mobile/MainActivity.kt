@@ -21,6 +21,19 @@ class MainActivity : FlutterActivity() {
     private lateinit var attachmentPicker: AttachmentPickerHelper
     private val secretStoreHelper = SecretStoreHelper()
 
+    private var attachmentsChannel: MethodChannel? = null
+    private var secretStoreChannel: MethodChannel? = null
+    private var browserChannel: MethodChannel? = null
+    private var phoneUseChannel: MethodChannel? = null
+
+    // Held strongly only for the lifetime of this Activity/FlutterEngine;
+    // services hold WeakReferences and are explicitly unregistered in
+    // cleanUpFlutterEngine() and onDestroy() to prevent Activity leaks.
+    private var emergencyStopListener: ((String) -> Unit)? = null
+    private var emergencyStopToken: Any? = null
+    private var keepAliveTimeoutListener: ((Int?) -> Unit)? = null
+    private var keepAliveTimeoutToken: Any? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -39,23 +52,49 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        detachChannelsAndListeners()
         attachmentPicker = AttachmentPickerHelper(this)
-        MethodChannel(
+
+        attachmentsChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "dev.polyglot.polyglot_mobile/attachments",
-        ).setMethodCallHandler { call, result ->
-            attachmentPicker.handleMethodCall(call, result)
+        ).also { channel ->
+            channel.setMethodCallHandler { call, result ->
+                attachmentPicker.handleMethodCall(call, result)
+            }
         }
-        MethodChannel(
+
+        secretStoreChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             SecretStoreHelper.CHANNEL_NAME,
-        ).setMethodCallHandler { call, result ->
-            secretStoreHelper.handleMethodCall(call, result)
+        ).also { channel ->
+            channel.setMethodCallHandler { call, result ->
+                secretStoreHelper.handleMethodCall(call, result)
+            }
         }
-        MethodChannel(
+
+        val activeBrowserChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
-            "dev.polyglot.polyglot_mobile/browser"
-        ).setMethodCallHandler { call, result ->
+            "dev.polyglot.polyglot_mobile/browser",
+        )
+        browserChannel = activeBrowserChannel
+
+        val timeoutCallback: (Int?) -> Unit = { fgsType ->
+            runOnUiThread {
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                try {
+                    browserChannel?.invokeMethod(
+                        "onKeepAliveTimeout",
+                        mapOf("fgsType" to fgsType),
+                    )
+                } catch (_: Exception) {
+                }
+            }
+        }
+        keepAliveTimeoutListener = timeoutCallback
+        keepAliveTimeoutToken = LocalKeepAliveService.registerTimeoutListener(timeoutCallback)
+
+        activeBrowserChannel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "openUrl" -> {
                     val url = call.argument<String>("url")?.trim() ?: ""
@@ -63,13 +102,19 @@ class MainActivity : FlutterActivity() {
                         result.error("INVALID_URL", "Only http/https URLs are allowed", null)
                         return@setMethodCallHandler
                     }
-                    try {
-                        LocalKeepAliveService.start(
-                            this,
-                            "Completing browser sign-in for local agent",
-                        )
-                    } catch (_: Exception) {
-                        // Best-effort keep-alive; still launch browser.
+                    // Never clobber or downgrade an active coordinator-managed FGS
+                    // (L1/L2/L3), and never spawn an untracked FGS unless explicitly
+                    // requested via keepAlive=true while no service is running.
+                    val requestKeepAlive = call.argument<Boolean>("keepAlive") ?: false
+                    if (requestKeepAlive && !LocalKeepAliveService.serviceRunning) {
+                        try {
+                            LocalKeepAliveService.start(
+                                this,
+                                "Completing browser sign-in for local agent",
+                            )
+                        } catch (_: Exception) {
+                            // Best-effort keep-alive; still launch browser.
+                        }
                     }
                     try {
                         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
@@ -117,8 +162,9 @@ class MainActivity : FlutterActivity() {
                             "serviceRunning" to LocalKeepAliveService.serviceRunning,
                             "wakeLockHeld" to LocalKeepAliveService.wakeLockHeld,
                             "wifiLockHeld" to LocalKeepAliveService.wifiLockHeld,
+                            "timedOut" to LocalKeepAliveService.timedOut,
                             "sdkInt" to Build.VERSION.SDK_INT,
-                        )
+                        ),
                     )
                 }
                 "requestIgnoreBatteryOptimizations" -> {
@@ -184,7 +230,7 @@ class MainActivity : FlutterActivity() {
                                 "versionCode" to versionCode.toInt(),
                                 "packageName" to packageName,
                                 "canRequestPackageInstalls" to canInstall,
-                            )
+                            ),
                         )
                     } catch (err: Exception) {
                         result.error("VERSION_ERROR", err.message ?: "Failed reading package info", null)
@@ -232,19 +278,25 @@ class MainActivity : FlutterActivity() {
             }
         }
 
-        val phoneUseChannel = MethodChannel(
+        val activePhoneUseChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "dev.polyglot.polyglot_mobile/phone_use",
         )
-        PolyglotPhoneUseService.onEmergencyStopListener = { reason ->
+        phoneUseChannel = activePhoneUseChannel
+
+        val stopCallback: (String) -> Unit = { reason ->
             runOnUiThread {
+                if (isDestroyed || isFinishing) return@runOnUiThread
                 try {
-                    phoneUseChannel.invokeMethod("onEmergencyStop", mapOf("reason" to reason))
+                    phoneUseChannel?.invokeMethod("onEmergencyStop", mapOf("reason" to reason))
                 } catch (_: Exception) {
                 }
             }
         }
-        phoneUseChannel.setMethodCallHandler { call, result ->
+        emergencyStopListener = stopCallback
+        emergencyStopToken = PolyglotPhoneUseService.registerEmergencyStopListener(stopCallback)
+
+        activePhoneUseChannel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "getStatus" -> {
                     result.success(PolyglotPhoneUseService.getStatusMap(this))
@@ -262,7 +314,14 @@ class MainActivity : FlutterActivity() {
                     }
                     val maxNodes = call.argument<Int>("maxNodes") ?: 160
                     val maxDepth = call.argument<Int>("maxDepth") ?: 18
-                    result.success(svc.inspectUiTree(maxNodes = maxNodes, maxDepth = maxDepth))
+                    val retryOnSparse = call.argument<Boolean>("retryOnSparse") ?: true
+                    svc.inspectUiTreeAsync(
+                        maxNodes = maxNodes,
+                        maxDepth = maxDepth,
+                        retryOnSparse = retryOnSparse,
+                    ) { payload ->
+                        runOnUiThread { result.success(payload) }
+                    }
                 }
                 "takeScreenshot" -> {
                     val svc = PolyglotPhoneUseService.instance
@@ -447,6 +506,35 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+    }
+
+    private fun detachChannelsAndListeners() {
+        PolyglotPhoneUseService.unregisterEmergencyStopListener(emergencyStopToken)
+        emergencyStopToken = null
+        emergencyStopListener = null
+
+        LocalKeepAliveService.unregisterTimeoutListener(keepAliveTimeoutToken)
+        keepAliveTimeoutToken = null
+        keepAliveTimeoutListener = null
+
+        attachmentsChannel?.setMethodCallHandler(null)
+        attachmentsChannel = null
+        secretStoreChannel?.setMethodCallHandler(null)
+        secretStoreChannel = null
+        browserChannel?.setMethodCallHandler(null)
+        browserChannel = null
+        phoneUseChannel?.setMethodCallHandler(null)
+        phoneUseChannel = null
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        detachChannelsAndListeners()
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
+
+    override fun onDestroy() {
+        detachChannelsAndListeners()
+        super.onDestroy()
     }
 
     @Suppress("DEPRECATION")
