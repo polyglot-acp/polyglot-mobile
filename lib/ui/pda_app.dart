@@ -65,6 +65,40 @@ final class _PdaAppState extends State<PdaApp> with WidgetsBindingObserver {
     super.dispose();
   }
 
+  static SystemUiOverlayStyle _overlayStyleFor(Brightness brightness) {
+    final isDark = brightness == Brightness.dark;
+    return SystemUiOverlayStyle(
+      statusBarColor: Colors.transparent,
+      statusBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
+      statusBarBrightness: isDark ? Brightness.dark : Brightness.light,
+      systemStatusBarContrastEnforced: false,
+      systemNavigationBarColor: Colors.transparent,
+      systemNavigationBarIconBrightness: isDark
+          ? Brightness.light
+          : Brightness.dark,
+      systemNavigationBarContrastEnforced: false,
+    );
+  }
+
+  static ThemeData _buildMobileTheme({
+    required Brightness brightness,
+    required String accentId,
+  }) {
+    final base = buildPolyglotTheme(
+      brightness: brightness,
+      accentId: accentId,
+    );
+    final overlay = _overlayStyleFor(brightness);
+    final highlightAlpha = brightness == Brightness.dark ? 0.08 : 0.06;
+    return base.copyWith(
+      appBarTheme: base.appBarTheme.copyWith(systemOverlayStyle: overlay),
+      splashFactory: InkRipple.splashFactory,
+      highlightColor: base.colorScheme.onSurface.withValues(
+        alpha: highlightAlpha,
+      ),
+    );
+  }
+
   void _syncFromController({required bool rebuildThemes}) {
     final ctrl = widget.controller;
     final settings = ctrl.settings;
@@ -74,11 +108,11 @@ final class _PdaAppState extends State<PdaApp> with WidgetsBindingObserver {
     _themeMode = settings.themeMode;
     _accentId = settings.accentId;
     if (rebuildThemes) {
-      _lightTheme = buildPolyglotTheme(
+      _lightTheme = _buildMobileTheme(
         brightness: Brightness.light,
         accentId: _accentId,
       );
-      _darkTheme = buildPolyglotTheme(
+      _darkTheme = _buildMobileTheme(
         brightness: Brightness.dark,
         accentId: _accentId,
       );
@@ -120,19 +154,7 @@ final class _PdaAppState extends State<PdaApp> with WidgetsBindingObserver {
         theme: _lightTheme,
         darkTheme: _darkTheme,
         builder: (context, child) {
-          final isDark = Theme.of(context).brightness == Brightness.dark;
-          final canvas = Theme.of(context).scaffoldBackgroundColor;
-          final overlay = SystemUiOverlayStyle(
-            statusBarColor: Colors.transparent,
-            statusBarIconBrightness: isDark
-                ? Brightness.light
-                : Brightness.dark,
-            statusBarBrightness: isDark ? Brightness.dark : Brightness.light,
-            systemNavigationBarColor: canvas,
-            systemNavigationBarIconBrightness: isDark
-                ? Brightness.light
-                : Brightness.dark,
-          );
+          final overlay = _overlayStyleFor(Theme.of(context).brightness);
           return AnnotatedRegion<SystemUiOverlayStyle>(
             value: overlay,
             child: child ?? const SizedBox.shrink(),

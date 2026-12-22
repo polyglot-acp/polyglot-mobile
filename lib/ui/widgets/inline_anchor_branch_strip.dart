@@ -28,6 +28,7 @@ final class InlineAnchorBranchStrip extends StatefulWidget {
     required this.onCancelBranch,
     this.isOrphan = false,
     this.showChainOfThought = true,
+    this.onTapLink,
   });
 
   final String anchorEntryId;
@@ -41,6 +42,7 @@ final class InlineAnchorBranchStrip extends StatefulWidget {
   final ValueChanged<PdaSideBranch> onLandBranch;
   final ValueChanged<PdaSideBranch> onPruneBranch;
   final ValueChanged<PdaSideBranch> onCancelBranch;
+  final void Function(String url, String title)? onTapLink;
 
   /// True when the anchor `user_prompt` is not present in the currently loaded
   /// mainline transcript window (e.g. older pagination page or pre-echo state).
@@ -233,6 +235,7 @@ final class _InlineAnchorBranchStripState
                               showSpeakerHeader: false,
                               fallbackSpeakerLabel: selected.displayLabel,
                               attachments: widget.attachmentsForEntry(entry.id),
+                              onTapLink: widget.onTapLink,
                             ),
                         ],
                       ),
