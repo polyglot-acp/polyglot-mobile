@@ -79,6 +79,7 @@ final class PdaKeepAliveStatus {
     this.serviceRunning = false,
     this.wakeLockHeld = false,
     this.wifiLockHeld = false,
+    this.timedOut = false,
     this.activeReason = '',
   });
 
@@ -86,6 +87,7 @@ final class PdaKeepAliveStatus {
   final bool serviceRunning;
   final bool wakeLockHeld;
   final bool wifiLockHeld;
+  final bool timedOut;
   final String activeReason;
 
   PdaKeepAliveStatus copyWith({
@@ -93,6 +95,7 @@ final class PdaKeepAliveStatus {
     bool? serviceRunning,
     bool? wakeLockHeld,
     bool? wifiLockHeld,
+    bool? timedOut,
     String? activeReason,
   }) => PdaKeepAliveStatus(
     isIgnoringBatteryOptimizations:
@@ -100,6 +103,7 @@ final class PdaKeepAliveStatus {
     serviceRunning: serviceRunning ?? this.serviceRunning,
     wakeLockHeld: wakeLockHeld ?? this.wakeLockHeld,
     wifiLockHeld: wifiLockHeld ?? this.wifiLockHeld,
+    timedOut: timedOut ?? this.timedOut,
     activeReason: activeReason ?? this.activeReason,
   );
 }
@@ -198,6 +202,7 @@ final class MethodChannelKeepAliveBridge implements KeepAlivePlatformBridge {
         serviceRunning: raw['serviceRunning'] == true,
         wakeLockHeld: raw['wakeLockHeld'] == true,
         wifiLockHeld: raw['wifiLockHeld'] == true,
+        timedOut: raw['timedOut'] == true,
       );
     } catch (_) {
       return const PdaKeepAliveStatus();
@@ -216,6 +221,9 @@ final class MethodChannelKeepAliveBridge implements KeepAlivePlatformBridge {
 ///
 /// Zero background polling: only uses a single cancellable one-shot grace
 /// timer when transitioning from busy -> idle in L1/L2 tiers.
+/// Platform reconciliations are strictly serialized via a single-flight dirty
+/// loop so rapid state transitions coalesce without overlapping channel calls,
+/// and failed bridge invocations never poison `_lastApplied`.
 final class PdaKeepAliveCoordinator extends ChangeNotifier {
   PdaKeepAliveCoordinator({
     KeepAlivePlatformBridge? bridge,
@@ -231,12 +239,20 @@ final class PdaKeepAliveCoordinator extends ChangeNotifier {
   bool _inGraceWindow = false;
   Timer? _graceTimer;
   KeepAliveDesiredState? _lastApplied;
+  bool _reconcileInFlight = false;
+  bool _reconcileDirty = false;
+  Completer<void>? _reconcileIdleCompleter;
   PdaKeepAliveStatus _status = const PdaKeepAliveStatus();
   bool _disposed = false;
 
   PdaSleepTier get tier => _tier;
   bool get hasActiveWork => _hasActiveWork;
   PdaKeepAliveStatus get status => _status;
+
+  /// Resolves once any currently active reconciliation pass finishes.
+  @visibleForTesting
+  Future<void> get reconcileIdle =>
+      _reconcileIdleCompleter?.future ?? Future<void>.value();
 
   /// Computes the target native lock/FGS state for the given inputs.
   static KeepAliveDesiredState computeDesired({
@@ -301,17 +317,19 @@ final class PdaKeepAliveCoordinator extends ChangeNotifier {
 
   void setTier(PdaSleepTier nextTier) {
     if (_disposed) return;
-    if (_tier == nextTier && _lastApplied != null) return;
+    final changed = _tier != nextTier;
     _tier = nextTier;
     if (nextTier == PdaSleepTier.l0PowerSaver ||
         nextTier == PdaSleepTier.l3Workstation) {
       _cancelGraceTimer();
       _inGraceWindow = false;
     }
-    PdaDiagnosticsLog.instance.info(
-      'local',
-      'Sleep tier set to ${nextTier.shortLabel} (${nextTier.title})',
-    );
+    if (changed || _lastApplied == null) {
+      PdaDiagnosticsLog.instance.info(
+        'local',
+        'Sleep tier set to ${nextTier.shortLabel} (${nextTier.title})',
+      );
+    }
     unawaited(_reconcile());
   }
 
@@ -330,7 +348,10 @@ final class PdaKeepAliveCoordinator extends ChangeNotifier {
     if (hasActiveWork) {
       _cancelGraceTimer();
       _inGraceWindow = false;
-      if (!wasBusy || prevLabel != _activeWorkLabel) {
+      final desired = _computeCurrentDesired();
+      if (!wasBusy ||
+          prevLabel != _activeWorkLabel ||
+          _lastApplied != desired) {
         unawaited(_reconcile());
       }
       return;
@@ -350,16 +371,27 @@ final class PdaKeepAliveCoordinator extends ChangeNotifier {
       return;
     }
 
-    if (wasBusy || _lastApplied == null) {
+    if (wasBusy || _lastApplied != _computeCurrentDesired()) {
       unawaited(_reconcile());
     }
   }
+
+  /// Re-evaluates and reconciles the current desired native keep-alive state.
+  /// Safe to call after a transient platform error or FGS timeout.
+  Future<void> reconcile() => _reconcile();
 
   Future<void> refreshPlatformStatus() async {
     if (_disposed) return;
     final native = await _bridge.getStatus();
     if (_disposed) return;
-    _status = native.copyWith(activeReason: _lastApplied?.reason ?? '');
+    if (!native.serviceRunning && (_lastApplied?.runService ?? false)) {
+      // Android 15+ FGS onTimeout() or system stop cleared the native service;
+      // drop cached applied state so the next reconcile re-applies cleanly.
+      _lastApplied = null;
+    }
+    _status = native.copyWith(
+      activeReason: native.serviceRunning ? (_lastApplied?.reason ?? '') : '',
+    );
     _notify();
   }
 
@@ -372,40 +404,70 @@ final class PdaKeepAliveCoordinator extends ChangeNotifier {
     await _bridge.requestIgnoreBatteryOptimizations();
   }
 
-  Future<void> _reconcile() async {
-    if (_disposed) return;
+  KeepAliveDesiredState _computeCurrentDesired() {
     final effectiveBusy = _hasActiveWork || _inGraceWindow;
-    final desired = computeDesired(
+    return computeDesired(
       tier: _tier,
       effectiveBusy: effectiveBusy,
       activeWorkLabel: effectiveBusy ? _activeWorkLabel : '',
     );
-    if (desired == _lastApplied) return;
-    _lastApplied = desired;
+  }
 
+  Future<void> _reconcile() async {
+    if (_disposed) return;
+    _reconcileDirty = true;
+    if (_reconcileInFlight) {
+      await (_reconcileIdleCompleter?.future ?? Future<void>.value());
+      return;
+    }
+
+    _reconcileInFlight = true;
+    final idleCompleter = Completer<void>();
+    _reconcileIdleCompleter = idleCompleter;
     try {
-      if (desired.runService) {
-        await _bridge.startKeepAlive(
-          reason: desired.reason,
-          wakeLock: desired.wakeLock,
-          wifiLock: desired.wifiLock,
-          sticky: desired.sticky,
-        );
-      } else {
-        await _bridge.stopKeepAlive();
+      while (_reconcileDirty && !_disposed) {
+        _reconcileDirty = false;
+        final desired = _computeCurrentDesired();
+        if (desired == _lastApplied) continue;
+
+        try {
+          if (desired.runService) {
+            await _bridge.startKeepAlive(
+              reason: desired.reason,
+              wakeLock: desired.wakeLock,
+              wifiLock: desired.wifiLock,
+              sticky: desired.sticky,
+            );
+          } else {
+            await _bridge.stopKeepAlive();
+          }
+          if (_disposed) break;
+          _lastApplied = desired;
+          _status = _status.copyWith(
+            serviceRunning: desired.runService,
+            wakeLockHeld: desired.wakeLock,
+            wifiLockHeld: desired.wifiLock,
+            timedOut: false,
+            activeReason: desired.reason,
+          );
+          _notify();
+        } catch (err) {
+          // Intentionally keep `_lastApplied` unchanged so the next reconcile
+          // retries cleanly instead of thinking the failed state was applied.
+          PdaDiagnosticsLog.instance.warn(
+            'local',
+            'Keep-alive reconcile failed: $err',
+          );
+        }
       }
-      _status = _status.copyWith(
-        serviceRunning: desired.runService,
-        wakeLockHeld: desired.wakeLock,
-        wifiLockHeld: desired.wifiLock,
-        activeReason: desired.reason,
-      );
-      _notify();
-    } catch (err) {
-      PdaDiagnosticsLog.instance.warn(
-        'local',
-        'Keep-alive reconcile failed: $err',
-      );
+    } finally {
+      _reconcileInFlight = false;
+      if (identical(_reconcileIdleCompleter, idleCompleter)) {
+        _reconcileIdleCompleter = null;
+      }
+      if (!idleCompleter.isCompleted) {
+        idleCompleter.complete();
+      }
     }
   }
 
@@ -423,6 +485,7 @@ final class PdaKeepAliveCoordinator extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _reconcileDirty = false;
     _cancelGraceTimer();
     super.dispose();
   }

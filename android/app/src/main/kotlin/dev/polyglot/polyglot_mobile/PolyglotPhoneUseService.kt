@@ -10,7 +10,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Path
 import android.graphics.PixelFormat
@@ -23,7 +22,6 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
-import android.util.Base64
 import android.util.DisplayMetrics
 import android.util.TypedValue
 import android.view.Display
@@ -39,11 +37,15 @@ import android.view.accessibility.AccessibilityWindowInfo
 import android.view.inputmethod.EditorInfo
 import android.widget.LinearLayout
 import android.widget.TextView
-import java.io.ByteArrayOutputStream
+import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -62,19 +64,6 @@ import kotlin.math.roundToInt
  *   and notifies Dart so further PU tool calls are hard-blocked until resumed.
  */
 class PolyglotPhoneUseService : AccessibilityService() {
-
-    private data class CachedElement(
-        val id: String,
-        val viewId: String,
-        val className: String,
-        val text: String,
-        val contentDesc: String,
-        val bounds: Rect,
-        val indexPath: IntArray,
-        val clickable: Boolean,
-        val editable: Boolean,
-        val scrollable: Boolean,
-    )
 
     private data class UiSelector(
         val viewId: String?,
@@ -109,9 +98,23 @@ class PolyglotPhoneUseService : AccessibilityService() {
         val onComplete: (Map<String, Any?>) -> Unit,
     )
 
+    private class PendingTreeInspection(
+        val completed: AtomicBoolean = AtomicBoolean(false),
+        val onComplete: (Map<String, Any?>) -> Unit,
+    ) {
+        @Volatile
+        var retryRunnable: Runnable? = null
+    }
+
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val elementCache = ConcurrentHashMap<String, CachedElement>()
+    private val puWorker: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "polyglot-pu-worker").apply {
+            isDaemon = true
+        }
+    }
+    private val elementCache = ConcurrentHashMap<String, PhoneUseCachedElement>()
     private val windowWaiters = CopyOnWriteArrayList<WindowWaiter>()
+    private val pendingTreeInspections = CopyOnWriteArrayList<PendingTreeInspection>()
     private val lastScreenshotAtMs = AtomicLong(0L)
 
     private var overlayView: View? = null
@@ -304,12 +307,28 @@ class PolyglotPhoneUseService : AccessibilityService() {
         windowWaiters.clear()
     }
 
+    private fun failPendingTreeInspections() {
+        for (pending in pendingTreeInspections) {
+            pending.retryRunnable?.let { mainHandler.removeCallbacks(it) }
+            if (pending.completed.compareAndSet(false, true)) {
+                pending.onComplete(
+                    mapOf(
+                        "ok" to false,
+                        "error" to "AccessibilityService disconnected while inspecting UI tree",
+                    ),
+                )
+            }
+        }
+        pendingTreeInspections.clear()
+    }
+
     override fun onInterrupt() {
         // Required override; no-op.
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
         failPendingWindowWaiters()
+        failPendingTreeInspections()
         overlaySuspendedCount = 0
         overlayWasVisibleBeforeSuspend = false
         removeOverlayOnMainThread()
@@ -322,7 +341,9 @@ class PolyglotPhoneUseService : AccessibilityService() {
 
     override fun onDestroy() {
         failPendingWindowWaiters()
+        failPendingTreeInspections()
         mainHandler.removeCallbacksAndMessages(null)
+        puWorker.shutdownNow()
         overlaySuspendedCount = 0
         overlayWasVisibleBeforeSuspend = false
         removeOverlayOnMainThread()
@@ -573,44 +594,6 @@ class PolyglotPhoneUseService : AccessibilityService() {
     // UI Tree Inspection & Window Diagnostics
     // -------------------------------------------------------------------------
 
-    private data class WindowDiag(
-        val id: Int,
-        val type: Int,
-        val typeName: String,
-        val packageName: String,
-        val rootClass: String,
-        val childCount: Int,
-        val active: Boolean,
-        val focused: Boolean,
-        val layer: Int,
-        val bounds: List<Int>,
-        val isActiveRoot: Boolean,
-    ) {
-        fun toMap(): Map<String, Any?> = linkedMapOf(
-            "id" to id,
-            "type" to typeName,
-            "packageName" to packageName,
-            "rootClass" to rootClass,
-            "childCount" to childCount,
-            "active" to active,
-            "focused" to focused,
-            "layer" to layer,
-            "bounds" to bounds,
-            "isActiveRoot" to isActiveRoot,
-        )
-
-        fun toCompactString(): String {
-            val flags = ArrayList<String>(3)
-            if (active) flags.add("active")
-            if (focused) flags.add("focused")
-            if (isActiveRoot) flags.add("activeRoot")
-            val flagPart = if (flags.isNotEmpty()) ", ${flags.joinToString("/")}" else ""
-            val pkgPart = packageName.ifEmpty { "?" }
-            val clsPart = rootClass.ifEmpty { "null" }
-            return "w#$id($typeName, pkg=$pkgPart, root=$clsPart, childCount=$childCount$flagPart)"
-        }
-    }
-
     private data class CandidateRoot(
         val node: AccessibilityNodeInfo,
         val windowId: Int,
@@ -637,14 +620,14 @@ class PolyglotPhoneUseService : AccessibilityService() {
         }
     }
 
-    private fun snapshotAllWindows(): List<WindowDiag> {
+    private fun snapshotAllWindows(): List<PhoneUseWindowDiag> {
         val activeRoot = try {
             rootInActiveWindow
         } catch (_: Exception) {
             null
         }
         val activeWinId = activeRoot?.windowId ?: -1
-        val out = ArrayList<WindowDiag>()
+        val out = ArrayList<PhoneUseWindowDiag>()
         val seenIds = HashSet<Int>()
 
         val allWindows = try {
@@ -685,7 +668,7 @@ class PolyglotPhoneUseService : AccessibilityService() {
                 children = -1
             }
             out.add(
-                WindowDiag(
+                PhoneUseWindowDiag(
                     id = win.id,
                     type = win.type,
                     typeName = windowTypeName(win.type),
@@ -707,7 +690,7 @@ class PolyglotPhoneUseService : AccessibilityService() {
                     val rect = Rect()
                     activeRoot.getBoundsInScreen(rect)
                     out.add(
-                        WindowDiag(
+                        PhoneUseWindowDiag(
                             id = activeWinId,
                             type = AccessibilityWindowInfo.TYPE_APPLICATION,
                             typeName = "ACTIVE_ROOT_ONLY",
@@ -734,10 +717,10 @@ class PolyglotPhoneUseService : AccessibilityService() {
         return out
     }
 
-    private fun collectCandidateAppRoots(): Pair<List<CandidateRoot>, List<WindowDiag>> {
+    private fun collectCandidateAppRoots(): Pair<List<CandidateRoot>, List<PhoneUseWindowDiag>> {
         val candidates = ArrayList<CandidateRoot>()
         val seenWindowIds = HashSet<Int>()
-        val windowDiags = ArrayList<WindowDiag>()
+        val windowDiags = ArrayList<PhoneUseWindowDiag>()
         val seenDiagIds = HashSet<Int>()
 
         val activeRoot = try {
@@ -819,7 +802,7 @@ class PolyglotPhoneUseService : AccessibilityService() {
                 children = -1
             }
             windowDiags.add(
-                WindowDiag(
+                PhoneUseWindowDiag(
                     id = win.id,
                     type = win.type,
                     typeName = windowTypeName(win.type),
@@ -852,7 +835,7 @@ class PolyglotPhoneUseService : AccessibilityService() {
             val rect = Rect()
             activeRoot.getBoundsInScreen(rect)
             windowDiags.add(
-                WindowDiag(
+                PhoneUseWindowDiag(
                     id = activeWinId,
                     type = AccessibilityWindowInfo.TYPE_APPLICATION,
                     typeName = "ACTIVE_ROOT_ONLY",
@@ -871,54 +854,32 @@ class PolyglotPhoneUseService : AccessibilityService() {
         return Pair(candidates, windowDiags)
     }
 
-    fun inspectUiTree(maxNodes: Int = 160, maxDepth: Int = 18): Map<String, Any?> {
-        val startedAtMs = System.currentTimeMillis()
-        val boundedMaxNodes = maxNodes.coerceIn(10, 400)
-        val boundedMaxDepth = maxDepth.coerceIn(2, 32)
+    /**
+     * Captures an immutable snapshot of all candidate app roots (recycling every
+     * `AccessibilityNodeInfo` handle deterministically before returning) and
+     * serializes it via [PhoneUseTreeSerializer]. Safe to invoke on [puWorker].
+     */
+    private fun captureAndSerializeUiTree(
+        boundedMaxNodes: Int,
+        boundedMaxDepth: Int,
+        startedAtMs: Long,
+    ): PhoneUseSerializedTree {
         val (candidateRoots, windowDiags) = collectCandidateAppRoots()
-        val windowCount = windowDiags.size
-        val windowsSummary = windowDiags.joinToString("; ") { it.toCompactString() }
         val a11yTool = isAccessibilityToolActive()
-
-        if (candidateRoots.isEmpty()) {
-            return linkedMapOf(
-                "ok" to false,
-                "error" to "No active window root available from AccessibilityService",
-                "windowCount" to windowCount,
-                "windowsSummary" to windowsSummary,
-                "windows" to windowDiags.map { it.toMap() },
-                "isAccessibilityTool" to a11yTool,
-                "elapsedMs" to (System.currentTimeMillis() - startedAtMs),
-            )
-        }
-
         val metrics = getDisplaySize()
-        var bestNodes = ArrayList<Map<String, Any?>>()
-        var bestCache = HashMap<String, CachedElement>()
-        var bestTruncated = false
-        var fgPkg = lastForegroundPackage
-        var fgCls = lastForegroundClass
-        var primaryRootChildCount = 0
-        var selectedWindowId = candidateRoots.first().windowId
-        var selectedWindowSource = candidateRoots.first().source
-        var selectedRootChildCount = candidateRoots.first().childCount
+        val snapshots = ArrayList<PhoneUseCandidateTreeSnapshot>(candidateRoots.size)
 
         try {
             for ((rootIndex, candidate) in candidateRoots.withIndex()) {
                 val root = candidate.node
-                if (rootIndex == 0) {
-                    primaryRootChildCount = root.childCount
-                }
-                val nodes = ArrayList<Map<String, Any?>>(boundedMaxNodes.coerceAtMost(128))
-                val nextCache = HashMap<String, CachedElement>(boundedMaxNodes)
-                var counter = 0
+                val rawNodes = ArrayList<PhoneUseRawNode>(boundedMaxNodes.coerceAtMost(128))
                 var truncated = false
                 val rootPkg = root.packageName?.toString()?.trim().orEmpty()
                 val rootCls = root.className?.toString()?.trim().orEmpty()
 
                 fun walk(node: AccessibilityNodeInfo, depth: Int, path: IntArray) {
-                    if (depth > boundedMaxDepth || nodes.size >= boundedMaxNodes) {
-                        if (nodes.size >= boundedMaxNodes) truncated = true
+                    if (depth > boundedMaxDepth || rawNodes.size >= boundedMaxNodes) {
+                        if (rawNodes.size >= boundedMaxNodes) truncated = true
                         return
                     }
 
@@ -928,7 +889,8 @@ class PolyglotPhoneUseService : AccessibilityService() {
                     val text = node.text?.toString()?.trim().orEmpty()
                     val desc = node.contentDescription?.toString()?.trim().orEmpty()
                     val viewId = node.viewIdResourceName?.trim().orEmpty()
-                    val cls = node.className?.toString()?.substringAfterLast('.')?.trim().orEmpty()
+                    val fullCls = node.className?.toString().orEmpty()
+                    val shortCls = fullCls.substringAfterLast('.').trim()
                     val clickable = node.isClickable
                     val editable = node.isEditable
                     val scrollable = node.isScrollable
@@ -946,48 +908,32 @@ class PolyglotPhoneUseService : AccessibilityService() {
                         )
 
                     if (meaningful) {
-                        counter += 1
-                        val id = "e$counter"
-                        val clippedText = if (text.length > 180) text.substring(0, 180) + "…" else text
-                        val clippedDesc = if (desc.length > 140) desc.substring(0, 140) + "…" else desc
-                        val shortViewId = viewId.substringAfterLast('/')
-
-                        nextCache[id] = CachedElement(
-                            id = id,
-                            viewId = viewId,
-                            className = node.className?.toString().orEmpty(),
-                            text = text,
-                            contentDesc = desc,
-                            bounds = Rect(rect),
-                            indexPath = path.copyOf(),
-                            clickable = clickable,
-                            editable = editable,
-                            scrollable = scrollable,
+                        rawNodes.add(
+                            PhoneUseRawNode(
+                                rectLeft = rect.left,
+                                rectTop = rect.top,
+                                rectRight = rect.right,
+                                rectBottom = rect.bottom,
+                                text = text,
+                                desc = desc,
+                                viewId = viewId,
+                                fullClassName = fullCls,
+                                shortClassName = shortCls,
+                                clickable = clickable,
+                                editable = editable,
+                                scrollable = scrollable,
+                                checkable = checkable,
+                                checked = if (checkable) node.isChecked else false,
+                                enabled = node.isEnabled,
+                                focused = focused,
+                                indexPath = path.copyOf(),
+                            ),
                         )
-
-                        val entry = LinkedHashMap<String, Any?>()
-                        entry["id"] = id
-                        if (cls.isNotEmpty()) entry["class"] = cls
-                        if (shortViewId.isNotEmpty()) entry["viewId"] = shortViewId
-                        if (clippedText.isNotEmpty()) entry["text"] = clippedText
-                        if (clippedDesc.isNotEmpty()) entry["desc"] = clippedDesc
-                        entry["bounds"] = listOf(rect.left, rect.top, rect.right, rect.bottom)
-                        entry["center"] = listOf(rect.centerX(), rect.centerY())
-                        if (clickable) entry["clickable"] = true
-                        if (editable) entry["editable"] = true
-                        if (scrollable) entry["scrollable"] = true
-                        if (checkable) {
-                            entry["checkable"] = true
-                            entry["checked"] = node.isChecked
-                        }
-                        if (!node.isEnabled) entry["enabled"] = false
-                        if (focused) entry["focused"] = true
-                        nodes.add(entry)
                     }
 
                     val childCount = node.childCount
                     for (i in 0 until childCount) {
-                        if (nodes.size >= boundedMaxNodes) {
+                        if (rawNodes.size >= boundedMaxNodes) {
                             truncated = true
                             break
                         }
@@ -1008,40 +954,19 @@ class PolyglotPhoneUseService : AccessibilityService() {
                 }
 
                 walk(root, 0, IntArray(0))
-
-                if (rootIndex == 0) {
-                    if (rootPkg.isNotEmpty()) {
-                        fgPkg = rootPkg
-                        lastForegroundPackage = rootPkg
-                    }
-                    if (fgCls.isEmpty() && rootCls.isNotEmpty()) {
-                        fgCls = rootCls
-                    }
-                    bestNodes = nodes
-                    bestCache = nextCache
-                    bestTruncated = truncated
-                    selectedWindowId = candidate.windowId
-                    selectedWindowSource = candidate.source
-                    selectedRootChildCount = candidate.childCount
-                    // Keep scanning other TYPE_APPLICATION windows if primary root is empty
-                    // or belongs to our own overlay/host package.
-                    if (bestNodes.isNotEmpty() && rootPkg != packageName) {
-                        break
-                    }
-                } else if (nodes.size > bestNodes.size) {
-                    if (rootPkg.isNotEmpty()) {
-                        fgPkg = rootPkg
-                        lastForegroundPackage = rootPkg
-                    }
-                    if (rootCls.isNotEmpty()) {
-                        fgCls = rootCls
-                    }
-                    bestNodes = nodes
-                    bestCache = nextCache
-                    bestTruncated = truncated
-                    selectedWindowId = candidate.windowId
-                    selectedWindowSource = candidate.source
-                    selectedRootChildCount = candidate.childCount
+                snapshots.add(
+                    PhoneUseCandidateTreeSnapshot(
+                        windowId = candidate.windowId,
+                        source = candidate.source,
+                        rootChildCount = candidate.childCount,
+                        rootPkg = rootPkg,
+                        rootCls = rootCls,
+                        rawNodes = rawNodes,
+                        truncated = truncated,
+                    ),
+                )
+                if (rootIndex == 0 && rawNodes.isNotEmpty() && rootPkg != packageName) {
+                    break
                 }
             }
         } finally {
@@ -1054,38 +979,113 @@ class PolyglotPhoneUseService : AccessibilityService() {
             }
         }
 
-        elementCache.clear()
-        elementCache.putAll(bestCache)
-
-        val result = linkedMapOf<String, Any?>(
-            "ok" to true,
-            "foregroundPackage" to fgPkg,
-            "foregroundClass" to fgCls,
-            "screenWidthPx" to metrics.first,
-            "screenHeightPx" to metrics.second,
-            "nodeCount" to bestNodes.size,
-            "truncated" to bestTruncated,
-            "rootChildCount" to selectedRootChildCount,
-            "windowCount" to windowCount,
-            "selectedWindowId" to selectedWindowId,
-            "selectedWindowSource" to selectedWindowSource,
-            "isAccessibilityTool" to a11yTool,
-            "elapsedMs" to (System.currentTimeMillis() - startedAtMs),
-            "nodes" to bestNodes,
+        return PhoneUseTreeSerializer.serialize(
+            candidateTrees = snapshots,
+            windowDiags = windowDiags,
+            hostPackageName = packageName,
+            initialFgPkg = lastForegroundPackage,
+            initialFgCls = lastForegroundClass,
+            screenWidthPx = metrics.first,
+            screenHeightPx = metrics.second,
+            isAccessibilityTool = a11yTool,
+            startedAtMs = startedAtMs,
         )
-        if (bestNodes.isEmpty()) {
-            result["primaryRootChildCount"] = primaryRootChildCount
-            result["windowsSummary"] = windowsSummary
-            result["windows"] = windowDiags.map { it.toMap() }
-            result["diagnosticsHint"] =
-                "Empty accessibility tree (fg=$fgPkg, rootChildCount=$primaryRootChildCount, " +
-                "isAccessibilityTool=$a11yTool, windows=$windowCount: [$windowsSummary]). " +
-                "If TYPE_APPLICATION for $fgPkg shows childCount=0, the app is actively hiding " +
-                "accessibility children (use pu_screenshot + normX/normY). " +
-                "If isAccessibilityTool=false right after updating the APK, toggle Polyglot PDA " +
-                "Phone Use off and back on in Android Accessibility Settings."
+    }
+
+    /**
+     * Off-main-thread UI tree inspection with bounded non-blocking sparse-tree
+     * retry (`nodeCount <= 1`, up to [SPARSE_TREE_MAX_ATTEMPTS] attempts spaced
+     * [SPARSE_TREE_RETRY_DELAY_MS] apart via [mainHandler.postDelayed]).
+     */
+    fun inspectUiTreeAsync(
+        maxNodes: Int = 160,
+        maxDepth: Int = 18,
+        retryOnSparse: Boolean = true,
+        onComplete: (Map<String, Any?>) -> Unit,
+    ) {
+        val startedAtMs = System.currentTimeMillis()
+        val boundedMaxNodes = maxNodes.coerceIn(10, 400)
+        val boundedMaxDepth = maxDepth.coerceIn(2, 32)
+        val pending = PendingTreeInspection(onComplete = onComplete)
+        pendingTreeInspections.add(pending)
+
+        fun finish(payload: Map<String, Any?>) {
+            pendingTreeInspections.remove(pending)
+            if (pending.completed.compareAndSet(false, true)) {
+                onComplete(payload)
+            }
         }
-        return result
+
+        fun runAttempt(attempt: Int, bestSoFar: PhoneUseSerializedTree?) {
+            if (pending.completed.get()) return
+            try {
+                puWorker.execute {
+                    if (pending.completed.get()) return@execute
+                    val serialized = try {
+                        captureAndSerializeUiTree(
+                            boundedMaxNodes = boundedMaxNodes,
+                            boundedMaxDepth = boundedMaxDepth,
+                            startedAtMs = startedAtMs,
+                        )
+                    } catch (err: Exception) {
+                        finish(
+                            mapOf(
+                                "ok" to false,
+                                "error" to (err.message ?: "UI tree inspection failed"),
+                                "elapsedMs" to (System.currentTimeMillis() - startedAtMs),
+                            ),
+                        )
+                        return@execute
+                    }
+
+                    val chosen = when {
+                        bestSoFar == null -> serialized
+                        serialized.nodeCount > bestSoFar.nodeCount -> serialized
+                        bestSoFar.payload["ok"] != true && serialized.payload["ok"] == true -> serialized
+                        else -> bestSoFar
+                    }
+
+                    if (retryOnSparse &&
+                        chosen.nodeCount <= 1 &&
+                        attempt < SPARSE_TREE_MAX_ATTEMPTS &&
+                        !puWorker.isShutdown &&
+                        !pending.completed.get()
+                    ) {
+                        val nextRunnable = Runnable {
+                            runAttempt(attempt + 1, chosen)
+                        }
+                        pending.retryRunnable = nextRunnable
+                        mainHandler.postDelayed(nextRunnable, SPARSE_TREE_RETRY_DELAY_MS)
+                        return@execute
+                    }
+
+                    if (chosen.foregroundPackage.isNotEmpty()) {
+                        lastForegroundPackage = chosen.foregroundPackage
+                    }
+                    if (chosen.foregroundClass.isNotEmpty()) {
+                        lastForegroundClass = chosen.foregroundClass
+                    }
+                    elementCache.clear()
+                    elementCache.putAll(chosen.cache)
+
+                    chosen.payload["elapsedMs"] = System.currentTimeMillis() - startedAtMs
+                    if (attempt > 1) {
+                        chosen.payload["sparseRetryAttempts"] = attempt
+                    }
+                    finish(chosen.payload)
+                }
+            } catch (_: RejectedExecutionException) {
+                finish(
+                    mapOf(
+                        "ok" to false,
+                        "error" to "Phone Use worker executor is shut down",
+                        "elapsedMs" to (System.currentTimeMillis() - startedAtMs),
+                    ),
+                )
+            }
+        }
+
+        runAttempt(attempt = 1, bestSoFar = null)
     }
 
     // -------------------------------------------------------------------------
@@ -1113,85 +1113,35 @@ class PolyglotPhoneUseService : AccessibilityService() {
         val delayMs = if (elapsed in 0..1050) (1080L - elapsed) else 0L
 
         mainHandler.postDelayed({
+            if (puWorker.isShutdown) {
+                onComplete(
+                    mapOf(
+                        "ok" to false,
+                        "error" to "Phone Use worker executor is shut down",
+                    ),
+                )
+                return@postDelayed
+            }
             lastScreenshotAtMs.set(System.currentTimeMillis())
             val (fgPkg, fgCls) = refreshForegroundFromRoot()
             suspendOverlayForTransientAction {
                 try {
                     takeScreenshot(
                         Display.DEFAULT_DISPLAY,
-                        mainExecutor,
+                        puWorker,
                         object : TakeScreenshotCallback {
                             override fun onSuccess(screenshot: ScreenshotResult) {
                                 resumeOverlayAfterTransientAction()
-                                val hb = screenshot.hardwareBuffer
-                                val cs = screenshot.colorSpace
-                                var hwBitmap: Bitmap? = null
-                                var swBitmap: Bitmap? = null
-                                var scaledBitmap: Bitmap? = null
-                                try {
-                                    hwBitmap = Bitmap.wrapHardwareBuffer(hb, cs)
-                                    if (hwBitmap == null) {
-                                        onComplete(
-                                            mapOf(
-                                                "ok" to false,
-                                                "error" to "Failed to wrap screenshot hardware buffer",
-                                            ),
-                                        )
-                                        return
-                                    }
-                                    swBitmap = hwBitmap.copy(Bitmap.Config.ARGB_8888, false)
-                                    val origW = swBitmap.width
-                                    val origH = swBitmap.height
-                                    val targetMaxW = maxWidth.coerceIn(240, 1440)
-                                    val finalBitmap = if (origW > targetMaxW) {
-                                        val ratio = targetMaxW.toFloat() / origW.toFloat()
-                                        val targetH = (origH * ratio).roundToInt().coerceAtLeast(1)
-                                        scaledBitmap = Bitmap.createScaledBitmap(swBitmap, targetMaxW, targetH, true)
-                                        scaledBitmap
-                                    } else {
-                                        swBitmap
-                                    }
-
-                                    val out = ByteArrayOutputStream()
-                                    val q = quality.coerceIn(35, 95)
-                                    finalBitmap.compress(Bitmap.CompressFormat.JPEG, q, out)
-                                    val bytes = out.toByteArray()
-                                    val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
-
-                                    onComplete(
-                                        mapOf(
-                                            "ok" to true,
-                                            "mimeType" to "image/jpeg",
-                                            "base64" to encoded,
-                                            "bytes" to bytes.size,
-                                            "width" to finalBitmap.width,
-                                            "height" to finalBitmap.height,
-                                            "originalWidth" to origW,
-                                            "originalHeight" to origH,
-                                            "coordinateHint" to
-                                                "Prefer normX/normY (0.0..1.0) in pu_click/pu_batch, or scale image pixels (${finalBitmap.width}x${finalBitmap.height}) to physical (${origW}x${origH}).",
-                                            "foregroundPackage" to fgPkg,
-                                            "foregroundClass" to fgCls,
-                                            "elapsedMs" to (System.currentTimeMillis() - startedAtMs),
-                                            "rateLimitDelayMs" to delayMs,
-                                        ),
-                                    )
-                                } catch (err: Exception) {
-                                    onComplete(
-                                        mapOf(
-                                            "ok" to false,
-                                            "error" to (err.message ?: "Screenshot encoding failed"),
-                                        ),
-                                    )
-                                } finally {
-                                    try {
-                                        hb.close()
-                                    } catch (_: Exception) {
-                                    }
-                                    scaledBitmap?.recycle()
-                                    swBitmap?.recycle()
-                                    hwBitmap?.recycle()
-                                }
+                                val payload = PhoneUseScreenshotEncoder.encode(
+                                    screenshot = screenshot,
+                                    maxWidth = maxWidth,
+                                    quality = quality,
+                                    fgPkg = fgPkg,
+                                    fgCls = fgCls,
+                                    startedAtMs = startedAtMs,
+                                    rateLimitDelayMs = delayMs,
+                                )
+                                onComplete(payload)
                             }
 
                             override fun onFailure(errorCode: Int) {
@@ -1962,7 +1912,7 @@ class PolyglotPhoneUseService : AccessibilityService() {
     // Node Resolution Helpers
     // -------------------------------------------------------------------------
 
-    private fun resolveLiveNode(cached: CachedElement): AccessibilityNodeInfo? {
+    private fun resolveLiveNode(cached: PhoneUseCachedElement): AccessibilityNodeInfo? {
         val root = rootInActiveWindow ?: return null
         try {
             var current: AccessibilityNodeInfo? = AccessibilityNodeInfo.obtain(root)
@@ -2178,6 +2128,14 @@ class PolyglotPhoneUseService : AccessibilityService() {
     // -------------------------------------------------------------------------
 
     companion object {
+        const val SPARSE_TREE_MAX_ATTEMPTS = 3
+        const val SPARSE_TREE_RETRY_DELAY_MS = 120L
+
+        private data class EmergencyStopRegistration(
+            val token: Any,
+            val ref: WeakReference<(String) -> Unit>,
+        )
+
         @Volatile
         var instance: PolyglotPhoneUseService? = null
             private set
@@ -2198,14 +2156,39 @@ class PolyglotPhoneUseService : AccessibilityService() {
         var lastForegroundClass: String = ""
             private set
 
-        @Volatile
-        var onEmergencyStopListener: ((String) -> Unit)? = null
+        private val emergencyStopListenerRef =
+            AtomicReference<EmergencyStopRegistration?>(null)
+
+        fun registerEmergencyStopListener(listener: (String) -> Unit): Any {
+            val token = Any()
+            emergencyStopListenerRef.set(
+                EmergencyStopRegistration(token, WeakReference(listener)),
+            )
+            return token
+        }
+
+        fun unregisterEmergencyStopListener(token: Any?) {
+            if (token == null) return
+            val current = emergencyStopListenerRef.get()
+            if (current != null && current.token === token) {
+                emergencyStopListenerRef.compareAndSet(current, null)
+            }
+        }
 
         fun triggerEmergencyStop(reason: String) {
             emergencyStopped = true
             emergencyStopReason = reason
             instance?.hideOverlay()
-            onEmergencyStopListener?.invoke(reason)
+            val reg = emergencyStopListenerRef.get() ?: return
+            val listener = reg.ref.get()
+            if (listener == null) {
+                emergencyStopListenerRef.compareAndSet(reg, null)
+                return
+            }
+            try {
+                listener.invoke(reason)
+            } catch (_: Exception) {
+            }
         }
 
         fun resetEmergencyStop() {

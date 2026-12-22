@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
 import 'pda_diagnostics_log.dart';
+import 'pu_screenshot_cache.dart';
 
 /// Safety & execution state of Polyglot PDA's on-device Phone Use engine
 /// (ADR 0011 Stage 2).
@@ -467,7 +468,8 @@ final class PhoneUseService extends ChangeNotifier {
   }) : _backend = backend ?? MethodChannelPhoneUseBackend(),
        _enabled = initialEnabled,
        _clock = clock ?? DateTime.now,
-       _sleep = sleep ?? Future<void>.delayed {
+       _sleep = sleep ?? Future<void>.delayed,
+       _screenshotCache = PuScreenshotCache(clock: clock ?? DateTime.now) {
     _backend.setEmergencyStopHandler(_handleNativeEmergencyStop);
   }
 
@@ -479,7 +481,7 @@ final class PhoneUseService extends ChangeNotifier {
   static const int defaultOpenAppSettleMs = 450;
   static const int defaultWaitTimeoutMs = 3000;
   static const int maxWaitDurationMs = 5000;
-  static const int maxCachedScreenshots = 6;
+  static const int maxCachedScreenshots = PuScreenshotCache.defaultMaxFiles;
   static const String screenshotCacheSubdir = '.pu_screenshots';
 
   /// Internal payload keys extracted by `PdaMcpServer` into native MCP `image`
@@ -582,7 +584,7 @@ final class PhoneUseService extends ChangeNotifier {
   String? _emergencyStopReason;
   PhoneUseStatus _lastStatus = const PhoneUseStatus();
   final List<PhoneUseAuditEntry> _auditLog = <PhoneUseAuditEntry>[];
-  int _screenshotSlot = 0;
+  final PuScreenshotCache _screenshotCache;
   bool _disposed = false;
 
   bool get isEnabled => _enabled;
@@ -1712,16 +1714,11 @@ final class PhoneUseService extends ChangeNotifier {
       final bytes = base64Decode(base64Data);
       if (bytes.isEmpty) return null;
       final cacheDir = Directory(p.join(rootDir, screenshotCacheSubdir));
-      await cacheDir.create(recursive: true);
-      final slot = _screenshotSlot % maxCachedScreenshots;
-      _screenshotSlot += 1;
-      final filePath = p.join(cacheDir.path, 'pu_shot_$slot.jpg');
-      await File(filePath).writeAsBytes(bytes, flush: true);
-      return filePath;
+      return await _screenshotCache.write(cacheDir, bytes);
     } catch (err) {
       PdaDiagnosticsLog.instance.warn(
         'pu',
-        'Failed writing rotating screenshot cache: $err',
+        'Failed writing atomic screenshot cache: $err',
       );
       return null;
     }

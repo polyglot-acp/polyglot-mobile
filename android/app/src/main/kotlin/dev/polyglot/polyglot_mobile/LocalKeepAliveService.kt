@@ -12,6 +12,9 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.util.Log
+import java.lang.ref.WeakReference
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Tiered foreground keep-alive service for Polyglot PDA (L1/L2/L3).
@@ -23,6 +26,11 @@ import android.os.PowerManager
  *   [WifiManager.WifiLock] during active turns (L1/L2) or continuously (L3)
  *   so Doze/BPF background restrictions do not stall streaming inference or
  *   long-running container commands.
+ * - Implements Android 14/15+ [onTimeout] compliance to release locks and stop
+ *   cleanly before Android raises `RemoteServiceException`.
+ * - Persists active sticky tier metadata in `SharedPreferences` so `START_STICKY`
+ *   null-intent restarts after process death restore the exact notification & locks
+ *   or stop cleanly when no sticky tier is active.
  */
 class LocalKeepAliveService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
@@ -32,18 +40,59 @@ class LocalKeepAliveService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            clearPersistedState(this)
             releaseLocks()
             stopForegroundCompat()
             serviceRunning = false
-            stopSelf()
+            timedOut = false
+            stopSelf(startId)
             return START_NOT_STICKY
         }
 
-        val reason = intent?.getStringExtra(EXTRA_REASON)?.takeIf { it.isNotBlank() }
-            ?: "Keeping local agent active"
-        val holdWakeLock = intent?.getBooleanExtra(EXTRA_WAKE_LOCK, false) ?: false
-        val holdWifiLock = intent?.getBooleanExtra(EXTRA_WIFI_LOCK, false) ?: false
-        val sticky = intent?.getBooleanExtra(EXTRA_STICKY, false) ?: false
+        val reason: String
+        val holdWakeLock: Boolean
+        val holdWifiLock: Boolean
+        val sticky: Boolean
+
+        if (intent == null) {
+            // START_STICKY process-death restart recovery: restore persisted active
+            // sticky keep-alive configuration, or stop cleanly if none was persisted.
+            val persisted = readPersistedState(this)
+            if (persisted == null || !persisted.active || !persisted.sticky) {
+                Log.i(TAG, "Null-intent restart with no active sticky keep-alive; stopping cleanly.")
+                releaseLocks()
+                stopForegroundCompat()
+                serviceRunning = false
+                stopSelf(startId)
+                return START_NOT_STICKY
+            }
+            reason = persisted.reason
+            holdWakeLock = persisted.wakeLock
+            holdWifiLock = persisted.wifiLock
+            sticky = true
+            Log.i(
+                TAG,
+                "Restoring sticky keep-alive after process restart (wake=$holdWakeLock, wifi=$holdWifiLock).",
+            )
+        } else {
+            reason = intent.getStringExtra(EXTRA_REASON)?.takeIf { it.isNotBlank() }
+                ?: DEFAULT_REASON
+            holdWakeLock = intent.getBooleanExtra(EXTRA_WAKE_LOCK, false)
+            holdWifiLock = intent.getBooleanExtra(EXTRA_WIFI_LOCK, false)
+            sticky = intent.getBooleanExtra(EXTRA_STICKY, false)
+            timedOut = false
+            if (sticky) {
+                persistActiveState(
+                    context = this,
+                    reason = reason,
+                    wakeLock = holdWakeLock,
+                    wifiLock = holdWifiLock,
+                    sticky = true,
+                )
+            } else {
+                clearPersistedState(this)
+            }
+        }
 
         ensureNotificationChannel()
         val notification = buildNotification(reason)
@@ -59,6 +108,38 @@ class LocalKeepAliveService : Service() {
         serviceRunning = true
         updateLocks(holdWakeLock = holdWakeLock, holdWifiLock = holdWifiLock)
         return if (sticky) START_STICKY else START_NOT_STICKY
+    }
+
+    /**
+     * Android 14 (API 34+) short-service timeout callback.
+     */
+    override fun onTimeout(startId: Int) {
+        handleForegroundTimeout(startId = startId, fgsType = null)
+    }
+
+    /**
+     * Android 15 (API 35+) typed foreground service timeout callback (e.g. dataSync
+     * 6-hour rolling quota). Must stop cleanly before the system throws
+     * `RemoteServiceException`.
+     */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        handleForegroundTimeout(startId = startId, fgsType = fgsType)
+    }
+
+    private fun handleForegroundTimeout(startId: Int, fgsType: Int?) {
+        Log.w(
+            TAG,
+            "Foreground service timeout received (startId=$startId, fgsType=$fgsType); releasing locks and stopping cleanly.",
+        )
+        clearPersistedState(this)
+        releaseLocks()
+        stopForegroundCompat()
+        serviceRunning = false
+        timedOut = true
+        lastTimeoutAtMs = System.currentTimeMillis()
+        lastTimeoutFgsType = fgsType
+        notifyTimeoutListener(fgsType)
+        stopSelf(startId)
     }
 
     override fun onDestroy() {
@@ -213,7 +294,29 @@ class LocalKeepAliveService : Service() {
             .build()
     }
 
+    private data class PersistedKeepAliveState(
+        val active: Boolean,
+        val reason: String,
+        val wakeLock: Boolean,
+        val wifiLock: Boolean,
+        val sticky: Boolean,
+    )
+
+    private data class TimeoutListenerRegistration(
+        val token: Any,
+        val ref: WeakReference<(Int?) -> Unit>,
+    )
+
     companion object {
+        private const val TAG = "LocalKeepAliveService"
+        private const val PREFS_NAME = "polyglot_keep_alive_state"
+        private const val KEY_ACTIVE = "active"
+        private const val KEY_REASON = "reason"
+        private const val KEY_WAKE_LOCK = "wakeLock"
+        private const val KEY_WIFI_LOCK = "wifiLock"
+        private const val KEY_STICKY = "sticky"
+        private const val DEFAULT_REASON = "Keeping local agent active"
+
         const val CHANNEL_ID = "polyglot_local_agent"
         const val NOTIFICATION_ID = 41001
         const val ACTION_START = "dev.polyglot.polyglot_mobile.action.START_KEEP_ALIVE"
@@ -235,6 +338,106 @@ class LocalKeepAliveService : Service() {
         @Volatile
         var wifiLockHeld: Boolean = false
             private set
+
+        @Volatile
+        var timedOut: Boolean = false
+            private set
+
+        @Volatile
+        var lastTimeoutAtMs: Long = 0L
+            private set
+
+        @Volatile
+        var lastTimeoutFgsType: Int? = null
+            private set
+
+        private val timeoutListenerRef = AtomicReference<TimeoutListenerRegistration?>(null)
+
+        fun registerTimeoutListener(listener: (Int?) -> Unit): Any {
+            val token = Any()
+            timeoutListenerRef.set(TimeoutListenerRegistration(token, WeakReference(listener)))
+            return token
+        }
+
+        fun unregisterTimeoutListener(token: Any?) {
+            if (token == null) return
+            val current = timeoutListenerRef.get()
+            if (current != null && current.token === token) {
+                timeoutListenerRef.compareAndSet(current, null)
+            }
+        }
+
+        private fun notifyTimeoutListener(fgsType: Int?) {
+            val reg = timeoutListenerRef.get() ?: return
+            val listener = reg.ref.get()
+            if (listener == null) {
+                timeoutListenerRef.compareAndSet(reg, null)
+                return
+            }
+            try {
+                listener.invoke(fgsType)
+            } catch (_: Exception) {
+                // Best-effort notification.
+            }
+        }
+
+        private fun persistActiveState(
+            context: Context,
+            reason: String,
+            wakeLock: Boolean,
+            wifiLock: Boolean,
+            sticky: Boolean,
+        ) {
+            try {
+                context.applicationContext
+                    .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(KEY_ACTIVE, true)
+                    .putString(KEY_REASON, reason)
+                    .putBoolean(KEY_WAKE_LOCK, wakeLock)
+                    .putBoolean(KEY_WIFI_LOCK, wifiLock)
+                    .putBoolean(KEY_STICKY, sticky)
+                    .apply()
+            } catch (_: Exception) {
+                // Best-effort persistence.
+            }
+        }
+
+        private fun clearPersistedState(context: Context) {
+            try {
+                context.applicationContext
+                    .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(KEY_ACTIVE, false)
+                    .remove(KEY_REASON)
+                    .remove(KEY_WAKE_LOCK)
+                    .remove(KEY_WIFI_LOCK)
+                    .remove(KEY_STICKY)
+                    .apply()
+            } catch (_: Exception) {
+                // Best-effort clear.
+            }
+        }
+
+        private fun readPersistedState(context: Context): PersistedKeepAliveState? {
+            return try {
+                val prefs = context.applicationContext
+                    .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val active = prefs.getBoolean(KEY_ACTIVE, false)
+                if (!active) return null
+                PersistedKeepAliveState(
+                    active = true,
+                    reason = prefs.getString(KEY_REASON, DEFAULT_REASON)
+                        ?.takeIf { it.isNotBlank() }
+                        ?: DEFAULT_REASON,
+                    wakeLock = prefs.getBoolean(KEY_WAKE_LOCK, false),
+                    wifiLock = prefs.getBoolean(KEY_WIFI_LOCK, false),
+                    sticky = prefs.getBoolean(KEY_STICKY, false),
+                )
+            } catch (_: Exception) {
+                null
+            }
+        }
 
         fun start(
             context: Context,
@@ -258,9 +461,11 @@ class LocalKeepAliveService : Service() {
         }
 
         fun stop(context: Context) {
+            clearPersistedState(context)
             serviceRunning = false
             wakeLockHeld = false
             wifiLockHeld = false
+            timedOut = false
             val intent = Intent(context, LocalKeepAliveService::class.java).apply {
                 action = ACTION_STOP
             }
