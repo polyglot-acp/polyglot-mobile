@@ -86,15 +86,19 @@ final class _PdaAppState extends State<PdaApp> with WidgetsBindingObserver {
     required Brightness brightness,
     required String accentId,
   }) {
+    final accent = AccentPreset.byId(accentId);
+    final colors = brightness == Brightness.dark
+        ? PolyglotColors.dark(accent)
+        : PolyglotColors.light(accent);
+    final highlightAlpha = brightness == Brightness.dark ? 0.08 : 0.06;
     final base = buildPolyglotTheme(
       brightness: brightness,
       accentId: accentId,
+      splashFactory: InkRipple.splashFactory,
+      highlightColor: colors.textPrimary.withValues(alpha: highlightAlpha),
     );
     final overlay = _overlayStyleFor(brightness);
-    final highlightAlpha = brightness == Brightness.dark ? 0.08 : 0.06;
-    final sheetBg =
-        base.extension<PolyglotColors>()?.bgElevated ??
-        base.colorScheme.surface;
+    final sheetBg = colors.bgElevated;
     return base.copyWith(
       appBarTheme: base.appBarTheme.copyWith(systemOverlayStyle: overlay),
       bottomSheetTheme: BottomSheetThemeData(
@@ -105,10 +109,6 @@ final class _PdaAppState extends State<PdaApp> with WidgetsBindingObserver {
         shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
         ),
-      ),
-      splashFactory: InkRipple.splashFactory,
-      highlightColor: base.colorScheme.onSurface.withValues(
-        alpha: highlightAlpha,
       ),
     );
   }

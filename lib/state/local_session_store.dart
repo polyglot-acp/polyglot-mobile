@@ -9,7 +9,6 @@ import 'package:polyglot_core/polyglot_core.dart';
 import 'async_file_write_queue.dart';
 import 'local_session_record.dart';
 import 'pda_diagnostics_log.dart';
-import 'streaming_delta_coalescer.dart';
 
 export 'local_session_record.dart' show LocalSessionRecord;
 

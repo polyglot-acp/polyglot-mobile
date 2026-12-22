@@ -8,7 +8,6 @@ import 'package:polyglot_core/polyglot_core.dart';
 import 'local_acpd_service.dart';
 import 'pda_diagnostics_log.dart';
 import 'pda_mcp_server.dart';
-import 'workspace_path_guard.dart';
 
 part 'pda_relay_host_bridge_rpc.dart';
 
