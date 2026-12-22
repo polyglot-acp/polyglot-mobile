@@ -11,6 +11,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 
 import 'local_linux_container.dart';
+import 'local_session_inventory_projector.dart';
 import 'local_session_store.dart';
 import 'pda_branches.dart';
 import 'pda_diagnostics_log.dart';
@@ -340,6 +341,8 @@ final class LocalAcpdService {
   final Set<String> _warmSessionIds = <String>{};
   final Set<String> _busySessionIds = <String>{};
   final Set<String> _queuedSessionIds = <String>{};
+  final Map<String, Map<String, String>> _pendingApprovalsBySession =
+      <String, Map<String, String>>{};
   final LocalLinuxContainer _linuxContainer;
   final LocalSessionStore _sessionStore;
   LocalMcpServersProvider? _mcpServersProvider;
@@ -1277,6 +1280,25 @@ final class LocalAcpdService {
         });
         _localNode = updated;
         _notify();
+      } else if (_localNode != null &&
+          (env.type == HubMessageType.sessionSnapshot ||
+              env.type == HubMessageType.sessionDelta ||
+              env.type == HubMessageType.approvalRequested ||
+              env.type == HubMessageType.approvalResolved)) {
+        final sid = (env.payload['sessionId'] as String?)?.trim() ?? '';
+        final projected = projectLocalSessionEnvelope(
+          currentNode: _localNode!,
+          envelope: env,
+          pendingApprovalsBySession: _pendingApprovalsBySession,
+          storeEntryCount: sid.isNotEmpty
+              ? _sessionStore.records[sid]?.entries.length
+              : null,
+          localNodeId: kLocalPhoneNodeId,
+        );
+        if (projected != null) {
+          _localNode = projected;
+          _notify();
+        }
       }
 
       if (!_envelopeController.isClosed) {
@@ -1597,6 +1619,7 @@ final class LocalAcpdService {
       },
     );
     await _sendCorrelated(env);
+    _pendingApprovalsBySession.remove(cleanId);
     _sessionStore.deleteSession(cleanId);
     final cur = _localNode;
     if (cur != null) {

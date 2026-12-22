@@ -166,31 +166,48 @@ final class _LocalSandboxRuntimeCardState
             runSpacing: 6,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              FilledButton.icon(
-                key: const ValueKey<String>('download-runtime-button'),
-                onPressed: progress.active
-                    ? null
-                    : () => unawaited(_handleDownloadRuntime()),
-                style: FilledButton.styleFrom(
-                  backgroundColor: c.accentPrimary,
-                  foregroundColor: c.accentOnPrimary,
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 11,
-                    vertical: 8,
+              if (runtimeReady)
+                OutlinedButton.icon(
+                  key: const ValueKey<String>('download-runtime-button'),
+                  onPressed: progress.active
+                      ? null
+                      : () => unawaited(_handleDownloadRuntime()),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: c.textSecondary,
+                    side: BorderSide(color: c.borderStrong),
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 11,
+                      vertical: 8,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(9),
+                    ),
                   ),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(9),
+                  icon: const Icon(Icons.refresh_rounded, size: 15),
+                  label: const Text('Re-download'),
+                )
+              else
+                FilledButton.icon(
+                  key: const ValueKey<String>('download-runtime-button'),
+                  onPressed: progress.active
+                      ? null
+                      : () => unawaited(_handleDownloadRuntime()),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: c.accentPrimary,
+                    foregroundColor: c.accentOnPrimary,
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 11,
+                      vertical: 8,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(9),
+                    ),
                   ),
+                  icon: const Icon(Icons.download_rounded, size: 15),
+                  label: const Text('Download Runtime'),
                 ),
-                icon: Icon(
-                  runtimeReady
-                      ? Icons.refresh_rounded
-                      : Icons.download_rounded,
-                  size: 15,
-                ),
-                label: Text(runtimeReady ? 'Re-download' : 'Download Runtime'),
-              ),
               OutlinedButton.icon(
                 key: const ValueKey<String>('toggle-runtime-url-button'),
                 onPressed: progress.active
@@ -581,31 +598,53 @@ final class _LocalAgentCatalogSectionState
             spacing: 8,
             runSpacing: 6,
             children: [
-              FilledButton.icon(
-                key: ValueKey<String>('install-agent-${item.id}'),
-                onPressed: ((item.requiresNodeRuntime && !runtimeReady) || busy)
-                    ? null
-                    : () => unawaited(_handleInstallAgent(item)),
-                style: FilledButton.styleFrom(
-                  backgroundColor: c.accentPrimary,
-                  foregroundColor: c.accentOnPrimary,
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 7,
+              if (installed)
+                OutlinedButton.icon(
+                  key: ValueKey<String>('install-agent-${item.id}'),
+                  onPressed:
+                      ((item.requiresNodeRuntime && !runtimeReady) || busy)
+                      ? null
+                      : () => unawaited(_handleInstallAgent(item)),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: c.textSecondary,
+                    side: BorderSide(color: c.borderStrong),
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 7,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
                   ),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(8),
+                  icon: const Icon(Icons.refresh_rounded, size: 14),
+                  label: const Text('Reinstall'),
+                )
+              else
+                FilledButton.icon(
+                  key: ValueKey<String>('install-agent-${item.id}'),
+                  onPressed:
+                      ((item.requiresNodeRuntime && !runtimeReady) || busy)
+                      ? null
+                      : () => unawaited(_handleInstallAgent(item)),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: c.accentPrimary,
+                    foregroundColor: c.accentOnPrimary,
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 7,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
                   ),
+                  icon: const Icon(
+                    Icons.download_for_offline_outlined,
+                    size: 14,
+                  ),
+                  label: const Text('Install'),
                 ),
-                icon: Icon(
-                  installed
-                      ? Icons.refresh_rounded
-                      : Icons.download_for_offline_outlined,
-                  size: 14,
-                ),
-                label: Text(installed ? 'Reinstall' : 'Install'),
-              ),
               OutlinedButton.icon(
                 key: ValueKey<String>('apikey-agent-${item.id}'),
                 onPressed: busy

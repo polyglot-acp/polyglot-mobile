@@ -228,10 +228,20 @@ void main() {
       Navigator.of(tester.element(find.text('Bypass Permissions'))).pop();
       await tester.pumpAndSettle();
 
-      // Focus composer to reveal the CodeQuickBar (/compact).
+      // Focus composer with keyboard hidden: CodeQuickBar stays hidden.
       await tester.tap(find.byType(TextField));
       await tester.pumpAndSettle();
+      expect(find.text('/compact'), findsNothing);
+
+      // Reveal software keyboard: CodeQuickBar (/compact) appears while focused.
+      tester.view.viewInsets = FakeViewPadding(
+        bottom: 140 * tester.view.devicePixelRatio,
+      );
+      addTearDown(tester.view.resetViewInsets);
+      await tester.pumpAndSettle();
       expect(find.text('/compact'), findsOneWidget);
+      tester.view.resetViewInsets();
+      await tester.pumpAndSettle();
 
       // Tapping an approval button while disconnected surfaces SnackBar instead of throwing.
       await tester.tap(find.text('Allow once'));

@@ -513,6 +513,7 @@ final class _LocalProvidersSheetState extends State<LocalProvidersSheet> {
                       ],
                     ),
                   ),
+                  const SizedBox(width: 12),
                   OutlinedButton.icon(
                     key: const ValueKey<String>('toggle-add-provider-button'),
                     onPressed: () {

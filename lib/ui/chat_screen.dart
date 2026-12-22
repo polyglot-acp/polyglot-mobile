@@ -1,6 +1,7 @@
 import 'dart:async';
 
-import 'package:flutter/services.dart' show Clipboard, ClipboardData;
+import 'package:flutter/services.dart'
+    show Clipboard, ClipboardData, MethodChannel;
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
@@ -1042,7 +1043,7 @@ final class _ChatScreenState extends State<ChatScreen> {
         final isLocal = widget.controller.isLocalNode(widget.nodeId);
         final title = (header?.title.trim().isNotEmpty ?? false)
             ? header!.title.trim()
-            : 'Remote Session';
+            : (isLocal ? 'Local Session' : 'Remote Session');
         final resolvedStatus = widget.controller.resolveRunStatus(
           widget.nodeId,
           widget.sessionId,
@@ -1151,7 +1152,8 @@ final class _ChatScreenState extends State<ChatScreen> {
             : const <PdaAtSuggestion>[];
         final showQuickBar =
             !showCompletionPopover &&
-            (_composerFocused || MediaQuery.viewInsetsOf(context).bottom > 80);
+            _composerFocused &&
+            MediaQuery.viewInsetsOf(context).bottom > 80;
 
         return Scaffold(
           backgroundColor: colors.bgCanvas,
@@ -1339,6 +1341,8 @@ final class _ChatScreenState extends State<ChatScreen> {
                                           widget.sessionId,
                                           row.entry.id,
                                         ),
+                                    onTapLink: (url, _) =>
+                                        unawaited(_openExternalUrl(url)),
                                   ),
                                 _BranchStripTimelineItem(
                                   :final anchorEntryId,
@@ -1380,6 +1384,8 @@ final class _ChatScreenState extends State<ChatScreen> {
                                         unawaited(_handlePruneBranch(b)),
                                     onCancelBranch: (b) =>
                                         unawaited(_handleCancelBranch(b)),
+                                    onTapLink: (url, _) =>
+                                        unawaited(_openExternalUrl(url)),
                                   ),
                               };
                             },
@@ -1426,9 +1432,7 @@ final class _ChatScreenState extends State<ChatScreen> {
                     },
                   ),
                 if (pendingApprovals.isEmpty &&
-                    (resolvedStatus.isActive ||
-                        resolvedStatus.isSyncing ||
-                        resolvedStatus.isAttention))
+                    _shouldShowLiveStatusBanner(resolvedStatus))
                   _buildLiveStatusBanner(
                     context,
                     resolvedStatus: resolvedStatus,
@@ -1617,6 +1621,51 @@ final class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  static const MethodChannel _browserChannel = MethodChannel(
+    'dev.polyglot.polyglot_mobile/browser',
+  );
+
+  bool _shouldShowLiveStatusBanner(PdaResolvedRunStatus resolvedStatus) {
+    if (resolvedStatus.isAttention) return true;
+    final hasDetail =
+        resolvedStatus.detail != null &&
+        resolvedStatus.detail!.trim().isNotEmpty;
+    if (hasDetail ||
+        resolvedStatus.queuedCount > 0 ||
+        resolvedStatus.pendingApprovalCount > 0) {
+      return resolvedStatus.isActive || resolvedStatus.isSyncing;
+    }
+    if (resolvedStatus.phase == PdaRunPhase.working ||
+        resolvedStatus.phase == PdaRunPhase.syncing) {
+      return false;
+    }
+    return resolvedStatus.isActive;
+  }
+
+  Future<void> _openExternalUrl(String rawUrl) async {
+    final trimmed = rawUrl.trim();
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null ||
+        (uri.scheme != 'http' && uri.scheme != 'https') ||
+        uri.host.isEmpty) {
+      return;
+    }
+    try {
+      await _browserChannel.invokeMethod<bool>('openUrl', <String, Object?>{
+        'url': uri.toString(),
+      });
+    } catch (_) {
+      await Clipboard.setData(ClipboardData(text: uri.toString()));
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Link copied to clipboard'),
+          duration: Duration(seconds: 2),
+        ),
+      );
+    }
+  }
+
   Widget _buildLiveStatusBanner(
     BuildContext context, {
     required PdaResolvedRunStatus resolvedStatus,
@@ -1644,16 +1693,16 @@ final class _ChatScreenState extends State<ChatScreen> {
             pulsing: resolvedStatus.isActive || resolvedStatus.isSyncing,
           ),
           const SizedBox(width: 7),
-          Flexible(
-            flex: hasDetail ? 0 : 1,
-            child: Text(
-              resolvedStatus.label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: PolyglotTypography.monoBadge(tint, size: 10.5),
-            ),
-          ),
           if (hasDetail) ...[
+            Flexible(
+              flex: 0,
+              child: Text(
+                resolvedStatus.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: PolyglotTypography.monoBadge(tint, size: 10.5),
+              ),
+            ),
             const SizedBox(width: 6),
             Expanded(
               child: Text(
@@ -1675,7 +1724,14 @@ final class _ChatScreenState extends State<ChatScreen> {
               ),
             ],
           ] else
-            const Spacer(),
+            Expanded(
+              child: Text(
+                resolvedStatus.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: PolyglotTypography.monoBadge(tint, size: 10.5),
+              ),
+            ),
           if (resolvedStatus.queuedCount > 0 &&
               resolvedStatus.phase != PdaRunPhase.queuePaused) ...[
             const SizedBox(width: 6),
