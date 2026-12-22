@@ -14,3 +14,7 @@ linter:
     - prefer_final_locals
     - directives_ordering
     - unawaited_futures
+    - cancel_subscriptions
+    - close_sinks
+    - avoid_slow_async_io
+    - avoid_print

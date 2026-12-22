@@ -451,7 +451,7 @@ final class FilePdaSettingsStore implements PdaSettingsStore {
 
   Future<File> _resolveFile() async {
     final dir = await _directoryProvider();
-    if (!await dir.exists()) {
+    if (!dir.existsSync()) {
       await dir.create(recursive: true);
     }
     return File(p.join(dir.path, _fileName));
@@ -461,7 +461,7 @@ final class FilePdaSettingsStore implements PdaSettingsStore {
   Future<PdaSettings> load() async {
     try {
       final file = await _resolveFile();
-      if (!await file.exists()) {
+      if (!file.existsSync()) {
         return const PdaSettings();
       }
       final raw = await file.readAsString();
@@ -494,7 +494,7 @@ final class FilePdaSettingsStore implements PdaSettingsStore {
     try {
       await tmp.rename(file.path);
     } on FileSystemException {
-      if (await file.exists()) {
+      if (file.existsSync()) {
         await file.delete();
       }
       await tmp.rename(file.path);
