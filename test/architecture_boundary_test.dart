@@ -33,10 +33,10 @@ const int _defaultFileLineCeiling = 1000;
 /// Lower these values whenever a Wave decomposes or trims a monolith; never
 /// raise them casually without an explicit ADR/Wave rationale.
 const Map<String, int> _legacyMonolithLineCeilings = <String, int>{
-  'lib/state/pda_mcp_server.dart': 3430,
+  'lib/state/pda_mcp_server.dart': 2977,
   'lib/state/local_acpd_service.dart': 2904,
   'lib/ui/chat_screen.dart': 2808,
-  'lib/state/pda_controller.dart': 2487,
+  'lib/state/pda_controller.dart': 2362,
   'lib/state/phone_use_service.dart': 2188,
   'lib/ui/sheets/settings_sheet.dart': 1963,
   'lib/ui/nodes_sessions_screen.dart': 1643,
