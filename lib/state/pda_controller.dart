@@ -294,6 +294,7 @@ final class PdaController extends ChangeNotifier {
   String? _actionError;
 
   PdaSettings get settings => _settings;
+  bool get showChainOfThought => _settings.showChainOfThought;
   PdaDiagnosticsLog get diagnosticsLog => _diagnosticsLog;
   PdaAttachmentPicker get attachmentPicker => _attachmentPicker;
   PdaKeepAliveCoordinator get keepAlive => _keepAlive;
@@ -1889,6 +1890,15 @@ final class PdaController extends ChangeNotifier {
   Future<void> setAccentId(String accentId) async {
     if (_settings.accentId == accentId) return;
     _settings = _settings.copyWith(accentId: accentId);
+    _notifyIfAlive();
+    await _settingsStore.save(_settings);
+  }
+
+  /// Toggles pure display visibility of model chain-of-thought (`thought` /
+  /// `agent_thought`) blocks across transcripts and inline side branches.
+  Future<void> setShowChainOfThought(bool enabled) async {
+    if (_settings.showChainOfThought == enabled) return;
+    _settings = _settings.copyWith(showChainOfThought: enabled);
     _notifyIfAlive();
     await _settingsStore.save(_settings);
   }

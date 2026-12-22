@@ -184,6 +184,7 @@ final class PdaSettings {
     this.phoneUseEnabled = false,
     this.shareAsRelayNode = false,
     this.modelCompactionPolicies = const <String, ModelCompactionPolicy>{},
+    this.showChainOfThought = true,
   });
 
   factory PdaSettings.fromJson(Map<String, Object?> json) {
@@ -228,6 +229,9 @@ final class PdaSettings {
       shareAsRelayNode: json['shareAsRelayNode'] == true,
       modelCompactionPolicies:
           Map<String, ModelCompactionPolicy>.unmodifiable(policies),
+      showChainOfThought: json['showChainOfThought'] is bool
+          ? json['showChainOfThought']! as bool
+          : true,
     );
   }
 
@@ -263,6 +267,11 @@ final class PdaSettings {
   /// Per-model auto-compaction policies keyed by `agentId::modelId`
   /// (`ADR 0009 v2`).
   final Map<String, ModelCompactionPolicy> modelCompactionPolicies;
+
+  /// Pure display preference controlling whether model reasoning (`thought` /
+  /// `agent_thought`) blocks render in transcripts and inline side branches.
+  /// Underlying entries remain persisted so toggling back on reveals history.
+  final bool showChainOfThought;
 
   bool get isPaired => serverUrl.trim().isNotEmpty && token.trim().isNotEmpty;
 
@@ -382,6 +391,7 @@ final class PdaSettings {
     bool? phoneUseEnabled,
     bool? shareAsRelayNode,
     Map<String, ModelCompactionPolicy>? modelCompactionPolicies,
+    bool? showChainOfThought,
   }) => PdaSettings(
     serverUrl: serverUrl ?? this.serverUrl,
     token: token ?? this.token,
@@ -394,6 +404,7 @@ final class PdaSettings {
     shareAsRelayNode: shareAsRelayNode ?? this.shareAsRelayNode,
     modelCompactionPolicies:
         modelCompactionPolicies ?? this.modelCompactionPolicies,
+    showChainOfThought: showChainOfThought ?? this.showChainOfThought,
   );
 
   PdaSettings clearPairing() => copyWith(
@@ -416,6 +427,7 @@ final class PdaSettings {
         for (final entry in modelCompactionPolicies.entries)
           entry.key: entry.value.toJson(),
       },
+    'showChainOfThought': showChainOfThought,
   };
 }
 

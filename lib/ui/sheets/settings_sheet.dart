@@ -106,6 +106,8 @@ void showPdaSettingsSheet(BuildContext context, PdaController controller) {
                     },
                   ),
                   const SizedBox(height: 18),
+                  _ChainOfThoughtCard(controller: controller),
+                  const SizedBox(height: 16),
                   Text(
                     'Theme',
                     style: PolyglotTypography.uiLabel(c.textSecondary),
@@ -240,6 +242,80 @@ void showPdaSettingsSheet(BuildContext context, PdaController controller) {
       ),
     ),
   );
+}
+
+final class _ChainOfThoughtCard extends StatelessWidget {
+  const _ChainOfThoughtCard({required this.controller});
+
+  final PdaController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final enabled = controller.showChainOfThought;
+    return Container(
+      key: const ValueKey<String>('settings-show-cot-card'),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: c.bgSubtle,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: enabled
+              ? c.accentPrimary.withValues(alpha: 0.4)
+              : c.borderSubtle,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.psychology_outlined,
+                size: 15,
+                color: enabled ? c.accentPrimary : c.textSecondary,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'Show Chain of Thought',
+                  style: PolyglotTypography.uiLabel(
+                    c.textPrimary,
+                    size: 12.5,
+                    weight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              Text(
+                enabled ? 'Visible' : 'Hidden',
+                style: PolyglotTypography.monoBadge(
+                  enabled ? c.accentPrimary : c.textMuted,
+                  size: 10.5,
+                ),
+              ),
+              const SizedBox(width: 8),
+              SizedBox(
+                height: 26,
+                child: Switch(
+                  key: const ValueKey<String>('settings-show-cot-switch'),
+                  value: enabled,
+                  onChanged: (v) =>
+                      unawaited(controller.setShowChainOfThought(v)),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            enabled
+                ? 'Displays model reasoning blocks in transcripts and side branches.'
+                : 'Hides model reasoning blocks from view. Stored traces stay intact and reappear immediately when turned back on.',
+            style: PolyglotTypography.uiLabel(c.textMuted, size: 11),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 final class _RelayNodeModeCard extends StatelessWidget {

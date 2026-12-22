@@ -27,6 +27,7 @@ final class InlineAnchorBranchStrip extends StatefulWidget {
     required this.onPruneBranch,
     required this.onCancelBranch,
     this.isOrphan = false,
+    this.showChainOfThought = true,
   });
 
   final String anchorEntryId;
@@ -44,6 +45,10 @@ final class InlineAnchorBranchStrip extends StatefulWidget {
   /// True when the anchor `user_prompt` is not present in the currently loaded
   /// mainline transcript window (e.g. older pagination page or pre-echo state).
   final bool isOrphan;
+
+  /// Pure display preference controlling whether `thought` / `agent_thought`
+  /// entries render inside the expanded side-branch transcript.
+  final bool showChainOfThought;
 
   @override
   State<InlineAnchorBranchStrip> createState() =>
@@ -97,10 +102,17 @@ final class _InlineAnchorBranchStripState
     final selected = _resolveSelectedBranch(visible);
     final isReplyTarget = widget.replyTargetBranchId == selected.branchId;
     final anyRunning = visible.any((b) => b.isRunning);
-    final branchEntries = filterEntriesForBranch(
+    final rawBranchEntries = filterEntriesForBranch(
       widget.allEntries,
       activeBranchId: selected.branchId,
     );
+    final branchEntries = widget.showChainOfThought
+        ? rawBranchEntries
+        : rawBranchEntries
+              .where(
+                (e) => e.type != 'thought' && e.type != 'agent_thought',
+              )
+              .toList(growable: false);
     final stripKeySuffix = widget.anchorEntryId.isEmpty
         ? 'orphan'
         : widget.anchorEntryId;

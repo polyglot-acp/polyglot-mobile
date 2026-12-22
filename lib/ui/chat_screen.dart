@@ -785,6 +785,9 @@ final class _ChatScreenState extends State<ChatScreen> {
     _composerFocusNode.requestFocus();
   }
 
+  static bool _isThoughtEntry(HubRemoteTranscriptEntry entry) =>
+      entry.type == 'thought' || entry.type == 'agent_thought';
+
   static bool _isAssistantSideEntry(HubRemoteTranscriptEntry entry) =>
       entry.type == 'agent_message' ||
       entry.type == 'thought' ||
@@ -1069,12 +1072,18 @@ final class _ChatScreenState extends State<ChatScreen> {
             if (replyBranch != null) break;
           }
         }
+        final showChainOfThought = widget.controller.showChainOfThought;
         final allEntries =
             mirror?.entries ?? const <HubRemoteTranscriptEntry>[];
-        final mainlineEntries = filterEntriesForBranch(
+        final rawMainlineEntries = filterEntriesForBranch(
           allEntries,
           activeBranchId: null,
         );
+        final mainlineEntries = showChainOfThought
+            ? rawMainlineEntries
+            : rawMainlineEntries
+                  .where((e) => !_isThoughtEntry(e))
+                  .toList(growable: false);
         final rows = _buildRows(mainlineEntries);
         final timelineItems = _buildTimelineItems(
           mainlineRows: rows,
@@ -1196,6 +1205,22 @@ final class _ChatScreenState extends State<ChatScreen> {
               ],
             ),
             actions: [
+              IconButton(
+                key: const ValueKey<String>('chat-toggle-cot'),
+                tooltip: showChainOfThought
+                    ? 'Hide chain of thought'
+                    : 'Show chain of thought',
+                icon: Icon(
+                  Icons.psychology_outlined,
+                  size: 20,
+                  color: showChainOfThought
+                      ? colors.accentPrimary
+                      : colors.textMuted,
+                ),
+                onPressed: () => unawaited(
+                  widget.controller.setShowChainOfThought(!showChainOfThought),
+                ),
+              ),
               if (effectiveOptions.isNotEmpty)
                 IconButton(
                   tooltip: 'Session options',
@@ -1330,6 +1355,7 @@ final class _ChatScreenState extends State<ChatScreen> {
                                     replyTargetBranchId: replyBranch?.branchId,
                                     busy: _branchActionInFlight,
                                     isOrphan: isOrphan,
+                                    showChainOfThought: showChainOfThought,
                                     attachmentsForEntry: (entryId) => widget
                                         .controller
                                         .entryAttachments(
