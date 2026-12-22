@@ -552,8 +552,8 @@ void main() {
       );
       expect(urlField.controller?.text, kDefaultAndroidRuntimeUrl);
 
-      // Supported ACP Agents catalog visible: AGY is natively enabled even before Node runtime
-      expect(find.text('Supported ACP Agents'), findsOneWidget);
+      // Available to Install catalog visible: AGY is natively enabled even before Node runtime
+      expect(find.text('Available to Install'), findsOneWidget);
       expect(find.text('Antigravity (AGY)'), findsOneWidget);
       expect(find.text('npm Official'), findsOneWidget);
       expect(find.text('npmmirror CN'), findsOneWidget);

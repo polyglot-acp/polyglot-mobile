@@ -9,6 +9,7 @@ import 'package:polyglot_core/polyglot_core.dart';
 
 import 'local_acpd_service.dart';
 import 'local_session_store.dart';
+import 'mcp_http_security.dart';
 import 'pda_diagnostics_log.dart';
 import 'pda_mcp_tool_definitions.dart';
 import 'phone_use_service.dart';
@@ -125,7 +126,11 @@ abstract interface class PdaMcpDelegate {
 /// - Requires exact constant-time Bearer token match on every HTTP request.
 /// - Never writes tokens to disk or diagnostics logs.
 final class PdaMcpServer {
-  PdaMcpServer({required this.delegate, this.phoneUseService});
+  PdaMcpServer({
+    required this.delegate,
+    this.phoneUseService,
+    this.maxBodyBytes = kDefaultMaxMcpBodyBytes,
+  });
 
   static const String appServerName = 'polyglot_app';
   static const String planServerName = 'polyglot_plan';
@@ -134,6 +139,7 @@ final class PdaMcpServer {
 
   final PdaMcpDelegate delegate;
   final PhoneUseService? phoneUseService;
+  final int maxBodyBytes;
 
   HttpServer? _server;
   String? _authToken;
@@ -267,6 +273,12 @@ final class PdaMcpServer {
 
   Future<void> _handleHttpRequest(HttpRequest request) async {
     try {
+      final headerErr = validateMcpHttpHeaders(request);
+      if (headerErr != null) {
+        await writeMcpJsonResponse(request.response, headerErr.body, statusCode: headerErr.statusCode);
+        return;
+      }
+
       final token = _authToken;
       final expectedAuth = token != null ? 'Bearer $token' : null;
       final providedAuth = request.headers.value(
@@ -274,7 +286,7 @@ final class PdaMcpServer {
       );
       if (expectedAuth == null ||
           providedAuth == null ||
-          !_constantTimeEquals(providedAuth, expectedAuth)) {
+          !constantTimeEquals(providedAuth, expectedAuth)) {
         request.response
           ..statusCode = HttpStatus.unauthorized
           ..write('Unauthorized');
@@ -299,7 +311,7 @@ final class PdaMcpServer {
           (segments[0] != 'mcp' &&
               segments[0] != 'plan' &&
               segments[0] != 'pu')) {
-        await _writeJson(
+        await writeMcpJsonResponse(
           request.response,
           <String, Object?>{
             'ok': false,
@@ -310,7 +322,13 @@ final class PdaMcpServer {
         return;
       }
 
-      final body = await utf8.decoder.bind(request).join();
+      final bodyRead = await readBoundedMcpBodyOrReject(request, maxBytes: maxBodyBytes);
+      if (bodyRead.rejection != null) {
+        final r = bodyRead.rejection!;
+        await writeMcpJsonResponse(request.response, r.body, statusCode: r.statusCode);
+        return;
+      }
+      final body = bodyRead.body!;
       if (body.trim().isEmpty) {
         request.response.statusCode = HttpStatus.accepted;
         await request.response.close();
@@ -321,7 +339,7 @@ final class PdaMcpServer {
       try {
         decoded = jsonDecode(body);
       } on FormatException {
-        await _writeJson(request.response, <String, Object?>{
+        await writeMcpJsonResponse(request.response, <String, Object?>{
           'jsonrpc': '2.0',
           'id': null,
           'error': const <String, Object?>{
@@ -333,7 +351,7 @@ final class PdaMcpServer {
       }
 
       if (decoded is! Map<Object?, Object?>) {
-        await _writeJson(request.response, <String, Object?>{
+        await writeMcpJsonResponse(request.response, <String, Object?>{
           'jsonrpc': '2.0',
           'id': null,
           'error': const <String, Object?>{
@@ -394,7 +412,7 @@ final class PdaMcpServer {
           callerSessionId: callerSessionId,
         );
       }
-      await _writeJson(request.response, response);
+      await writeMcpJsonResponse(request.response, response);
     } catch (error) {
       try {
         request.response.statusCode = HttpStatus.internalServerError;
@@ -2081,31 +2099,6 @@ final class PdaMcpServer {
   static (String, bool) _truncate(String input, int maxChars) {
     if (input.length <= maxChars) return (input, false);
     return ('${input.substring(0, maxChars)}\n…[truncated]', true);
-  }
-
-  static bool _constantTimeEquals(String a, String b) {
-    final aBytes = utf8.encode(a);
-    final bBytes = utf8.encode(b);
-    if (aBytes.length != bBytes.length) return false;
-    var diff = 0;
-    for (var i = 0; i < aBytes.length; i++) {
-      diff |= aBytes[i] ^ bBytes[i];
-    }
-    return diff == 0;
-  }
-
-  Future<void> _writeJson(
-    HttpResponse response,
-    Map<String, Object?> payload, {
-    int statusCode = HttpStatus.ok,
-  }) async {
-    final encoded = utf8.encode(jsonEncode(payload));
-    response
-      ..statusCode = statusCode
-      ..headers.contentType = ContentType.json
-      ..headers.contentLength = encoded.length
-      ..add(encoded);
-    await response.close();
   }
 
   /// Shuts down the loopback HTTP server cleanly.

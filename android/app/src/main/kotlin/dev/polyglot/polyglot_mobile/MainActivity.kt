@@ -19,6 +19,7 @@ import java.io.File
 
 class MainActivity : FlutterActivity() {
     private lateinit var attachmentPicker: AttachmentPickerHelper
+    private val secretStoreHelper = SecretStoreHelper()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -44,6 +45,12 @@ class MainActivity : FlutterActivity() {
             "dev.polyglot.polyglot_mobile/attachments",
         ).setMethodCallHandler { call, result ->
             attachmentPicker.handleMethodCall(call, result)
+        }
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            SecretStoreHelper.CHANNEL_NAME,
+        ).setMethodCallHandler { call, result ->
+            secretStoreHelper.handleMethodCall(call, result)
         }
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,

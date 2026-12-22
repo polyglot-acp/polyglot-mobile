@@ -10,6 +10,7 @@ import '../../state/local_runtime_installer.dart';
 import '../../state/pda_controller.dart';
 import '../widgets/aerospace_controls.dart';
 import '../widgets/aerospace_sheet.dart';
+import 'local_installed_agent_card.dart';
 import 'local_runtime_section.dart';
 
 /// Opens the Aerospace modal bottom sheet for inspecting on-device runtime
@@ -51,6 +52,7 @@ final class _LocalProvidersSheetState extends State<LocalProvidersSheet> {
   StreamSubscription<String>? _openUrlSub;
 
   String _selectedPreset = 'node';
+  String _selectedRegistry = kNpmOfficialRegistry;
   bool _showAddForm = false;
   bool _saving = false;
   String? _probingProviderId;
@@ -402,6 +404,47 @@ final class _LocalProvidersSheetState extends State<LocalProvidersSheet> {
     }
   }
 
+  Future<void> _handleInstallCatalogAgent(LocalAgentCatalogItem item) async {
+    try {
+      await widget.controller.localRuntimeInstaller.installCatalogAgent(
+        item,
+        npmRegistry: _selectedRegistry,
+      );
+      if (!mounted) return;
+      setState(() {
+        _statusMessage = 'Installed ${item.name}.';
+        _errorMessage = null;
+      });
+    } catch (err) {
+      if (!mounted) return;
+      setState(() {
+        _errorMessage = 'Install ${item.name} failed: $err';
+        _statusMessage = null;
+      });
+    }
+  }
+
+  Future<void> _handleEditCatalogApiKey(LocalAgentCatalogItem item) =>
+      showCatalogApiKeyDialog(
+        context,
+        controller: widget.controller,
+        item: item,
+        onStatusMessage: (msg) {
+          if (!mounted) return;
+          setState(() {
+            _statusMessage = msg;
+            _errorMessage = null;
+          });
+        },
+        onErrorMessage: (msg) {
+          if (!mounted) return;
+          setState(() {
+            _errorMessage = msg;
+            _statusMessage = null;
+          });
+        },
+      );
+
   Future<void> _copyText(String value, String label) async {
     await Clipboard.setData(ClipboardData(text: value));
     if (!mounted) return;
@@ -448,15 +491,46 @@ final class _LocalProvidersSheetState extends State<LocalProvidersSheet> {
     final ctrl = widget.controller;
     final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
     final agents = ctrl.localNode?.agents ?? const <HubRemoteAgent>[];
+    final installer = ctrl.localRuntimeInstaller;
+    final progress = installer.progress;
+    final runtimeStatus = ctrl.localRuntimeStatus;
+    final runtimeReady = runtimeStatus.hasNode && runtimeStatus.hasNpm;
     final savedById = <String, LocalProviderConfig>{
       for (final cfg in ctrl.localSavedProviders) cfg.id: cfg,
     };
+    final catalogById = <String, LocalAgentCatalogItem>{
+      for (final item in kLocalAgentCatalog) item.id: item,
+    };
+    final agentById = <String, HubRemoteAgent>{
+      for (final a in agents) a.id: a,
+    };
 
-    final mergedIds = <String>[
-      for (final a in agents) a.id,
-      for (final cfg in ctrl.localSavedProviders)
-        if (!agents.any((a) => a.id == cfg.id)) cfg.id,
-    ];
+    final installedIds = <String>[];
+    final installedSet = <String>{};
+    void addInstalled(String id) {
+      if (installedSet.add(id)) installedIds.add(id);
+    }
+
+    for (final a in agents) {
+      final catalog = catalogById[a.id];
+      if (catalog == null ||
+          a.installed ||
+          savedById.containsKey(a.id) ||
+          installer.isCatalogAgentInstalled(catalog)) {
+        addInstalled(a.id);
+      }
+    }
+    for (final cfg in ctrl.localSavedProviders) {
+      addInstalled(cfg.id);
+    }
+    for (final item in kLocalAgentCatalog) {
+      if (installer.isCatalogAgentInstalled(item)) {
+        addInstalled(item.id);
+      }
+    }
+    final availableCatalogItems = kLocalAgentCatalog
+        .where((item) => !installedSet.contains(item.id))
+        .toList(growable: false);
 
     final extractedUrls = <String>{};
     final extractedCodes = <String>{};
@@ -590,18 +664,6 @@ final class _LocalProvidersSheetState extends State<LocalProvidersSheet> {
                   _statusMessage = null;
                 }),
               ),
-              const SizedBox(height: 14),
-              LocalAgentCatalogSection(
-                controller: ctrl,
-                onStatusMessage: (msg) => setState(() {
-                  _statusMessage = msg;
-                  _errorMessage = null;
-                }),
-                onErrorMessage: (msg) => setState(() {
-                  _errorMessage = msg;
-                  _statusMessage = null;
-                }),
-              ),
               if (_authingProviderId != null ||
                   _authStderrBuffer.isNotEmpty) ...[
                 const SizedBox(height: 12),
@@ -611,140 +673,91 @@ final class _LocalProvidersSheetState extends State<LocalProvidersSheet> {
                   extractedCodes: extractedCodes.toList(growable: false),
                 ),
               ],
-              const SizedBox(height: 14),
-              if (mergedIds.isEmpty)
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Installed Agents',
+                      style: PolyglotTypography.uiLabel(
+                        c.textPrimary,
+                        size: 13,
+                        weight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  if (installedIds.isNotEmpty)
+                    KbdBadge(label: '${installedIds.length}', highlight: true),
+                ],
+              ),
+              const SizedBox(height: 8),
+              if (installedIds.isEmpty)
                 Container(
-                  padding: const EdgeInsets.all(14),
+                  padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
                     color: c.bgSubtle,
                     borderRadius: BorderRadius.circular(12),
                     border: Border.all(color: c.borderSubtle),
                   ),
                   child: Text(
-                    'No local ACP providers configured yet. Install one above or tap Add to configure a custom CLI.',
-                    style: PolyglotTypography.uiLabel(c.textMuted, size: 12.5),
+                    'No local ACP providers installed yet. Install one below or tap Add to configure a custom CLI.',
+                    style: PolyglotTypography.uiLabel(c.textMuted, size: 12),
                   ),
                 )
               else
-                for (final id in mergedIds) ...[
-                  _buildProviderCard(
-                    c,
+                for (final id in installedIds) ...[
+                  LocalInstalledAgentCard(
                     id: id,
-                    agent: agents.where((a) => a.id == id).firstOrNull,
+                    agent: agentById[id],
                     saved: savedById[id],
+                    catalog: catalogById[id],
+                    runtimeReady: runtimeReady,
+                    installBusy: progress.active,
+                    isProbing: _probingProviderId == id,
+                    isAuthing: _authingProviderId == id,
+                    onProbe: () => unawaited(_handleProbe(id)),
+                    onSignIn: () => unawaited(_handleSignIn(id)),
+                    onEditApiKey: catalogById[id] == null
+                        ? null
+                        : () => unawaited(
+                            _handleEditCatalogApiKey(catalogById[id]!),
+                          ),
+                    onReinstall: catalogById[id] == null
+                        ? null
+                        : () => unawaited(
+                            _handleInstallCatalogAgent(catalogById[id]!),
+                          ),
+                    onEdit: savedById[id] == null
+                        ? null
+                        : () => _populateForEdit(savedById[id]!),
+                    onRemove: () => unawaited(_handleRemove(id)),
                   ),
                   const SizedBox(height: 10),
                 ],
+              if (availableCatalogItems.isNotEmpty) ...[
+                Divider(height: 22, color: c.borderSubtle),
+                LocalAgentCatalogSection(
+                  controller: ctrl,
+                  availableItems: availableCatalogItems,
+                  selectedRegistry: _selectedRegistry,
+                  onRegistryChanged: (reg) =>
+                      setState(() => _selectedRegistry = reg),
+                  onInstallAgent: _handleInstallCatalogAgent,
+                  onEditApiKey: _handleEditCatalogApiKey,
+                ),
+              ],
+              if (progress.active ||
+                  progress.logLines.isNotEmpty ||
+                  progress.error != null) ...[
+                const SizedBox(height: 8),
+                LocalInstallLogBox(
+                  progress: progress,
+                  onClear: () => installer.clearProgress(),
+                ),
+              ],
             ],
           ),
         ),
-      ),
-    );
-  }
-
-  Widget _buildProviderCard(
-    PolyglotColors c, {
-    required String id,
-    required HubRemoteAgent? agent,
-    required LocalProviderConfig? saved,
-  }) {
-    final name = agent?.name ?? saved?.name ?? id;
-    final installed = agent?.installed ?? false;
-    final authStatus = agent?.authStatus ?? 'unknown';
-    final version = agent?.version;
-    final isProbing = _probingProviderId == id;
-    final isAuthing = _authingProviderId == id;
-
-    final authLabel = switch (authStatus) {
-      'signed_in' => 'Signed in',
-      'not_signed_in' => 'Not signed in',
-      _ => 'Auth unknown',
-    };
-
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: c.bgSubtle,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: c.borderSubtle),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              StatusDot(
-                color: installed ? c.statusOk : c.statusDanger,
-                size: 6.5,
-                glow: installed,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: PolyglotTypography.uiLabel(
-                        c.textPrimary,
-                        size: 13.5,
-                        weight: FontWeight.w600,
-                      ),
-                    ),
-                    Text(
-                      '$id'
-                      '${installed ? ' · installed' : ' · missing'}'
-                      '${version != null && version.isNotEmpty ? ' · $version' : ''}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: PolyglotTypography.monoBadge(
-                        c.textMuted,
-                        size: 10.5,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              KbdBadge(
-                label: authLabel,
-                highlight: authStatus == 'signed_in',
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            children: [
-              _ActionChipButton(
-                label: isProbing ? 'Probing…' : 'Probe',
-                icon: Icons.radar_rounded,
-                onTap: isProbing ? null : () => unawaited(_handleProbe(id)),
-              ),
-              _ActionChipButton(
-                label: isAuthing ? 'Signing in…' : 'Sign In',
-                icon: Icons.vpn_key_outlined,
-                accent: true,
-                onTap: isAuthing ? null : () => unawaited(_handleSignIn(id)),
-              ),
-              if (saved != null)
-                _ActionChipButton(
-                  label: 'Edit',
-                  icon: Icons.edit_outlined,
-                  onTap: () => _populateForEdit(saved),
-                ),
-              _ActionChipButton(
-                label: 'Remove',
-                icon: Icons.delete_outline_rounded,
-                danger: true,
-                onTap: () => unawaited(_handleRemove(id)),
-              ),
-            ],
-          ),
-        ],
       ),
     );
   }
@@ -803,20 +816,20 @@ final class _LocalProvidersSheetState extends State<LocalProvidersSheet> {
               runSpacing: 6,
               children: [
                 for (final code in extractedCodes)
-                  _ActionChipButton(
+                  LocalActionChipButton(
                     label: 'Copy code $code',
                     icon: Icons.copy_rounded,
                     accent: true,
                     onTap: () => unawaited(_copyText(code, 'device code')),
                   ),
                 for (final url in extractedUrls) ...[
-                  _ActionChipButton(
+                  LocalActionChipButton(
                     label: 'Open in Browser',
                     icon: Icons.open_in_browser_rounded,
                     accent: true,
                     onTap: () => unawaited(_openBrowserUrl(url)),
                   ),
-                  _ActionChipButton(
+                  LocalActionChipButton(
                     label: 'Copy OAuth URL',
                     icon: Icons.link_rounded,
                     onTap: () => unawaited(_copyText(url, 'OAuth URL')),
@@ -859,7 +872,7 @@ final class _LocalProvidersSheetState extends State<LocalProvidersSheet> {
                   ),
                 ),
                 const SizedBox(width: 6),
-                _ActionChipButton(
+                LocalActionChipButton(
                   label: 'Paste & Submit',
                   icon: Icons.content_paste_go_rounded,
                   accent: true,
@@ -1007,67 +1020,6 @@ final class _LocalProvidersSheetState extends State<LocalProvidersSheet> {
                 : const Text('Save Provider'),
           ),
         ],
-      ),
-    );
-  }
-}
-
-final class _ActionChipButton extends StatelessWidget {
-  const _ActionChipButton({
-    required this.label,
-    required this.icon,
-    required this.onTap,
-    this.accent = false,
-    this.danger = false,
-  });
-
-  final String label;
-  final IconData icon;
-  final VoidCallback? onTap;
-  final bool accent;
-  final bool danger;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.colors;
-    final fg = danger
-        ? c.statusDanger
-        : accent
-        ? c.accentPrimary
-        : c.textSecondary;
-    final border = danger
-        ? c.statusDanger.withValues(alpha: 0.45)
-        : accent
-        ? c.accentPrimary.withValues(alpha: 0.45)
-        : c.borderSubtle;
-    return Material(
-      color: c.bgElevated,
-      borderRadius: BorderRadius.circular(8),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(8),
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: border),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 13.5, color: fg),
-              const SizedBox(width: 4),
-              Text(
-                label,
-                style: PolyglotTypography.uiLabel(
-                  fg,
-                  size: 11.5,
-                  weight: FontWeight.w600,
-                ),
-              ),
-            ],
-          ),
-        ),
       ),
     );
   }

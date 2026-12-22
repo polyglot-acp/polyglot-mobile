@@ -15,6 +15,7 @@ import 'local_session_inventory_projector.dart';
 import 'local_session_store.dart';
 import 'pda_branches.dart';
 import 'pda_diagnostics_log.dart';
+import 'pda_secret_store.dart';
 
 /// Stable node identifier for the embedded on-device `polyglot-acpd` engine.
 const String kLocalPhoneNodeId = 'android-local';
@@ -268,6 +269,7 @@ final class LocalAcpdService {
     Future<String> Function()? nativeLibDirProvider,
     LocalLinuxContainer? linuxContainer,
     LocalSessionStore? sessionStore,
+    PdaSecretCipher? secretCipher,
     LocalMcpServersProvider? mcpServersProvider,
     this.idleDisconnectTimeout = defaultIdleDisconnectTimeout,
     this.onChanged,
@@ -288,6 +290,7 @@ final class LocalAcpdService {
              processRunner: processRunner ?? _defaultProcessRunner,
            ),
        _sessionStore = sessionStore ?? LocalSessionStore(),
+       _secretCipher = secretCipher ?? AndroidKeystoreSecretCipher(),
        _localNode = initialLocalNode,
        _diagnostics = initialDiagnostics ?? const LocalRuntimeDiagnostics() {
     _mcpServersProvider = mcpServersProvider;
@@ -345,6 +348,7 @@ final class LocalAcpdService {
       <String, Map<String, String>>{};
   final LocalLinuxContainer _linuxContainer;
   final LocalSessionStore _sessionStore;
+  final PdaSecretCipher _secretCipher;
   LocalMcpServersProvider? _mcpServersProvider;
   final void Function()? onChanged;
   final void Function(HubEnvelope envelope)? onEnvelope;
@@ -1111,23 +1115,11 @@ final class LocalAcpdService {
   Future<List<LocalProviderConfig>> _loadSavedProviders() async {
     try {
       final file = await _resolveProvidersFile();
-      if (file == null || !file.existsSync()) {
-        return const <LocalProviderConfig>[];
-      }
-      final raw = file.readAsStringSync();
-      final decoded = jsonDecode(raw);
-      if (decoded is! List) return const <LocalProviderConfig>[];
-      final parsed = <LocalProviderConfig>[];
-      for (final item in decoded) {
-        if (item is Map<Object?, Object?>) {
-          final cfg = LocalProviderConfig.fromJson(
-            item.map((k, v) => MapEntry(k.toString(), v)),
-          );
-          if (cfg.id.isNotEmpty && cfg.command.isNotEmpty) {
-            parsed.add(cfg);
-          }
-        }
-      }
+      if (file == null) return const <LocalProviderConfig>[];
+      final rawList = await readEncryptedProvidersFile(file, _secretCipher);
+      final parsed = <LocalProviderConfig>[
+        for (final map in rawList) LocalProviderConfig.fromJson(map),
+      ].where((cfg) => cfg.id.isNotEmpty && cfg.command.isNotEmpty).toList();
       return List<LocalProviderConfig>.unmodifiable(parsed);
     } catch (err) {
       debugPrint('[LocalAcpdService] Failed reading local_providers.json: $err');
@@ -1138,19 +1130,11 @@ final class LocalAcpdService {
   Future<void> _persistSavedProviders() async {
     final file = await _resolveProvidersFile();
     if (file == null) return;
-    final tmp = File('${file.path}.tmp');
-    final encoded = const JsonEncoder.withIndent('  ').convert(
+    await writeEncryptedProvidersFile(
+      file,
       _savedProviders.map((e) => e.toJson()).toList(growable: false),
+      _secretCipher,
     );
-    tmp.writeAsStringSync(encoded, flush: true);
-    try {
-      tmp.renameSync(file.path);
-    } on FileSystemException {
-      if (file.existsSync()) {
-        file.deleteSync();
-      }
-      tmp.renameSync(file.path);
-    }
   }
 
   void _hydrateFromRegisterEnvelope(AcpdFfiRuntime rt) {

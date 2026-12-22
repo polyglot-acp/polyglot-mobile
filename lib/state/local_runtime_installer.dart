@@ -261,6 +261,35 @@ final class LocalRuntimeInstaller extends ChangeNotifier {
     return false;
   }
 
+  /// Validates that [rawUrl] uses `https://` for remote downloads.
+  ///
+  /// Plaintext `http://` is permitted strictly for loopback hosts
+  /// (`127.0.0.1`, `localhost`, `::1`) so local mirrors and tests work without
+  /// weakening remote transport security.
+  @visibleForTesting
+  static Uri validateSecureDownloadUri(
+    String rawUrl, {
+    String argName = 'url',
+  }) {
+    final trimmed = rawUrl.trim();
+    final parsed = Uri.tryParse(trimmed);
+    if (parsed == null || parsed.host.isEmpty) {
+      throw ArgumentError.value(rawUrl, argName, 'Invalid download URL.');
+    }
+    final scheme = parsed.scheme.toLowerCase();
+    final host = parsed.host.toLowerCase();
+    final isLoopback =
+        host == '127.0.0.1' || host == 'localhost' || host == '::1';
+    if (scheme == 'https' || (scheme == 'http' && isLoopback)) {
+      return parsed;
+    }
+    throw ArgumentError.value(
+      rawUrl,
+      argName,
+      'Download URL must use https:// (plaintext http:// is allowed only for loopback hosts).',
+    );
+  }
+
   /// Downloads `polyglot-runtime-arm64.tar.gz` from [url] (defaulting to
   /// [kDefaultAndroidRuntimeUrl]), verifies [expectedSha256] when supplied,
   /// unpacks it into `files/runtime/`, and removes the temporary `.part` file.
@@ -281,12 +310,7 @@ final class LocalRuntimeInstaller extends ChangeNotifier {
     final rawUrl = (url != null && url.trim().isNotEmpty)
         ? url.trim()
         : kDefaultAndroidRuntimeUrl;
-    final parsedUri = Uri.tryParse(rawUrl);
-    if (parsedUri == null ||
-        !(parsedUri.scheme == 'https' || parsedUri.scheme == 'http') ||
-        parsedUri.host.isEmpty) {
-      throw ArgumentError.value(rawUrl, 'url', 'Invalid runtime archive URL.');
-    }
+    final parsedUri = validateSecureDownloadUri(rawUrl, argName: 'url');
 
     final partPath = p.join(supportDir, 'runtime-download.tar.gz.part');
     _progress = LocalInstallProgress(
@@ -522,16 +546,10 @@ final class LocalRuntimeInstaller extends ChangeNotifier {
       );
     }
 
-    final manifestUri = Uri.tryParse(item.manifestUrl.trim());
-    if (manifestUri == null ||
-        !(manifestUri.scheme == 'https' || manifestUri.scheme == 'http') ||
-        manifestUri.host.isEmpty) {
-      throw ArgumentError.value(
-        item.manifestUrl,
-        'manifestUrl',
-        'Invalid manifest URL.',
-      );
-    }
+    final manifestUri = validateSecureDownloadUri(
+      item.manifestUrl,
+      argName: 'manifestUrl',
+    );
 
     final partPath = p.join(supportDir, '${item.id}-download.tar.gz.part');
     final stageDirPath = p.join(supportDir, '${item.id}_stage');
@@ -552,11 +570,14 @@ final class LocalRuntimeInstaller extends ChangeNotifier {
       final version = (manifest['version'] as String?)?.trim() ?? '';
       final rawDownloadUrl = (manifest['url'] as String?)?.trim() ?? '';
       final expectedSha512 = (manifest['sha512'] as String?)?.trim().toLowerCase() ?? '';
-      final downloadUri = Uri.tryParse(rawDownloadUrl);
-      if (downloadUri == null ||
-          !(downloadUri.scheme == 'https' || downloadUri.scheme == 'http') ||
-          downloadUri.host.isEmpty) {
-        throw StateError('Release manifest missing valid download url.');
+      final Uri downloadUri;
+      try {
+        downloadUri = validateSecureDownloadUri(
+          rawDownloadUrl,
+          argName: 'downloadUrl',
+        );
+      } on ArgumentError catch (err) {
+        throw StateError('Release manifest download URL rejected: ${err.message}');
       }
 
       _appendLog(

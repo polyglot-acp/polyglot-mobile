@@ -7,6 +7,116 @@ import '../../state/local_runtime_installer.dart';
 import '../../state/pda_controller.dart';
 import '../widgets/aerospace_controls.dart';
 
+/// Opens the quick API key editor dialog for a catalog ACP agent and persists
+/// the updated environment entry to [PdaController].
+Future<void> showCatalogApiKeyDialog(
+  BuildContext context, {
+  required PdaController controller,
+  required LocalAgentCatalogItem item,
+  required ValueChanged<String> onStatusMessage,
+  required ValueChanged<String> onErrorMessage,
+}) async {
+  final existing = controller.localSavedProviders
+      .where((cfg) => cfg.id == item.id)
+      .firstOrNull;
+  final keyController = TextEditingController(
+    text: existing?.env[item.apiKeyEnv] ?? '',
+  );
+  final saved = await showDialog<String>(
+    context: context,
+    builder: (dialogContext) {
+      final c = dialogContext.colors;
+      return AlertDialog(
+        backgroundColor: c.bgElevated,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: BorderSide(color: c.borderSubtle),
+        ),
+        title: Text(
+          '${item.name} API Key',
+          style: PolyglotTypography.uiLabel(
+            c.textPrimary,
+            size: 15,
+            weight: FontWeight.w600,
+          ),
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              item.apiKeyEnv,
+              style: PolyglotTypography.monoBadge(c.accentPrimary, size: 11),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              key: ValueKey<String>('apikey-input-${item.id}'),
+              controller: keyController,
+              autocorrect: false,
+              obscureText: true,
+              style: PolyglotTypography.mono(c.textPrimary, size: 12.5),
+              decoration: InputDecoration(
+                hintText: 'Leave empty to clear',
+                hintStyle: PolyglotTypography.body(c.textMuted, size: 12.5),
+                filled: true,
+                fillColor: c.bgSubtle,
+                isDense: true,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 10,
+                ),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(9),
+                  borderSide: BorderSide(color: c.borderSubtle),
+                ),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            key: ValueKey<String>('apikey-save-${item.id}'),
+            onPressed: () =>
+                Navigator.of(dialogContext).pop(keyController.text.trim()),
+            child: const Text('Save'),
+          ),
+        ],
+      );
+    },
+  );
+  keyController.dispose();
+  if (saved == null) return;
+
+  final mergedEnv = <String, String>{...?existing?.env};
+  if (saved.isEmpty) {
+    mergedEnv.remove(item.apiKeyEnv);
+  } else {
+    mergedEnv[item.apiKeyEnv] = saved;
+  }
+  try {
+    await controller.upsertLocalProvider(
+      id: existing?.id ?? item.id,
+      name: existing?.name ?? item.name,
+      providerKind: existing?.providerKind ?? item.providerKind,
+      command: existing?.command ?? item.binName,
+      args: existing?.args ?? item.args,
+      env: mergedEnv,
+      fallbackSearchPaths: existing?.fallbackSearchPaths ?? const <String>[],
+    );
+    onStatusMessage(
+      saved.isEmpty
+          ? 'Cleared ${item.apiKeyEnv} for ${item.name}.'
+          : 'Saved ${item.apiKeyEnv} for ${item.name}.',
+    );
+  } catch (err) {
+    onErrorMessage('Failed to save API key: $err');
+  }
+}
+
 /// Aerospace Sandbox Runtime card with status pills (`node`, `npm`, `busybox`,
 /// `tls certs`), one-tap archive download, expandable mirror URL field, and
 /// streaming progress indicator.
@@ -309,156 +419,38 @@ final class _LocalSandboxRuntimeCardState
   }
 }
 
-/// One-click Node.js ACP agent installer catalog (`Gemini CLI`,
-/// `Claude Agent ACP`) with npm registry selector, quick API key editor, and
-/// live scrollable monospace install log console.
-final class LocalAgentCatalogSection extends StatefulWidget {
+/// Renders only uninstalled catalog ACP agents under `Available to Install` so
+/// installed agents never duplicate between catalog and configured provider
+/// sections.
+final class LocalAgentCatalogSection extends StatelessWidget {
   const LocalAgentCatalogSection({
     super.key,
     required this.controller,
-    required this.onStatusMessage,
-    required this.onErrorMessage,
+    required this.availableItems,
+    required this.selectedRegistry,
+    required this.onRegistryChanged,
+    required this.onInstallAgent,
+    required this.onEditApiKey,
   });
 
   final PdaController controller;
-  final ValueChanged<String> onStatusMessage;
-  final ValueChanged<String> onErrorMessage;
-
-  @override
-  State<LocalAgentCatalogSection> createState() =>
-      _LocalAgentCatalogSectionState();
-}
-
-final class _LocalAgentCatalogSectionState
-    extends State<LocalAgentCatalogSection> {
-  String _selectedRegistry = kNpmOfficialRegistry;
-
-  Future<void> _handleInstallAgent(LocalAgentCatalogItem item) async {
-    try {
-      await widget.controller.localRuntimeInstaller.installCatalogAgent(
-        item,
-        npmRegistry: _selectedRegistry,
-      );
-      if (!mounted) return;
-      widget.onStatusMessage('Installed ${item.name}.');
-    } catch (err) {
-      if (!mounted) return;
-      widget.onErrorMessage('Install ${item.name} failed: $err');
-    }
-  }
-
-  Future<void> _showApiKeyDialog(LocalAgentCatalogItem item) async {
-    final existing = widget.controller.localSavedProviders
-        .where((cfg) => cfg.id == item.id)
-        .firstOrNull;
-    final keyController = TextEditingController(
-      text: existing?.env[item.apiKeyEnv] ?? '',
-    );
-    final saved = await showDialog<String>(
-      context: context,
-      builder: (dialogContext) {
-        final c = dialogContext.colors;
-        return AlertDialog(
-          backgroundColor: c.bgElevated,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
-            side: BorderSide(color: c.borderSubtle),
-          ),
-          title: Text(
-            '${item.name} API Key',
-            style: PolyglotTypography.uiLabel(
-              c.textPrimary,
-              size: 15,
-              weight: FontWeight.w600,
-            ),
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                item.apiKeyEnv,
-                style: PolyglotTypography.monoBadge(c.accentPrimary, size: 11),
-              ),
-              const SizedBox(height: 8),
-              TextField(
-                key: ValueKey<String>('apikey-input-${item.id}'),
-                controller: keyController,
-                autocorrect: false,
-                obscureText: true,
-                style: PolyglotTypography.mono(c.textPrimary, size: 12.5),
-                decoration: InputDecoration(
-                  hintText: 'Leave empty to clear',
-                  hintStyle: PolyglotTypography.body(c.textMuted, size: 12.5),
-                  filled: true,
-                  fillColor: c.bgSubtle,
-                  isDense: true,
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 10,
-                  ),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(9),
-                    borderSide: BorderSide(color: c.borderSubtle),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              key: ValueKey<String>('apikey-save-${item.id}'),
-              onPressed: () =>
-                  Navigator.of(dialogContext).pop(keyController.text.trim()),
-              child: const Text('Save'),
-            ),
-          ],
-        );
-      },
-    );
-    keyController.dispose();
-    if (saved == null || !mounted) return;
-
-    final mergedEnv = <String, String>{...?existing?.env};
-    if (saved.isEmpty) {
-      mergedEnv.remove(item.apiKeyEnv);
-    } else {
-      mergedEnv[item.apiKeyEnv] = saved;
-    }
-    try {
-      await widget.controller.upsertLocalProvider(
-        id: existing?.id ?? item.id,
-        name: existing?.name ?? item.name,
-        providerKind: existing?.providerKind ?? item.providerKind,
-        command: existing?.command ?? item.binName,
-        args: existing?.args ?? item.args,
-        env: mergedEnv,
-        fallbackSearchPaths:
-            existing?.fallbackSearchPaths ?? const <String>[],
-      );
-      if (!mounted) return;
-      widget.onStatusMessage(
-        saved.isEmpty
-            ? 'Cleared ${item.apiKeyEnv} for ${item.name}.'
-            : 'Saved ${item.apiKeyEnv} for ${item.name}.',
-      );
-    } catch (err) {
-      if (!mounted) return;
-      widget.onErrorMessage('Failed to save API key: $err');
-    }
-  }
+  final List<LocalAgentCatalogItem> availableItems;
+  final String selectedRegistry;
+  final ValueChanged<String> onRegistryChanged;
+  final Future<void> Function(LocalAgentCatalogItem item) onInstallAgent;
+  final Future<void> Function(LocalAgentCatalogItem item) onEditApiKey;
 
   @override
   Widget build(BuildContext context) {
+    if (availableItems.isEmpty) {
+      return const SizedBox.shrink();
+    }
     final c = context.colors;
-    final installer = widget.controller.localRuntimeInstaller;
-    final progress = installer.progress;
-    final runtimeStatus = widget.controller.localRuntimeStatus;
+    final progress = controller.localRuntimeInstaller.progress;
+    final runtimeStatus = controller.localRuntimeStatus;
     final runtimeReady = runtimeStatus.hasNode && runtimeStatus.hasNpm;
+    final hasNativeAvailable = availableItems.any((i) => !i.requiresNodeRuntime);
+    final hasNodeAvailable = availableItems.any((i) => i.requiresNodeRuntime);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -467,7 +459,7 @@ final class _LocalAgentCatalogSectionState
           children: [
             Expanded(
               child: Text(
-                'Supported ACP Agents',
+                'Available to Install',
                 style: PolyglotTypography.uiLabel(
                   c.textPrimary,
                   size: 13,
@@ -475,51 +467,49 @@ final class _LocalAgentCatalogSectionState
                 ),
               ),
             ),
+            KbdBadge(label: '${availableItems.length}'),
           ],
         ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          runSpacing: 6,
-          children: [
-            AerospacePillOption(
-              key: const ValueKey<String>('registry-official-pill'),
-              label: 'npm Official',
-              selected: _selectedRegistry == kNpmOfficialRegistry,
-              onTap: () =>
-                  setState(() => _selectedRegistry = kNpmOfficialRegistry),
-            ),
-            AerospacePillOption(
-              key: const ValueKey<String>('registry-cn-pill'),
-              label: 'npmmirror CN',
-              selected: _selectedRegistry == kNpmMirrorCnRegistry,
-              onTap: () =>
-                  setState(() => _selectedRegistry = kNpmMirrorCnRegistry),
-            ),
-          ],
-        ),
-        if (!runtimeReady) ...[
+        if (hasNodeAvailable) ...[
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              AerospacePillOption(
+                key: const ValueKey<String>('registry-official-pill'),
+                label: 'npm Official',
+                selected: selectedRegistry == kNpmOfficialRegistry,
+                onTap: () => onRegistryChanged(kNpmOfficialRegistry),
+              ),
+              AerospacePillOption(
+                key: const ValueKey<String>('registry-cn-pill'),
+                label: 'npmmirror CN',
+                selected: selectedRegistry == kNpmMirrorCnRegistry,
+                onTap: () => onRegistryChanged(kNpmMirrorCnRegistry),
+              ),
+            ],
+          ),
+        ],
+        if (!runtimeReady && hasNodeAvailable) ...[
           const SizedBox(height: 6),
           Text(
-            'Antigravity (AGY) installs natively; Node ACP agents require Sandbox Runtime above.',
+            hasNativeAvailable
+                ? 'Antigravity (AGY) installs natively; Node ACP agents require Sandbox Runtime above.'
+                : 'Node ACP agents require Sandbox Runtime above.',
             style: PolyglotTypography.uiLabel(c.textMuted, size: 11.5),
           ),
         ],
         const SizedBox(height: 8),
-        for (final item in kLocalAgentCatalog) ...[
+        for (final item in availableItems) ...[
           _buildCatalogCard(
             c,
             item: item,
-            installed: installer.isCatalogAgentInstalled(item),
             runtimeReady: runtimeReady,
             busy: progress.active,
           ),
           const SizedBox(height: 8),
         ],
-        if (progress.active ||
-            progress.logLines.isNotEmpty ||
-            progress.error != null)
-          _buildInstallLogBox(c, progress),
       ],
     );
   }
@@ -527,11 +517,10 @@ final class _LocalAgentCatalogSectionState
   Widget _buildCatalogCard(
     PolyglotColors c, {
     required LocalAgentCatalogItem item,
-    required bool installed,
     required bool runtimeReady,
     required bool busy,
   }) {
-    final savedCfg = widget.controller.localSavedProviders
+    final savedCfg = controller.localSavedProviders
         .where((cfg) => cfg.id == item.id)
         .firstOrNull;
     final hasApiKey =
@@ -549,11 +538,7 @@ final class _LocalAgentCatalogSectionState
         children: [
           Row(
             children: [
-              StatusDot(
-                color: installed ? c.statusOk : c.textMuted,
-                size: 6,
-                glow: installed,
-              ),
+              StatusDot(color: c.textMuted, size: 6, glow: false),
               const SizedBox(width: 7),
               Expanded(
                 child: Column(
@@ -598,58 +583,32 @@ final class _LocalAgentCatalogSectionState
             spacing: 8,
             runSpacing: 6,
             children: [
-              if (installed)
-                OutlinedButton.icon(
-                  key: ValueKey<String>('install-agent-${item.id}'),
-                  onPressed:
-                      ((item.requiresNodeRuntime && !runtimeReady) || busy)
-                      ? null
-                      : () => unawaited(_handleInstallAgent(item)),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: c.textSecondary,
-                    side: BorderSide(color: c.borderStrong),
-                    visualDensity: VisualDensity.compact,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 7,
-                    ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8),
-                    ),
+              FilledButton.icon(
+                key: ValueKey<String>('install-agent-${item.id}'),
+                onPressed: ((item.requiresNodeRuntime && !runtimeReady) || busy)
+                    ? null
+                    : () => unawaited(onInstallAgent(item)),
+                style: FilledButton.styleFrom(
+                  backgroundColor: c.accentPrimary,
+                  foregroundColor: c.accentOnPrimary,
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 7,
                   ),
-                  icon: const Icon(Icons.refresh_rounded, size: 14),
-                  label: const Text('Reinstall'),
-                )
-              else
-                FilledButton.icon(
-                  key: ValueKey<String>('install-agent-${item.id}'),
-                  onPressed:
-                      ((item.requiresNodeRuntime && !runtimeReady) || busy)
-                      ? null
-                      : () => unawaited(_handleInstallAgent(item)),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: c.accentPrimary,
-                    foregroundColor: c.accentOnPrimary,
-                    visualDensity: VisualDensity.compact,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 7,
-                    ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8),
-                    ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8),
                   ),
-                  icon: const Icon(
-                    Icons.download_for_offline_outlined,
-                    size: 14,
-                  ),
-                  label: const Text('Install'),
                 ),
+                icon: const Icon(
+                  Icons.download_for_offline_outlined,
+                  size: 14,
+                ),
+                label: const Text('Install'),
+              ),
               OutlinedButton.icon(
                 key: ValueKey<String>('apikey-agent-${item.id}'),
-                onPressed: busy
-                    ? null
-                    : () => unawaited(_showApiKeyDialog(item)),
+                onPressed: busy ? null : () => unawaited(onEditApiKey(item)),
                 style: OutlinedButton.styleFrom(
                   foregroundColor: c.textSecondary,
                   side: BorderSide(color: c.borderSubtle),
@@ -671,11 +630,23 @@ final class _LocalAgentCatalogSectionState
       ),
     );
   }
+}
 
-  Widget _buildInstallLogBox(
-    PolyglotColors c,
-    LocalInstallProgress progress,
-  ) {
+/// Live scrollable monospace install/reinstall log console shared across
+/// runtime downloads, catalog installs, and installed-agent reinstalls.
+final class LocalInstallLogBox extends StatelessWidget {
+  const LocalInstallLogBox({
+    super.key,
+    required this.progress,
+    required this.onClear,
+  });
+
+  final LocalInstallProgress progress;
+  final VoidCallback onClear;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
     final dotColor = progress.error != null
         ? c.statusDanger
         : progress.active
@@ -720,8 +691,7 @@ final class _LocalAgentCatalogSectionState
               ),
               if (!progress.active)
                 InkWell(
-                  onTap: () =>
-                      widget.controller.localRuntimeInstaller.clearProgress(),
+                  onTap: onClear,
                   child: Padding(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 6,
