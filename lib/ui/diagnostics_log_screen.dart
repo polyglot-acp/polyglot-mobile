@@ -23,7 +23,7 @@ final class DiagnosticsLogScreen extends StatefulWidget {
 
 final class _DiagnosticsLogScreenState extends State<DiagnosticsLogScreen> {
   _LogFilter _filter = _LogFilter.all;
-  final Set<int> _expandedIndices = <int>{};
+  final Set<PdaLogEntry> _expandedEntries = Set<PdaLogEntry>.identity();
 
   PdaDiagnosticsLog get _log => widget.controller.diagnosticsLog;
 
@@ -123,7 +123,7 @@ final class _DiagnosticsLogScreenState extends State<DiagnosticsLogScreen> {
                 onPressed: _log.isEmpty
                     ? null
                     : () {
-                        _expandedIndices.clear();
+                        _expandedEntries.clear();
                         _log.clear();
                       },
               ),
@@ -149,7 +149,7 @@ final class _DiagnosticsLogScreenState extends State<DiagnosticsLogScreen> {
                         selected: _filter == _LogFilter.all,
                         onTap: () => setState(() {
                           _filter = _LogFilter.all;
-                          _expandedIndices.clear();
+                          _expandedEntries.clear();
                         }),
                       ),
                       const SizedBox(width: 8),
@@ -161,7 +161,7 @@ final class _DiagnosticsLogScreenState extends State<DiagnosticsLogScreen> {
                         accentDanger: _log.errorCount > 0,
                         onTap: () => setState(() {
                           _filter = _LogFilter.errors;
-                          _expandedIndices.clear();
+                          _expandedEntries.clear();
                         }),
                       ),
                       const SizedBox(width: 8),
@@ -171,7 +171,7 @@ final class _DiagnosticsLogScreenState extends State<DiagnosticsLogScreen> {
                         selected: _filter == _LogFilter.pu,
                         onTap: () => setState(() {
                           _filter = _LogFilter.pu;
-                          _expandedIndices.clear();
+                          _expandedEntries.clear();
                         }),
                       ),
                       const SizedBox(width: 8),
@@ -180,7 +180,7 @@ final class _DiagnosticsLogScreenState extends State<DiagnosticsLogScreen> {
                         selected: _filter == _LogFilter.sync,
                         onTap: () => setState(() {
                           _filter = _LogFilter.sync;
-                          _expandedIndices.clear();
+                          _expandedEntries.clear();
                         }),
                       ),
                       const SizedBox(width: 8),
@@ -190,7 +190,7 @@ final class _DiagnosticsLogScreenState extends State<DiagnosticsLogScreen> {
                         selected: _filter == _LogFilter.relay,
                         onTap: () => setState(() {
                           _filter = _LogFilter.relay;
-                          _expandedIndices.clear();
+                          _expandedEntries.clear();
                         }),
                       ),
                       const SizedBox(width: 8),
@@ -199,7 +199,7 @@ final class _DiagnosticsLogScreenState extends State<DiagnosticsLogScreen> {
                         selected: _filter == _LogFilter.local,
                         onTap: () => setState(() {
                           _filter = _LogFilter.local;
-                          _expandedIndices.clear();
+                          _expandedEntries.clear();
                         }),
                       ),
                       const SizedBox(width: 8),
@@ -208,7 +208,7 @@ final class _DiagnosticsLogScreenState extends State<DiagnosticsLogScreen> {
                         selected: _filter == _LogFilter.updater,
                         onTap: () => setState(() {
                           _filter = _LogFilter.updater;
-                          _expandedIndices.clear();
+                          _expandedEntries.clear();
                         }),
                       ),
                     ],
@@ -236,7 +236,7 @@ final class _DiagnosticsLogScreenState extends State<DiagnosticsLogScreen> {
                             final hasDetail =
                                 entry.detail != null &&
                                 entry.detail!.isNotEmpty;
-                            final expanded = _expandedIndices.contains(index);
+                            final expanded = _expandedEntries.contains(entry);
                             final levelColor = switch (entry.level) {
                               PdaLogLevel.error => c.statusDanger,
                               PdaLogLevel.warn => c.accentSecondary,
@@ -248,9 +248,9 @@ final class _DiagnosticsLogScreenState extends State<DiagnosticsLogScreen> {
                                 ? () {
                                     setState(() {
                                       if (expanded) {
-                                        _expandedIndices.remove(index);
+                                        _expandedEntries.remove(entry);
                                       } else {
-                                        _expandedIndices.add(index);
+                                        _expandedEntries.add(entry);
                                       }
                                     });
                                   }

@@ -163,6 +163,7 @@ final class TranscriptEntryCard extends StatefulWidget {
     this.showSpeakerHeader = true,
     this.fallbackSpeakerLabel,
     this.attachments = const <PdaEntryAttachmentSummary>[],
+    this.onTapLink,
   });
 
   final HubRemoteTranscriptEntry entry;
@@ -177,6 +178,9 @@ final class TranscriptEntryCard extends StatefulWidget {
 
   /// Optional attachment summaries attached to a `user_prompt` entry.
   final List<PdaEntryAttachmentSummary> attachments;
+
+  /// Callback invoked when the user taps a Markdown link inside the entry.
+  final void Function(String url, String title)? onTapLink;
 
   @override
   State<TranscriptEntryCard> createState() => _TranscriptEntryCardState();
@@ -317,11 +321,9 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
     PdaEntryAttachmentSummary att,
   ) {
     File? localImageFile;
-    if (!kIsWeb && att.isImage && att.path != null && att.path!.isNotEmpty) {
-      final candidate = File(att.path!);
-      if (candidate.existsSync()) {
-        localImageFile = candidate;
-      }
+    final trimmedPath = att.path?.trim() ?? '';
+    if (!kIsWeb && att.isImage && trimmedPath.isNotEmpty) {
+      localImageFile = File(trimmedPath);
     }
 
     return Container(
@@ -405,6 +407,7 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
             PolyglotSimpleMarkdown(
               data: entry.text,
               isStreaming: entry.isStreaming,
+              onTapLink: widget.onTapLink,
             )
           else if (entry.isStreaming)
             Text(
@@ -490,6 +493,7 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
               child: PolyglotSimpleMarkdown(
                 data: entry.text,
                 isStreaming: entry.isStreaming,
+                onTapLink: widget.onTapLink,
                 baseTextStyle: PolyglotTypography.body(
                   colors.textSecondary,
                   size: 12.5,

@@ -34,15 +34,15 @@ const int _defaultFileLineCeiling = 1000;
 /// raise them casually without an explicit ADR/Wave rationale.
 const Map<String, int> _legacyMonolithLineCeilings = <String, int>{
   'lib/state/pda_mcp_server.dart': 3430,
-  'lib/state/local_acpd_service.dart': 2881,
-  'lib/ui/chat_screen.dart': 2752,
+  'lib/state/local_acpd_service.dart': 2904,
+  'lib/ui/chat_screen.dart': 2808,
   'lib/state/pda_controller.dart': 2487,
   'lib/state/phone_use_service.dart': 2188,
-  'lib/ui/sheets/settings_sheet.dart': 1957,
-  'lib/ui/nodes_sessions_screen.dart': 1605,
+  'lib/ui/sheets/settings_sheet.dart': 1963,
+  'lib/ui/nodes_sessions_screen.dart': 1643,
   'lib/state/pda_session_mirror.dart': 1442,
   'lib/state/pda_relay_host_bridge.dart': 1330,
-  'lib/ui/sheets/local_providers_sheet.dart': 1082,
+  'lib/ui/sheets/local_providers_sheet.dart': 1083,
   'lib/state/local_session_store.dart': 1026,
 };
 

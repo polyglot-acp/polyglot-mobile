@@ -49,6 +49,7 @@ final class _TerminalScreenState extends State<TerminalScreen> {
 
   Process? _activeProcess;
   bool _installing = false;
+  bool _isNearBottom = true;
   int _receivedBytes = 0;
   int? _totalBytes;
   String? _installError;
@@ -56,6 +57,7 @@ final class _TerminalScreenState extends State<TerminalScreen> {
   @override
   void initState() {
     super.initState();
+    _scrollController.addListener(_onScroll);
     final status = widget.controller.refreshLocalLinuxContainerStatus();
     if (status.isReady) {
       _appendLine(
@@ -69,11 +71,18 @@ final class _TerminalScreenState extends State<TerminalScreen> {
     }
   }
 
+  void _onScroll() {
+    if (!_scrollController.hasClients) return;
+    final pos = _scrollController.position;
+    _isNearBottom = (pos.maxScrollExtent - pos.pixels) <= 48.0;
+  }
+
   @override
   void dispose() {
     _activeProcess?.kill();
     _activeProcess = null;
     _cmdController.dispose();
+    _scrollController.removeListener(_onScroll);
     _scrollController.dispose();
     _cmdFocusNode.dispose();
     super.dispose();
@@ -82,14 +91,16 @@ final class _TerminalScreenState extends State<TerminalScreen> {
   void _appendLine(String text, _TerminalLineKind kind) {
     final clean = text.replaceAll(_ansiEscapeRe, '').replaceAll('\r', '');
     if (!mounted) return;
+    final shouldAutoScroll = _isNearBottom || !_scrollController.hasClients;
     setState(() {
       _lines.add(_TerminalLine(clean, kind));
       if (_lines.length > _maxLines) {
         _lines.removeRange(0, _lines.length - _maxLines);
       }
     });
+    if (!shouldAutoScroll) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_scrollController.hasClients) return;
+      if (!mounted || !_scrollController.hasClients || !_isNearBottom) return;
       unawaited(
         _scrollController.animateTo(
           _scrollController.position.maxScrollExtent,

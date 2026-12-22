@@ -1,0 +1,529 @@
+import 'dart:math' as math;
+
+import 'package:polyglot_core/polyglot_core.dart';
+
+/// Pure projection of live local engine session and approval envelopes onto
+/// `LocalAcpdService`'s cached `HubNodeInfo` inventory (ADR 0012 Wave 1).
+///
+/// Keeps `localNode.sessions` and `localNode.pendingApprovalCount` fresh across
+/// `session.snapshot`, `session.delta`, `approval.requested`, and
+/// `approval.resolved` without triggering notifications on pure streaming
+/// `text_append` tokens.
+HubNodeInfo? projectLocalSessionEnvelope({
+  required HubNodeInfo currentNode,
+  required HubEnvelope envelope,
+  required Map<String, Map<String, String>> pendingApprovalsBySession,
+  int? storeEntryCount,
+  required String localNodeId,
+}) {
+  final payload = envelope.payload;
+  final sessionId = (payload['sessionId'] as String?)?.trim() ?? '';
+  if (sessionId.isEmpty) return null;
+
+  switch (envelope.type) {
+    case HubMessageType.sessionSnapshot:
+      return _projectSnapshot(
+        currentNode: currentNode,
+        envelope: envelope,
+        sessionId: sessionId,
+        pendingApprovalsBySession: pendingApprovalsBySession,
+        storeEntryCount: storeEntryCount,
+        localNodeId: localNodeId,
+      );
+    case HubMessageType.sessionDelta:
+      return _projectDelta(
+        currentNode: currentNode,
+        envelope: envelope,
+        sessionId: sessionId,
+        pendingApprovalsBySession: pendingApprovalsBySession,
+        storeEntryCount: storeEntryCount,
+      );
+    case HubMessageType.approvalRequested:
+      return _projectApprovalRequested(
+        currentNode: currentNode,
+        envelope: envelope,
+        sessionId: sessionId,
+        pendingApprovalsBySession: pendingApprovalsBySession,
+      );
+    case HubMessageType.approvalResolved:
+      return _projectApprovalResolved(
+        currentNode: currentNode,
+        envelope: envelope,
+        sessionId: sessionId,
+        pendingApprovalsBySession: pendingApprovalsBySession,
+      );
+    default:
+      return null;
+  }
+}
+
+HubNodeInfo? _projectSnapshot({
+  required HubNodeInfo currentNode,
+  required HubEnvelope envelope,
+  required String sessionId,
+  required Map<String, Map<String, String>> pendingApprovalsBySession,
+  required int? storeEntryCount,
+  required String localNodeId,
+}) {
+  final payload = envelope.payload;
+  final rawHeader = payload['header'];
+  final header = rawHeader is Map
+      ? rawHeader.map((k, v) => MapEntry(k.toString(), v))
+      : null;
+  final rawEntries = payload['entries'];
+  final snapshotEntryCount = rawEntries is List ? rawEntries.length : 0;
+
+  if (payload['pendingApprovals'] is List) {
+    final map = <String, String>{};
+    for (final raw in payload['pendingApprovals']! as List<Object?>) {
+      if (raw is! Map) continue;
+      final reqId =
+          ((raw['requestId'] ?? raw['id']) as String?)?.trim() ?? '';
+      if (reqId.isEmpty) continue;
+      final kind = ((raw['kind'] as String?) ?? 'permission').toLowerCase();
+      map[reqId] = kind;
+    }
+    if (map.isEmpty) {
+      pendingApprovalsBySession.remove(sessionId);
+    } else {
+      pendingApprovalsBySession[sessionId] = map;
+    }
+  }
+
+  final configModel = _extractModelFromConfigOptions(payload['configOptions']);
+  final sessions = List<HubRemoteSession>.of(currentNode.sessions);
+  final idx = sessions.indexWhere((s) => s.id == sessionId);
+  final existing = idx >= 0 ? sessions[idx] : null;
+
+  final headerEntryCount = header != null && header['entryCount'] is num
+      ? (header['entryCount']! as num).toInt()
+      : 0;
+  final computedEntryCount = math.max(
+    math.max(headerEntryCount, snapshotEntryCount),
+    math.max(storeEntryCount ?? 0, existing?.entryCount ?? 0),
+  );
+
+  final trackedApprovals = pendingApprovalsBySession[sessionId];
+  final hasApprovalsFromPayload = payload['pendingApprovals'] is List;
+
+  if (existing == null) {
+    if (header == null) return null;
+    final parsed = HubRemoteSession.fromJson(
+      <String, Object?>{...header, 'id': sessionId},
+      fallbackNodeId: localNodeId,
+    );
+    final hasPerm = hasApprovalsFromPayload
+        ? _hasApprovalKind(trackedApprovals, isQuestion: false)
+        : (parsed.hasPendingPermission ||
+              _hasApprovalKind(trackedApprovals, isQuestion: false));
+    final hasQuest = hasApprovalsFromPayload
+        ? _hasApprovalKind(trackedApprovals, isQuestion: true)
+        : (parsed.hasPendingQuestion ||
+              _hasApprovalKind(trackedApprovals, isQuestion: true));
+    final inserted = _rebuildSession(
+      parsed,
+      entryCount: computedEntryCount,
+      currentModelId: _nonEmpty(parsed.currentModelId) ?? configModel.id,
+      currentModelLabel:
+          _nonEmpty(parsed.currentModelLabel) ?? configModel.label,
+      hasPendingPermission: hasPerm,
+      hasPendingQuestion: hasQuest,
+      updatedAt: parsed.updatedAt ?? _parseEnvelopeTimestamp(envelope),
+    );
+    sessions.insert(0, inserted);
+    return currentNode.copyWith(
+      sessions: List<HubRemoteSession>.unmodifiable(sessions),
+      activeSessionCount: sessions.length,
+      pendingApprovalCount: _totalPendingApprovals(
+        sessions,
+        pendingApprovalsBySession,
+      ),
+    );
+  }
+
+  final headerTitle = _nonEmpty(header?['title'] as String?);
+  final headerStatus = _nonEmpty(header?['status'] as String?);
+  final headerModelId = _nonEmpty(header?['currentModelId'] as String?);
+  final headerModelLabel = _nonEmpty(header?['currentModelLabel'] as String?);
+  final headerUpdatedAt = _parseDateTime(header?['updatedAt']);
+
+  final nextTitle = headerTitle ?? existing.title;
+  final nextStatus = headerStatus ?? existing.status;
+  final nextModelId = headerModelId ?? configModel.id ?? existing.currentModelId;
+  final nextModelLabel =
+      headerModelLabel ?? configModel.label ?? existing.currentModelLabel;
+  final nextHasPerm = hasApprovalsFromPayload
+      ? _hasApprovalKind(trackedApprovals, isQuestion: false)
+      : (header?['hasPendingPermission'] is bool
+            ? header!['hasPendingPermission']! as bool
+            : existing.hasPendingPermission);
+  final nextHasQuest = hasApprovalsFromPayload
+      ? _hasApprovalKind(trackedApprovals, isQuestion: true)
+      : (header?['hasPendingQuestion'] is bool
+            ? header!['hasPendingQuestion']! as bool
+            : existing.hasPendingQuestion);
+
+  final metadataChanged =
+      nextTitle != existing.title ||
+      nextStatus != existing.status ||
+      computedEntryCount != existing.entryCount ||
+      nextModelId != existing.currentModelId ||
+      nextModelLabel != existing.currentModelLabel ||
+      nextHasPerm != existing.hasPendingPermission ||
+      nextHasQuest != existing.hasPendingQuestion;
+
+  final nextUpdatedAt =
+      headerUpdatedAt ??
+      (metadataChanged
+          ? _parseEnvelopeTimestamp(envelope)
+          : existing.updatedAt);
+
+  final updated = _rebuildSession(
+    existing,
+    title: nextTitle,
+    status: nextStatus,
+    entryCount: computedEntryCount,
+    currentModelId: nextModelId,
+    currentModelLabel: nextModelLabel,
+    hasPendingPermission: nextHasPerm,
+    hasPendingQuestion: nextHasQuest,
+    updatedAt: nextUpdatedAt,
+  );
+  sessions[idx] = updated;
+
+  final nextPendingCount = _totalPendingApprovals(
+    sessions,
+    pendingApprovalsBySession,
+  );
+  if (!metadataChanged &&
+      nextUpdatedAt == existing.updatedAt &&
+      nextPendingCount == currentNode.pendingApprovalCount) {
+    return null;
+  }
+
+  return currentNode.copyWith(
+    sessions: List<HubRemoteSession>.unmodifiable(sessions),
+    activeSessionCount: sessions.length,
+    pendingApprovalCount: nextPendingCount,
+  );
+}
+
+HubNodeInfo? _projectDelta({
+  required HubNodeInfo currentNode,
+  required HubEnvelope envelope,
+  required String sessionId,
+  required Map<String, Map<String, String>> pendingApprovalsBySession,
+  required int? storeEntryCount,
+}) {
+  final rawOps = envelope.payload['ops'];
+  if (rawOps is! List || rawOps.isEmpty) return null;
+
+  final sessions = List<HubRemoteSession>.of(currentNode.sessions);
+  final idx = sessions.indexWhere((s) => s.id == sessionId);
+  if (idx < 0) return null;
+  final existing = sessions[idx];
+
+  var nextTitle = existing.title;
+  var nextStatus = existing.status;
+  var nextModelId = existing.currentModelId;
+  var nextModelLabel = existing.currentModelLabel;
+  var appendedCount = 0;
+  int? explicitEntryCount;
+
+  for (final rawOp in rawOps) {
+    if (rawOp is! Map) continue;
+    final op = rawOp.map((k, v) => MapEntry(k.toString(), v));
+    switch (op['op']) {
+      case 'title_update':
+        final t = _nonEmpty(op['title'] as String?);
+        if (t != null) nextTitle = t;
+      case 'status_update':
+        final st = _nonEmpty(op['status'] as String?);
+        if (st != null) {
+          nextStatus = st;
+        } else {
+          final activity = _nonEmpty(op['activityState'] as String?)
+              ?.toLowerCase();
+          if (activity == 'working' ||
+              activity == 'thinking' ||
+              activity == 'talking' ||
+              activity == 'running') {
+            nextStatus = 'running';
+          } else if (activity == 'idle') {
+            nextStatus = 'idle';
+          } else if (activity == 'error') {
+            nextStatus = 'error';
+          }
+        }
+      case 'entry_append':
+        appendedCount += 1;
+      case 'config_update':
+      case 'config_options_update':
+      case 'config_options':
+      case 'model_update':
+        final directId = _nonEmpty(op['currentModelId'] as String?);
+        final directLabel = _nonEmpty(op['currentModelLabel'] as String?);
+        final fromOpts = _extractModelFromConfigOptions(op['configOptions']);
+        nextModelId = directId ?? fromOpts.id ?? nextModelId;
+        nextModelLabel = directLabel ?? fromOpts.label ?? nextModelLabel;
+      case 'header_update':
+        final rawHeader = op['header'] is Map ? op['header']! as Map : op;
+        final h = rawHeader.map((k, v) => MapEntry(k.toString(), v));
+        nextTitle = _nonEmpty(h['title'] as String?) ?? nextTitle;
+        nextStatus = _nonEmpty(h['status'] as String?) ?? nextStatus;
+        nextModelId =
+            _nonEmpty(h['currentModelId'] as String?) ?? nextModelId;
+        nextModelLabel =
+            _nonEmpty(h['currentModelLabel'] as String?) ?? nextModelLabel;
+        if (h['entryCount'] is num) {
+          explicitEntryCount = (h['entryCount']! as num).toInt();
+        }
+      default:
+        // Ignore pure token streaming (`text_append`) and non-inventory ops.
+        break;
+    }
+  }
+
+  var nextEntryCount = existing.entryCount;
+  if (explicitEntryCount != null && explicitEntryCount > nextEntryCount) {
+    nextEntryCount = explicitEntryCount;
+  }
+  if (appendedCount > 0) {
+    if (storeEntryCount != null && storeEntryCount > existing.entryCount) {
+      nextEntryCount = math.max(nextEntryCount, storeEntryCount);
+    } else if (storeEntryCount == null ||
+        storeEntryCount < existing.entryCount) {
+      nextEntryCount = math.max(
+        nextEntryCount,
+        existing.entryCount + appendedCount,
+      );
+    }
+  }
+
+  final metadataChanged =
+      nextTitle != existing.title ||
+      nextStatus != existing.status ||
+      nextEntryCount != existing.entryCount ||
+      nextModelId != existing.currentModelId ||
+      nextModelLabel != existing.currentModelLabel;
+
+  if (!metadataChanged) return null;
+
+  sessions[idx] = _rebuildSession(
+    existing,
+    title: nextTitle,
+    status: nextStatus,
+    entryCount: nextEntryCount,
+    currentModelId: nextModelId,
+    currentModelLabel: nextModelLabel,
+    updatedAt: _parseEnvelopeTimestamp(envelope),
+  );
+  return currentNode.copyWith(
+    sessions: List<HubRemoteSession>.unmodifiable(sessions),
+    activeSessionCount: sessions.length,
+    pendingApprovalCount: _totalPendingApprovals(
+      sessions,
+      pendingApprovalsBySession,
+    ),
+  );
+}
+
+HubNodeInfo? _projectApprovalRequested({
+  required HubNodeInfo currentNode,
+  required HubEnvelope envelope,
+  required String sessionId,
+  required Map<String, Map<String, String>> pendingApprovalsBySession,
+}) {
+  final payload = envelope.payload;
+  final requestId =
+      _nonEmpty((payload['requestId'] ?? payload['id']) as String?) ??
+      'pending_${envelope.id}';
+  final kind = ((payload['kind'] as String?) ?? 'permission').toLowerCase();
+  pendingApprovalsBySession.putIfAbsent(
+    sessionId,
+    () => <String, String>{},
+  )[requestId] = kind;
+
+  return _applyApprovalFlags(
+    currentNode: currentNode,
+    envelope: envelope,
+    sessionId: sessionId,
+    pendingApprovalsBySession: pendingApprovalsBySession,
+  );
+}
+
+HubNodeInfo? _projectApprovalResolved({
+  required HubNodeInfo currentNode,
+  required HubEnvelope envelope,
+  required String sessionId,
+  required Map<String, Map<String, String>> pendingApprovalsBySession,
+}) {
+  final payload = envelope.payload;
+  final requestId = _nonEmpty(
+    (payload['requestId'] ?? payload['id']) as String?,
+  );
+  if (requestId == null) {
+    pendingApprovalsBySession.remove(sessionId);
+  } else {
+    final map = pendingApprovalsBySession[sessionId];
+    map?.remove(requestId);
+    if (map != null && map.isEmpty) {
+      pendingApprovalsBySession.remove(sessionId);
+    }
+  }
+
+  return _applyApprovalFlags(
+    currentNode: currentNode,
+    envelope: envelope,
+    sessionId: sessionId,
+    pendingApprovalsBySession: pendingApprovalsBySession,
+  );
+}
+
+HubNodeInfo? _applyApprovalFlags({
+  required HubNodeInfo currentNode,
+  required HubEnvelope envelope,
+  required String sessionId,
+  required Map<String, Map<String, String>> pendingApprovalsBySession,
+}) {
+  final sessions = List<HubRemoteSession>.of(currentNode.sessions);
+  final idx = sessions.indexWhere((s) => s.id == sessionId);
+  final tracked = pendingApprovalsBySession[sessionId];
+  final nextHasPerm = _hasApprovalKind(tracked, isQuestion: false);
+  final nextHasQuest = _hasApprovalKind(tracked, isQuestion: true);
+
+  var changed = false;
+  if (idx >= 0) {
+    final existing = sessions[idx];
+    if (existing.hasPendingPermission != nextHasPerm ||
+        existing.hasPendingQuestion != nextHasQuest) {
+      sessions[idx] = _rebuildSession(
+        existing,
+        hasPendingPermission: nextHasPerm,
+        hasPendingQuestion: nextHasQuest,
+        updatedAt: _parseEnvelopeTimestamp(envelope),
+      );
+      changed = true;
+    }
+  }
+
+  final nextPendingCount = _totalPendingApprovals(
+    sessions,
+    pendingApprovalsBySession,
+  );
+  if (!changed && nextPendingCount == currentNode.pendingApprovalCount) {
+    return null;
+  }
+
+  return currentNode.copyWith(
+    sessions: List<HubRemoteSession>.unmodifiable(sessions),
+    activeSessionCount: sessions.length,
+    pendingApprovalCount: nextPendingCount,
+  );
+}
+
+bool _hasApprovalKind(
+  Map<String, String>? tracked, {
+  required bool isQuestion,
+}) {
+  if (tracked == null || tracked.isEmpty) return false;
+  return tracked.values.any(
+    (k) => isQuestion ? k == 'question' : k != 'question',
+  );
+}
+
+int _totalPendingApprovals(
+  List<HubRemoteSession> sessions,
+  Map<String, Map<String, String>> pendingApprovalsBySession,
+) {
+  var total = 0;
+  final countedSessions = <String>{};
+  for (final entry in pendingApprovalsBySession.entries) {
+    if (entry.value.isNotEmpty) {
+      total += entry.value.length;
+      countedSessions.add(entry.key);
+    }
+  }
+  for (final s in sessions) {
+    if (countedSessions.contains(s.id)) continue;
+    if (s.hasPendingPermission) total += 1;
+    if (s.hasPendingQuestion) total += 1;
+  }
+  return total;
+}
+
+({String? id, String? label}) _extractModelFromConfigOptions(Object? raw) {
+  if (raw is! List) return (id: null, label: null);
+  for (final item in raw) {
+    if (item is! Map) continue;
+    final map = item.map((k, v) => MapEntry(k.toString(), v));
+    final category = (map['category'] as String?)?.trim().toLowerCase() ?? '';
+    final id = (map['id'] as String?)?.trim().toLowerCase() ?? '';
+    if (category != 'model' && id != 'model') continue;
+    final currentValue = _nonEmpty(map['currentValue'] as String?);
+    if (currentValue == null) return (id: null, label: null);
+    String? label;
+    final opts = map['options'];
+    if (opts is List) {
+      for (final opt in opts) {
+        if (opt is! Map) continue;
+        final optVal = (opt['value'] as String?)?.trim();
+        if (optVal == currentValue) {
+          label = _nonEmpty((opt['name'] ?? opt['label']) as String?);
+          break;
+        }
+      }
+    }
+    return (id: currentValue, label: label ?? currentValue);
+  }
+  return (id: null, label: null);
+}
+
+HubRemoteSession _rebuildSession(
+  HubRemoteSession base, {
+  String? title,
+  String? status,
+  int? entryCount,
+  bool? hasPendingPermission,
+  bool? hasPendingQuestion,
+  String? currentModelId,
+  String? currentModelLabel,
+  DateTime? updatedAt,
+}) => HubRemoteSession(
+  id: base.id,
+  nodeId: base.nodeId,
+  title: title ?? base.title,
+  agentId: base.agentId,
+  status: status ?? base.status,
+  workspacePath: base.workspacePath,
+  projectId: base.projectId,
+  worktreeBranch: base.worktreeBranch,
+  hasWorkspace: base.hasWorkspace,
+  pinned: base.pinned,
+  isActive: base.isActive,
+  entryCount: entryCount ?? base.entryCount,
+  queuedPromptCount: base.queuedPromptCount,
+  hasPendingPermission: hasPendingPermission ?? base.hasPendingPermission,
+  hasPendingQuestion: hasPendingQuestion ?? base.hasPendingQuestion,
+  currentModelId: currentModelId ?? base.currentModelId,
+  currentModelLabel: currentModelLabel ?? base.currentModelLabel,
+  currentModeId: base.currentModeId,
+  currentThoughtLevelLabel: base.currentThoughtLevelLabel,
+  mainlineEpoch: base.mainlineEpoch,
+  activeBranchCount: base.activeBranchCount,
+  updatedAt: updatedAt ?? base.updatedAt,
+);
+
+String? _nonEmpty(String? value) {
+  final trimmed = value?.trim();
+  return (trimmed == null || trimmed.isEmpty) ? null : trimmed;
+}
+
+DateTime? _parseDateTime(Object? raw) {
+  if (raw is String && raw.trim().isNotEmpty) {
+    return DateTime.tryParse(raw.trim());
+  }
+  return null;
+}
+
+DateTime _parseEnvelopeTimestamp(HubEnvelope env) => env.timestamp;

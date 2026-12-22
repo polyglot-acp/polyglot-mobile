@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
@@ -515,37 +517,51 @@ final class _BranchFanoutSheetState extends State<_BranchFanoutSheet> {
           if ((modelOpt != null && modelOpt.options.isNotEmpty) ||
               (thoughtOpt != null && thoughtOpt.options.isNotEmpty)) ...[
             const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              children: [
-                if (modelOpt != null && modelOpt.options.isNotEmpty)
-                  _buildCompactDropdown(
-                    colors,
-                    key: ValueKey<String>('fanout-model-$index'),
-                    icon: Icons.auto_awesome_outlined,
-                    value:
-                        modelOpt.options.any((c) => c.value == target.modelId)
-                        ? target.modelId
-                        : modelOpt.options.first.value,
-                    choices: modelOpt.options,
-                    onChanged: (v) => setState(() => target.modelId = v),
-                  ),
-                if (thoughtOpt != null && thoughtOpt.options.isNotEmpty)
-                  _buildCompactDropdown(
-                    colors,
-                    key: ValueKey<String>('fanout-thought-$index'),
-                    icon: Icons.psychology_alt_outlined,
-                    value:
-                        thoughtOpt.options.any(
-                          (c) => c.value == target.thoughtLevel,
-                        )
-                        ? target.thoughtLevel
-                        : thoughtOpt.options.first.value,
-                    choices: thoughtOpt.options,
-                    onChanged: (v) => setState(() => target.thoughtLevel = v),
-                  ),
-              ],
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final avail = constraints.maxWidth.isFinite
+                    ? constraints.maxWidth
+                    : 280.0;
+                final modelMaxWidth = math.min(avail, 220.0);
+                final thoughtMaxWidth = math.min(avail, 160.0);
+                return Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    if (modelOpt != null && modelOpt.options.isNotEmpty)
+                      _buildCompactDropdown(
+                        colors,
+                        key: ValueKey<String>('fanout-model-$index'),
+                        icon: Icons.auto_awesome_outlined,
+                        maxWidth: modelMaxWidth,
+                        value:
+                            modelOpt.options.any(
+                              (c) => c.value == target.modelId,
+                            )
+                            ? target.modelId
+                            : modelOpt.options.first.value,
+                        choices: modelOpt.options,
+                        onChanged: (v) => setState(() => target.modelId = v),
+                      ),
+                    if (thoughtOpt != null && thoughtOpt.options.isNotEmpty)
+                      _buildCompactDropdown(
+                        colors,
+                        key: ValueKey<String>('fanout-thought-$index'),
+                        icon: Icons.psychology_alt_outlined,
+                        maxWidth: thoughtMaxWidth,
+                        value:
+                            thoughtOpt.options.any(
+                              (c) => c.value == target.thoughtLevel,
+                            )
+                            ? target.thoughtLevel
+                            : thoughtOpt.options.first.value,
+                        choices: thoughtOpt.options,
+                        onChanged: (v) =>
+                            setState(() => target.thoughtLevel = v),
+                      ),
+                  ],
+                );
+              },
             ),
           ],
         ],
@@ -557,43 +573,54 @@ final class _BranchFanoutSheetState extends State<_BranchFanoutSheet> {
     PolyglotColors colors, {
     required Key key,
     required IconData icon,
+    required double maxWidth,
     required String? value,
     required List<HubRemoteConfigChoice> choices,
     required ValueChanged<String?> onChanged,
   }) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-      decoration: BoxDecoration(
-        color: colors.bgCanvas,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: colors.borderSubtle),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 12.5, color: colors.textMuted),
-          const SizedBox(width: 5),
-          DropdownButtonHideUnderline(
-            child: DropdownButton<String>(
-              key: key,
-              value: value,
-              isDense: true,
-              dropdownColor: colors.bgElevated,
-              style: PolyglotTypography.uiLabel(
-                colors.textSecondary,
-                size: 11.5,
-              ),
-              items: [
-                for (final c in choices)
-                  DropdownMenuItem<String>(
-                    value: c.value,
-                    child: Text(c.name, overflow: TextOverflow.ellipsis),
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxWidth: maxWidth),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+        decoration: BoxDecoration(
+          color: colors.bgCanvas,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: colors.borderSubtle),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 12.5, color: colors.textMuted),
+            const SizedBox(width: 5),
+            Expanded(
+              child: DropdownButtonHideUnderline(
+                child: DropdownButton<String>(
+                  key: key,
+                  value: value,
+                  isDense: true,
+                  isExpanded: true,
+                  dropdownColor: colors.bgElevated,
+                  style: PolyglotTypography.uiLabel(
+                    colors.textSecondary,
+                    size: 11.5,
                   ),
-              ],
-              onChanged: onChanged,
+                  items: [
+                    for (final c in choices)
+                      DropdownMenuItem<String>(
+                        value: c.value,
+                        child: Text(
+                          c.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                  ],
+                  onChanged: onChanged,
+                ),
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

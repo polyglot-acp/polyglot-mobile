@@ -234,11 +234,9 @@ final class _ImageAttachmentChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = context.colors;
     File? localFile;
-    if (!kIsWeb && item.localPath.isNotEmpty) {
-      final candidate = File(item.localPath);
-      if (candidate.existsSync()) {
-        localFile = candidate;
-      }
+    final trimmedPath = item.localPath.trim();
+    if (!kIsWeb && trimmedPath.isNotEmpty) {
+      localFile = File(trimmedPath);
     }
 
     return SizedBox(

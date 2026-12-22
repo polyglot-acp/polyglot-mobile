@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_core/polyglot_core.dart';
@@ -6,6 +7,7 @@ import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../state/local_acpd_service.dart';
 import '../state/pda_controller.dart';
+import '../state/pda_session_mirror.dart';
 import 'chat_screen.dart';
 import 'project_folder_groups.dart';
 import 'sheets/local_providers_sheet.dart';
@@ -766,20 +768,58 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
     required HubRemoteSession session,
   }) {
     final colors = context.colors;
-    final isRunning = isSessionRunning(session);
-    final needsAction = isSessionNeedsAction(session);
+    final mirror = widget.controller.mirrorFor(node.nodeId, session.id);
+    final resolved = widget.controller.resolveRunStatus(
+      node.nodeId,
+      session.id,
+    );
+    final liveHeader = mirror?.header;
+
+    final liveTitle = liveHeader?.title.trim();
+    final effectiveTitle = (liveTitle != null && liveTitle.isNotEmpty)
+        ? liveTitle
+        : (session.title.trim().isEmpty
+              ? 'Untitled session'
+              : session.title.trim());
+
+    final effectiveEntryCount = math.max(
+      session.entryCount,
+      math.max(liveHeader?.entryCount ?? 0, mirror?.entries.length ?? 0),
+    );
+
+    final liveModelLabel = liveHeader?.currentModelLabel?.trim();
+    final effectiveModelLabel =
+        (liveModelLabel != null && liveModelLabel.isNotEmpty)
+        ? liveModelLabel
+        : session.currentModelLabel;
+
+    final liveUpdatedAt = liveHeader?.updatedAt;
+    final effectiveUpdatedAt =
+        (liveUpdatedAt != null &&
+            (session.updatedAt == null ||
+                liveUpdatedAt.isAfter(session.updatedAt!)))
+        ? liveUpdatedAt
+        : session.updatedAt;
+
+    final needsAction =
+        isSessionNeedsAction(session) ||
+        (mirror != null && mirror.pendingApprovals.isNotEmpty) ||
+        resolved.phase == PdaRunPhase.needsApproval;
+    final isRunning =
+        !needsAction && (isSessionRunning(session) || resolved.isActive);
+    final isError =
+        resolved.phase == PdaRunPhase.error || session.status == 'error';
     final dotColor = needsAction
         ? colors.accentPrimary
         : isRunning
         ? colors.accentSecondary
-        : session.status == 'error'
+        : isError
         ? colors.statusDanger
         : colors.statusOk;
 
     final metaParts = <String>[];
-    if (session.currentModelLabel != null &&
-        session.currentModelLabel!.isNotEmpty) {
-      metaParts.add(session.currentModelLabel!);
+    if (effectiveModelLabel != null && effectiveModelLabel.isNotEmpty) {
+      metaParts.add(effectiveModelLabel);
     } else if (session.agentId.isNotEmpty) {
       metaParts.add(session.agentId);
     }
@@ -801,7 +841,7 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
       }
     }
 
-    final relTime = formatCompactRelativeTime(session.updatedAt);
+    final relTime = formatCompactRelativeTime(effectiveUpdatedAt);
     if (relTime.isNotEmpty && !isRunning && !needsAction) {
       metaParts.add(relTime);
     }
@@ -830,9 +870,7 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
                   const SizedBox(width: 9),
                   Expanded(
                     child: Text(
-                      session.title.trim().isEmpty
-                          ? 'Untitled session'
-                          : session.title.trim(),
+                      effectiveTitle,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: PolyglotTypography.body(
@@ -844,7 +882,7 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
                   ),
                   const SizedBox(width: 8),
                   Text(
-                    '${session.entryCount}',
+                    '$effectiveEntryCount',
                     style: PolyglotTypography.monoBadge(
                       colors.textMuted,
                       size: 10.5,

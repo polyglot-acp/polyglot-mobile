@@ -222,11 +222,15 @@ void showPdaSettingsSheet(BuildContext context, PdaController controller) {
                   const SizedBox(height: 6),
                   TextButton(
                     onPressed: () {
+                      final localVer = controller.selfUpdater.localVersion;
+                      final appVersion = localVer.versionCode > 0
+                          ? '${localVer.versionName}+${localVer.versionCode}'
+                          : localVer.versionName;
                       Navigator.of(sheetCtx).pop();
                       showLicensePage(
                         context: context,
                         applicationName: 'Polyglot PDA',
-                        applicationVersion: '0.1.0',
+                        applicationVersion: appVersion,
                       );
                     },
                     child: Text(
@@ -1429,7 +1433,9 @@ final class _PhoneUseCard extends StatelessWidget {
               ? '${status.screenWidthPx}×${status.screenHeightPx}'
               : 'Ready';
           final shot = status.supportsScreenshot ? 'Screenshot OK' : 'API <30';
-          statusLine = 'Tier 1 Active · $size · $shot · 9 pu_* MCP tools';
+          statusLine =
+              'Tier 1 Active · $size · $shot · '
+              '${controller.mcpPhoneUseToolCount} pu_* MCP tools';
         } else {
           dotColor = c.accentPrimary;
           statusLine =
