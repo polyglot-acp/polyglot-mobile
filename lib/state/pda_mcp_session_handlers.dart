@@ -1,0 +1,775 @@
+part of 'pda_mcp_server.dart';
+
+/// Local session CRUD, transcript reading, search, diff, prompt dispatch,
+/// and payload serialization helpers for [PdaMcpServer].
+extension _PdaMcpSessionHandlers on PdaMcpServer {
+  Future<PdaMcpToolResult> _createLocalSession(Map<String, Object?> args) async {
+    final rawWs = args['workspacePath'] ?? args['folderPath'];
+    final wsPath = rawWs is String && rawWs.trim().isNotEmpty
+        ? rawWs.trim()
+        : null;
+    if (wsPath != null && args['createFolderIfMissing'] == true) {
+      final dir = Directory(wsPath);
+      if (!dir.existsSync()) {
+        try {
+          dir.createSync(recursive: true);
+        } catch (err) {
+          return PdaMcpToolResult.error(
+            HttpStatus.internalServerError,
+            'Failed creating workspace "$wsPath": $err',
+          );
+        }
+      }
+    }
+    try {
+      final created = await delegate.createSession(
+        nodeId: kLocalPhoneNodeId,
+        agentId: args['agentId'] is String ? args['agentId']! as String : null,
+        projectId: args['projectId'] is String
+            ? args['projectId']! as String
+            : null,
+        workspacePath: wsPath,
+        title: args['title'] is String ? args['title']! as String : null,
+        bypassPermissions: args['bypassPermissions'] == true,
+      );
+      return PdaMcpToolResult.created(<String, Object?>{
+        'ok': true,
+        'nodeId': kLocalPhoneNodeId,
+        'session': _serializeHubSession(created),
+      });
+    } catch (err) {
+      return PdaMcpToolResult.error(HttpStatus.internalServerError, err.toString());
+    }
+  }
+
+  Future<PdaMcpToolResult> _updateLocalSession(Map<String, Object?> args) async {
+    final sessionId = _PdaMcpAppDispatch._extractSessionIdArg(args);
+    if (sessionId == null) {
+      return PdaMcpToolResult.error(
+        HttpStatus.badRequest,
+        'Missing required string argument "id".',
+      );
+    }
+    if (!_hasLocalSession(sessionId)) {
+      return PdaMcpToolResult.error(
+        HttpStatus.notFound,
+        'Session not found: $sessionId',
+      );
+    }
+    try {
+      await delegate.updateLocalSessionMetadata(
+        sessionId: sessionId,
+        title: args['title'] is String ? args['title']! as String : null,
+        pinned: args['pinned'] is bool ? args['pinned']! as bool : null,
+      );
+      return PdaMcpToolResult.ok(<String, Object?>{
+        'ok': true,
+        'sessionId': sessionId,
+        'updated': true,
+      });
+    } catch (err) {
+      return PdaMcpToolResult.error(HttpStatus.internalServerError, err.toString());
+    }
+  }
+
+  Future<PdaMcpToolResult> _deleteLocalSession(Map<String, Object?> args) async {
+    final sessionId = _PdaMcpAppDispatch._extractSessionIdArg(args);
+    if (sessionId == null) {
+      return PdaMcpToolResult.error(
+        HttpStatus.badRequest,
+        'Missing required string argument "id".',
+      );
+    }
+    if (!_hasLocalSession(sessionId)) {
+      return PdaMcpToolResult.error(
+        HttpStatus.notFound,
+        'Session not found: $sessionId',
+      );
+    }
+    try {
+      await delegate.deleteLocalSession(sessionId);
+      return const PdaMcpToolResult.ok(<String, Object?>{
+        'ok': true,
+        'deleted': true,
+      });
+    } catch (err) {
+      return PdaMcpToolResult.error(HttpStatus.internalServerError, err.toString());
+    }
+  }
+
+  PdaMcpToolResult _readLocalSession(Map<String, Object?> args) {
+    final sessionId = _PdaMcpAppDispatch._extractSessionIdArg(args);
+    if (sessionId == null) {
+      return PdaMcpToolResult.error(
+        HttpStatus.badRequest,
+        'Missing required string argument "id" (or "sessionId").',
+      );
+    }
+    final record = delegate.localSessionRecords[sessionId];
+    final mirror = delegate.mirrorFor(kLocalPhoneNodeId, sessionId);
+    HubRemoteSession? header = mirror?.header;
+    if (header == null && delegate.localNode != null) {
+      for (final s in delegate.localNode!.sessions) {
+        if (s.id == sessionId) {
+          header = s;
+          break;
+        }
+      }
+    }
+    if (record == null && mirror == null && header == null) {
+      return PdaMcpToolResult.error(
+        HttpStatus.notFound,
+        'Session not found: $sessionId',
+      );
+    }
+
+    // Prefer live mirror entries when populated (captures in-flight streaming);
+    // fall back to persisted LocalSessionRecord entries when unsubscribed.
+    final List<Map<String, Object?>> rawEntries;
+    if (mirror != null &&
+        mirror.entries.isNotEmpty &&
+        (record == null || mirror.entries.length >= record.entries.length)) {
+      rawEntries = mirror.entries
+          .map(_mirrorEntryToRawMap)
+          .toList(growable: false);
+    } else if (record != null) {
+      rawEntries = record.entries;
+    } else {
+      rawEntries = const <Map<String, Object?>>[];
+    }
+
+    final livePlan = delegate.planFor(kLocalPhoneNodeId, sessionId);
+    final effectivePlan = livePlan.isNotEmpty
+        ? livePlan
+        : (record?.plan ?? const <Map<String, Object?>>[]);
+
+    final effectiveHeader =
+        header ??
+        (record != null
+            ? HubRemoteSession(
+                id: record.sessionId,
+                nodeId: kLocalPhoneNodeId,
+                title: record.customTitle?.trim().isNotEmpty == true
+                    ? record.customTitle!.trim()
+                    : (record.title.trim().isNotEmpty
+                          ? record.title.trim()
+                          : 'Local Session'),
+                agentId: record.agentId,
+                status: 'idle',
+                workspacePath: record.workspacePath,
+                projectId: record.projectId,
+                entryCount: rawEntries.length,
+                updatedAt: record.sortTimestamp(),
+              )
+            : null);
+
+    final tailTurns = (args['tailTurns'] is num
+            ? (args['tailTurns']! as num).toInt()
+            : 12)
+        .clamp(1, 100);
+    final fromEntry = args['fromEntry'] is num
+        ? (args['fromEntry']! as num).toInt()
+        : null;
+    final maxEntries = (args['maxEntries'] is num
+            ? (args['maxEntries']! as num).toInt()
+            : 80)
+        .clamp(1, 200);
+    final maxChars = (args['maxCharsPerEntry'] is num
+            ? (args['maxCharsPerEntry']! as num).toInt()
+            : 8000)
+        .clamp(256, 32000);
+
+    return _buildReadSessionPayload(
+      nodeId: kLocalPhoneNodeId,
+      sessionId: sessionId,
+      header: effectiveHeader,
+      rawEntries: rawEntries,
+      plan: effectivePlan,
+      tailTurns: tailTurns,
+      fromEntry: fromEntry,
+      maxEntries: maxEntries,
+      includeThoughts: args['includeThoughts'] == true,
+      includeToolOutput: args['includeToolOutput'] == true,
+      includePlan: args['includePlan'] is bool
+          ? args['includePlan']! as bool
+          : true,
+      includeDiffs: args['includeDiffs'] == true,
+      maxCharsPerEntry: maxChars,
+    );
+  }
+
+  PdaMcpToolResult _buildReadSessionPayload({
+    required String nodeId,
+    required String sessionId,
+    required HubRemoteSession? header,
+    required List<Map<String, Object?>> rawEntries,
+    required List<Map<String, Object?>> plan,
+    required int tailTurns,
+    required int? fromEntry,
+    required int maxEntries,
+    required bool includeThoughts,
+    required bool includeToolOutput,
+    required bool includePlan,
+    required bool includeDiffs,
+    required int maxCharsPerEntry,
+  }) {
+    final visibleEntries = rawEntries
+        .where((e) => e['detached'] != true)
+        .toList(growable: false);
+
+    final turnIndices = List<int>.filled(visibleEntries.length, 0);
+    final turnStartOffsets = <int>[];
+    var currentTurn = 0;
+    for (var i = 0; i < visibleEntries.length; i++) {
+      final t = (visibleEntries[i]['type'] as String?) ?? '';
+      if (t == 'user_prompt' || t == 'user_message' || t == 'user') {
+        currentTurn++;
+        turnStartOffsets.add(i);
+      }
+      turnIndices[i] = currentTurn;
+    }
+
+    int startIndex;
+    if (fromEntry != null) {
+      startIndex = fromEntry.clamp(0, visibleEntries.length);
+    } else if (turnStartOffsets.length > tailTurns) {
+      startIndex = turnStartOffsets[turnStartOffsets.length - tailTurns];
+    } else {
+      startIndex = 0;
+    }
+
+    final serialized = <Map<String, Object?>>[];
+    var nextIndex = startIndex;
+    for (var i = startIndex; i < visibleEntries.length; i++) {
+      nextIndex = i + 1;
+      final raw = visibleEntries[i];
+      final type = (raw['type'] as String?) ?? '';
+      if (!includeThoughts &&
+          (type == 'thought' || type == 'agent_thought')) {
+        continue;
+      }
+      if ((type == 'local_shell' || type == 'shell_command') &&
+          raw['sharedWithAgent'] == false) {
+        continue;
+      }
+      serialized.add(
+        _serializeTranscriptEntry(
+          raw,
+          index: i,
+          turnIndex: turnIndices[i],
+          includeToolOutput: includeToolOutput,
+          maxChars: maxCharsPerEntry,
+        ),
+      );
+      if (serialized.length >= maxEntries) break;
+    }
+
+    final payload = <String, Object?>{
+      'ok': true,
+      'nodeId': nodeId,
+      'scope': 'mainline',
+      'session': header != null
+          ? _serializeHubSession(header)
+          : <String, Object?>{'id': sessionId, 'nodeId': nodeId},
+      'totalEntries': visibleEntries.length,
+      'totalTurns': currentTurn,
+      'returnedFromIndex': startIndex,
+      'nextEntryIndex': nextIndex,
+      'hasMore': nextIndex < visibleEntries.length,
+      'entries': serialized,
+    };
+
+    if (includePlan) {
+      payload['plan'] = plan;
+    }
+    if (includeDiffs) {
+      payload['diffs'] = _extractDiffSummaries(
+        visibleEntries,
+        includeContent: false,
+        maxChars: 6000,
+      );
+    }
+    return PdaMcpToolResult.ok(payload);
+  }
+
+  PdaMcpToolResult _searchLocalSessions(Map<String, Object?> args) {
+    final rawQuery = args['query'] ?? args['q'];
+    if (rawQuery is! String || rawQuery.trim().isEmpty) {
+      return PdaMcpToolResult.error(
+        HttpStatus.badRequest,
+        'Missing required string argument "query".',
+      );
+    }
+    final query = rawQuery.trim();
+    final tokens = query
+        .toLowerCase()
+        .split(RegExp(r'\s+'))
+        .where((t) => t.isNotEmpty)
+        .toList(growable: false);
+    final projectFilter = args['projectId'] is String &&
+            (args['projectId']! as String).trim().isNotEmpty
+        ? (args['projectId']! as String).trim()
+        : null;
+    final limit = (args['limit'] is num ? (args['limit']! as num).toInt() : 20)
+        .clamp(1, 100);
+
+    final hits = <Map<String, Object?>>[];
+    final records = delegate.localSessionRecords.values.toList()
+      ..sort((a, b) => b.sortTimestamp().compareTo(a.sortTimestamp()));
+
+    for (final rec in records) {
+      if (projectFilter != null && rec.projectId != projectFilter) continue;
+      final title = rec.customTitle?.trim().isNotEmpty == true
+          ? rec.customTitle!.trim()
+          : rec.title.trim();
+
+      var matchCount = 0;
+      String? bestSnippet;
+      String? matchedEntryId;
+
+      if (_matchesAllTokens(title.toLowerCase(), tokens)) {
+        matchCount++;
+        bestSnippet = title;
+      }
+
+      for (final entry in rec.entries) {
+        if (entry['detached'] == true) continue;
+        final text = _extractEntrySearchableText(entry);
+        if (text.isEmpty) continue;
+        final lower = text.toLowerCase();
+        if (_matchesAllTokens(lower, tokens)) {
+          matchCount++;
+          bestSnippet ??= _buildSnippet(text, tokens.first);
+          matchedEntryId ??= entry['id'] as String?;
+        }
+      }
+
+      if (matchCount > 0) {
+        hits.add(<String, Object?>{
+          'nodeId': kLocalPhoneNodeId,
+          'sessionId': rec.sessionId,
+          'sessionTitle': title.isNotEmpty ? title : 'Local Session',
+          if (rec.projectId != null) 'projectId': rec.projectId,
+          'workspacePath': rec.workspacePath,
+          'activeAgentId': rec.agentId,
+          'entryId': ?matchedEntryId,
+          'snippet': bestSnippet ?? '',
+          'matchCount': matchCount,
+          'updatedAt': rec.sortTimestamp().toIso8601String(),
+        });
+        if (hits.length >= limit) break;
+      }
+    }
+
+    return PdaMcpToolResult.ok(<String, Object?>{
+      'ok': true,
+      'nodeId': kLocalPhoneNodeId,
+      'query': query,
+      'projectId': ?projectFilter,
+      'totalHits': hits.length,
+      'hits': hits,
+    });
+  }
+
+  Future<PdaMcpToolResult> _searchAllNodesSessions(
+    Map<String, Object?> args, {
+    String? callerSessionId,
+  }) async {
+    final localResult = _searchLocalSessions(args);
+    if (!localResult.isSuccess) return localResult;
+
+    final query = ((args['query'] ?? args['q']) as String).trim();
+    final limit = (args['limit'] is num ? (args['limit']! as num).toInt() : 20)
+        .clamp(1, 100);
+    final combinedHits = <Map<String, Object?>>[
+      if (localResult.body['hits'] is List)
+        ...(localResult.body['hits']! as List)
+            .whereType<Map<Object?, Object?>>()
+            .map((m) => m.map((k, v) => MapEntry(k.toString(), v))),
+    ];
+
+    final remoteNodes = delegate.allNodes
+        .where((n) => n.nodeId != kLocalPhoneNodeId && n.online)
+        .toList(growable: false);
+
+    if (remoteNodes.isNotEmpty && delegate.isHubConnected) {
+      final remoteArgs = Map<String, Object?>.of(args)..remove('nodeId');
+      final remoteResults = await Future.wait(
+        remoteNodes.map(
+          (node) => delegate
+              .callRemoteMcpTool(
+                nodeId: node.nodeId,
+                toolName: 'polyglot_search_sessions',
+                args: remoteArgs,
+                callerSessionId: callerSessionId,
+              )
+              .then((res) => (node: node, res: res))
+              .catchError(
+                (_) => (
+                  node: node,
+                  res: PdaMcpToolResult.error(
+                    HttpStatus.badGateway,
+                    'Remote search failed',
+                  ),
+                ),
+              ),
+        ),
+      );
+      for (final item in remoteResults) {
+        if (!item.res.isSuccess) continue;
+        final rawHits = item.res.body['hits'];
+        if (rawHits is! List) continue;
+        for (final h in rawHits) {
+          if (h is Map<Object?, Object?>) {
+            combinedHits.add(<String, Object?>{
+              ...h.map((k, v) => MapEntry(k.toString(), v)),
+              'nodeId': item.node.nodeId,
+              'nodeName': item.node.name,
+            });
+          }
+        }
+      }
+    }
+
+    combinedHits.sort((a, b) {
+      final ta = DateTime.tryParse((a['updatedAt'] as String?) ?? '') ??
+          DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
+      final tb = DateTime.tryParse((b['updatedAt'] as String?) ?? '') ??
+          DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
+      return tb.compareTo(ta);
+    });
+
+    return PdaMcpToolResult.ok(<String, Object?>{
+      'ok': true,
+      'nodeId': 'all',
+      'query': query,
+      'totalHits': combinedHits.length,
+      'hits': combinedHits.take(limit).toList(growable: false),
+    });
+  }
+
+  PdaMcpToolResult _readLocalSessionDiffs(Map<String, Object?> args) {
+    final sessionId = _PdaMcpAppDispatch._extractSessionIdArg(args);
+    if (sessionId == null) {
+      return PdaMcpToolResult.error(
+        HttpStatus.badRequest,
+        'Missing required string argument "id" (or "sessionId").',
+      );
+    }
+    final record = delegate.localSessionRecords[sessionId];
+    final mirror = delegate.mirrorFor(kLocalPhoneNodeId, sessionId);
+    if (record == null && mirror == null) {
+      return PdaMcpToolResult.error(
+        HttpStatus.notFound,
+        'Session not found: $sessionId',
+      );
+    }
+
+    final rawEntries = (mirror != null && mirror.entries.isNotEmpty)
+        ? mirror.entries.map(_mirrorEntryToRawMap).toList(growable: false)
+        : (record?.entries ?? const <Map<String, Object?>>[]);
+    final includeContent = args['includeContent'] == true;
+    final maxChars = (args['maxCharsPerDiff'] is num
+            ? (args['maxCharsPerDiff']! as num).toInt()
+            : 6000)
+        .clamp(256, 24000);
+    final diffs = _extractDiffSummaries(
+      rawEntries,
+      includeContent: includeContent,
+      maxChars: maxChars,
+    );
+
+    return PdaMcpToolResult.ok(<String, Object?>{
+      'ok': true,
+      'nodeId': kLocalPhoneNodeId,
+      'sessionId': sessionId,
+      'sessionTitle':
+          mirror?.header?.title ?? record?.title ?? 'Local Session',
+      'workspacePath':
+          mirror?.header?.workspacePath ?? record?.workspacePath ?? '',
+      'diffCount': diffs.length,
+      'diffs': diffs,
+    });
+  }
+
+  Future<PdaMcpToolResult> _sendToLocalSession(
+    Map<String, Object?> args, {
+    String? callerSessionId,
+  }) async {
+    final rawPrompt = args['prompt'] ?? args['message'] ?? args['text'];
+    if (rawPrompt is! String || rawPrompt.trim().isEmpty) {
+      return PdaMcpToolResult.error(
+        HttpStatus.badRequest,
+        'Missing required non-empty string argument "prompt".',
+      );
+    }
+    final prompt = rawPrompt.trim();
+    var targetSessionId = _PdaMcpAppDispatch._extractSessionIdArg(args);
+
+    if (targetSessionId != null &&
+        callerSessionId != null &&
+        targetSessionId == callerSessionId) {
+      return PdaMcpToolResult.error(
+        HttpStatus.conflict,
+        'Self-dispatch blocked: cannot send a prompt to the calling session itself.',
+      );
+    }
+
+    var createdNew = false;
+    if (targetSessionId == null) {
+      final rawWs = args['workspacePath'] ?? args['folderPath'];
+      try {
+        final created = await delegate.createSession(
+          nodeId: kLocalPhoneNodeId,
+          agentId: args['agentId'] is String ? args['agentId']! as String : null,
+          projectId: args['projectId'] is String
+              ? args['projectId']! as String
+              : null,
+          workspacePath: rawWs is String ? rawWs : null,
+          title: args['title'] is String ? args['title']! as String : null,
+        );
+        targetSessionId = created.id;
+        createdNew = true;
+      } catch (err) {
+        return PdaMcpToolResult.error(
+          HttpStatus.internalServerError,
+          'Failed creating target local session: $err',
+        );
+      }
+    } else if (!_hasLocalSession(targetSessionId)) {
+      return PdaMcpToolResult.error(
+        HttpStatus.notFound,
+        'Target session not found: $targetSessionId',
+      );
+    }
+
+    try {
+      await delegate.sendLocalPrompt(
+        sessionId: targetSessionId,
+        prompt: prompt,
+      );
+    } catch (err) {
+      return PdaMcpToolResult.error(
+        HttpStatus.internalServerError,
+        'Failed dispatching prompt: $err',
+      );
+    }
+
+    final waitForTurn = args['waitForTurn'] == true;
+    String? reply;
+    if (waitForTurn) {
+      final timeoutSec = (args['timeoutSec'] is num
+              ? (args['timeoutSec']! as num).toInt()
+              : 120)
+          .clamp(5, 600);
+      reply = await delegate.waitForLocalTurnCompletion(
+        sessionId: targetSessionId,
+        timeout: Duration(seconds: timeoutSec),
+      );
+    }
+
+    return PdaMcpToolResult.ok(<String, Object?>{
+      'ok': true,
+      'nodeId': kLocalPhoneNodeId,
+      'sessionId': targetSessionId,
+      'created': createdNew,
+      'dispatched': true,
+      if (waitForTurn) 'completed': reply != null,
+      'reply': ?reply,
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Serialization & Helper Utilities
+  // ---------------------------------------------------------------------------
+
+  static Map<String, Object?> _serializeHubSession(HubRemoteSession s) =>
+      <String, Object?>{
+        'id': s.id,
+        'nodeId': s.nodeId,
+        'title': s.title,
+        'status': s.status,
+        'agentId': s.agentId,
+        if (s.projectId != null) 'projectId': s.projectId,
+        if (s.workspacePath.isNotEmpty) 'workspacePath': s.workspacePath,
+        'entryCount': s.entryCount,
+        if (s.currentModelLabel != null)
+          'currentModelLabel': s.currentModelLabel,
+        if (s.updatedAt != null)
+          'updatedAt': s.updatedAt!.toUtc().toIso8601String(),
+      };
+
+  static Map<String, Object?> _mirrorEntryToRawMap(
+    HubRemoteTranscriptEntry e,
+  ) => <String, Object?>{
+    'id': e.id,
+    'type': e.type,
+    'text': e.text,
+    if (e.title != null) 'title': e.title,
+    if (e.kind != null) 'kind': e.kind,
+    if (e.status != null) 'status': e.status,
+    if (e.output != null) 'output': e.output,
+    if (e.command != null) 'command': e.command,
+    if (e.exitCode != null) 'exitCode': e.exitCode,
+    'isStreaming': e.isStreaming,
+    'isRunning': e.isRunning,
+    'sharedWithAgent': e.sharedWithAgent,
+    'timestamp': e.timestamp.toUtc().toIso8601String(),
+  };
+
+  static Map<String, Object?> _serializeTranscriptEntry(
+    Map<String, Object?> raw, {
+    required int index,
+    required int turnIndex,
+    required bool includeToolOutput,
+    required int maxChars,
+  }) {
+    final type = (raw['type'] as String?) ?? 'unknown';
+    final out = <String, Object?>{
+      'index': index,
+      'turnIndex': turnIndex,
+      if (raw['id'] != null) 'id': raw['id'],
+      'type': type,
+      if (raw['timestamp'] != null) 'timestamp': raw['timestamp'],
+    };
+
+    if (type == 'tool_call') {
+      if (raw['title'] != null) out['title'] = raw['title'];
+      if (raw['kind'] != null) out['kind'] = raw['kind'];
+      if (raw['status'] != null) out['status'] = raw['status'];
+      if (includeToolOutput) {
+        final rawOut = _extractToolOutputText(raw);
+        if (rawOut.isNotEmpty) {
+          final (text, truncated) = _truncate(rawOut, maxChars);
+          out['output'] = text;
+          if (truncated) out['truncated'] = true;
+        }
+      }
+      return out;
+    }
+
+    if (type == 'local_shell' || type == 'shell_command') {
+      if (raw['command'] != null) out['command'] = raw['command'];
+      if (raw['exitCode'] != null) out['exitCode'] = raw['exitCode'];
+      if (includeToolOutput) {
+        final combined = (raw['output'] as String?) ??
+            '${(raw['stdout'] as String?) ?? ''}${(raw['stderr'] as String?) ?? ''}';
+        if (combined.isNotEmpty) {
+          final (text, truncated) = _truncate(combined, maxChars);
+          out['output'] = text;
+          if (truncated) out['truncated'] = true;
+        }
+      }
+      return out;
+    }
+
+    final rawText = (raw['text'] as String?) ?? (raw['content'] as String?) ?? '';
+    final (text, truncated) = _truncate(rawText, maxChars);
+    out['text'] = text;
+    if (truncated) out['truncated'] = true;
+    return out;
+  }
+
+  static String _extractToolOutputText(Map<String, Object?> raw) {
+    final direct = raw['output'];
+    if (direct is String && direct.isNotEmpty) return direct;
+    final rawOutput = raw['rawOutput'];
+    if (rawOutput is String && rawOutput.isNotEmpty) return rawOutput;
+    if (rawOutput is Map) {
+      return jsonEncode(rawOutput);
+    }
+    final content = raw['content'];
+    if (content is List) {
+      final parts = <String>[];
+      for (final item in content) {
+        if (item is Map) {
+          final text = item['text'];
+          if (text is String && text.isNotEmpty) parts.add(text);
+        }
+      }
+      return parts.join('\n');
+    }
+    return '';
+  }
+
+  static String _extractEntrySearchableText(Map<String, Object?> raw) {
+    final buf = StringBuffer();
+    for (final key in const <String>[
+      'text',
+      'title',
+      'command',
+      'output',
+      'stdout',
+      'stderr',
+    ]) {
+      final v = raw[key];
+      if (v is String && v.isNotEmpty) {
+        if (buf.isNotEmpty) buf.write(' ');
+        buf.write(v);
+      }
+    }
+    return buf.toString();
+  }
+
+  static List<Map<String, Object?>> _extractDiffSummaries(
+    List<Map<String, Object?>> entries, {
+    required bool includeContent,
+    required int maxChars,
+  }) {
+    final diffs = <Map<String, Object?>>[];
+    var seq = 0;
+    for (final entry in entries) {
+      final content = entry['content'];
+      if (content is! List) continue;
+      for (final item in content) {
+        if (item is! Map) continue;
+        if (item['type'] != 'diff') continue;
+        final path = (item['path'] as String?) ?? '';
+        final oldText = item['oldText'] as String?;
+        final newText = (item['newText'] as String?) ?? '';
+        final map = <String, Object?>{
+          'id': 'diff_${++seq}',
+          if (entry['id'] != null) 'toolCallId': entry['id'],
+          'path': path,
+          'displayPath': path.isNotEmpty ? p.basename(path) : '',
+          'status': oldText == null ? 'added' : 'modified',
+        };
+        if (includeContent) {
+          final (oldT, oldTrunc) = _truncate(oldText ?? '', maxChars);
+          final (newT, newTrunc) = _truncate(newText, maxChars);
+          map['oldText'] = oldText == null ? null : oldT;
+          map['newText'] = newT;
+          if (oldTrunc || newTrunc) map['truncated'] = true;
+        }
+        diffs.add(map);
+      }
+    }
+    return diffs;
+  }
+
+  static bool _matchesAllTokens(String haystackLower, List<String> tokens) {
+    for (final token in tokens) {
+      if (!haystackLower.contains(token)) return false;
+    }
+    return true;
+  }
+
+  static String _buildSnippet(String text, String firstTokenLower) {
+    final clean = text.replaceAll(RegExp(r'\s+'), ' ').trim();
+    final idx = clean.toLowerCase().indexOf(firstTokenLower);
+    if (idx < 0 || clean.length <= 160) {
+      return clean.length <= 160 ? clean : '${clean.substring(0, 159)}…';
+    }
+    final start = (idx - 50).clamp(0, clean.length);
+    final end = (start + 160).clamp(start, clean.length);
+    final prefix = start > 0 ? '…' : '';
+    final suffix = end < clean.length ? '…' : '';
+    return '$prefix${clean.substring(start, end)}$suffix';
+  }
+
+  static (String, bool) _truncate(String input, int maxChars) {
+    if (input.length <= maxChars) return (input, false);
+    return ('${input.substring(0, maxChars)}\n…[truncated]', true);
+  }
+
+}

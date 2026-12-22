@@ -8,8 +8,8 @@ import 'package:flutter_test/flutter_test.dart';
 /// 1. `lib/state/` stays free of Flutter widget and UI-kit imports.
 /// 2. `package:flutter/services.dart` in `lib/state/` is confined to explicit
 ///    platform-channel bridge files.
-/// 3. Shrink-only line-count ceilings on existing monoliths (`> 1,000` LOC)
-///    and a `1,000` LOC cap on all other `lib/**/*.dart` files.
+/// 3. Shrink-only line-count ceilings on `lib/**/*.dart` (`<= 1,000` LOC) and
+///    `android/app/src/main/kotlin/**/*.kt` (`<= 1,000` LOC).
 /// 4. Release `AndroidManifest.xml` never sets `usesCleartextTraffic="true"`.
 const Set<String> _stateServicesAllowlist = <String>{
   'lib/state/local_acpd_service.dart',
@@ -29,21 +29,12 @@ const List<String> _forbiddenStateImportPrefixes = <String>[
 ];
 
 const int _defaultFileLineCeiling = 1000;
+const int _kotlinFileLineCeiling = 1000;
 
 /// Shrink-only ceilings for files currently exceeding [_defaultFileLineCeiling].
-/// Lower these values whenever a Wave decomposes or trims a monolith; never
-/// raise them casually without an explicit ADR/Wave rationale.
-const Map<String, int> _legacyMonolithLineCeilings = <String, int>{
-  'lib/state/pda_mcp_server.dart': 2977,
-  'lib/state/local_acpd_service.dart': 2904,
-  'lib/ui/chat_screen.dart': 2727,
-  'lib/state/pda_controller.dart': 2362,
-  'lib/state/phone_use_service.dart': 2188,
-  'lib/ui/nodes_sessions_screen.dart': 1305,
-  'lib/state/pda_session_mirror.dart': 1442,
-  'lib/state/pda_relay_host_bridge.dart': 1330,
-  'lib/ui/sheets/local_providers_sheet.dart': 1083,
-};
+/// All legacy monoliths were decomposed below 1,000 LOC in ADR 0012 Wave 3D;
+/// keep this map empty so no new monoliths can regress back into the codebase.
+const Map<String, int> _legacyMonolithLineCeilings = <String, int>{};
 
 final RegExp _importPattern = RegExp(
   r'''^\s*import\s+['"]([^'"]+)['"]''',
@@ -52,7 +43,7 @@ final RegExp _importPattern = RegExp(
 
 String _normalizePath(String path) => path.replaceAll('\\', '/');
 
-List<File> _dartFilesUnder(String root) {
+List<File> _sourceFilesUnder(String root, String extension) {
   final dir = Directory(root);
   if (!dir.existsSync()) {
     fail('Expected directory $root to exist');
@@ -60,11 +51,15 @@ List<File> _dartFilesUnder(String root) {
   final files = dir
       .listSync(recursive: true)
       .whereType<File>()
-      .where((f) => f.path.endsWith('.dart'))
+      .where((f) => f.path.endsWith(extension))
       .toList()
     ..sort((a, b) => _normalizePath(a.path).compareTo(_normalizePath(b.path)));
   return files;
 }
+
+List<File> _dartFilesUnder(String root) => _sourceFilesUnder(root, '.dart');
+
+List<File> _kotlinFilesUnder(String root) => _sourceFilesUnder(root, '.kt');
 
 void main() {
   group('ADR 0012 architecture boundary ratchet', () {
@@ -139,6 +134,24 @@ void main() {
         }
       }
 
+      expect(
+        violations,
+        isEmpty,
+        reason: violations.join('\n'),
+      );
+    });
+
+    test('android/app/src/main/kotlin/**/*.kt files obey 1,000 LOC ceiling', () {
+      final violations = <String>[];
+      for (final file in _kotlinFilesUnder('android/app/src/main/kotlin')) {
+        final relPath = _normalizePath(file.path);
+        final lineCount = file.readAsLinesSync().length;
+        if (lineCount > _kotlinFileLineCeiling) {
+          violations.add(
+            '$relPath has $lineCount lines (ceiling: $_kotlinFileLineCeiling)',
+          );
+        }
+      }
       expect(
         violations,
         isEmpty,
