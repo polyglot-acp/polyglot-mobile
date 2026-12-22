@@ -1,0 +1,638 @@
+part of 'pda_controller.dart';
+
+/// Prompt dispatch, attachments, approvals, compaction, and settings
+/// mutations for [PdaController].
+extension PdaControllerPrompts on PdaController {
+  /// Returns the live queue, steer, and activity state for `(nodeId, sessionId)`.
+  PdaSessionRuntimeState runtimeStateFor(String nodeId, String sessionId) =>
+      _mirrors.runtimeStateFor(nodeId, sessionId);
+
+  /// Derives a clear human-readable run status for `(nodeId, sessionId)`.
+  PdaResolvedRunStatus resolveRunStatus(String nodeId, String sessionId) =>
+      _mirrors.resolveRunStatus(
+        nodeId,
+        sessionId,
+        isLocal: isLocalNode(nodeId),
+        isConnected: isConnected,
+      );
+
+  /// Updates the user's preferred Android sleep / OOM protection tier (`L0`–`L3`).
+  Future<void> setSleepTier(PdaSleepTier tier) async {
+    if (_settings.sleepTier == tier.id) return;
+    _settings = _settings.copyWith(sleepTier: tier.id);
+    _keepAlive.setTier(tier);
+    _syncKeepAliveWorkload();
+    _notifySettingsChanged();
+    await _settingsStore.save(_settings);
+  }
+
+  /// Reports active Linux Terminal command execution to the keep-alive
+  /// coordinator so long-running container commands stay guarded under L1/L2.
+  void setTerminalBusy(bool busy, {String label = 'Linux Terminal running'}) {
+    _terminalBusy = busy;
+    _terminalBusyLabel = busy ? label : '';
+    _syncKeepAliveWorkload();
+  }
+
+  void _syncKeepAliveWorkload() {
+    if (_disposed) return;
+    _keepAliveSyncCount++;
+    var activeLocalTurns = 0;
+    var queuedLocalCount = 0;
+    var activeLabel = '';
+
+    final localSessions =
+        _localAcpd?.localNode?.sessions ?? const <HubRemoteSession>[];
+    final seenLocalIds = <String>{};
+    for (final s in localSessions) {
+      seenLocalIds.add(s.id);
+      final resolved = resolveRunStatus(kLocalPhoneNodeId, s.id);
+      final rt = _mirrors.runtimeStateFor(kLocalPhoneNodeId, s.id);
+      if (!rt.isQueuePaused) {
+        queuedLocalCount += rt.queuedPrompts.length;
+      }
+      final branchRunning = rt.sideBranches.any((b) => b.isRunning);
+      if (resolved.isActive ||
+          branchRunning ||
+          resolved.phase == PdaRunPhase.needsApproval ||
+          s.status == 'running' ||
+          s.status == 'connecting' ||
+          s.status == 'needs_permission') {
+        activeLocalTurns++;
+        if (activeLabel.isEmpty) {
+          activeLabel = resolved.isActive
+              ? resolved.label
+              : 'Running side branch';
+        }
+      }
+    }
+    for (final mirror in _mirrors.mirrors.values) {
+      if (!isLocalNode(mirror.nodeId) ||
+          seenLocalIds.contains(mirror.sessionId)) {
+        continue;
+      }
+      final resolved = resolveRunStatus(mirror.nodeId, mirror.sessionId);
+      final rt = _mirrors.runtimeStateFor(mirror.nodeId, mirror.sessionId);
+      if (!rt.isQueuePaused) {
+        queuedLocalCount += rt.queuedPrompts.length;
+      }
+      if (resolved.isActive || resolved.phase == PdaRunPhase.needsApproval) {
+        activeLocalTurns++;
+        if (activeLabel.isEmpty) {
+          activeLabel = resolved.label;
+        }
+      }
+    }
+
+    final busy = activeLocalTurns > 0 || queuedLocalCount > 0 || _terminalBusy;
+    String summary = '';
+    if (activeLocalTurns > 0) {
+      summary = activeLabel.isNotEmpty
+          ? activeLabel
+          : '$activeLocalTurns local turn(s) active';
+      if (queuedLocalCount > 0) {
+        summary = '$summary · $queuedLocalCount queued';
+      }
+    } else if (queuedLocalCount > 0) {
+      summary = '$queuedLocalCount queued prompt(s)';
+    } else if (_terminalBusy) {
+      summary = _terminalBusyLabel.isNotEmpty
+          ? _terminalBusyLabel
+          : 'Linux Terminal running';
+    }
+    _keepAlive.updateWorkload(hasActiveWork: busy, activeWorkLabel: summary);
+  }
+
+  /// Returns the staging directory for attachments picked inside
+  /// `(nodeId, sessionId)`: local sessions stage into `<workspace>/.attachments`
+  /// so on-device agents (`acpd-ffi` / Ubuntu PRoot) can directly read the
+  /// files, while remote sessions stage into the OS app cache (`null`).
+  String? attachmentStagingDirFor(String nodeId, String sessionId) {
+    if (!isLocalNode(nodeId)) return null;
+    final workspace = _mirrors
+        .mirrorFor(nodeId, sessionId)
+        ?.header
+        ?.workspacePath
+        .trim();
+    if (workspace != null && workspace.isNotEmpty) {
+      return p.join(workspace, '.attachments');
+    }
+    final defaultWorkspaces = _localAcpd?.diagnostics.workspacesDir.trim();
+    if (defaultWorkspaces != null && defaultWorkspaces.isNotEmpty) {
+      return p.join(defaultWorkspaces, '.attachments');
+    }
+    return null;
+  }
+
+  /// Uploads a locally staged file to a remote peer node via the canonical
+  /// `node.file.transfer.*` zero-disk chunked HTTP binary transfer protocol.
+  Future<HubFileTransferResultFile> uploadAttachmentToRemoteNode({
+    required String nodeId,
+    required String sessionId,
+    required String localPath,
+    required String filename,
+    String? mimeType,
+    String? transferId,
+    void Function(int percent)? onProgress,
+    HubRelayCancellationToken? cancelToken,
+  }) async {
+    final bytes = fileBytesReaderOverride != null
+        ? await fileBytesReaderOverride!(localPath)
+        : await File(localPath).readAsBytes();
+    if (cancelToken?.isCancelled == true) {
+      throw const HubRelayCancelledException();
+    }
+    final uploader = remoteFileUploaderOverride;
+    if (uploader != null) {
+      return uploader(
+        filename: filename,
+        bytes: bytes,
+        mimeType: mimeType,
+        transferId: transferId,
+        onProgress: onProgress,
+        cancelToken: cancelToken,
+      );
+    }
+    final workspacePath = _mirrors
+        .mirrorFor(nodeId, sessionId)
+        ?.header
+        ?.workspacePath
+        .trim();
+    return _transport.uploadFileToRemoteNode(
+      nodeId: nodeId,
+      filename: filename,
+      bytes: bytes,
+      mimeType: mimeType,
+      sessionId: sessionId,
+      workspacePath: (workspacePath != null && workspacePath.isNotEmpty)
+          ? workspacePath
+          : null,
+      transferId: transferId,
+      onProgress: onProgress,
+      cancelToken: cancelToken,
+    );
+  }
+
+  /// Best-effort cancellation of an in-flight remote file transfer when the
+  /// user removes an uploading attachment or leaves the screen.
+  Future<void> abortRemoteAttachmentUpload({
+    required String nodeId,
+    required String transferId,
+    String? reason,
+  }) {
+    final aborter = remoteFileAborterOverride;
+    if (aborter != null) {
+      return aborter(transferId, reason: reason);
+    }
+    return _transport.abortRemoteFileTransfer(
+      nodeId: nodeId,
+      transferId: transferId,
+      reason: reason,
+    );
+  }
+
+  /// Returns attachment summaries attached to transcript entry [entryId] inside
+  /// `(nodeId, sessionId)`.
+  List<PdaEntryAttachmentSummary> entryAttachments(
+    String nodeId,
+    String sessionId,
+    String entryId,
+  ) => _mirrors.attachmentsForEntry(nodeId, sessionId, entryId);
+
+  /// Dispatches a user prompt, `/compact`, or inline `!` / `!!` shell
+  /// command to `(nodeId, sessionId)`.
+  Future<void> sendMessage({
+    required String nodeId,
+    required String sessionId,
+    required String rawInput,
+    List<Map<String, Object?>> attachments = const <Map<String, Object?>>[],
+    String dispatchMode = 'normal',
+    bool forceInterrupt = false,
+  }) async {
+    final trimmed = rawInput.trim();
+    if (trimmed.isEmpty && attachments.isEmpty) return;
+
+    if (attachments.isEmpty &&
+        (trimmed == '/compact' || trimmed.startsWith('/compact '))) {
+      final instructions = trimmed.length > '/compact'.length
+          ? trimmed.substring('/compact'.length).trim()
+          : null;
+      if (isLocalNode(nodeId)) {
+        await _requireLocalAcpd().compactSession(
+          sessionId: sessionId,
+          instructions: instructions,
+        );
+        return;
+      }
+      await _transport.compactRemoteSession(
+        nodeId: nodeId,
+        sessionId: sessionId,
+        instructions: instructions,
+      );
+      return;
+    }
+
+    if (attachments.isEmpty && trimmed.startsWith('!')) {
+      final isPrivate = trimmed.startsWith('!!');
+      final cmd = trimmed.substring(isPrivate ? 2 : 1).trim();
+      if (cmd.isEmpty) return;
+      final workspacePath = _mirrors
+          .mirrorFor(nodeId, sessionId)
+          ?.header
+          ?.workspacePath;
+      if (isLocalNode(nodeId)) {
+        await _requireLocalAcpd().runLocalShellCommand(
+          sessionId: sessionId,
+          command: cmd,
+          sharedWithAgent: !isPrivate,
+          workspacePath: (workspacePath != null && workspacePath.isNotEmpty)
+              ? workspacePath
+              : null,
+        );
+        return;
+      }
+      await _transport.runRemoteShellCommand(
+        nodeId: nodeId,
+        sessionId: sessionId,
+        command: cmd,
+        sharedWithAgent: !isPrivate,
+        workspacePath: (workspacePath != null && workspacePath.isNotEmpty)
+            ? workspacePath
+            : null,
+      );
+      return;
+    }
+
+    if (isLocalNode(nodeId)) {
+      await _requireLocalAcpd().sendPrompt(
+        sessionId: sessionId,
+        prompt: trimmed,
+        attachments: attachments,
+        senderDeviceName: _settings.deviceName,
+        dispatchMode: dispatchMode,
+        forceInterrupt: forceInterrupt,
+      );
+      _syncKeepAliveWorkload();
+      return;
+    }
+
+    // Re-assert subscription right before sending a remote prompt so even if
+    // the Hub cleared `h.subs` during a brief peer-node restart or a stalled
+    // resync, live `session.delta` frames stream back immediately.
+    if (_transport.isConnected) {
+      final stuck = _mirrors.isAwaitingResync(nodeId, sessionId);
+      subscribeSession(nodeId, sessionId, forceFullSnapshot: stuck);
+    }
+
+    _transport.sendRemotePrompt(
+      nodeId: nodeId,
+      sessionId: sessionId,
+      prompt: trimmed,
+      attachments: attachments,
+      senderDeviceName: _settings.deviceName,
+    );
+  }
+
+  /// Controls the FIFO prompt queue on `(nodeId, sessionId)` (`remove`,
+  /// `clear`, `pause`, `resume`, `update`).
+  Future<void> controlPromptQueue({
+    required String nodeId,
+    required String sessionId,
+    required String action,
+    String? itemId,
+    String? text,
+  }) async {
+    if (isLocalNode(nodeId)) {
+      await _requireLocalAcpd().controlPromptQueue(
+        sessionId: sessionId,
+        action: action,
+        itemId: itemId,
+        text: text,
+      );
+      _syncKeepAliveWorkload();
+      return;
+    }
+    throw UnsupportedError(
+      'Queue control is currently supported for on-device local sessions.',
+    );
+  }
+
+  void cancelTurn(String nodeId, String sessionId) {
+    if (isLocalNode(nodeId)) {
+      _localAcpd?.cancelTurn(sessionId);
+      return;
+    }
+    _transport.cancelRemoteTurn(nodeId: nodeId, sessionId: sessionId);
+  }
+
+  /// Submits an approval decision, returning an error message if disconnected
+  /// or unavailable instead of throwing an uncaught exception.
+  String? decideApproval({
+    required HubRemoteApprovalRequest request,
+    required HubApprovalOutcome outcome,
+  }) {
+    if (isLocalNode(request.nodeId)) {
+      final local = _localAcpd;
+      if (local == null || !local.isAvailable) {
+        return 'On-device acpd-ffi engine is not available.';
+      }
+      unawaited(
+        local
+            .decideApproval(
+              approvalId: request.approvalId,
+              sessionId: request.sessionId,
+              outcome: outcome,
+            )
+            .catchError((Object err) {
+              debugPrint('[PdaController] Local approval decide failed: $err');
+            }),
+      );
+      return null;
+    }
+    try {
+      _transport.decideRemoteApproval(
+        approvalId: request.approvalId,
+        nodeId: request.nodeId,
+        sessionId: request.sessionId,
+        outcome: outcome,
+      );
+      return null;
+    } on HubRelayException catch (err) {
+      return err.message;
+    } catch (err) {
+      return err.toString();
+    }
+  }
+
+  Future<void> setSessionConfig({
+    required String nodeId,
+    required String sessionId,
+    required String configId,
+    required String value,
+  }) async {
+    if (isLocalNode(nodeId)) {
+      await _requireLocalAcpd().setSessionConfig(
+        sessionId: sessionId,
+        configId: configId,
+        value: value,
+      );
+      return;
+    }
+    await _transport.setRemoteSessionConfig(
+      nodeId: nodeId,
+      sessionId: sessionId,
+      configId: configId,
+      value: value,
+    );
+  }
+
+  Future<void> loadOlderEntries(
+    String nodeId,
+    String sessionId, {
+    int limit = 60,
+  }) async {
+    if (isLocalNode(nodeId)) return;
+    final cur = _mirrors.mirrorFor(nodeId, sessionId);
+    if (cur == null || !cur.hasMoreBefore || cur.loadingMoreBefore) return;
+    if (!_transport.isConnected) return;
+
+    _mirrors.setLoadingMoreBefore(nodeId, sessionId, loading: true);
+    try {
+      final page = await _transport.fetchRemoteSessionEntriesPage(
+        nodeId: nodeId,
+        sessionId: sessionId,
+        beforeSeq: cur.oldestSeq,
+        limit: limit,
+      );
+      _mirrors.prependOlderPage(nodeId, sessionId, page);
+    } catch (err) {
+      _mirrors.setLoadingMoreBefore(
+        nodeId,
+        sessionId,
+        loading: false,
+        error: err.toString(),
+      );
+    }
+  }
+
+  Future<void> setThemeMode(String themeMode) async {
+    if (_settings.themeMode == themeMode) return;
+    _settings = _settings.copyWith(themeMode: themeMode);
+    _notifySettingsChanged();
+    await _settingsStore.save(_settings);
+  }
+
+  Future<void> setAccentId(String accentId) async {
+    if (_settings.accentId == accentId) return;
+    _settings = _settings.copyWith(accentId: accentId);
+    _notifySettingsChanged();
+    await _settingsStore.save(_settings);
+  }
+
+  /// Toggles pure display visibility of model chain-of-thought (`thought` /
+  /// `agent_thought`) blocks across transcripts and inline side branches.
+  Future<void> setShowChainOfThought(bool enabled) async {
+    if (_settings.showChainOfThought == enabled) return;
+    _settings = _settings.copyWith(showChainOfThought: enabled);
+    _notifySettingsChanged();
+    await _settingsStore.save(_settings);
+  }
+
+  Future<void> setPhoneUseEnabled(bool enabled) async {
+    if (_settings.phoneUseEnabled == enabled) return;
+    _settings = _settings.copyWith(phoneUseEnabled: enabled);
+    _phoneUse.setEnabled(enabled);
+    _notifySettingsChanged();
+    await _settingsStore.save(_settings);
+    if (enabled) {
+      unawaited(_phoneUse.refreshStatus());
+    }
+    if (_settings.shareAsRelayNode &&
+        _transport.isConnected &&
+        _transport.isRegisteredAsNode) {
+      unawaited(_relayHostBridge.registerWithHub());
+    }
+  }
+
+  /// Saves a per-model Auto-Compact policy (`ADR 0004`, `ADR 0009 v2`) under
+  /// `agentId::modelId` and immediately pushes it to matching local sessions.
+  Future<void> setModelCompactionPolicy({
+    required String agentId,
+    required String modelId,
+    required ModelCompactionPolicy policy,
+  }) async {
+    final cleanAgent = agentId.trim();
+    final cleanModel = modelId.trim();
+    if (cleanAgent.isEmpty || cleanModel.isEmpty) return;
+    _settings = _settings.withModelCompactionPolicy(
+      agentId: cleanAgent,
+      modelId: cleanModel,
+      policy: policy,
+    );
+    _localAcpd?.syncCompactionPolicies(
+      agentId: cleanAgent,
+      modelId: cleanModel,
+    );
+    _notifySettingsChanged();
+    await _settingsStore.save(_settings);
+  }
+
+  /// Removes a saved per-model Auto-Compact policy by its canonical key
+  /// (`agentId::modelId`) and reverts matching local sessions to provider
+  /// native compaction.
+  Future<void> removeModelCompactionPolicy(String key) async {
+    final cleanKey = key.trim();
+    if (cleanKey.isEmpty) return;
+    final parts = PdaSettings.parseCompactionModelKey(cleanKey);
+    _settings = _settings.withoutModelCompactionPolicy(cleanKey);
+    _localAcpd?.syncCompactionPolicies(
+      agentId: parts.agentId,
+      modelId: parts.modelId,
+    );
+    _notifySettingsChanged();
+    await _settingsStore.save(_settings);
+  }
+
+  /// Discovers known `(agentId, modelId)` pairs available on this phone from
+  /// local provider metadata, cached ACP `configOptions`, and observed local
+  /// session mirrors so Settings can offer a per-model `+ Add model` picker.
+  List<LocalCompactionModelOption> discoverLocalCompactionModels() {
+    final out = <LocalCompactionModelOption>[];
+    final seen = <String>{};
+    final agentNames = <String, String>{};
+
+    void addModel({
+      required String agentId,
+      required String agentName,
+      required String modelId,
+      String? modelLabel,
+    }) {
+      final cleanAgent = agentId.trim();
+      final cleanModel = modelId.trim();
+      if (cleanAgent.isEmpty || cleanModel.isEmpty) return;
+      final key = PdaSettings.compactionModelKey(cleanAgent, cleanModel);
+      if (!seen.add(key)) return;
+      final label = (modelLabel != null && modelLabel.trim().isNotEmpty)
+          ? modelLabel.trim()
+          : cleanModel;
+      out.add((
+        agentId: cleanAgent,
+        agentName: agentName.trim().isNotEmpty ? agentName.trim() : cleanAgent,
+        modelId: cleanModel,
+        modelLabel: label,
+      ));
+    }
+
+    void collectFromOptions({
+      required String agentId,
+      required String agentName,
+      required List<HubRemoteConfigOption> options,
+    }) {
+      for (final opt in options) {
+        final isModel =
+            opt.category?.trim().toLowerCase() == 'model' ||
+            opt.id.trim().toLowerCase() == 'model';
+        if (!isModel) continue;
+        for (final choice in opt.options) {
+          addModel(
+            agentId: agentId,
+            agentName: agentName,
+            modelId: choice.value,
+            modelLabel: choice.name,
+          );
+        }
+        if (opt.currentValue.trim().isNotEmpty) {
+          addModel(
+            agentId: agentId,
+            agentName: agentName,
+            modelId: opt.currentValue,
+          );
+        }
+      }
+    }
+
+    final localAgents = agentsForNode(kLocalPhoneNodeId);
+    for (final agent in localAgents) {
+      final agentName = agent.name.trim().isNotEmpty
+          ? agent.name.trim()
+          : agent.id;
+      agentNames[agent.id] = agentName;
+      collectFromOptions(
+        agentId: agent.id,
+        agentName: agentName,
+        options: cachedConfigOptionsForAgent(kLocalPhoneNodeId, agent.id),
+      );
+      for (final modelKey in agent.modelConfigOptions.keys) {
+        addModel(
+          agentId: agent.id,
+          agentName: agentName,
+          modelId: modelKey,
+        );
+      }
+    }
+
+    for (final mirror in _mirrors.mirrors.values) {
+      if (mirror.nodeId != kLocalPhoneNodeId) continue;
+      final agentId = mirror.header?.agentId.trim() ?? '';
+      if (agentId.isEmpty) continue;
+      final agentName = agentNames[agentId] ?? agentId;
+      collectFromOptions(
+        agentId: agentId,
+        agentName: agentName,
+        options: mirror.configOptions,
+      );
+    }
+
+    return List<LocalCompactionModelOption>.unmodifiable(out);
+  }
+
+  /// Toggles exposing this phone's embedded `acpd-ffi` engine as a controllable
+  /// Relay Node on the paired Hub (`node.register`).
+  Future<void> setShareAsRelayNode(bool enabled) async {
+    if (_settings.shareAsRelayNode == enabled) return;
+    _settings = _settings.copyWith(shareAsRelayNode: enabled);
+    if (!enabled) {
+      _relayHostBridge.resetConnectionState(clearRoleError: true);
+    }
+    _notifySettingsChanged();
+    await _settingsStore.save(_settings);
+    if (!_settings.isPaired) return;
+    if (enabled) {
+      if (_transport.isConnected) {
+        await _relayHostBridge.registerWithHub();
+      } else {
+        await connect(preserveMirrors: true);
+      }
+    } else if (_transport.isConnected && _transport.isRegisteredAsNode) {
+      // Reconnect as client-only so the Hub immediately drops this node from
+      // peer presence lists.
+      await _transport.disconnect(clearError: true);
+      await connect(preserveMirrors: true);
+    }
+  }
+
+  void clearActionError() {
+    if (_actionError == null) return;
+    _actionError = null;
+    _notifySettingsChanged();
+  }
+
+  List<HubRemoteCommandSummary> _localCommandsForAgent(String? agentId) {
+    final merged = <HubRemoteCommandSummary>[];
+    final seen = <String>{};
+    final agents = _localAcpd?.localNode?.agents ?? const <HubRemoteAgent>[];
+    for (final agent in agents) {
+      if (agentId != null && agentId.isNotEmpty && agent.id != agentId) {
+        continue;
+      }
+      for (final cmd in agent.availableCommands) {
+        final key = cmd.name.trim().toLowerCase();
+        if (key.isNotEmpty && seen.add(key)) {
+          merged.add(cmd);
+        }
+      }
+    }
+    return List<HubRemoteCommandSummary>.unmodifiable(merged);
+  }
+
+}

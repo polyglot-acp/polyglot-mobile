@@ -1,0 +1,570 @@
+part of 'local_acpd_service.dart';
+
+/// Session creation, prompt/queue control, approvals, config, provider
+/// switching, and side-branch lifecycle methods for [LocalAcpdService].
+extension LocalAcpdSessions on LocalAcpdService {
+  /// Creates a new session on the embedded on-device `AcpdEngine`.
+  Future<HubRemoteSession> createSession({
+    String? agentId,
+    String? projectId,
+    String? workspacePath,
+    String? title,
+    String? modelId,
+    String? thoughtLevel,
+    bool bypassPermissions = false,
+  }) async {
+    final effectiveWorkspace =
+        (workspacePath != null && workspacePath.trim().isNotEmpty)
+        ? workspacePath.trim()
+        : (_diagnostics.workspacesDir.trim().isNotEmpty
+              ? _diagnostics.workspacesDir.trim()
+              : null);
+
+    final sessionId = LocalAcpdService._generateLocalSessionId();
+    final mcpServers = await _resolveMcpServers(sessionId);
+    final seededConfigOptions = _cachedRawConfigOptionsForAgent(agentId);
+    for (final opt in seededConfigOptions) {
+      final id = (opt['id'] as String?)?.toLowerCase() ?? '';
+      final cat = (opt['category'] as String?)?.toLowerCase() ?? '';
+      if (modelId != null &&
+          modelId.trim().isNotEmpty &&
+          (cat == 'model' || id == 'model')) {
+        opt['currentValue'] = modelId.trim();
+      } else if (thoughtLevel != null &&
+          thoughtLevel.trim().isNotEmpty &&
+          (cat == 'thought_level' ||
+              id.contains('thought') ||
+              id.contains('reason') ||
+              id.contains('effort'))) {
+        opt['currentValue'] = thoughtLevel.trim();
+      } else if (bypassPermissions &&
+          (cat == 'mode' || id == 'mode' || id.contains('permission'))) {
+        opt['currentValue'] = 'bypass-permissions';
+      }
+    }
+
+    final resolvedModelId = (modelId != null && modelId.trim().isNotEmpty)
+        ? modelId.trim()
+        : LocalAcpdService._extractModelIdFromRawConfigOptions(seededConfigOptions);
+
+    final env = HubEnvelope(
+      type: HubMessageType.sessionCreate,
+      nodeId: kLocalPhoneNodeId,
+      payload: <String, Object?>{
+        'nodeId': kLocalPhoneNodeId,
+        'sessionId': sessionId,
+        if (agentId != null && agentId.trim().isNotEmpty)
+          'agentId': agentId.trim(),
+        if (projectId != null && projectId.trim().isNotEmpty)
+          'projectId': projectId.trim(),
+        'workspacePath': ?effectiveWorkspace,
+        if (title != null && title.trim().isNotEmpty) 'title': title.trim(),
+        if (modelId != null && modelId.trim().isNotEmpty)
+          'modelId': modelId.trim(),
+        if (thoughtLevel != null && thoughtLevel.trim().isNotEmpty)
+          'thoughtLevel': thoughtLevel.trim(),
+        if (bypassPermissions) 'bypassPermissions': true,
+        if (seededConfigOptions.isNotEmpty)
+          'configOptions': seededConfigOptions,
+        'compactionPolicy': _resolveCompactionPolicy(
+          agentId: agentId,
+          modelId: resolvedModelId,
+        ),
+        if (mcpServers.isNotEmpty) 'mcpServers': mcpServers,
+      },
+    );
+
+    final ack = await _sendCorrelated(env);
+    final rawSession = ack['session'];
+    HubRemoteSession? created;
+    if (rawSession is Map) {
+      created = HubRemoteSession.fromJson(
+        rawSession.map((k, v) => MapEntry(k.toString(), v)),
+        fallbackNodeId: kLocalPhoneNodeId,
+      );
+    } else {
+      final ackSessionId = (ack['sessionId'] as String?)?.trim() ?? '';
+      final knownSessions = _localNode?.sessions ?? const <HubRemoteSession>[];
+      if (ackSessionId.isNotEmpty) {
+        for (final s in knownSessions) {
+          if (s.id == ackSessionId) {
+            created = s;
+            break;
+          }
+        }
+        created ??= HubRemoteSession(
+          id: ackSessionId,
+          nodeId: kLocalPhoneNodeId,
+          title: (title != null && title.trim().isNotEmpty)
+              ? title.trim()
+              : 'Local Session',
+          agentId: agentId?.trim() ?? '',
+          status: 'idle',
+          workspacePath: effectiveWorkspace ?? '',
+          projectId: projectId,
+        );
+      }
+    }
+
+    if (created == null || created.id.isEmpty) {
+      throw const HubRelayException(
+        'Local engine did not return created session metadata.',
+        code: 'invalid_ack',
+      );
+    }
+
+    if (resolvedModelId != null && resolvedModelId.isNotEmpty) {
+      _sessionActiveModelIds[created.id] = resolvedModelId;
+    }
+    _sessionStore.recordCreatedSession(
+      created,
+      bypassPermissions: bypassPermissions,
+      configOptions: seededConfigOptions,
+    );
+    _upsertLocalNodeSession(created);
+    return created;
+  }
+
+  /// Updates a local session's title and/or pinned state via `session.update`
+  /// and persists the metadata change atomically.
+  Future<void> updateSessionMetadata({
+    required String sessionId,
+    String? title,
+    bool? pinned,
+  }) async {
+    final cleanId = sessionId.trim();
+    if (cleanId.isEmpty) return;
+    final env = HubEnvelope(
+      type: LocalHubMessageType.sessionUpdate,
+      nodeId: kLocalPhoneNodeId,
+      payload: <String, Object?>{
+        'sessionId': cleanId,
+        if (title != null) 'title': title.trim(),
+        'pinned': ?pinned,
+      },
+    );
+    await _sendCorrelated(env);
+    _sessionStore.recordMetadataUpdate(cleanId, title: title, pinned: pinned);
+    final cur = _localNode;
+    if (cur != null && title != null && title.trim().isNotEmpty) {
+      final next = cur.sessions
+          .map((s) => s.id == cleanId ? s.copyWith(title: title.trim()) : s)
+          .toList(growable: false);
+      _localNode = cur.copyWith(
+        sessions: List<HubRemoteSession>.unmodifiable(next),
+      );
+      _notify();
+    }
+  }
+
+  /// Deletes a local session from `AcpdEngine` and removes its persisted file.
+  Future<void> deleteSession(String sessionId) async {
+    final cleanId = sessionId.trim();
+    if (cleanId.isEmpty) return;
+    _clearIdleTracking(cleanId);
+    final env = HubEnvelope(
+      type: LocalHubMessageType.sessionDelete,
+      nodeId: kLocalPhoneNodeId,
+      payload: <String, Object?>{
+        'nodeId': kLocalPhoneNodeId,
+        'sessionId': cleanId,
+      },
+    );
+    await _sendCorrelated(env);
+    _pendingApprovalsBySession.remove(cleanId);
+    _sessionStore.deleteSession(cleanId);
+    final cur = _localNode;
+    if (cur != null) {
+      final next = cur.sessions
+          .where((s) => s.id != cleanId)
+          .toList(growable: false);
+      _localNode = cur.copyWith(
+        sessions: List<HubRemoteSession>.unmodifiable(next),
+        activeSessionCount: next.length,
+      );
+      _notify();
+    }
+  }
+
+  void _upsertLocalNodeSession(HubRemoteSession session) {
+    final cur = _localNode;
+    if (cur == null) return;
+    final next = List<HubRemoteSession>.of(cur.sessions);
+    final idx = next.indexWhere((s) => s.id == session.id);
+    if (idx >= 0) {
+      next[idx] = session;
+    } else {
+      next.insert(0, session);
+    }
+    _localNode = cur.copyWith(
+      sessions: List<HubRemoteSession>.unmodifiable(next),
+      activeSessionCount: next.length,
+    );
+    _notify();
+  }
+
+  /// Subscribes to live `session.snapshot` / `session.delta` frames for a local
+  /// session on `AcpdEngine`.
+  void subscribeSession(String sessionId, {int? fromSeq}) {
+    if (!isAvailable || sessionId.trim().isEmpty) return;
+    sendEnvelope(
+      HubEnvelope(
+        type: HubMessageType.sessionSubscribe,
+        nodeId: kLocalPhoneNodeId,
+        payload: <String, Object?>{
+          'nodeId': kLocalPhoneNodeId,
+          'sessionId': sessionId,
+          if (fromSeq != null && fromSeq > 0) 'fromSeq': fromSeq,
+        },
+      ),
+    );
+  }
+
+  /// Gracefully disconnects an idle local ACP child process (`evict: false`
+  /// preserves transcript/metadata for seamless cold respawn on next prompt).
+  void disconnectSession(String sessionId, {bool evict = false}) {
+    final cleanId = sessionId.trim();
+    if (!isAvailable || cleanId.isEmpty) return;
+    _cancelIdleTimer(cleanId);
+    _warmSessionIds.remove(cleanId);
+    _busySessionIds.remove(cleanId);
+    sendEnvelope(
+      HubEnvelope(
+        type: LocalHubMessageType.sessionDisconnect,
+        nodeId: kLocalPhoneNodeId,
+        payload: <String, Object?>{'sessionId': cleanId, 'evict': evict},
+      ),
+    );
+  }
+
+  /// Dispatches a user prompt to a local session (`dispatchMode`: `'normal'`
+  /// auto-queues FIFO when busy; `'steer'` injects mid-turn steering).
+  Future<void> sendPrompt({
+    required String sessionId,
+    required String prompt,
+    List<Map<String, Object?>> attachments = const <Map<String, Object?>>[],
+    String? senderDeviceName,
+    String dispatchMode = 'normal',
+    bool forceInterrupt = false,
+  }) async {
+    final trimmed = prompt.trim();
+    if (trimmed.isEmpty && attachments.isEmpty) return;
+    _markSessionActive(sessionId);
+    final normalizedMode = dispatchMode == 'steer' ? 'steer' : 'normal';
+    final mcpServers = await _resolveMcpServers(sessionId);
+    final env = HubEnvelope(
+      type: HubMessageType.promptSend,
+      nodeId: kLocalPhoneNodeId,
+      payload: <String, Object?>{
+        'sessionId': sessionId,
+        'prompt': trimmed,
+        'dispatchMode': normalizedMode,
+        if (attachments.isNotEmpty) 'attachments': attachments,
+        if (forceInterrupt) 'forceInterrupt': true,
+        if (senderDeviceName != null && senderDeviceName.trim().isNotEmpty)
+          'senderDeviceName': senderDeviceName.trim(),
+        if (mcpServers.isNotEmpty) 'mcpServers': mcpServers,
+      },
+    );
+    await _sendCorrelated(env);
+  }
+
+  /// Controls a local session's FIFO prompt queue (`remove`, `clear`, `pause`,
+  /// `resume`, or `update`).
+  Future<void> controlPromptQueue({
+    required String sessionId,
+    required String action,
+    String? itemId,
+    String? text,
+  }) async {
+    final env = HubEnvelope(
+      type: LocalHubMessageType.promptQueueControl,
+      nodeId: kLocalPhoneNodeId,
+      payload: <String, Object?>{
+        'sessionId': sessionId,
+        'action': action,
+        if (itemId != null && itemId.isNotEmpty) 'itemId': itemId,
+        'text': ?text,
+      },
+    );
+    await _sendCorrelated(env);
+  }
+
+  /// Cancels an active turn on a local session.
+  void cancelTurn(String sessionId) {
+    if (!isAvailable || sessionId.trim().isEmpty) return;
+    sendEnvelope(
+      HubEnvelope(
+        type: HubMessageType.promptCancel,
+        nodeId: kLocalPhoneNodeId,
+        payload: <String, Object?>{
+          'nodeId': kLocalPhoneNodeId,
+          'sessionId': sessionId,
+        },
+      ),
+    );
+  }
+
+  /// Resolves a pending local tool/permission approval on `AcpdEngine`.
+  Future<void> decideApproval({
+    required String approvalId,
+    required String sessionId,
+    required HubApprovalOutcome outcome,
+  }) async {
+    final env = HubEnvelope(
+      type: HubMessageType.approvalDecide,
+      nodeId: kLocalPhoneNodeId,
+      payload: <String, Object?>{
+        'approvalId': approvalId,
+        'sessionId': sessionId,
+        'outcome': outcome.toJson(),
+      },
+    );
+    await _sendCorrelated(env);
+  }
+
+  /// Updates an ACP configuration option (`model`, `thought_level`, `mode`,
+  /// etc.) on a local session.
+  Future<void> setSessionConfig({
+    required String sessionId,
+    required String configId,
+    required String value,
+    bool syncCompactionPolicy = true,
+  }) async {
+    final env = HubEnvelope(
+      type: HubMessageType.sessionConfigSet,
+      nodeId: kLocalPhoneNodeId,
+      payload: <String, Object?>{
+        'nodeId': kLocalPhoneNodeId,
+        'sessionId': sessionId,
+        'configId': configId,
+        'value': value,
+      },
+    );
+    await _sendCorrelated(env);
+    _sessionStore.recordConfigOverride(
+      sessionId,
+      configId: configId,
+      value: value,
+    );
+    if (configId.trim().toLowerCase() == 'model') {
+      final cleanModel = value.trim();
+      if (cleanModel.isNotEmpty) {
+        _sessionActiveModelIds[sessionId] = cleanModel;
+      } else {
+        _sessionActiveModelIds.remove(sessionId);
+      }
+      if (syncCompactionPolicy && isAvailable && !_disposed) {
+        final agentId = _agentIdForSession(sessionId);
+        if (agentId.isNotEmpty) {
+          await _syncSessionCompactionPolicy(
+            sessionId,
+            agentId: agentId,
+            modelId: cleanModel.isNotEmpty ? cleanModel : null,
+          );
+        }
+      }
+    }
+  }
+
+  /// Triggers provider compaction (`session.compact`) on a local session.
+  Future<void> compactSession({
+    required String sessionId,
+    String? instructions,
+    String trigger = 'manual',
+  }) async {
+    final trimmed = instructions?.trim();
+    final env = HubEnvelope(
+      type: HubMessageType.sessionCompact,
+      nodeId: kLocalPhoneNodeId,
+      payload: <String, Object?>{
+        'sessionId': sessionId,
+        if (trimmed != null && trimmed.isNotEmpty) 'instructions': trimmed,
+        'trigger': trigger,
+      },
+    );
+    await _sendCorrelated(env);
+  }
+
+  /// Switches the active ACP provider of a local session in-thread via
+  /// `session.switch_provider`, optionally applying an initial [targetModelId].
+  Future<HubRemoteSession?> switchSessionProvider({
+    required String sessionId,
+    required String targetAgentId,
+    String? targetAgentName,
+    String? targetModelId,
+    String? targetModelLabel,
+    String? summaryNote,
+  }) async {
+    final cleanSessionId = sessionId.trim();
+    final cleanTargetId = targetAgentId.trim();
+    if (cleanSessionId.isEmpty || cleanTargetId.isEmpty) return null;
+    final mcpServers = await _resolveMcpServers(cleanSessionId);
+    final resolvedTargetModelId =
+        (targetModelId != null && targetModelId.trim().isNotEmpty)
+        ? targetModelId.trim()
+        : LocalAcpdService._extractModelIdFromRawConfigOptions(
+            _cachedRawConfigOptionsForAgent(cleanTargetId),
+          );
+    final env = HubEnvelope(
+      type: HubMessageType.sessionSwitchProvider,
+      nodeId: kLocalPhoneNodeId,
+      payload: <String, Object?>{
+        'sessionId': cleanSessionId,
+        'targetAgentId': cleanTargetId,
+        if (targetAgentName != null && targetAgentName.trim().isNotEmpty)
+          'targetAgentName': targetAgentName.trim(),
+        if (targetModelLabel != null && targetModelLabel.trim().isNotEmpty)
+          'targetModelLabel': targetModelLabel.trim(),
+        if (summaryNote != null && summaryNote.trim().isNotEmpty)
+          'summaryNote': summaryNote.trim(),
+        'compactionPolicy': _resolveCompactionPolicy(
+          agentId: cleanTargetId,
+          modelId: resolvedTargetModelId,
+        ),
+        if (mcpServers.isNotEmpty) 'mcpServers': mcpServers,
+      },
+    );
+    final ack = await _sendCorrelated(env);
+    if (resolvedTargetModelId != null && resolvedTargetModelId.isNotEmpty) {
+      _sessionActiveModelIds[cleanSessionId] = resolvedTargetModelId;
+    } else {
+      _sessionActiveModelIds.remove(cleanSessionId);
+    }
+    HubRemoteSession? updated;
+    final rawSession = ack['session'];
+    if (rawSession is Map) {
+      updated = HubRemoteSession.fromJson(
+        rawSession.map((k, v) => MapEntry(k.toString(), v)),
+        fallbackNodeId: kLocalPhoneNodeId,
+      );
+      _upsertLocalNodeSession(updated);
+    }
+    if (targetModelId != null && targetModelId.trim().isNotEmpty) {
+      await setSessionConfig(
+        sessionId: cleanSessionId,
+        configId: 'model',
+        value: targetModelId.trim(),
+        syncCompactionPolicy: false,
+      );
+    }
+    return updated;
+  }
+
+  /// Spawns parallel ADR 0007 side branches (`session.branch.broadcast`) on a
+  /// local session and returns the created [PdaSideBranch] descriptors.
+  Future<List<PdaSideBranch>> broadcastBranches({
+    required String sessionId,
+    required String prompt,
+    required List<PdaBranchTargetSpec> targets,
+    List<Map<String, Object?>> attachments = const <Map<String, Object?>>[],
+    String returnPolicy = 'manual',
+  }) async {
+    final cleanSessionId = sessionId.trim();
+    final trimmedPrompt = prompt.trim();
+    if (cleanSessionId.isEmpty || targets.isEmpty) {
+      return const <PdaSideBranch>[];
+    }
+    _markSessionActive(cleanSessionId);
+    final mcpServers = await _resolveMcpServers(cleanSessionId);
+    final env = HubEnvelope(
+      type: HubMessageType.sessionBranchBroadcast,
+      nodeId: kLocalPhoneNodeId,
+      payload: <String, Object?>{
+        'sessionId': cleanSessionId,
+        'prompt': trimmedPrompt,
+        'targets': targets.map((t) => t.toJson()).toList(growable: false),
+        'returnPolicy': returnPolicy,
+        if (attachments.isNotEmpty) 'attachments': attachments,
+        if (mcpServers.isNotEmpty) 'mcpServers': mcpServers,
+      },
+    );
+    final result = await _sendCorrelated(env);
+    return PdaSideBranch.listFromJson(result['branches']);
+  }
+
+  /// Sends a multi-turn follow-up prompt directly to an active ADR 0007 side
+  /// branch (`session.branch.send`) on a local session.
+  Future<void> sendBranchPrompt({
+    required String sessionId,
+    required String branchId,
+    required String prompt,
+    bool bypassPermissions = false,
+  }) async {
+    final trimmed = prompt.trim();
+    if (sessionId.trim().isEmpty || branchId.trim().isEmpty || trimmed.isEmpty) {
+      return;
+    }
+    _markSessionActive(sessionId);
+    final mcpServers = await _resolveMcpServers(sessionId);
+    final env = HubEnvelope(
+      type: HubMessageType.sessionBranchSend,
+      nodeId: kLocalPhoneNodeId,
+      payload: <String, Object?>{
+        'sessionId': sessionId.trim(),
+        'branchId': branchId.trim(),
+        'prompt': trimmed,
+        if (bypassPermissions) 'bypassPermissions': true,
+        if (mcpServers.isNotEmpty) 'mcpServers': mcpServers,
+      },
+    );
+    await _sendCorrelated(env);
+  }
+
+  /// Lands an ADR 0007 side branch back onto the session mainline
+  /// (`session.branch.land`).
+  Future<Map<String, Object?>> landBranch({
+    required String sessionId,
+    required String branchId,
+    bool disposeUpstream = true,
+    bool switchAdopted = false,
+  }) async {
+    final env = HubEnvelope(
+      type: HubMessageType.sessionBranchLand,
+      nodeId: kLocalPhoneNodeId,
+      payload: <String, Object?>{
+        'sessionId': sessionId.trim(),
+        'branchId': branchId.trim(),
+        'disposeUpstream': disposeUpstream,
+        if (switchAdopted) 'switchAdopted': true,
+        'landedBy': 'user',
+      },
+    );
+    return _sendCorrelated(env);
+  }
+
+  /// Prunes and disposes an ADR 0007 side branch (`session.branch.prune`).
+  Future<void> pruneBranch({
+    required String sessionId,
+    required String branchId,
+  }) async {
+    final env = HubEnvelope(
+      type: HubMessageType.sessionBranchPrune,
+      nodeId: kLocalPhoneNodeId,
+      payload: <String, Object?>{
+        'sessionId': sessionId.trim(),
+        'branchId': branchId.trim(),
+        'reason': 'pruned',
+      },
+    );
+    await _sendCorrelated(env);
+  }
+
+  /// Cancels an active turn inside an ADR 0007 side branch
+  /// (`session.branch.cancel`).
+  Future<void> cancelBranch({
+    required String sessionId,
+    required String branchId,
+  }) async {
+    final env = HubEnvelope(
+      type: HubMessageType.sessionBranchCancel,
+      nodeId: kLocalPhoneNodeId,
+      payload: <String, Object?>{
+        'sessionId': sessionId.trim(),
+        'branchId': branchId.trim(),
+      },
+    );
+    await _sendCorrelated(env);
+  }
+
+}
