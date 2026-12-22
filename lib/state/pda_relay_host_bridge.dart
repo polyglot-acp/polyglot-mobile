@@ -3,12 +3,12 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import 'package:path/path.dart' as p;
 import 'package:polyglot_core/polyglot_core.dart';
 
 import 'local_acpd_service.dart';
 import 'pda_diagnostics_log.dart';
 import 'pda_mcp_server.dart';
+import 'workspace_path_guard.dart';
 
 /// Host-side (`dual` Node role) Relay Hub bridge for Polyglot PDA.
 ///
@@ -1092,6 +1092,17 @@ final class PdaRelayHostBridge {
     );
   }
 
+  @visibleForTesting
+  String? resolveSafeWorkspacePathForTesting({
+    required LocalAcpdService localAcpd,
+    required String rawPath,
+    String? workspacePath,
+  }) => _resolveSafeWorkspacePath(
+    localAcpd: localAcpd,
+    rawPath: rawPath,
+    workspacePath: workspacePath,
+  );
+
   String? _resolveSafeWorkspacePath({
     required LocalAcpdService localAcpd,
     required String rawPath,
@@ -1099,37 +1110,25 @@ final class PdaRelayHostBridge {
   }) {
     final allowedRoots = <String>[];
     final wsDir = localAcpd.diagnostics.workspacesDir.trim();
-    if (wsDir.isNotEmpty) {
-      allowedRoots.add(p.normalize(wsDir));
-    }
+    if (wsDir.isNotEmpty) allowedRoots.add(wsDir);
     final localNode = localAcpd.localNode;
     if (localNode != null) {
       for (final proj in localNode.projects) {
         if (proj.rootPath.trim().isNotEmpty) {
-          allowedRoots.add(p.normalize(proj.rootPath.trim()));
+          allowedRoots.add(proj.rootPath.trim());
         }
       }
       for (final s in localNode.sessions) {
         if (s.workspacePath.trim().isNotEmpty) {
-          allowedRoots.add(p.normalize(s.workspacePath.trim()));
+          allowedRoots.add(s.workspacePath.trim());
         }
       }
     }
-    if (allowedRoots.isEmpty) return null;
-
-    final baseDir =
-        (workspacePath != null && workspacePath.trim().isNotEmpty)
-        ? workspacePath.trim()
-        : allowedRoots.first;
-    final candidate = p.normalize(
-      p.isAbsolute(rawPath) ? rawPath : p.join(baseDir, rawPath),
+    return WorkspacePathGuard.resolveSafePath(
+      allowedRoots: allowedRoots,
+      rawPath: rawPath,
+      workspacePath: workspacePath,
     );
-    for (final root in allowedRoots) {
-      if (candidate == root || p.isWithin(root, candidate)) {
-        return candidate;
-      }
-    }
-    return null;
   }
 
   static bool _looksBinary(List<int> bytes) {

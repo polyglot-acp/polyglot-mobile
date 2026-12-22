@@ -15,6 +15,7 @@ const Set<String> _stateServicesAllowlist = <String>{
   'lib/state/local_acpd_service.dart',
   'lib/state/pda_attachments.dart',
   'lib/state/pda_keep_alive_coordinator.dart',
+  'lib/state/pda_secret_store.dart',
   'lib/state/pda_self_updater.dart',
   'lib/state/phone_use_service.dart',
 };
@@ -42,7 +43,6 @@ const Map<String, int> _legacyMonolithLineCeilings = <String, int>{
   'lib/state/pda_session_mirror.dart': 1442,
   'lib/state/pda_relay_host_bridge.dart': 1330,
   'lib/ui/sheets/local_providers_sheet.dart': 1083,
-  'lib/state/local_session_store.dart': 1026,
 };
 
 final RegExp _importPattern = RegExp(

@@ -1,9 +1,11 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:meta/meta.dart';
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+
+import 'pda_secret_store.dart';
 
 /// Per-model auto-compaction ceiling policy (`ADR 0004`, `ADR 0009 v2`).
 ///
@@ -438,14 +440,19 @@ abstract interface class PdaSettingsStore {
 }
 
 /// Atomic file-backed [PdaSettingsStore] stored inside the platform app
-/// support directory.
+/// support directory, with optional hardware-backed secret encryption for
+/// [PdaSettings.token].
 final class FilePdaSettingsStore implements PdaSettingsStore {
-  FilePdaSettingsStore({Future<Directory> Function()? directoryProvider})
-    : _directoryProvider =
-          directoryProvider ?? getApplicationSupportDirectory;
+  FilePdaSettingsStore({
+    Future<Directory> Function()? directoryProvider,
+    PdaSecretCipher? secretCipher,
+  }) : _directoryProvider =
+           directoryProvider ?? getApplicationSupportDirectory,
+       _secretCipher = secretCipher ?? AndroidKeystoreSecretCipher();
 
   static const String _fileName = 'pda_settings.json';
   final Future<Directory> Function() _directoryProvider;
+  final PdaSecretCipher _secretCipher;
   Future<void> _saveQueue = Future<void>.value();
   int _writeSeq = 0;
 
@@ -459,22 +466,61 @@ final class FilePdaSettingsStore implements PdaSettingsStore {
 
   @override
   Future<PdaSettings> load() async {
+    final File file;
     try {
-      final file = await _resolveFile();
+      file = await _resolveFile();
       if (!file.existsSync()) {
         return const PdaSettings();
       }
+    } catch (_) {
+      return const PdaSettings();
+    }
+
+    final Object? decoded;
+    try {
       final raw = await file.readAsString();
-      final decoded = jsonDecode(raw);
-      if (decoded is Map<Object?, Object?>) {
-        return PdaSettings.fromJson(
-          decoded.map((k, v) => MapEntry(k.toString(), v)),
+      decoded = jsonDecode(raw);
+      if (decoded is! Map<Object?, Object?>) {
+        await backupCorruptJsonFile(file);
+        return const PdaSettings();
+      }
+    } on FormatException {
+      await backupCorruptJsonFile(file);
+      return const PdaSettings();
+    } catch (_) {
+      return const PdaSettings();
+    }
+
+    final settings = PdaSettings.fromJson(
+      decoded.map((k, v) => MapEntry(k.toString(), v)),
+    );
+    final rawToken = settings.token;
+    if (rawToken.isEmpty) {
+      return settings;
+    }
+
+    if (_secretCipher.isEncrypted(rawToken)) {
+      try {
+        final decrypted = await _secretCipher.decrypt(rawToken);
+        return settings.copyWith(token: decrypted);
+      } catch (err) {
+        debugPrint('[FilePdaSettingsStore] Failed decrypting token: $err');
+        return settings.copyWith(token: '');
+      }
+    }
+
+    // Legacy plaintext token on disk: keep decrypted value in memory and
+    // transparently migrate disk file to encrypted format once.
+    if (await _secretCipher.isAvailable()) {
+      try {
+        await save(settings);
+      } catch (err) {
+        debugPrint(
+          '[FilePdaSettingsStore] Plaintext token migration skipped: $err',
         );
       }
-    } catch (_) {
-      // Fall back cleanly to defaults if settings file is corrupted or absent.
     }
-    return const PdaSettings();
+    return settings;
   }
 
   @override
@@ -487,9 +533,11 @@ final class FilePdaSettingsStore implements PdaSettingsStore {
   Future<void> _writeAtomic(PdaSettings settings) async {
     final file = await _resolveFile();
     final tmp = File('${file.path}.${++_writeSeq}.tmp');
-    final encoded = const JsonEncoder.withIndent('  ').convert(
-      settings.toJson(),
-    );
+    final json = settings.toJson();
+    if (settings.token.isNotEmpty && await _secretCipher.isAvailable()) {
+      json['token'] = await _secretCipher.encrypt(settings.token);
+    }
+    final encoded = const JsonEncoder.withIndent('  ').convert(json);
     await tmp.writeAsString(encoded, flush: true);
     try {
       await tmp.rename(file.path);
