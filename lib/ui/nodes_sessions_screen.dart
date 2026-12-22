@@ -106,7 +106,7 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: _controller,
+      listenable: _controller.nodesListenable,
       builder: (context, _) => _buildScaffold(context),
     );
   }

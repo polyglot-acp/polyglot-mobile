@@ -20,39 +20,7 @@ import 'widgets/composer_intellisense.dart';
 import 'widgets/inline_anchor_branch_strip.dart';
 import 'widgets/transcript_entry_card.dart';
 
-/// Display row inside the bottom-anchored mobile transcript list.
-final class _TranscriptRow {
-  const _TranscriptRow({
-    required this.entry,
-    required this.showSpeakerHeader,
-  });
-
-  final HubRemoteTranscriptEntry entry;
-  final bool showSpeakerHeader;
-}
-
-/// Chronological item rendered inside the mobile transcript `ListView`,
-/// interleaving mainline entries with ADR 0007 inline side-branch strips.
-sealed class _ChatTimelineItem {
-  const _ChatTimelineItem();
-}
-
-final class _EntryTimelineItem extends _ChatTimelineItem {
-  const _EntryTimelineItem(this.row);
-  final _TranscriptRow row;
-}
-
-final class _BranchStripTimelineItem extends _ChatTimelineItem {
-  const _BranchStripTimelineItem({
-    required this.anchorEntryId,
-    required this.branches,
-    required this.isOrphan,
-  });
-
-  final String anchorEntryId;
-  final List<PdaSideBranch> branches;
-  final bool isOrphan;
-}
+part 'chat_screen_models.dart';
 
 /// Full-screen Aerospace streaming session screen for Polyglot PDA.
 final class ChatScreen extends StatefulWidget {
@@ -98,13 +66,30 @@ final class _ChatScreenState extends State<ChatScreen> {
   final Map<String, HubRelayCancellationToken> _uploadCancelTokens =
       <String, HubRelayCancellationToken>{};
   final Map<String, String> _optimisticConfigValues = <String, String>{};
+  late Listenable _chatListenable;
+
+  Listenable _createChatListenable() => Listenable.merge(<Listenable>[
+    widget.controller.sessionListenableFor(widget.nodeId, widget.sessionId),
+    widget.controller.settingsListenable,
+  ]);
 
   @override
   void initState() {
     super.initState();
+    _chatListenable = _createChatListenable();
     _scrollController.addListener(_onScroll);
     _composerFocusNode.addListener(_onFocusChanged);
     _composerController.addListener(_onComposerChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant ChatScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller) ||
+        oldWidget.nodeId != widget.nodeId ||
+        oldWidget.sessionId != widget.sessionId) {
+      _chatListenable = _createChatListenable();
+    }
   }
 
   @override
@@ -1031,7 +1016,7 @@ final class _ChatScreenState extends State<ChatScreen> {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: widget.controller,
+      listenable: _chatListenable,
       builder: (context, _) {
         final colors = context.colors;
         final mirror = widget.controller.mirrorFor(

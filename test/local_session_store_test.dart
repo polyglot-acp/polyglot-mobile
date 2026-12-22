@@ -14,7 +14,7 @@ void main() {
   group('LocalSessionStore', () {
     test(
       'persists created sessions, streaming deltas, affinities, and settles on cold hydrate',
-      () {
+      () async {
         final tmp = Directory.systemTemp.createTempSync('polyglot_sess_store_');
         addTearDown(() {
           if (tmp.existsSync()) tmp.deleteSync(recursive: true);
@@ -103,6 +103,7 @@ void main() {
             },
           ),
         );
+        await store.flush();
         store.dispose();
 
         // Reload in a brand-new store simulating an app restart / APK upgrade.
@@ -135,6 +136,7 @@ void main() {
         expect(entries[2]['status'], 'failed');
 
         reloaded.deleteSession('sess-alpha');
+        await reloaded.flush();
         expect(reloaded.loadAll(), isEmpty);
         reloaded.dispose();
       },
@@ -179,6 +181,7 @@ void main() {
           ),
           bypassPermissions: true,
         );
+        await preStore.flush();
         preStore.dispose();
 
         final events = StreamController<Map<String, Object?>>.broadcast();

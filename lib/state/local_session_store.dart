@@ -6,203 +6,16 @@ import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:polyglot_core/polyglot_core.dart';
 
+import 'async_file_write_queue.dart';
+import 'local_session_record.dart';
 import 'pda_diagnostics_log.dart';
+import 'streaming_delta_coalescer.dart';
+
+export 'local_session_record.dart' show LocalSessionRecord;
 
 /// Debounce window for coalescing rapid streaming `text_append` writes before
 /// atomically flushing a local session JSON file to disk.
 const Duration kLocalSessionFlushDebounce = Duration(milliseconds: 500);
-
-/// Persisted on-device session snapshot matching `acpd-core`'s
-/// `SessionHydrateRequest` wire contract for stateless 3-tier cold resume.
-///
-/// Origin: `polyglot-acpd` stateless-disk FFI engine (`session.hydrate`).
-/// Stores raw `acpd-core` JSON maps for `entries`, `configOptions`, `plan`,
-/// `availableCommands`, `providerAffinities`, `queuedPrompts`, and `usage` so
-/// cold hydration round-trips losslessly without schema drift.
-final class LocalSessionRecord {
-  LocalSessionRecord({
-    required this.sessionId,
-    required this.agentId,
-    this.projectId,
-    this.workspacePath = '',
-    this.title = '',
-    this.customTitle,
-    this.pinned = false,
-    this.createdAt,
-    this.updatedAt,
-    this.seq = 0,
-    this.bypassPermissions = false,
-    List<Map<String, Object?>>? entries,
-    List<Map<String, Object?>>? plan,
-    List<Map<String, Object?>>? configOptions,
-    List<Map<String, Object?>>? availableCommands,
-    Map<String, Object?>? providerAffinities,
-    List<Map<String, Object?>>? sideBranches,
-    List<Map<String, Object?>>? queuedPrompts,
-    this.isQueuePaused = false,
-    this.queuePauseReason,
-    this.usage,
-  }) : entries = entries ?? <Map<String, Object?>>[],
-       plan = plan ?? <Map<String, Object?>>[],
-       configOptions = configOptions ?? <Map<String, Object?>>[],
-       availableCommands = availableCommands ?? <Map<String, Object?>>[],
-       providerAffinities = providerAffinities ?? <String, Object?>{},
-       sideBranches = sideBranches ?? <Map<String, Object?>>[],
-       queuedPrompts = queuedPrompts ?? <Map<String, Object?>>[];
-
-  static const int currentSchemaVersion = 1;
-
-  String sessionId;
-  String agentId;
-  String? projectId;
-  String workspacePath;
-  String title;
-  String? customTitle;
-  bool pinned;
-  String? createdAt;
-  String? updatedAt;
-  int seq;
-  bool bypassPermissions;
-  List<Map<String, Object?>> entries;
-  List<Map<String, Object?>> plan;
-  List<Map<String, Object?>> configOptions;
-  List<Map<String, Object?>> availableCommands;
-  Map<String, Object?> providerAffinities;
-  List<Map<String, Object?>> sideBranches;
-  List<Map<String, Object?>> queuedPrompts;
-  bool isQueuePaused;
-  String? queuePauseReason;
-  Map<String, Object?>? usage;
-
-  DateTime sortTimestamp() {
-    final raw = updatedAt ?? createdAt;
-    if (raw != null && raw.isNotEmpty) {
-      final parsed = DateTime.tryParse(raw);
-      if (parsed != null) return parsed.toUtc();
-    }
-    return DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
-  }
-
-  Map<String, Object?> toJson() => <String, Object?>{
-    'schemaVersion': currentSchemaVersion,
-    'sessionId': sessionId,
-    'agentId': agentId,
-    'projectId': ?projectId,
-    'workspacePath': workspacePath,
-    'title': title,
-    'customTitle': ?customTitle,
-    'pinned': pinned,
-    'createdAt': ?createdAt,
-    'updatedAt': ?updatedAt,
-    'seq': seq,
-    'bypassPermissions': bypassPermissions,
-    'entries': entries,
-    'plan': plan,
-    'configOptions': configOptions,
-    'availableCommands': availableCommands,
-    'providerAffinities': providerAffinities,
-    if (sideBranches.isNotEmpty) 'sideBranches': sideBranches,
-    'queuedPrompts': queuedPrompts,
-    'isQueuePaused': isQueuePaused,
-    'queuePauseReason': ?queuePauseReason,
-    'usage': ?usage,
-  };
-
-  /// Builds the exact camelCase `session.hydrate` payload accepted by
-  /// `acpd-core`'s `SessionHydrateRequest`, settling any in-flight streaming or
-  /// tool entries left open when the previous process exited.
-  Map<String, Object?> toHydratePayload() {
-    final settledEntries = entries
-        .map(_settleEntryForColdRestore)
-        .toList(growable: false);
-    final hasQueued = queuedPrompts.isNotEmpty;
-    final paused = hasQueued ? true : isQueuePaused;
-    final pauseReason = paused
-        ? ((queuePauseReason != null && queuePauseReason!.trim().isNotEmpty)
-              ? queuePauseReason!.trim()
-              : 'restored')
-        : null;
-
-    return <String, Object?>{
-      'sessionId': sessionId,
-      'agentId': agentId,
-      if (projectId != null && projectId!.trim().isNotEmpty)
-        'projectId': projectId!.trim(),
-      'workspacePath': workspacePath,
-      'title': title,
-      if (customTitle != null && customTitle!.trim().isNotEmpty)
-        'customTitle': customTitle!.trim(),
-      'pinned': pinned,
-      'entries': settledEntries,
-      'plan': plan,
-      'configOptions': configOptions,
-      'availableCommands': availableCommands,
-      'providerAffinities': providerAffinities,
-      if (sideBranches.isNotEmpty) 'sideBranches': sideBranches,
-      'initialSeq': seq,
-      'bypassPermissions': bypassPermissions,
-      'queuedPrompts': queuedPrompts,
-      'isQueuePaused': paused,
-      'queuePauseReason': ?pauseReason,
-      if (createdAt != null && createdAt!.isNotEmpty) 'createdAt': createdAt,
-      if (updatedAt != null && updatedAt!.isNotEmpty) 'updatedAt': updatedAt,
-      'usage': ?usage,
-    };
-  }
-
-  static LocalSessionRecord? fromJson(Map<String, Object?> json) {
-    final sessionId = (json['sessionId'] as String?)?.trim() ?? '';
-    if (sessionId.isEmpty) return null;
-    final agentId = (json['agentId'] as String?)?.trim() ?? '';
-    return LocalSessionRecord(
-      sessionId: sessionId,
-      agentId: agentId,
-      projectId: json['projectId'] as String?,
-      workspacePath: (json['workspacePath'] as String?) ?? '',
-      title: (json['title'] as String?) ?? '',
-      customTitle: json['customTitle'] as String?,
-      pinned: json['pinned'] == true,
-      createdAt: json['createdAt'] as String?,
-      updatedAt: json['updatedAt'] as String?,
-      seq: json['seq'] is num ? (json['seq']! as num).toInt() : 0,
-      bypassPermissions: json['bypassPermissions'] == true,
-      entries: _copyMapList(json['entries']),
-      plan: _copyMapList(json['plan']),
-      configOptions: _copyMapList(json['configOptions']),
-      availableCommands: _copyMapList(json['availableCommands']),
-      providerAffinities: _copyStringMap(json['providerAffinities']),
-      sideBranches: _copyMapList(json['sideBranches']),
-      queuedPrompts: _copyMapList(json['queuedPrompts']),
-      isQueuePaused: json['isQueuePaused'] == true,
-      queuePauseReason: json['queuePauseReason'] as String?,
-      usage: json['usage'] is Map
-          ? _copyStringMap(json['usage'])
-          : null,
-    );
-  }
-
-  static Map<String, Object?> _settleEntryForColdRestore(
-    Map<String, Object?> raw,
-  ) {
-    final copy = _deepCopyMap(raw);
-    final type = (copy['type'] as String?) ?? '';
-    if (type == 'assistant_message' || type == 'agent_message') {
-      if (copy['isStreaming'] == true) {
-        copy['isStreaming'] = false;
-      }
-    } else if (type == 'local_shell' || type == 'shell_command') {
-      if (copy['isRunning'] == true) {
-        copy['isRunning'] = false;
-      }
-    } else if (type == 'tool_call') {
-      final status = (copy['status'] as String?) ?? '';
-      if (status == 'in_progress' || status == 'pending') {
-        copy['status'] = 'failed';
-      }
-    }
-    return copy;
-  }
-}
 
 /// Event-driven atomic JSON persistence store for on-device local sessions.
 ///
@@ -214,16 +27,28 @@ final class LocalSessionStore {
   LocalSessionStore({
     String? sessionsDir,
     this.flushDebounce = kLocalSessionFlushDebounce,
-  }) : _sessionsDir = sessionsDir ?? '';
+  }) : _sessionsDir = sessionsDir ?? '' {
+    _writeQueue = AsyncFileWriteQueue(
+      onError: (filePath, err, _) {
+        PdaDiagnosticsLog.instance.warn(
+          'local',
+          'Failed persisting local session file ${p.basename(filePath)}: $err',
+        );
+      },
+    );
+  }
 
   static const String _providerConfigCacheFileName =
       'provider_config_cache.json';
 
   final Duration flushDebounce;
+  late final AsyncFileWriteQueue _writeQueue;
 
   String _sessionsDir;
   final Map<String, LocalSessionRecord> _records =
       <String, LocalSessionRecord>{};
+  final Map<String, Map<String, int>> _entryIndexBySession =
+      <String, Map<String, int>>{};
   final Map<String, List<Map<String, Object?>>> _providerConfigCache =
       <String, List<Map<String, Object?>>>{};
   final Set<String> _dirtyIds = <String>{};
@@ -271,7 +96,7 @@ final class LocalSessionStore {
     final cleanId = agentId.trim();
     if (_disposed || cleanId.isEmpty || configOptions.isEmpty) return;
     _providerConfigCache[cleanId] = _copyMapList(configOptions);
-    _writeProviderConfigCacheSync();
+    _enqueueProviderConfigCacheWrite();
   }
 
   void _loadProviderConfigCache() {
@@ -297,30 +122,12 @@ final class LocalSessionStore {
     }
   }
 
-  void _writeProviderConfigCacheSync() {
+  void _enqueueProviderConfigCacheWrite() {
     if (_sessionsDir.isEmpty || _providerConfigCache.isEmpty) return;
-    try {
-      final dir = Directory(_sessionsDir);
-      if (!dir.existsSync()) {
-        dir.createSync(recursive: true);
-      }
-      final target = File(p.join(_sessionsDir, _providerConfigCacheFileName));
-      final tmp = File('${target.path}.tmp');
-      tmp.writeAsStringSync(jsonEncode(_providerConfigCache), flush: true);
-      try {
-        tmp.renameSync(target.path);
-      } on FileSystemException {
-        if (target.existsSync()) {
-          target.deleteSync();
-        }
-        tmp.renameSync(target.path);
-      }
-    } catch (err) {
-      PdaDiagnosticsLog.instance.warn(
-        'local',
-        'Failed persisting $_providerConfigCacheFileName: $err',
-      );
-    }
+    _writeQueue.enqueueWrite(
+      p.join(_sessionsDir, _providerConfigCacheFileName),
+      jsonEncode(_providerConfigCache),
+    );
   }
 
   /// Computes a path-traversal-safe filename for [sessionId].
@@ -344,6 +151,7 @@ final class LocalSessionStore {
     final loaded = <LocalSessionRecord>[];
     for (final entity in dir.listSync()) {
       if (entity is! File) continue;
+      if (_writeQueue.isPendingDelete(entity.path)) continue;
       final name = p.basename(entity.path);
       if (!name.endsWith('.json') || name == _providerConfigCacheFileName) {
         continue;
@@ -357,6 +165,7 @@ final class LocalSessionStore {
         );
         if (rec == null || rec.sessionId.isEmpty) continue;
         _records[rec.sessionId] = rec;
+        _rebuildEntryIndex(rec.sessionId, rec);
         loaded.add(rec);
       } catch (err) {
         PdaDiagnosticsLog.instance.warn(
@@ -378,7 +187,7 @@ final class LocalSessionStore {
       }
     }
     if (seededCache) {
-      _writeProviderConfigCacheSync();
+      _enqueueProviderConfigCacheWrite();
     }
     return List<LocalSessionRecord>.unmodifiable(loaded);
   }
@@ -581,10 +390,52 @@ final class LocalSessionStore {
     );
 
     _records[sessionId] = rec;
+    _rebuildEntryIndex(sessionId, rec);
     if (rec.agentId.isNotEmpty && rec.configOptions.isNotEmpty) {
       _cacheProviderConfigOptions(rec.agentId, rec.configOptions);
     }
     _markDirtyAndFlush(sessionId, immediate: true);
+  }
+
+  void _rebuildEntryIndex(String sessionId, LocalSessionRecord rec) {
+    final index = <String, int>{};
+    for (var i = 0; i < rec.entries.length; i++) {
+      final id = rec.entries[i]['id'];
+      if (id is String && id.isNotEmpty) {
+        index[id] = i;
+      }
+    }
+    _entryIndexBySession[sessionId] = index;
+  }
+
+  int _findEntryIndex(
+    String sessionId,
+    LocalSessionRecord rec,
+    String? entryId,
+  ) {
+    if (entryId == null || entryId.isEmpty) return -1;
+    final cache = _entryIndexBySession[sessionId];
+    if (cache != null) {
+      final cachedIdx = cache[entryId];
+      if (cachedIdx != null &&
+          cachedIdx >= 0 &&
+          cachedIdx < rec.entries.length &&
+          rec.entries[cachedIdx]['id'] == entryId) {
+        return cachedIdx;
+      }
+    }
+    for (var i = rec.entries.length - 1; i >= 0; i--) {
+      if (rec.entries[i]['id'] == entryId) {
+        (_entryIndexBySession[sessionId] ??= <String, int>{})[entryId] = i;
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  void _indexEntry(String sessionId, String entryId, int idx) {
+    if (entryId.isEmpty) return;
+    (_entryIndexBySession[sessionId] ??= <String, int>{})[entryId] = idx;
   }
 
   static const Set<String> _streamableTextTypes = <String>{
@@ -627,9 +478,7 @@ final class LocalSessionStore {
           if (rawEntry is Map) {
             final entry = _copyStringMap(rawEntry);
             final entryId = (entry['id'] as String?) ?? '';
-            final idx = entryId.isNotEmpty
-                ? rec.entries.indexWhere((e) => e['id'] == entryId)
-                : -1;
+            final idx = _findEntryIndex(sessionId, rec, entryId);
             if (idx >= 0) {
               rec.entries[idx] = entry;
             } else {
@@ -640,6 +489,7 @@ final class LocalSessionStore {
                 }
               }
               rec.entries.add(entry);
+              _indexEntry(sessionId, entryId, rec.entries.length - 1);
             }
             changed = true;
             if (entry['type'] == 'user_prompt' ||
@@ -647,57 +497,79 @@ final class LocalSessionStore {
               flushImmediately = true;
             }
           }
-        case 'text_append':
+        case 'text_append' || 'thought_append':
           final entryId = op['entryId'] as String?;
           final delta = (op['delta'] as String?) ?? '';
           final field = (op['field'] as String?)?.trim();
           final targetField = (field != null && field.isNotEmpty)
               ? field
               : 'text';
-          if (entryId != null && entryId.isNotEmpty) {
-            final idx = rec.entries.indexWhere((e) => e['id'] == entryId);
+          final idx = _findEntryIndex(sessionId, rec, entryId);
+          if (idx >= 0) {
+            final cur = rec.entries[idx];
+            final prev = (cur[targetField] as String?) ?? '';
+            cur[targetField] = '$prev$delta';
+            if (op['isStreaming'] is bool) {
+              cur['isStreaming'] = op['isStreaming'];
+            }
+            changed = true;
+          }
+        case 'tool_output_append':
+          final entryId = op['entryId'] as String?;
+          final toolCallId = op['toolCallId'] as String?;
+          final delta =
+              (op['delta'] as String?) ??
+              (op['terminalOutputDelta'] as String?) ??
+              '';
+          if (delta.isNotEmpty) {
+            var idx = _findEntryIndex(sessionId, rec, entryId);
+            if (idx < 0 && toolCallId != null && toolCallId.isNotEmpty) {
+              idx = rec.entries.lastIndexWhere(
+                (e) => e['toolCallId'] == toolCallId,
+              );
+            }
             if (idx >= 0) {
               final cur = rec.entries[idx];
-              final prev = (cur[targetField] as String?) ?? '';
+              final field = (op['field'] as String?)?.trim();
+              final targetField = (field != null && field.isNotEmpty)
+                  ? field
+                  : 'rawOutput';
+              final prev = cur[targetField] is String
+                  ? cur[targetField]! as String
+                  : '';
               cur[targetField] = '$prev$delta';
-              if (op['isStreaming'] is bool) {
-                cur['isStreaming'] = op['isStreaming'];
-              }
               changed = true;
             }
           }
         case 'entry_finalize':
           final entryId = op['entryId'] as String?;
-          if (entryId != null && entryId.isNotEmpty) {
-            final idx = rec.entries.indexWhere((e) => e['id'] == entryId);
-            if (idx >= 0) {
-              final cur = rec.entries[idx];
-              final type = (cur['type'] as String?) ?? '';
-              if (type == 'local_shell' || type == 'shell_command') {
-                cur['isRunning'] = false;
-                if (op['exitCode'] is num) {
-                  cur['exitCode'] = (op['exitCode']! as num).toInt();
-                }
-                if (op['durationMs'] is num) {
-                  cur['durationMs'] = (op['durationMs']! as num).toInt();
-                }
-              } else if (type == 'thought') {
-                if (op['completedAt'] is String) {
-                  cur['completedAt'] = op['completedAt'];
-                }
-              } else {
-                cur['isStreaming'] = false;
-                if (op['turnUsage'] is Map) {
-                  cur['turnUsage'] = _copyStringMap(op['turnUsage']);
-                }
-                if (op['turnDurationMs'] is num) {
-                  cur['turnDurationMs'] = (op['turnDurationMs']! as num)
-                      .toInt();
-                }
+          final idx = _findEntryIndex(sessionId, rec, entryId);
+          if (idx >= 0) {
+            final cur = rec.entries[idx];
+            final type = (cur['type'] as String?) ?? '';
+            if (type == 'local_shell' || type == 'shell_command') {
+              cur['isRunning'] = false;
+              if (op['exitCode'] is num) {
+                cur['exitCode'] = (op['exitCode']! as num).toInt();
               }
-              changed = true;
-              flushImmediately = true;
+              if (op['durationMs'] is num) {
+                cur['durationMs'] = (op['durationMs']! as num).toInt();
+              }
+            } else if (type == 'thought') {
+              if (op['completedAt'] is String) {
+                cur['completedAt'] = op['completedAt'];
+              }
+            } else {
+              cur['isStreaming'] = false;
+              if (op['turnUsage'] is Map) {
+                cur['turnUsage'] = _copyStringMap(op['turnUsage']);
+              }
+              if (op['turnDurationMs'] is num) {
+                cur['turnDurationMs'] = (op['turnDurationMs']! as num).toInt();
+              }
             }
+            changed = true;
+            flushImmediately = true;
           }
         case 'tool_call_patch':
           final entryId = op['entryId'] as String?;
@@ -741,20 +613,24 @@ final class LocalSessionStore {
           if (rawEntry is Map) {
             final entry = _copyStringMap(rawEntry);
             final targetId = entryId ?? (entry['id'] as String?);
-            final idx = (targetId != null && targetId.isNotEmpty)
-                ? rec.entries.indexWhere((e) => e['id'] == targetId)
-                : -1;
+            final idx = _findEntryIndex(sessionId, rec, targetId);
             if (idx >= 0) {
               rec.entries[idx] = entry;
             } else {
               rec.entries.add(entry);
+              if (targetId != null && targetId.isNotEmpty) {
+                _indexEntry(sessionId, targetId, rec.entries.length - 1);
+              }
             }
             changed = true;
             flushImmediately = true;
           }
-        case 'plan_replace':
-          if (op['entries'] is List) {
-            rec.plan = _copyMapList(op['entries']);
+        case 'plan_replace' || 'plan_update':
+          final parsedPlan = StreamingDeltaCoalescer.parsePlanSteps(
+            op['entries'] ?? op['steps'] ?? op['plan'],
+          );
+          if (parsedPlan != null) {
+            rec.plan = _copyMapList(parsedPlan);
             changed = true;
           }
         case 'usage_update':
@@ -898,29 +774,22 @@ final class LocalSessionStore {
     }
   }
 
-  /// Removes [sessionId] from memory and deletes its persisted JSON file.
+  /// Removes [sessionId] from memory and schedules deletion of its JSON file.
   void deleteSession(String sessionId) {
     final trimmed = sessionId.trim();
     if (trimmed.isEmpty) return;
     _flushTimers.remove(trimmed)?.cancel();
     _dirtyIds.remove(trimmed);
     _records.remove(trimmed);
+    _entryIndexBySession.remove(trimmed);
     if (_sessionsDir.isEmpty) return;
-    try {
-      final file = File(p.join(_sessionsDir, safeFileNameForSession(trimmed)));
-      if (file.existsSync()) {
-        file.deleteSync();
-      }
-    } catch (err) {
-      PdaDiagnosticsLog.instance.warn(
-        'local',
-        'Failed deleting local session file for $trimmed: $err',
-      );
-    }
+    _writeQueue.enqueueDelete(
+      p.join(_sessionsDir, safeFileNameForSession(trimmed)),
+    );
   }
 
-  /// Flushes all pending dirty session records atomically to disk immediately.
-  void flushAll() {
+  /// Flushes all pending dirty session records and awaits queued async disk I/O.
+  Future<void> flush() {
     for (final timer in _flushTimers.values) {
       timer.cancel();
     }
@@ -928,9 +797,13 @@ final class LocalSessionStore {
     final pending = _dirtyIds.toList(growable: false);
     _dirtyIds.clear();
     for (final id in pending) {
-      _writeSessionSync(id);
+      _enqueueSessionWrite(id);
     }
+    return _writeQueue.flush();
   }
+
+  /// Backward-compatible alias for [flush].
+  Future<void> flushAll() => flush();
 
   void _markDirtyAndFlush(String sessionId, {required bool immediate}) {
     if (_disposed || _sessionsDir.isEmpty) return;
@@ -938,7 +811,7 @@ final class LocalSessionStore {
     if (immediate || flushDebounce <= Duration.zero) {
       _flushTimers.remove(sessionId)?.cancel();
       _dirtyIds.remove(sessionId);
-      _writeSessionSync(sessionId);
+      _enqueueSessionWrite(sessionId);
       return;
     }
     _flushTimers[sessionId]?.cancel();
@@ -946,81 +819,32 @@ final class LocalSessionStore {
       _flushTimers.remove(sessionId);
       if (_disposed) return;
       if (_dirtyIds.remove(sessionId)) {
-        _writeSessionSync(sessionId);
+        _enqueueSessionWrite(sessionId);
       }
     });
   }
 
-  void _writeSessionSync(String sessionId) {
+  void _enqueueSessionWrite(String sessionId) {
     final rec = _records[sessionId];
     if (rec == null || _sessionsDir.isEmpty) return;
-    try {
-      final dir = Directory(_sessionsDir);
-      if (!dir.existsSync()) {
-        dir.createSync(recursive: true);
-      }
-      final target = File(
-        p.join(_sessionsDir, safeFileNameForSession(sessionId)),
-      );
-      final tmp = File('${target.path}.tmp');
-      tmp.writeAsStringSync(jsonEncode(rec.toJson()), flush: true);
-      try {
-        tmp.renameSync(target.path);
-      } on FileSystemException {
-        if (target.existsSync()) {
-          target.deleteSync();
-        }
-        tmp.renameSync(target.path);
-      }
-    } catch (err) {
-      PdaDiagnosticsLog.instance.warn(
-        'local',
-        'Failed persisting local session $sessionId: $err',
-      );
-    }
+    _writeQueue.enqueueWrite(
+      p.join(_sessionsDir, safeFileNameForSession(sessionId)),
+      jsonEncode(rec.toJson()),
+    );
   }
 
   void dispose() {
     if (_disposed) return;
-    flushAll();
+    unawaited(flush());
+    _entryIndexBySession.clear();
     _disposed = true;
   }
 }
 
-Map<String, Object?> _copyStringMap(Object? raw) {
-  if (raw is! Map) return <String, Object?>{};
-  return _deepCopyMap(raw.map((k, v) => MapEntry(k.toString(), v)));
-}
+Map<String, Object?> _copyStringMap(Object? raw) =>
+    copyLocalSessionStringMap(raw);
 
-List<Map<String, Object?>> _copyMapList(Object? raw) {
-  if (raw is! List) return <Map<String, Object?>>[];
-  final out = <Map<String, Object?>>[];
-  for (final item in raw) {
-    if (item is Map) {
-      out.add(_deepCopyMap(item.map((k, v) => MapEntry(k.toString(), v))));
-    }
-  }
-  return out;
-}
+List<Map<String, Object?>> _copyMapList(Object? raw) =>
+    copyLocalSessionMapList(raw);
 
-Map<String, Object?> _deepCopyMap(Map<String, Object?> src) {
-  final out = <String, Object?>{};
-  for (final entry in src.entries) {
-    out[entry.key] = _deepCopyValue(entry.value);
-  }
-  return out;
-}
-
-Object? _deepCopyValue(Object? value) {
-  if (value is Map) {
-    final out = <String, Object?>{};
-    for (final entry in value.entries) {
-      out[entry.key.toString()] = _deepCopyValue(entry.value);
-    }
-    return out;
-  }
-  if (value is List) {
-    return value.map(_deepCopyValue).toList();
-  }
-  return value;
-}
+Object? _deepCopyValue(Object? value) => deepCopyLocalSessionValue(value);
