@@ -832,7 +832,7 @@ final class PdaRelayHostBridge {
         return;
       }
       final file = File(resolved);
-      if (!await file.exists()) {
+      if (!file.existsSync()) {
         _sendAck(corr, <String, Object?>{
           'ok': true,
           'file': HubRemoteFileReadResult(
@@ -847,7 +847,7 @@ final class PdaRelayHostBridge {
         return;
       }
 
-      final stat = await file.stat();
+      final stat = file.statSync();
       if (stat.size > maxBytes) {
         _sendAck(corr, <String, Object?>{
           'ok': true,
@@ -926,11 +926,11 @@ final class PdaRelayHostBridge {
         return;
       }
       final file = File(resolved);
-      if (!await file.parent.exists()) {
+      if (!file.parent.existsSync()) {
         await file.parent.create(recursive: true);
       }
       await file.writeAsString(text, flush: true);
-      final stat = await file.stat();
+      final stat = file.statSync();
       _sendAck(corr, <String, Object?>{
         'ok': true,
         'detail': 'file_written',

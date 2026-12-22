@@ -2,12 +2,13 @@
 
 Working conventions for coding agents operating in this repository.
 
-## Architectural Guardrails (ADR 0011)
+## Architectural Guardrails (ADR 0011 & ADR 0012)
 
-- **Zero Desktop/FFI Coupling**: Never add desktop-only plugins (`window_manager`, `tray_manager`, `screen_retriever`, `webview_cef`, `flutter_acrylic`, `dart:ffi` `acpd` bindings, or SQLite native desktop wrappers) to `polyglot-mobile`.
+- **Zero Desktop Coupling**: Never add desktop-only plugins (`window_manager`, `tray_manager`, `screen_retriever`, `webview_cef`, `flutter_acrylic`, or desktop SQLite native wrappers) to `polyglot-mobile`. The approved on-device local runtime profile uses the Android ARM64 `libacpd_ffi.so` library via `package:acp` (`AcpdFfiRuntime`) alongside the `targetSdk = 28` sideload profile documented in `polyglot-client/docs/adr/0012-polyglot-mobile-ux-and-governance.md`.
 - **Shared Packages First**: Protocol types, Hub WebSocket transport, sync primitives, and Aerospace UI tokens/Markdown components live in `polyglot-client/packages/{acp,polyglot_core,polyglot_ui_kit}`. Fix shared bugs upstream instead of forking them locally.
 - **Pinned Git Refs**: In `pubspec.yaml`, always pin `acp`, `polyglot_core`, and `polyglot_ui_kit` to a specific `polyglot-client` commit SHA (never a floating branch) before merging or pushing. Keep sibling path overrides strictly in gitignored `pubspec_overrides.yaml`.
-- **Layering**: Keep `lib/state/` free of Flutter widget imports (pure Dart + `package:flutter/foundation.dart` for `ChangeNotifier`). All UI lives under `lib/ui/`.
+- **Layering**: Keep `lib/state/` free of Flutter widget imports (`package:flutter/material.dart`, `package:flutter/widgets.dart`, `package:flutter/cupertino.dart`, `package:material_ui/`, `package:polyglot_ui_kit/`). `package:flutter/foundation.dart` is permitted for `ChangeNotifier` / `ValueListenable`, and `package:flutter/services.dart` is permitted strictly inside allowlisted platform-channel bridge files. All UI lives under `lib/ui/`.
+- **File-Size Governance**: New and decomposed Dart files target `< 800` LOC (soft review ceiling `1,000` LOC). Existing legacy monoliths (`>= 1,300` LOC and any file currently `> 1,000` LOC) are ratchet-capped in `test/architecture_boundary_test.dart` (shrink-only).
 - **Security**: Keep `android/app/src/main/AndroidManifest.xml` HTTPS/WSS-strict (`usesCleartextTraffic` is permitted only in `android/app/src/debug/AndroidManifest.xml`).
 
 ## Public Repository Hygiene

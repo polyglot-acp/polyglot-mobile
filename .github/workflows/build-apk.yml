@@ -101,17 +101,23 @@ jobs:
           set -euo pipefail
           python3 scripts/build_android_proot.py --ndk "$ANDROID_NDK_HOME"
 
-      - name: Fetch polyglot-acpd HEAD revision
+      - name: Fetch pinned polyglot-acpd revision
         shell: bash
+        env:
+          # Pinned for reproducible Android ARM64 libacpd_ffi.so builds (ADR 0012).
+          ACPD_REF: 10b6121130f67a70586f793a038c849d11133b25
         run: |
           set -euo pipefail
           ACPD_DIR="$RUNNER_TEMP/polyglot-acpd"
           rm -rf "$ACPD_DIR"
-          git clone --depth 1 --branch main https://github.com/polyglot-acp/polyglot-acpd.git "$ACPD_DIR"
+          git init "$ACPD_DIR"
+          git -C "$ACPD_DIR" remote add origin https://github.com/polyglot-acp/polyglot-acpd.git
+          git -C "$ACPD_DIR" fetch --depth 1 origin "$ACPD_REF"
+          git -C "$ACPD_DIR" checkout --detach FETCH_HEAD
           ACPD_SHA="$(git -C "$ACPD_DIR" rev-parse HEAD)"
           echo "ACPD_DIR=$ACPD_DIR" >> "$GITHUB_ENV"
           echo "ACPD_SHA=$ACPD_SHA" >> "$GITHUB_ENV"
-          echo "polyglot-acpd HEAD: $ACPD_SHA"
+          echo "polyglot-acpd pinned SHA: $ACPD_SHA"
 
       - name: Cache acpd-ffi ARM64 library
         id: cache-acpd-ffi
