@@ -16,7 +16,6 @@ import 'package:polyglot_mobile/state/pda_mcp_server.dart';
 import 'package:polyglot_mobile/state/pda_relay_host_bridge.dart';
 import 'package:polyglot_mobile/state/pda_secret_store.dart';
 import 'package:polyglot_mobile/state/pda_settings_store.dart';
-import 'package:polyglot_mobile/state/workspace_path_guard.dart';
 import 'package:polyglot_mobile/ui/sheets/local_providers_sheet.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
