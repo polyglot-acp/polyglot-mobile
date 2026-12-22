@@ -43,51 +43,55 @@ final class _ApprovalSheetCardState extends State<ApprovalSheetCard> {
     final req = widget.request;
     final isQuestion = req.kind == 'question';
 
-    return Container(
-      margin: const EdgeInsets.fromLTRB(12, 6, 12, 6),
-      constraints: const BoxConstraints(maxHeight: 260),
-      decoration: BoxDecoration(
-        color: colors.bgElevated,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: colors.accentPrimary, width: 1.2),
-      ),
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(
-              children: [
-                StatusDot(
-                  color: colors.accentPrimary,
-                  size: 7,
-                  pulsing: true,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    isQuestion ? 'Input Requested' : 'Permission Required',
-                    style: PolyglotTypography.uiLabel(
-                      colors.accentPrimary,
-                      size: 12.5,
-                      weight: FontWeight.w600,
+    return Semantics(
+      liveRegion: true,
+      label: isQuestion ? 'Input Requested' : 'Permission Required',
+      child: Container(
+        margin: const EdgeInsets.fromLTRB(12, 6, 12, 6),
+        constraints: const BoxConstraints(maxHeight: 260),
+        decoration: BoxDecoration(
+          color: colors.bgElevated,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: colors.accentPrimary, width: 1.2),
+        ),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  StatusDot(
+                    color: colors.accentPrimary,
+                    size: 7,
+                    pulsing: true,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      isQuestion ? 'Input Requested' : 'Permission Required',
+                      style: PolyglotTypography.uiLabel(
+                        colors.accentPrimary,
+                        size: 12.5,
+                        weight: FontWeight.w600,
+                      ),
                     ),
                   ),
-                ),
-                if (widget.pendingCount > 1)
-                  KbdBadge(
-                    label: '+${widget.pendingCount - 1} more',
-                    highlight: true,
-                  ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            if (isQuestion)
-              _buildQuestionBody(context, req)
-            else
-              _buildPermissionBody(context, req),
-          ],
+                  if (widget.pendingCount > 1)
+                    KbdBadge(
+                      label: '+${widget.pendingCount - 1} more',
+                      highlight: true,
+                    ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              if (isQuestion)
+                _buildQuestionBody(context, req)
+              else
+                _buildPermissionBody(context, req),
+            ],
+          ),
         ),
       ),
     );

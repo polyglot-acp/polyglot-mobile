@@ -548,7 +548,23 @@ void main() {
       await tester.tap(find.text('Open Settings'));
       await tester.pumpAndSettle();
 
+      final devRow = find.byKey(
+        const ValueKey<String>('settings-developer-diagnostics-row'),
+      );
+      await tester.scrollUntilVisible(
+        devRow,
+        250,
+        scrollable: find.byType(Scrollable).last,
+      );
+      await tester.tap(devRow);
+      await tester.pumpAndSettle();
+
       final card = find.byKey(const ValueKey<String>('settings-relay-node-card'));
+      await tester.scrollUntilVisible(
+        card,
+        250,
+        scrollable: find.byType(Scrollable).last,
+      );
       expect(card, findsOneWidget);
       expect(find.text('Expose Phone as Relay Node'), findsOneWidget);
 

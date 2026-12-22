@@ -14,6 +14,8 @@ import 'sheets/branch_fanout_sheet.dart';
 import 'sheets/switch_provider_sheet.dart';
 import 'widgets/aerospace_controls.dart';
 import 'widgets/approval_sheet_card.dart';
+import 'widgets/chat_picker_sheets.dart';
+import 'widgets/chat_session_actions_sheet.dart';
 import 'widgets/code_quick_bar.dart';
 import 'widgets/composer_attachments.dart';
 import 'widgets/composer_intellisense.dart';
@@ -802,16 +804,77 @@ final class _ChatScreenState extends State<ChatScreen> {
     return rows;
   }
 
+  static bool _isGroupableIntermediateEntry(
+    HubRemoteTranscriptEntry entry,
+    Set<String> pendingApprovalNames,
+  ) {
+    final isIntermediate = entry.type == 'tool_call' || _isThoughtEntry(entry);
+    if (!isIntermediate) return false;
+    final status = (entry.status ?? '').toLowerCase();
+    if (entry.isStreaming ||
+        status == 'in_progress' ||
+        status == 'pending' ||
+        status == 'needs_permission' ||
+        status == 'awaiting_approval') {
+      return false;
+    }
+    if (pendingApprovalNames.isNotEmpty && entry.type == 'tool_call') {
+      final kind = (entry.kind ?? '').trim().toLowerCase();
+      final title = (entry.title ?? '').trim().toLowerCase();
+      if ((kind.isNotEmpty && pendingApprovalNames.contains(kind)) ||
+          (title.isNotEmpty && pendingApprovalNames.contains(title))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   static List<_ChatTimelineItem> _buildTimelineItems({
     required List<_TranscriptRow> mainlineRows,
     required Map<String, List<PdaSideBranch>> groupedBranches,
+    Set<String> pendingApprovalNames = const <String>{},
   }) {
     final items = <_ChatTimelineItem>[];
     final anchoredKeys = <String>{};
+    final pendingGroup = <_TranscriptRow>[];
+
+    void flushGroup() {
+      if (pendingGroup.isEmpty) return;
+      final thoughtCount = pendingGroup
+          .where((r) => _isThoughtEntry(r.entry))
+          .length;
+      final toolCount = pendingGroup.length - thoughtCount;
+      if (toolCount >= 2 || pendingGroup.length >= 3 || thoughtCount >= 2) {
+        items.add(
+          _ActivityGroupTimelineItem(
+            entries: List<HubRemoteTranscriptEntry>.unmodifiable(
+              pendingGroup.map((r) => r.entry),
+            ),
+            showSpeakerHeader: pendingGroup.first.showSpeakerHeader,
+          ),
+        );
+      } else {
+        for (final r in pendingGroup) {
+          items.add(_EntryTimelineItem(r));
+        }
+      }
+      pendingGroup.clear();
+    }
+
     for (final row in mainlineRows) {
-      items.add(_EntryTimelineItem(row));
       final anchored = groupedBranches[row.entry.id];
-      if (anchored != null && anchored.isNotEmpty) {
+      final hasAnchoredBranches = anchored != null && anchored.isNotEmpty;
+      if (!hasAnchoredBranches &&
+          _isGroupableIntermediateEntry(
+            row.entry,
+            pendingApprovalNames,
+          )) {
+        pendingGroup.add(row);
+        continue;
+      }
+      flushGroup();
+      items.add(_EntryTimelineItem(row));
+      if (hasAnchoredBranches) {
         items.add(
           _BranchStripTimelineItem(
             anchorEntryId: row.entry.id,
@@ -822,6 +885,7 @@ final class _ChatScreenState extends State<ChatScreen> {
         anchoredKeys.add(row.entry.id);
       }
     }
+    flushGroup();
     for (final entry in groupedBranches.entries) {
       if (anchoredKeys.contains(entry.key)) continue;
       items.add(
@@ -1071,12 +1135,29 @@ final class _ChatScreenState extends State<ChatScreen> {
                   .where((e) => !_isThoughtEntry(e))
                   .toList(growable: false);
         final rows = _buildRows(mainlineEntries);
+        final pendingApprovalNames = <String>{
+          for (final req in pendingApprovals) ...[
+            if ((req.permission?.toolName ?? '').trim().isNotEmpty)
+              req.permission!.toolName!.trim().toLowerCase(),
+            if ((req.permission?.title ?? '').trim().isNotEmpty)
+              req.permission!.title!.trim().toLowerCase(),
+          ],
+        };
         final timelineItems = _buildTimelineItems(
           mainlineRows: rows,
           groupedBranches: groupedBranches,
+          pendingApprovalNames: pendingApprovalNames,
         );
         final hasLoadMore = mirror?.hasMoreBefore ?? false;
         final effectiveOptions = _effectiveConfigOptions(mirror);
+        final extraConfigOptions = effectiveOptions
+            .where(
+              (opt) =>
+                  !_isModelOption(opt) &&
+                  !_isThoughtOption(opt) &&
+                  !_isModeOption(opt),
+            )
+            .toList(growable: false);
         final currentAgentId = header?.agentId.trim() ?? '';
         final nodeAgents = widget.controller.agentsForNode(widget.nodeId);
         String currentAgentLabel = currentAgentId;
@@ -1147,89 +1228,145 @@ final class _ChatScreenState extends State<ChatScreen> {
             surfaceTintColor: Colors.transparent,
             elevation: 0,
             titleSpacing: 0,
-            title: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: PolyglotTypography.uiLabel(
-                    colors.textPrimary,
-                    size: 15,
-                    weight: FontWeight.w600,
+            title: Semantics(
+              header: true,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: PolyglotTypography.uiLabel(
+                      colors.textPrimary,
+                      size: 15,
+                      weight: FontWeight.w600,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 1),
-                Row(
-                  children: [
-                    StatusDot(
-                      color: statusColor,
-                      size: 5.5,
-                      pulsing:
-                          resolvedStatus.isActive ||
-                          resolvedStatus.isSyncing ||
-                          resolvedStatus.phase == PdaRunPhase.needsApproval,
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        subtitleParts.isEmpty
-                            ? resolvedStatus.label
-                            : subtitleParts.join(' · '),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: PolyglotTypography.monoBadge(
-                          resolvedStatus.isAttention
-                              ? statusColor
-                              : colors.textMuted,
-                          size: 10.5,
+                  const SizedBox(height: 1),
+                  Semantics(
+                    liveRegion: true,
+                    child: Row(
+                      children: [
+                        StatusDot(
+                          color: statusColor,
+                          size: 5.5,
+                          pulsing:
+                              resolvedStatus.isActive ||
+                              resolvedStatus.isSyncing ||
+                              resolvedStatus.phase == PdaRunPhase.needsApproval,
                         ),
-                      ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            subtitleParts.isEmpty
+                                ? resolvedStatus.label
+                                : subtitleParts.join(' · '),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: PolyglotTypography.monoBadge(
+                              resolvedStatus.isAttention
+                                  ? statusColor
+                                  : colors.textMuted,
+                              size: 10.5,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
-                  ],
-                ),
-              ],
+                  ),
+                ],
+              ),
             ),
             actions: [
-              IconButton(
-                key: const ValueKey<String>('chat-toggle-cot'),
-                tooltip: showChainOfThought
+              Semantics(
+                button: true,
+                toggled: showChainOfThought,
+                label: showChainOfThought
                     ? 'Hide chain of thought'
                     : 'Show chain of thought',
-                icon: Icon(
-                  Icons.psychology_outlined,
-                  size: 20,
-                  color: showChainOfThought
-                      ? colors.accentPrimary
-                      : colors.textMuted,
-                ),
-                onPressed: () => unawaited(
-                  widget.controller.setShowChainOfThought(!showChainOfThought),
+                child: IconButton(
+                  key: const ValueKey<String>('chat-toggle-cot'),
+                  tooltip: showChainOfThought
+                      ? 'Hide chain of thought'
+                      : 'Show chain of thought',
+                  constraints: const BoxConstraints(
+                    minWidth: 48,
+                    minHeight: 48,
+                  ),
+                  icon: Icon(
+                    Icons.psychology_outlined,
+                    size: 20,
+                    color: showChainOfThought
+                        ? colors.accentPrimary
+                        : colors.textMuted,
+                  ),
+                  onPressed: () => unawaited(
+                    widget.controller.setShowChainOfThought(
+                      !showChainOfThought,
+                    ),
+                  ),
                 ),
               ),
-              if (effectiveOptions.isNotEmpty)
-                IconButton(
-                  tooltip: 'Session options',
+              Semantics(
+                button: true,
+                label: 'Resync session',
+                child: IconButton(
+                  tooltip: 'Resync session',
+                  constraints: const BoxConstraints(
+                    minWidth: 48,
+                    minHeight: 48,
+                  ),
                   icon: Icon(
-                    Icons.tune_rounded,
+                    Icons.sync_rounded,
                     size: 20,
                     color: colors.textSecondary,
                   ),
-                  onPressed: () =>
-                      _showConfigOptionsSheet(context, effectiveOptions),
+                  onPressed: () => unawaited(
+                    widget.controller.forceResyncSession(
+                      widget.nodeId,
+                      widget.sessionId,
+                    ),
+                  ),
                 ),
-              IconButton(
-                tooltip: 'Resync session',
-                icon: Icon(
-                  Icons.sync_rounded,
-                  size: 20,
-                  color: colors.textSecondary,
-                ),
-                onPressed: () => unawaited(
-                  widget.controller.forceResyncSession(
-                    widget.nodeId,
-                    widget.sessionId,
+              ),
+              Semantics(
+                button: true,
+                label: 'Session actions',
+                child: IconButton(
+                  key: const ValueKey<String>('chat-session-actions-btn'),
+                  tooltip: 'Session actions',
+                  constraints: const BoxConstraints(
+                    minWidth: 48,
+                    minHeight: 48,
+                  ),
+                  icon: Icon(
+                    Icons.more_vert_rounded,
+                    size: 20,
+                    color: colors.textSecondary,
+                  ),
+                  onPressed: () => unawaited(
+                    showChatSessionActionsSheet(
+                      context,
+                      controller: widget.controller,
+                      nodeId: widget.nodeId,
+                      sessionId: widget.sessionId,
+                      title: title,
+                      nodeName: node?.name ?? widget.nodeId,
+                      workspacePath: header?.workspacePath ?? '',
+                      modelLabel: fallbackSpeakerLabel,
+                      entryCount: header?.entryCount ?? mainlineEntries.length,
+                      statusLabel: resolvedStatus.label,
+                      entries: mainlineEntries,
+                      onCompact: _handleCompact,
+                      onDeleted: () {
+                        if (mounted) {
+                          Navigator.of(context).pop();
+                        }
+                      },
+                      advancedOptions: extraConfigOptions,
+                      onApplyConfigOption: _applyConfigOption,
+                    ),
                   ),
                 ),
               ),
@@ -1326,6 +1463,20 @@ final class _ChatScreenState extends State<ChatScreen> {
                                           widget.sessionId,
                                           row.entry.id,
                                         ),
+                                    onTapLink: (url, _) =>
+                                        unawaited(_openExternalUrl(url)),
+                                  ),
+                                _ActivityGroupTimelineItem(
+                                  :final entries,
+                                  :final showSpeakerHeader,
+                                ) =>
+                                  ActivityStepGroupCard(
+                                    key: ValueKey<String>(
+                                      'activity-group-${entries.first.id}',
+                                    ),
+                                    entries: entries,
+                                    showSpeakerHeader: showSpeakerHeader,
+                                    fallbackSpeakerLabel: fallbackSpeakerLabel,
                                     onTapLink: (url, _) =>
                                         unawaited(_openExternalUrl(url)),
                                   ),
@@ -1523,85 +1674,12 @@ final class _ChatScreenState extends State<ChatScreen> {
     required PdaResolvedRunStatus resolvedStatus,
     required String detail,
   }) {
-    final colors = context.colors;
-    final tint = _statusColor(colors, resolvedStatus.phase);
     unawaited(
-      showModalBottomSheet<void>(
-        context: context,
-        isScrollControlled: true,
-        backgroundColor: colors.bgElevated,
-        shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-        ),
-        builder: (sheetCtx) => SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    StatusDot(color: tint, size: 8),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        resolvedStatus.label,
-                        style: PolyglotTypography.heading(
-                          colors.textPrimary,
-                          size: 16,
-                        ),
-                      ),
-                    ),
-                    TextButton.icon(
-                      key: const ValueKey<String>('status-detail-copy-btn'),
-                      onPressed: () {
-                        unawaited(
-                          Clipboard.setData(ClipboardData(text: detail)),
-                        );
-                        Navigator.of(sheetCtx).pop();
-                        if (mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('Status detail copied'),
-                            ),
-                          );
-                        }
-                      },
-                      icon: const Icon(Icons.copy_rounded, size: 16),
-                      label: const Text('Copy'),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 280),
-                  child: SingleChildScrollView(
-                    child: Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: colors.bgSubtle,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(
-                          color: tint.withValues(alpha: 0.35),
-                        ),
-                      ),
-                      child: SelectableText(
-                        detail,
-                        key: const ValueKey<String>('status-detail-full-text'),
-                        style: PolyglotTypography.mono(
-                          colors.textPrimary,
-                          size: 12,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
+      showChatStatusDetailSheet(
+        context,
+        statusLabel: resolvedStatus.label,
+        tint: _statusColor(context.colors, resolvedStatus.phase),
+        detail: detail,
       ),
     );
   }
@@ -1986,7 +2064,7 @@ final class _ChatScreenState extends State<ChatScreen> {
             (isRunning && isLocal));
 
     return Container(
-      padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
+      padding: const EdgeInsets.fromLTRB(12, 2, 12, 8),
       decoration: BoxDecoration(
         color: colors.bgCanvas,
         border: Border(top: BorderSide(color: colors.borderSubtle)),
@@ -2021,7 +2099,7 @@ final class _ChatScreenState extends State<ChatScreen> {
               currentAgentLabel: currentAgentLabel,
               hasNodeAgents: hasNodeAgents,
             ),
-            const SizedBox(height: 6),
+            const SizedBox(height: 2),
           ],
           if (_pendingAttachments.isNotEmpty) ...[
             ComposerAttachmentStrip(
@@ -2071,96 +2149,115 @@ final class _ChatScreenState extends State<ChatScreen> {
                   )
                 else if (!inSideBranch)
                   Padding(
-                    padding: const EdgeInsets.only(bottom: 2, right: 4),
-                    child: SizedBox(
-                      width: 34,
-                      height: 34,
-                      child: IconButton(
-                        key: const ValueKey<String>('chat-attach-button'),
-                        tooltip: 'Attach photos or files',
-                        padding: EdgeInsets.zero,
-                        style: IconButton.styleFrom(
-                          backgroundColor: _pendingAttachments.isNotEmpty
-                              ? colors.bgAccentSubtle
-                              : Colors.transparent,
-                          foregroundColor: _pendingAttachments.isNotEmpty
-                              ? colors.accentPrimary
-                              : colors.textSecondary,
+                    padding: const EdgeInsets.only(right: 2),
+                    child: Semantics(
+                      button: true,
+                      label: 'Attach photos or files',
+                      child: SizedBox(
+                        width: 44,
+                        height: 44,
+                        child: IconButton(
+                          key: const ValueKey<String>('chat-attach-button'),
+                          tooltip: 'Attach photos or files',
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(
+                            minWidth: 44,
+                            minHeight: 44,
+                          ),
+                          style: IconButton.styleFrom(
+                            backgroundColor: _pendingAttachments.isNotEmpty
+                                ? colors.bgAccentSubtle
+                                : Colors.transparent,
+                            foregroundColor: _pendingAttachments.isNotEmpty
+                                ? colors.accentPrimary
+                                : colors.textSecondary,
+                          ),
+                          onPressed: (_pickingAttachment || _sending)
+                              ? null
+                              : () => _handlePickAttachment(isLocal: isLocal),
+                          icon: _pickingAttachment
+                              ? SizedBox(
+                                  width: 15,
+                                  height: 15,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: colors.accentPrimary,
+                                  ),
+                                )
+                              : const Icon(Icons.add_rounded, size: 20),
                         ),
-                        onPressed: (_pickingAttachment || _sending)
-                            ? null
-                            : () => _handlePickAttachment(isLocal: isLocal),
-                        icon: _pickingAttachment
-                            ? SizedBox(
-                                width: 15,
-                                height: 15,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: colors.accentPrimary,
-                                ),
-                              )
-                            : const Icon(Icons.add_rounded, size: 20),
                       ),
                     ),
                   )
                 else
                   const SizedBox(width: 8),
                 Expanded(
-                  child: TextField(
-                    controller: _composerController,
-                    focusNode: _composerFocusNode,
-                    minLines: 1,
-                    maxLines: 5,
-                    textInputAction: TextInputAction.newline,
-                    style:
-                        (inShellMode
-                                ? PolyglotTypography.mono(
-                                    colors.textPrimary,
-                                    size: 13.5,
-                                  )
-                                : PolyglotTypography.body(
-                                    colors.textPrimary,
-                                    size: 14,
-                                  ))
-                            .copyWith(height: 1.45),
-                    decoration: InputDecoration(
-                      hintText: inShellMode
-                          ? (shellMode == PdaComposerShellMode.localOnly
-                                ? 'Run private shell command…'
-                                : 'Run shell command (shared with agent)…')
-                          : inSideBranch
-                          ? 'Follow up in ${replyBranch.displayLabel}…'
-                          : armedFanout != null
-                          ? 'Broadcast prompt to ${armedFanout.targets.length} branches…'
-                          : _pendingAttachments.isNotEmpty
-                          ? 'Add a caption or tap Send…'
-                          : steerSelected
-                          ? 'Steer active turn immediately…'
-                          : isRunning
-                          ? 'Queue follow-up prompt or !cmd…'
-                          : 'Ask or type /cmd, @file, !cmd…',
-                      hintStyle: PolyglotTypography.body(
-                        colors.textMuted,
-                        size: 13.5,
-                      ).copyWith(height: 1.45),
-                      isDense: true,
-                      contentPadding: const EdgeInsets.symmetric(vertical: 9),
-                      border: InputBorder.none,
-                      enabledBorder: InputBorder.none,
-                      focusedBorder: InputBorder.none,
+                  child: Semantics(
+                    textField: true,
+                    label: 'Message input',
+                    child: TextField(
+                      controller: _composerController,
+                      focusNode: _composerFocusNode,
+                      minLines: 1,
+                      maxLines: 5,
+                      textInputAction: TextInputAction.newline,
+                      style:
+                          (inShellMode
+                                  ? PolyglotTypography.mono(
+                                      colors.textPrimary,
+                                      size: 13.5,
+                                    )
+                                  : PolyglotTypography.body(
+                                      colors.textPrimary,
+                                      size: 14,
+                                    ))
+                              .copyWith(height: 1.45),
+                      decoration: InputDecoration(
+                        hintText: inShellMode
+                            ? (shellMode == PdaComposerShellMode.localOnly
+                                  ? 'Run private shell command…'
+                                  : 'Run shell command (shared with agent)…')
+                            : inSideBranch
+                            ? 'Follow up in ${replyBranch.displayLabel}…'
+                            : armedFanout != null
+                            ? 'Broadcast prompt to ${armedFanout.targets.length} branches…'
+                            : _pendingAttachments.isNotEmpty
+                            ? 'Add a caption or tap Send…'
+                            : steerSelected
+                            ? 'Steer active turn immediately…'
+                            : isRunning
+                            ? 'Queue follow-up prompt or !cmd…'
+                            : 'Ask or type /cmd, @file, !cmd…',
+                        hintStyle: PolyglotTypography.body(
+                          colors.textMuted,
+                          size: 13.5,
+                        ).copyWith(height: 1.45),
+                        isDense: true,
+                        contentPadding: const EdgeInsets.symmetric(
+                          vertical: 11,
+                        ),
+                        border: InputBorder.none,
+                        enabledBorder: InputBorder.none,
+                        focusedBorder: InputBorder.none,
+                      ),
                     ),
                   ),
                 ),
                 if (isRunning) ...[
-                  const SizedBox(width: 4),
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 2),
+                  const SizedBox(width: 2),
+                  Semantics(
+                    button: true,
+                    label: 'Stop turn',
                     child: SizedBox(
-                      width: 34,
-                      height: 34,
+                      width: 44,
+                      height: 44,
                       child: IconButton(
                         tooltip: 'Stop turn',
                         padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(
+                          minWidth: 44,
+                          minHeight: 44,
+                        ),
                         style: IconButton.styleFrom(
                           backgroundColor: colors.statusDanger.withValues(
                             alpha: 0.16,
@@ -2177,17 +2274,24 @@ final class _ChatScreenState extends State<ChatScreen> {
                             );
                           }
                         },
-                        icon: const Icon(Icons.stop_rounded, size: 17),
+                        icon: const Icon(Icons.stop_rounded, size: 18),
                       ),
                     ),
                   ),
                 ],
-                const SizedBox(width: 4),
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 2),
+                const SizedBox(width: 2),
+                Semantics(
+                  button: true,
+                  label: inShellMode
+                      ? 'Run shell command'
+                      : steerSelected
+                      ? 'Steer turn'
+                      : isRunning
+                      ? 'Queue prompt'
+                      : 'Send message',
                   child: SizedBox(
-                    width: 34,
-                    height: 34,
+                    width: 44,
+                    height: 44,
                     child: IconButton(
                       tooltip: inShellMode
                           ? 'Run shell command'
@@ -2197,6 +2301,10 @@ final class _ChatScreenState extends State<ChatScreen> {
                           ? 'Queue prompt'
                           : 'Send',
                       padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(
+                        minWidth: 44,
+                        minHeight: 44,
+                      ),
                       style: IconButton.styleFrom(
                         backgroundColor: inShellMode
                             ? shellAccent
@@ -2359,8 +2467,7 @@ final class _ChatScreenState extends State<ChatScreen> {
     required bool hasNodeAgents,
   }) {
     final colors = context.colors;
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
+    return HorizontalFadeStrip(
       child: Row(
         children: [
           if (showDispatchToggle) ...[
@@ -2385,7 +2492,41 @@ final class _ChatScreenState extends State<ChatScreen> {
             if (options.isNotEmpty) const SizedBox(width: 6),
             _buildFanoutPill(colors, currentAgentId: currentAgentId),
           ],
+          const SizedBox(width: 10),
         ],
+      ),
+    );
+  }
+
+  Widget _buildPillTouchTarget({
+    required Key key,
+    required String semanticsLabel,
+    required Color backgroundColor,
+    required Color borderColor,
+    required VoidCallback? onTap,
+    required Widget child,
+  }) {
+    return Semantics(
+      button: true,
+      label: semanticsLabel,
+      child: InkWell(
+        key: key,
+        borderRadius: BorderRadius.circular(999),
+        onTap: onTap,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 44),
+          child: Center(
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: backgroundColor,
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: borderColor),
+              ),
+              child: child,
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -2395,62 +2536,53 @@ final class _ChatScreenState extends State<ChatScreen> {
     required String currentAgentId,
     required String label,
   }) {
-    return Material(
-      color: colors.bgSubtle,
-      borderRadius: BorderRadius.circular(999),
-      child: InkWell(
-        key: const ValueKey<String>('composer-provider-pill'),
-        borderRadius: BorderRadius.circular(999),
-        onTap: _switchingProvider
-            ? null
-            : () => unawaited(_handleSwitchProvider(currentAgentId)),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: colors.borderSubtle),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (_switchingProvider)
-                SizedBox(
-                  width: 11,
-                  height: 11,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 1.8,
-                    color: colors.accentPrimary,
-                  ),
-                )
-              else
-                Icon(
-                  Icons.swap_horiz_rounded,
-                  size: 13,
-                  color: colors.textSecondary,
-                ),
-              const SizedBox(width: 5),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 110),
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: PolyglotTypography.uiLabel(
-                    colors.textSecondary,
-                    size: 11.5,
-                    weight: FontWeight.w500,
-                  ),
-                ),
+    return _buildPillTouchTarget(
+      key: const ValueKey<String>('composer-provider-pill'),
+      semanticsLabel: 'Switch provider, current $label',
+      backgroundColor: colors.bgSubtle,
+      borderColor: colors.borderSubtle,
+      onTap: _switchingProvider
+          ? null
+          : () => unawaited(_handleSwitchProvider(currentAgentId)),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (_switchingProvider)
+            SizedBox(
+              width: 11,
+              height: 11,
+              child: CircularProgressIndicator(
+                strokeWidth: 1.8,
+                color: colors.accentPrimary,
               ),
-              const SizedBox(width: 2),
-              Icon(
-                Icons.keyboard_arrow_down_rounded,
-                size: 14,
-                color: colors.textSecondary.withValues(alpha: 0.78),
+            )
+          else
+            Icon(
+              Icons.swap_horiz_rounded,
+              size: 13,
+              color: colors.textSecondary,
+            ),
+          const SizedBox(width: 5),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 110),
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: PolyglotTypography.uiLabel(
+                colors.textSecondary,
+                size: 11.5,
+                weight: FontWeight.w500,
               ),
-            ],
+            ),
           ),
-        ),
+          const SizedBox(width: 2),
+          Icon(
+            Icons.keyboard_arrow_down_rounded,
+            size: 14,
+            color: colors.textSecondary.withValues(alpha: 0.78),
+          ),
+        ],
       ),
     );
   }
@@ -2466,35 +2598,28 @@ final class _ChatScreenState extends State<ChatScreen> {
     final border = isArmed
         ? colors.accentPrimary.withValues(alpha: 0.7)
         : colors.borderSubtle;
-    return Material(
-      color: bg,
-      borderRadius: BorderRadius.circular(999),
-      child: InkWell(
-        key: const ValueKey<String>('composer-fanout-pill'),
-        borderRadius: BorderRadius.circular(999),
-        onTap: () => unawaited(_handleConfigureFanout(currentAgentId)),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: border),
+    return _buildPillTouchTarget(
+      key: const ValueKey<String>('composer-fanout-pill'),
+      semanticsLabel: isArmed
+          ? 'Fanout armed with ${armed.targets.length} branches'
+          : 'Configure branch fanout',
+      backgroundColor: bg,
+      borderColor: border,
+      onTap: () => unawaited(_handleConfigureFanout(currentAgentId)),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.call_split_rounded, size: 12.5, color: fg),
+          const SizedBox(width: 4),
+          Text(
+            isArmed ? 'Fanout (${armed.targets.length})' : 'Fanout',
+            style: PolyglotTypography.uiLabel(
+              fg,
+              size: 11.5,
+              weight: isArmed ? FontWeight.w600 : FontWeight.w500,
+            ),
           ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.call_split_rounded, size: 12.5, color: fg),
-              const SizedBox(width: 4),
-              Text(
-                isArmed ? 'Fanout (${armed.targets.length})' : 'Fanout',
-                style: PolyglotTypography.uiLabel(
-                  fg,
-                  size: 11.5,
-                  weight: isArmed ? FontWeight.w600 : FontWeight.w500,
-                ),
-              ),
-            ],
-          ),
-        ),
+        ],
       ),
     );
   }
@@ -2506,41 +2631,32 @@ final class _ChatScreenState extends State<ChatScreen> {
     final border = isSteer
         ? colors.accentPrimary.withValues(alpha: 0.7)
         : colors.borderSubtle;
-    return Material(
-      color: bg,
-      borderRadius: BorderRadius.circular(999),
-      child: InkWell(
-        key: const ValueKey<String>('composer-dispatch-mode-toggle'),
-        borderRadius: BorderRadius.circular(999),
-        onTap: () => setState(
-          () => _dispatchMode = isSteer ? 'normal' : 'steer',
-        ),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: border),
+    return _buildPillTouchTarget(
+      key: const ValueKey<String>('composer-dispatch-mode-toggle'),
+      semanticsLabel: isSteer ? 'Dispatch mode Steer' : 'Dispatch mode Queue',
+      backgroundColor: bg,
+      borderColor: border,
+      onTap: () => setState(
+        () => _dispatchMode = isSteer ? 'normal' : 'steer',
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            isSteer ? Icons.bolt_rounded : Icons.queue_play_next_rounded,
+            size: 12.5,
+            color: fg,
           ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                isSteer ? Icons.bolt_rounded : Icons.queue_play_next_rounded,
-                size: 12.5,
-                color: fg,
-              ),
-              const SizedBox(width: 4),
-              Text(
-                isSteer ? 'Steer' : 'Queue',
-                style: PolyglotTypography.uiLabel(
-                  fg,
-                  size: 11.5,
-                  weight: FontWeight.w600,
-                ),
-              ),
-            ],
+          const SizedBox(width: 4),
+          Text(
+            isSteer ? 'Steer' : 'Queue',
+            style: PolyglotTypography.uiLabel(
+              fg,
+              size: 11.5,
+              weight: FontWeight.w600,
+            ),
           ),
-        ),
+        ],
       ),
     );
   }
@@ -2560,47 +2676,37 @@ final class _ChatScreenState extends State<ChatScreen> {
         ? colors.accentPrimary.withValues(alpha: 0.65)
         : colors.borderSubtle;
 
-    return Material(
-      color: bg,
-      borderRadius: BorderRadius.circular(999),
-      child: InkWell(
-        key: ValueKey<String>('composer-cfg-${opt.id}'),
-        borderRadius: BorderRadius.circular(999),
-        splashColor: colors.accentPrimary.withValues(alpha: 0.14),
-        onTap: () => _showSingleConfigPicker(context, opt),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: border),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 12.5, color: fg),
-              const SizedBox(width: 5),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 140),
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: PolyglotTypography.uiLabel(
-                    fg,
-                    size: 11.5,
-                    weight: isBypass ? FontWeight.w600 : FontWeight.w500,
-                  ),
-                ),
+    return _buildPillTouchTarget(
+      key: ValueKey<String>('composer-cfg-${opt.id}'),
+      semanticsLabel: '${opt.name}, $label',
+      backgroundColor: bg,
+      borderColor: border,
+      onTap: () => _showSingleConfigPicker(context, opt),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 12.5, color: fg),
+          const SizedBox(width: 5),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 140),
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: PolyglotTypography.uiLabel(
+                fg,
+                size: 11.5,
+                weight: isBypass ? FontWeight.w600 : FontWeight.w500,
               ),
-              const SizedBox(width: 2),
-              Icon(
-                Icons.keyboard_arrow_down_rounded,
-                size: 14,
-                color: fg.withValues(alpha: 0.78),
-              ),
-            ],
+            ),
           ),
-        ),
+          const SizedBox(width: 2),
+          Icon(
+            Icons.keyboard_arrow_down_rounded,
+            size: 14,
+            color: fg.withValues(alpha: 0.78),
+          ),
+        ],
       ),
     );
   }
@@ -2609,184 +2715,12 @@ final class _ChatScreenState extends State<ChatScreen> {
     BuildContext context,
     HubRemoteConfigOption opt,
   ) {
-    final colors = context.colors;
     unawaited(
-      showModalBottomSheet<void>(
-        context: context,
-        isScrollControlled: true,
-        useSafeArea: true,
-        constraints: BoxConstraints(
-          maxHeight: MediaQuery.sizeOf(context).height * 0.85,
-        ),
-        backgroundColor: colors.bgElevated,
-        shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-        ),
-        builder: (sheetCtx) => SafeArea(
-          top: false,
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(18, 10, 18, 24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const AerospaceSheetHandle(),
-                Text(
-                  opt.name,
-                  style: PolyglotTypography.displayTitle(colors.textPrimary),
-                ),
-                const SizedBox(height: 12),
-                for (final choice in opt.options) ...[
-                  _buildChoiceTile(
-                    sheetCtx,
-                    colors,
-                    opt: opt,
-                    choice: choice,
-                  ),
-                  const SizedBox(height: 6),
-                ],
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildChoiceTile(
-    BuildContext sheetCtx,
-    PolyglotColors colors, {
-    required HubRemoteConfigOption opt,
-    required HubRemoteConfigChoice choice,
-  }) {
-    final selected = choice.value == opt.currentValue;
-    final isBypassChoice = choice.value == _kBypassPermissionsValue;
-    return Material(
-      color: selected ? colors.bgAccentSubtle : colors.bgSubtle,
-      borderRadius: BorderRadius.circular(11),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(11),
-        onTap: () {
-          Navigator.of(sheetCtx).pop();
-          unawaited(_applyConfigOption(opt, choice.value));
-        },
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(11),
-            border: Border.all(
-              color: selected ? colors.accentPrimary : colors.borderSubtle,
-            ),
-          ),
-          child: Row(
-            children: [
-              if (isBypassChoice) ...[
-                Icon(
-                  Icons.bolt_rounded,
-                  size: 15,
-                  color: selected ? colors.accentPrimary : colors.textSecondary,
-                ),
-                const SizedBox(width: 6),
-              ],
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      choice.name,
-                      style: PolyglotTypography.uiLabel(
-                        selected ? colors.accentPrimary : colors.textPrimary,
-                        size: 13,
-                        weight: selected ? FontWeight.w600 : FontWeight.w500,
-                      ),
-                    ),
-                    if (choice.description != null &&
-                        choice.description!.trim().isNotEmpty) ...[
-                      const SizedBox(height: 2),
-                      Text(
-                        choice.description!.trim(),
-                        style: PolyglotTypography.uiLabel(
-                          colors.textMuted,
-                          size: 11.5,
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              if (selected)
-                Icon(
-                  Icons.check_rounded,
-                  size: 17,
-                  color: colors.accentPrimary,
-                ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  void _showConfigOptionsSheet(
-    BuildContext context,
-    List<HubRemoteConfigOption> options,
-  ) {
-    final colors = context.colors;
-    unawaited(
-      showModalBottomSheet<void>(
-        context: context,
-        isScrollControlled: true,
-        useSafeArea: true,
-        constraints: BoxConstraints(
-          maxHeight: MediaQuery.sizeOf(context).height * 0.85,
-        ),
-        backgroundColor: colors.bgElevated,
-        shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-        ),
-        builder: (sheetCtx) => SafeArea(
-          top: false,
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(18, 10, 18, 28),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const AerospaceSheetHandle(),
-                Text(
-                  'Session Configuration',
-                  style: PolyglotTypography.displayTitle(colors.textPrimary),
-                ),
-                const SizedBox(height: 16),
-                for (final opt in options) ...[
-                  Text(
-                    opt.name,
-                    style: PolyglotTypography.uiLabel(colors.textSecondary),
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      for (final choice in opt.options)
-                        AerospacePillOption(
-                          label: choice.value == _kBypassPermissionsValue
-                              ? '⚡ ${choice.name}'
-                              : choice.name,
-                          selected: choice.value == opt.currentValue,
-                          onTap: () {
-                            Navigator.of(sheetCtx).pop();
-                            unawaited(_applyConfigOption(opt, choice.value));
-                          },
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-                ],
-              ],
-            ),
-          ),
-        ),
+      showChatConfigOptionPickerSheet(
+        context,
+        option: opt,
+        bypassPermissionsValue: _kBypassPermissionsValue,
+        onSelect: (value) => _applyConfigOption(opt, value),
       ),
     );
   }

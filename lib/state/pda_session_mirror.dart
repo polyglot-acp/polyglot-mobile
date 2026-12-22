@@ -552,6 +552,29 @@ final class PdaSessionMirrorStore {
     _coalescer.flushStructural();
   }
 
+  /// Updates the cached header title for a mirrored session immediately.
+  void updateSessionTitle(String nodeId, String sessionId, String title) {
+    final key = mirrorKey(nodeId, sessionId);
+    final mirror = _mirrors[key];
+    final header = mirror?.header;
+    if (mirror == null || header == null || header.title == title) return;
+    _mirrors[key] = mirror.copyWith(header: header.copyWith(title: title));
+    _coalescer.flushStructural(nodeId: nodeId, sessionId: sessionId);
+  }
+
+  /// Removes all cached state for a deleted session.
+  void removeMirror(String nodeId, String sessionId) {
+    final key = mirrorKey(nodeId, sessionId);
+    final removed = _mirrors.remove(key) != null;
+    _runtimeStates.remove(key);
+    _trackers.remove(key);
+    _resyncRequestedAt.remove(key);
+    _entryAttachments.removeWhere((k, _) => k.startsWith('$key::'));
+    if (removed) {
+      _coalescer.flushStructural(nodeId: nodeId, sessionId: sessionId);
+    }
+  }
+
   static const Set<String> _streamableTextEntryTypes = <String>{
     'assistant',
     'assistant_message',

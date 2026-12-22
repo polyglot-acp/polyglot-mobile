@@ -770,11 +770,23 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text(kLocalPhoneNodeName), findsOneWidget);
-    expect(find.text('Local Node · android · aarch64'), findsOneWidget);
-    expect(find.text('FFI v1'), findsOneWidget);
+    expect(find.text('On this phone · Online'), findsOneWidget);
+    expect(find.text('FFI v1'), findsNothing);
+    expect(find.textContaining('aarch64'), findsNothing);
     expect(find.text('Providers'), findsOneWidget);
 
     await tester.tap(find.byTooltip('Settings'));
+    await tester.pumpAndSettle();
+
+    final devRow = find.byKey(
+      const ValueKey<String>('settings-developer-diagnostics-row'),
+    );
+    await tester.scrollUntilVisible(
+      devRow,
+      250,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.tap(devRow);
     await tester.pumpAndSettle();
 
     expect(find.text('On-Device Engine (Local)'), findsOneWidget);

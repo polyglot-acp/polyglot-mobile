@@ -9,24 +9,15 @@ import '../../state/local_acpd_service.dart';
 import '../../state/local_runtime_installer.dart';
 import '../../state/pda_controller.dart';
 import '../widgets/aerospace_controls.dart';
+import '../widgets/aerospace_sheet.dart';
 import 'local_runtime_section.dart';
 
 /// Opens the Aerospace modal bottom sheet for inspecting on-device runtime
 /// readiness and managing local ACP providers on `This Phone (Local)`.
 void showLocalProvidersSheet(BuildContext context, PdaController controller) {
-  final colors = context.colors;
   unawaited(
-    showModalBottomSheet<void>(
+    showAerospaceSheet<void>(
       context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      constraints: BoxConstraints(
-        maxHeight: MediaQuery.sizeOf(context).height * 0.88,
-      ),
-      backgroundColor: colors.bgElevated,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
       builder: (_) => LocalProvidersSheet(controller: controller),
     ),
   );

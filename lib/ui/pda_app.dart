@@ -92,8 +92,20 @@ final class _PdaAppState extends State<PdaApp> with WidgetsBindingObserver {
     );
     final overlay = _overlayStyleFor(brightness);
     final highlightAlpha = brightness == Brightness.dark ? 0.08 : 0.06;
+    final sheetBg =
+        base.extension<PolyglotColors>()?.bgElevated ??
+        base.colorScheme.surface;
     return base.copyWith(
       appBarTheme: base.appBarTheme.copyWith(systemOverlayStyle: overlay),
+      bottomSheetTheme: BottomSheetThemeData(
+        backgroundColor: sheetBg,
+        modalBackgroundColor: sheetBg,
+        surfaceTintColor: Colors.transparent,
+        clipBehavior: Clip.antiAlias,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+        ),
+      ),
       splashFactory: InkRipple.splashFactory,
       highlightColor: base.colorScheme.onSurface.withValues(
         alpha: highlightAlpha,

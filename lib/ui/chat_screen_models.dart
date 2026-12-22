@@ -22,6 +22,16 @@ final class _EntryTimelineItem extends _ChatTimelineItem {
   final _TranscriptRow row;
 }
 
+final class _ActivityGroupTimelineItem extends _ChatTimelineItem {
+  const _ActivityGroupTimelineItem({
+    required this.entries,
+    required this.showSpeakerHeader,
+  });
+
+  final List<HubRemoteTranscriptEntry> entries;
+  final bool showSpeakerHeader;
+}
+
 final class _BranchStripTimelineItem extends _ChatTimelineItem {
   const _BranchStripTimelineItem({
     required this.anchorEntryId,
