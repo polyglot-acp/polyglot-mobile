@@ -40,7 +40,7 @@ void main() {
   group('LocalSessionStore provider configOptions cache', () {
     test(
       'persists provider_config_cache.json across restart and survives session deletion',
-      () {
+      () async {
         final tempDir = Directory.systemTemp.createTempSync(
           'pda_provider_cfg_cache_',
         );
@@ -72,6 +72,7 @@ void main() {
         );
         // Deleting the session must not wipe the cached provider options.
         store.deleteSession('sess-1');
+        await store.flush();
         store.dispose();
 
         final reloaded = LocalSessionStore(

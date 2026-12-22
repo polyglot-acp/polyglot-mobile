@@ -34,7 +34,7 @@ final class _PdaAppState extends State<PdaApp> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _syncFromController(rebuildThemes: true);
-    widget.controller.addListener(_onControllerChanged);
+    widget.controller.settingsListenable.addListener(_onControllerChanged);
   }
 
   @override
@@ -52,8 +52,10 @@ final class _PdaAppState extends State<PdaApp> with WidgetsBindingObserver {
   void didUpdateWidget(covariant PdaApp oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.controller, widget.controller)) {
-      oldWidget.controller.removeListener(_onControllerChanged);
-      widget.controller.addListener(_onControllerChanged);
+      oldWidget.controller.settingsListenable.removeListener(
+        _onControllerChanged,
+      );
+      widget.controller.settingsListenable.addListener(_onControllerChanged);
       _syncFromController(rebuildThemes: true);
     }
   }
@@ -61,7 +63,7 @@ final class _PdaAppState extends State<PdaApp> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    widget.controller.removeListener(_onControllerChanged);
+    widget.controller.settingsListenable.removeListener(_onControllerChanged);
     super.dispose();
   }
 

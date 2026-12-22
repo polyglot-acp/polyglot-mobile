@@ -3,149 +3,12 @@ import 'package:polyglot_core/polyglot_core.dart';
 import 'pda_attachments.dart';
 import 'pda_branches.dart';
 import 'pda_diagnostics_log.dart';
+import 'pda_session_mirror_models.dart';
+import 'streaming_delta_coalescer.dart';
 
-/// A user prompt waiting in `acpd-core`'s FIFO session queue or mid-turn steer
-/// buffer (mirrors `acpd-core` `QueuedPromptItem` wire payload).
-final class PdaQueuedPrompt {
-  const PdaQueuedPrompt({
-    required this.id,
-    required this.text,
-    this.senderDeviceName,
-    this.createdAt,
-  });
-
-  final String id;
-  final String text;
-  final String? senderDeviceName;
-  final DateTime? createdAt;
-
-  factory PdaQueuedPrompt.fromJson(Map<String, Object?> json) {
-    final createdRaw = json['createdAt'];
-    return PdaQueuedPrompt(
-      id: (json['id'] as String?) ?? '',
-      text: (json['text'] as String?) ?? '',
-      senderDeviceName: json['senderDeviceName'] as String?,
-      createdAt: createdRaw is String ? DateTime.tryParse(createdRaw) : null,
-    );
-  }
-}
-
-/// Sidecar live runtime state tracked alongside [RemoteSessionMirror] for
-/// `acpd-core` activity reporting, FIFO prompt queues, and mid-turn steering.
-final class PdaSessionRuntimeState {
-  const PdaSessionRuntimeState({
-    this.activityState = 'idle',
-    this.detail,
-    this.lastStopReason,
-    this.queuedPrompts = const <PdaQueuedPrompt>[],
-    this.isQueuePaused = false,
-    this.queuePauseReason,
-    this.steerPhase = 'idle',
-    this.steerBufferedPrompts = const <PdaQueuedPrompt>[],
-    this.plan = const <Map<String, Object?>>[],
-    this.sideBranches = const <PdaSideBranch>[],
-    this.availableCommands = const <HubRemoteCommandSummary>[],
-  });
-
-  final String activityState;
-  final String? detail;
-  final String? lastStopReason;
-  final List<PdaQueuedPrompt> queuedPrompts;
-  final bool isQueuePaused;
-  final String? queuePauseReason;
-  final String steerPhase;
-  final List<PdaQueuedPrompt> steerBufferedPrompts;
-  final List<Map<String, Object?>> plan;
-  final List<PdaSideBranch> sideBranches;
-  final List<HubRemoteCommandSummary> availableCommands;
-
-  bool get isSteering => steerPhase.isNotEmpty && steerPhase != 'idle';
-  bool get hasQueuedWork =>
-      queuedPrompts.isNotEmpty ||
-      steerBufferedPrompts.isNotEmpty ||
-      isQueuePaused;
-
-  PdaSessionRuntimeState copyWith({
-    String? activityState,
-    String? detail,
-    bool clearDetail = false,
-    String? lastStopReason,
-    bool clearLastStopReason = false,
-    List<PdaQueuedPrompt>? queuedPrompts,
-    bool? isQueuePaused,
-    String? queuePauseReason,
-    bool clearQueuePauseReason = false,
-    String? steerPhase,
-    List<PdaQueuedPrompt>? steerBufferedPrompts,
-    List<Map<String, Object?>>? plan,
-    List<PdaSideBranch>? sideBranches,
-    List<HubRemoteCommandSummary>? availableCommands,
-  }) => PdaSessionRuntimeState(
-    activityState: activityState ?? this.activityState,
-    detail: clearDetail ? null : (detail ?? this.detail),
-    lastStopReason: clearLastStopReason
-        ? null
-        : (lastStopReason ?? this.lastStopReason),
-    queuedPrompts: queuedPrompts ?? this.queuedPrompts,
-    isQueuePaused: isQueuePaused ?? this.isQueuePaused,
-    queuePauseReason: clearQueuePauseReason
-        ? null
-        : (queuePauseReason ?? this.queuePauseReason),
-    steerPhase: steerPhase ?? this.steerPhase,
-    steerBufferedPrompts: steerBufferedPrompts ?? this.steerBufferedPrompts,
-    plan: plan ?? this.plan,
-    sideBranches: sideBranches ?? this.sideBranches,
-    availableCommands: availableCommands ?? this.availableCommands,
-  );
-}
-
-/// Normalized user-facing execution phase for a PDA session.
-enum PdaRunPhase {
-  idle,
-  connecting,
-  syncing,
-  thinking,
-  working,
-  talking,
-  steering,
-  needsApproval,
-  queuePaused,
-  disconnected,
-  error,
-}
-
-/// Resolved, unambiguous status summary rendered across the Chat AppBar,
-/// live status banner, and Android foreground keep-alive notification.
-final class PdaResolvedRunStatus {
-  const PdaResolvedRunStatus({
-    required this.phase,
-    required this.label,
-    this.detail,
-    this.queuedCount = 0,
-    this.pendingApprovalCount = 0,
-  });
-
-  final PdaRunPhase phase;
-  final String label;
-  final String? detail;
-  final int queuedCount;
-  final int pendingApprovalCount;
-
-  bool get isActive =>
-      phase == PdaRunPhase.connecting ||
-      phase == PdaRunPhase.thinking ||
-      phase == PdaRunPhase.working ||
-      phase == PdaRunPhase.talking ||
-      phase == PdaRunPhase.steering;
-
-  bool get isSyncing => phase == PdaRunPhase.syncing;
-
-  bool get isAttention =>
-      phase == PdaRunPhase.needsApproval ||
-      phase == PdaRunPhase.queuePaused ||
-      phase == PdaRunPhase.disconnected ||
-      phase == PdaRunPhase.error;
-}
+export 'pda_session_mirror_models.dart';
+export 'streaming_delta_coalescer.dart'
+    show PdaMirrorChangeEvent, kDefaultStreamingCoalesceWindow;
 
 /// Pure-Dart remote session mirror store for Polyglot PDA (ADR 0011).
 ///
@@ -158,16 +21,33 @@ final class PdaSessionMirrorStore {
     this.findKnownSessionHeader,
     this.onRequestResync,
     this.onChanged,
+    this.onMirrorChanged,
+    Duration streamingCoalesceWindow = kDefaultStreamingCoalesceWindow,
     DateTime Function()? clock,
     this.resyncStallTimeout = const Duration(seconds: 3),
-  }) : _clock = clock ?? DateTime.now;
+  }) : _clock = clock ?? DateTime.now {
+    _coalescer = StreamingDeltaCoalescer(
+      window: streamingCoalesceWindow,
+      onFlush: _emitChange,
+    );
+  }
 
   final HubRemoteSession? Function(String nodeId, String sessionId)?
   findKnownSessionHeader;
   final void Function(String nodeId, String sessionId, int fromSeq)?
   onRequestResync;
   final void Function()? onChanged;
+  final void Function(PdaMirrorChangeEvent event)? onMirrorChanged;
   final DateTime Function() _clock;
+  late final StreamingDeltaCoalescer _coalescer;
+
+  void _emitChange(PdaMirrorChangeEvent event) {
+    onMirrorChanged?.call(event);
+    onChanged?.call();
+  }
+
+  /// Cancels any pending streaming delta coalesce timers cleanly.
+  void dispose() => _coalescer.dispose();
 
   /// Maximum duration a session may remain stuck in `awaitingResync` while
   /// newer out-of-order `session.delta` frames arrive before escalating to a
@@ -272,7 +152,7 @@ final class PdaSessionMirrorStore {
     _runtimeStates[key] = prev.copyWith(
       sideBranches: List<PdaSideBranch>.unmodifiable(merged),
     );
-    onChanged?.call();
+    _coalescer.flushStructural(nodeId: nodeId, sessionId: sessionId);
   }
 
   /// Handles `session.branch.disposed` secondary lifecycle events by updating
@@ -299,7 +179,7 @@ final class PdaSessionMirrorStore {
     _runtimeStates[key] = prev.copyWith(
       sideBranches: List<PdaSideBranch>.unmodifiable(next),
     );
-    onChanged?.call();
+    _coalescer.flushStructural(nodeId: nodeId, sessionId: sessionId);
   }
 
   /// Updates the live execution plan steps for `(nodeId, sessionId)` (e.g.
@@ -314,7 +194,7 @@ final class PdaSessionMirrorStore {
     _runtimeStates[key] = prev.copyWith(
       plan: List<Map<String, Object?>>.unmodifiable(steps),
     );
-    onChanged?.call();
+    _coalescer.flushStructural(nodeId: nodeId, sessionId: sessionId);
   }
 
   /// Derives a clear, prioritized status summary combining Hub connectivity,
@@ -561,7 +441,7 @@ final class PdaSessionMirrorStore {
               header: existing?.header ?? knownHeader,
               isSubscribed: true,
             );
-    onChanged?.call();
+    _coalescer.flushStructural(nodeId: nodeId, sessionId: sessionId);
     return (existing != null && tracker.lastSeq > 0) ? tracker.lastSeq : null;
   }
 
@@ -620,7 +500,7 @@ final class PdaSessionMirrorStore {
     _trackers.removeWhere((k, _) => !k.startsWith(localPrefix));
     _resyncRequestedAt.removeWhere((k, _) => !k.startsWith(localPrefix));
     _entryAttachments.removeWhere((k, _) => !k.startsWith(localPrefix));
-    onChanged?.call();
+    _coalescer.flushStructural(preserveNodeId: localNodeId);
   }
 
   /// Returns subscribed `(nodeId, sessionId, fromSeq)` targets for a single
@@ -669,7 +549,7 @@ final class PdaSessionMirrorStore {
     _trackers.clear();
     _resyncRequestedAt.clear();
     _entryAttachments.clear();
-    onChanged?.call();
+    _coalescer.flushStructural();
   }
 
   static const Set<String> _streamableTextEntryTypes = <String>{
@@ -737,7 +617,7 @@ final class PdaSessionMirrorStore {
       changed = true;
     }
     if (changed) {
-      onChanged?.call();
+      _coalescer.flushStructural(nodeId: nodeId);
     }
 
     // Self-heal silently dropped Hub subscriptions: if `node.inventory`
@@ -889,13 +769,9 @@ final class PdaSessionMirrorStore {
         (headerMap['lastStopReason'] as String?) ??
         (env.payload['lastStopReason'] as String?);
 
-    final rawPlan = env.payload['plan'];
-    final parsedPlan = rawPlan is List
-        ? rawPlan
-              .whereType<Map<Object?, Object?>>()
-              .map((m) => m.map((k, v) => MapEntry(k.toString(), v)))
-              .toList(growable: false)
-        : (_runtimeStates[key]?.plan ?? const <Map<String, Object?>>[]);
+    final parsedPlan =
+        StreamingDeltaCoalescer.parsePlanSteps(env.payload['plan']) ??
+        (_runtimeStates[key]?.plan ?? const <Map<String, Object?>>[]);
     final parsedSideBranches = env.payload.containsKey('sideBranches')
         ? PdaSideBranch.listFromJson(env.payload['sideBranches'])
         : (_runtimeStates[key]?.sideBranches ?? const <PdaSideBranch>[]);
@@ -940,7 +816,7 @@ final class PdaSessionMirrorStore {
       'sync',
       'Snapshot applied ($nodeId/$sessionId, seq=$seq, entries=${entries.length}, branches=${parsedSideBranches.length})',
     );
-    onChanged?.call();
+    _coalescer.flushStructural(nodeId: nodeId, sessionId: sessionId);
   }
 
   /// Applies an incremental `session.delta` envelope with `seq` gap detection.
@@ -1054,16 +930,36 @@ final class PdaSessionMirrorStore {
               appendedNewEntries++;
             }
           }
-        case 'text_append':
+        case 'text_append' || 'thought_append':
           final entryId = op['entryId'] as String?;
           final delta = (op['delta'] as String?) ?? '';
           final isStreaming = op['isStreaming'] as bool?;
           if (entryId != null) {
-            final idx = entries.indexWhere((e) => e.id == entryId);
+            final idx = entries.lastIndexWhere((e) => e.id == entryId);
             if (idx >= 0) {
               entries[idx] = entries[idx].copyWith(
                 text: '${entries[idx].text}$delta',
                 isStreaming: isStreaming ?? entries[idx].isStreaming,
+              );
+            }
+          }
+        case 'tool_output_append':
+          final entryId = op['entryId'] as String?;
+          final toolCallId = op['toolCallId'] as String?;
+          final delta =
+              (op['delta'] as String?) ??
+              (op['terminalOutputDelta'] as String?) ??
+              '';
+          if (delta.isNotEmpty) {
+            final idx = entries.lastIndexWhere(
+              (e) =>
+                  (entryId != null && e.id == entryId) ||
+                  (toolCallId != null && e.toolCallId == toolCallId),
+            );
+            if (idx >= 0) {
+              final cur = entries[idx];
+              entries[idx] = cur.copyWith(
+                output: '${cur.output ?? ''}$delta',
               );
             }
           }
@@ -1237,16 +1133,12 @@ final class PdaSessionMirrorStore {
                 : 'idle',
             steerBufferedPrompts: nextBuffered,
           );
-        case 'plan_update':
-          final rawPlan = op['entries'] ?? op['plan'];
-          if (rawPlan is List) {
-            final nextPlan = rawPlan
-                .whereType<Map<Object?, Object?>>()
-                .map((m) => m.map((k, v) => MapEntry(k.toString(), v)))
-                .toList(growable: false);
-            runtimeState = runtimeState.copyWith(
-              plan: List<Map<String, Object?>>.unmodifiable(nextPlan),
-            );
+        case 'plan_replace' || 'plan_update':
+          final nextPlan = StreamingDeltaCoalescer.parsePlanSteps(
+            op['entries'] ?? op['steps'] ?? op['plan'],
+          );
+          if (nextPlan != null) {
+            runtimeState = runtimeState.copyWith(plan: nextPlan);
           }
         case 'side_branches_replace':
           if (op['sideBranches'] is List) {
@@ -1275,7 +1167,11 @@ final class PdaSessionMirrorStore {
       lastSeq: seq > existing.lastSeq ? seq : existing.lastSeq,
       totalEntryCount: effectiveTotal,
     );
-    onChanged?.call();
+    if (StreamingDeltaCoalescer.isStreamingOnlyDeltaOps(rawOps)) {
+      _coalescer.scheduleStreaming(nodeId, sessionId);
+    } else {
+      _coalescer.flushStructural(nodeId: nodeId, sessionId: sessionId);
+    }
   }
 
   static HubRemoteTranscriptEntry _finalizeLocalShell(
@@ -1362,14 +1258,14 @@ final class PdaSessionMirrorStore {
     _mirrors[key] = existing.copyWith(
       pendingApprovals: List<HubRemoteApprovalRequest>.unmodifiable(filtered),
     );
-    onChanged?.call();
+    _coalescer.flushStructural(nodeId: req.nodeId, sessionId: req.sessionId);
   }
 
   /// Handles `approval.resolved` across all mirrors.
   void handleApprovalResolved(HubEnvelope env) {
     final approvalId = (env.payload['approvalId'] as String?) ?? '';
     if (approvalId.isEmpty) return;
-    var changed = false;
+    final affected = <({String nodeId, String sessionId})>[];
     for (final entry in _mirrors.entries.toList()) {
       final before = entry.value.pendingApprovals;
       final after = before
@@ -1377,11 +1273,19 @@ final class PdaSessionMirrorStore {
           .toList(growable: false);
       if (after.length != before.length) {
         _mirrors[entry.key] = entry.value.copyWith(pendingApprovals: after);
-        changed = true;
+        affected.add((
+          nodeId: entry.value.nodeId,
+          sessionId: entry.value.sessionId,
+        ));
       }
     }
-    if (changed) {
-      onChanged?.call();
+    if (affected.length == 1) {
+      _coalescer.flushStructural(
+        nodeId: affected.single.nodeId,
+        sessionId: affected.single.sessionId,
+      );
+    } else if (affected.isNotEmpty) {
+      _coalescer.flushStructural();
     }
   }
 
@@ -1400,7 +1304,7 @@ final class PdaSessionMirrorStore {
       loadMoreError: error,
       clearLoadMoreError: error == null,
     );
-    onChanged?.call();
+    _coalescer.flushStructural(nodeId: nodeId, sessionId: sessionId);
   }
 
   /// Prepends a deduplicated reverse-chronological page returned by
@@ -1437,6 +1341,6 @@ final class PdaSessionMirrorStore {
       loadingMoreBefore: false,
       clearLoadMoreError: true,
     );
-    onChanged?.call();
+    _coalescer.flushStructural(nodeId: nodeId, sessionId: sessionId);
   }
 }

@@ -1,0 +1,231 @@
+/// Persisted on-device session snapshot matching `acpd-core`'s
+/// `SessionHydrateRequest` wire contract for stateless 3-tier cold resume.
+///
+/// Origin: `polyglot-acpd` stateless-disk FFI engine (`session.hydrate`).
+/// Stores raw `acpd-core` JSON maps for `entries`, `configOptions`, `plan`,
+/// `availableCommands`, `providerAffinities`, `queuedPrompts`, and `usage` so
+/// cold hydration round-trips losslessly without schema drift.
+final class LocalSessionRecord {
+  LocalSessionRecord({
+    required this.sessionId,
+    required this.agentId,
+    this.projectId,
+    this.workspacePath = '',
+    this.title = '',
+    this.customTitle,
+    this.pinned = false,
+    this.createdAt,
+    this.updatedAt,
+    this.seq = 0,
+    this.bypassPermissions = false,
+    List<Map<String, Object?>>? entries,
+    List<Map<String, Object?>>? plan,
+    List<Map<String, Object?>>? configOptions,
+    List<Map<String, Object?>>? availableCommands,
+    Map<String, Object?>? providerAffinities,
+    List<Map<String, Object?>>? sideBranches,
+    List<Map<String, Object?>>? queuedPrompts,
+    this.isQueuePaused = false,
+    this.queuePauseReason,
+    this.usage,
+  }) : entries = entries ?? <Map<String, Object?>>[],
+       plan = plan ?? <Map<String, Object?>>[],
+       configOptions = configOptions ?? <Map<String, Object?>>[],
+       availableCommands = availableCommands ?? <Map<String, Object?>>[],
+       providerAffinities = providerAffinities ?? <String, Object?>{},
+       sideBranches = sideBranches ?? <Map<String, Object?>>[],
+       queuedPrompts = queuedPrompts ?? <Map<String, Object?>>[];
+
+  static const int currentSchemaVersion = 1;
+
+  String sessionId;
+  String agentId;
+  String? projectId;
+  String workspacePath;
+  String title;
+  String? customTitle;
+  bool pinned;
+  String? createdAt;
+  String? updatedAt;
+  int seq;
+  bool bypassPermissions;
+  List<Map<String, Object?>> entries;
+  List<Map<String, Object?>> plan;
+  List<Map<String, Object?>> configOptions;
+  List<Map<String, Object?>> availableCommands;
+  Map<String, Object?> providerAffinities;
+  List<Map<String, Object?>> sideBranches;
+  List<Map<String, Object?>> queuedPrompts;
+  bool isQueuePaused;
+  String? queuePauseReason;
+  Map<String, Object?>? usage;
+
+  DateTime sortTimestamp() {
+    final raw = updatedAt ?? createdAt;
+    if (raw != null && raw.isNotEmpty) {
+      final parsed = DateTime.tryParse(raw);
+      if (parsed != null) return parsed.toUtc();
+    }
+    return DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'schemaVersion': currentSchemaVersion,
+    'sessionId': sessionId,
+    'agentId': agentId,
+    'projectId': ?projectId,
+    'workspacePath': workspacePath,
+    'title': title,
+    'customTitle': ?customTitle,
+    'pinned': pinned,
+    'createdAt': ?createdAt,
+    'updatedAt': ?updatedAt,
+    'seq': seq,
+    'bypassPermissions': bypassPermissions,
+    'entries': entries,
+    'plan': plan,
+    'configOptions': configOptions,
+    'availableCommands': availableCommands,
+    'providerAffinities': providerAffinities,
+    if (sideBranches.isNotEmpty) 'sideBranches': sideBranches,
+    'queuedPrompts': queuedPrompts,
+    'isQueuePaused': isQueuePaused,
+    'queuePauseReason': ?queuePauseReason,
+    'usage': ?usage,
+  };
+
+  /// Builds the exact camelCase `session.hydrate` payload accepted by
+  /// `acpd-core`'s `SessionHydrateRequest`, settling any in-flight streaming or
+  /// tool entries left open when the previous process exited.
+  Map<String, Object?> toHydratePayload() {
+    final settledEntries = entries
+        .map(_settleEntryForColdRestore)
+        .toList(growable: false);
+    final hasQueued = queuedPrompts.isNotEmpty;
+    final paused = hasQueued ? true : isQueuePaused;
+    final pauseReason = paused
+        ? ((queuePauseReason != null && queuePauseReason!.trim().isNotEmpty)
+              ? queuePauseReason!.trim()
+              : 'restored')
+        : null;
+
+    return <String, Object?>{
+      'sessionId': sessionId,
+      'agentId': agentId,
+      if (projectId != null && projectId!.trim().isNotEmpty)
+        'projectId': projectId!.trim(),
+      'workspacePath': workspacePath,
+      'title': title,
+      if (customTitle != null && customTitle!.trim().isNotEmpty)
+        'customTitle': customTitle!.trim(),
+      'pinned': pinned,
+      'entries': settledEntries,
+      'plan': plan,
+      'configOptions': configOptions,
+      'availableCommands': availableCommands,
+      'providerAffinities': providerAffinities,
+      if (sideBranches.isNotEmpty) 'sideBranches': sideBranches,
+      'initialSeq': seq,
+      'bypassPermissions': bypassPermissions,
+      'queuedPrompts': queuedPrompts,
+      'isQueuePaused': paused,
+      'queuePauseReason': ?pauseReason,
+      if (createdAt != null && createdAt!.isNotEmpty) 'createdAt': createdAt,
+      if (updatedAt != null && updatedAt!.isNotEmpty) 'updatedAt': updatedAt,
+      'usage': ?usage,
+    };
+  }
+
+  static LocalSessionRecord? fromJson(Map<String, Object?> json) {
+    final sessionId = (json['sessionId'] as String?)?.trim() ?? '';
+    if (sessionId.isEmpty) return null;
+    final agentId = (json['agentId'] as String?)?.trim() ?? '';
+    return LocalSessionRecord(
+      sessionId: sessionId,
+      agentId: agentId,
+      projectId: json['projectId'] as String?,
+      workspacePath: (json['workspacePath'] as String?) ?? '',
+      title: (json['title'] as String?) ?? '',
+      customTitle: json['customTitle'] as String?,
+      pinned: json['pinned'] == true,
+      createdAt: json['createdAt'] as String?,
+      updatedAt: json['updatedAt'] as String?,
+      seq: json['seq'] is num ? (json['seq']! as num).toInt() : 0,
+      bypassPermissions: json['bypassPermissions'] == true,
+      entries: copyLocalSessionMapList(json['entries']),
+      plan: copyLocalSessionMapList(json['plan']),
+      configOptions: copyLocalSessionMapList(json['configOptions']),
+      availableCommands: copyLocalSessionMapList(json['availableCommands']),
+      providerAffinities: copyLocalSessionStringMap(json['providerAffinities']),
+      sideBranches: copyLocalSessionMapList(json['sideBranches']),
+      queuedPrompts: copyLocalSessionMapList(json['queuedPrompts']),
+      isQueuePaused: json['isQueuePaused'] == true,
+      queuePauseReason: json['queuePauseReason'] as String?,
+      usage: json['usage'] is Map
+          ? copyLocalSessionStringMap(json['usage'])
+          : null,
+    );
+  }
+
+  static Map<String, Object?> _settleEntryForColdRestore(
+    Map<String, Object?> raw,
+  ) {
+    final copy = deepCopyLocalSessionMap(raw);
+    final type = (copy['type'] as String?) ?? '';
+    if (type == 'assistant_message' || type == 'agent_message') {
+      if (copy['isStreaming'] == true) {
+        copy['isStreaming'] = false;
+      }
+    } else if (type == 'local_shell' || type == 'shell_command') {
+      if (copy['isRunning'] == true) {
+        copy['isRunning'] = false;
+      }
+    } else if (type == 'tool_call') {
+      final status = (copy['status'] as String?) ?? '';
+      if (status == 'in_progress' || status == 'pending') {
+        copy['status'] = 'failed';
+      }
+    }
+    return copy;
+  }
+}
+
+Map<String, Object?> copyLocalSessionStringMap(Object? raw) {
+  if (raw is! Map) return <String, Object?>{};
+  return deepCopyLocalSessionMap(raw.map((k, v) => MapEntry(k.toString(), v)));
+}
+
+List<Map<String, Object?>> copyLocalSessionMapList(Object? raw) {
+  if (raw is! List) return <Map<String, Object?>>[];
+  final out = <Map<String, Object?>>[];
+  for (final item in raw) {
+    if (item is Map) {
+      out.add(
+        deepCopyLocalSessionMap(item.map((k, v) => MapEntry(k.toString(), v))),
+      );
+    }
+  }
+  return out;
+}
+
+Map<String, Object?> deepCopyLocalSessionMap(Map<String, Object?> src) {
+  final out = <String, Object?>{};
+  for (final entry in src.entries) {
+    out[entry.key] = deepCopyLocalSessionValue(entry.value);
+  }
+  return out;
+}
+
+Object? deepCopyLocalSessionValue(Object? value) {
+  if (value is Map) {
+    final out = <String, Object?>{};
+    for (final entry in value.entries) {
+      out[entry.key.toString()] = deepCopyLocalSessionValue(entry.value);
+    }
+    return out;
+  }
+  if (value is List) {
+    return value.map(deepCopyLocalSessionValue).toList();
+  }
+  return value;
+}

@@ -621,7 +621,7 @@ final class LocalAcpdService {
   LocalSessionStore get sessionStore => _sessionStore;
 
   /// Flushes all pending debounced local session snapshots atomically to disk.
-  void flushPersistedSessions() => _sessionStore.flushAll();
+  Future<void> flushPersistedSessions() => _sessionStore.flush();
   bool get prootDisableSeccomp {
     final rtDir = _diagnostics.runtimeDir.trim();
     if (rtDir.isEmpty) return false;

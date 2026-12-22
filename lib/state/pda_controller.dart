@@ -11,6 +11,7 @@ import 'local_runtime_installer.dart';
 import 'local_session_store.dart';
 import 'pda_attachments.dart';
 import 'pda_branches.dart';
+import 'pda_controller_slices.dart';
 import 'pda_diagnostics_log.dart';
 import 'pda_keep_alive_coordinator.dart';
 import 'pda_mcp_server.dart';
@@ -53,6 +54,7 @@ final class PdaController extends ChangeNotifier {
     this.fileBytesReaderOverride,
     bool autoReconnect = true,
     bool enableLocalAcpd = true,
+    Duration streamingCoalesceWindow = kDefaultStreamingCoalesceWindow,
   }) : _settingsStore = settingsStore ?? FilePdaSettingsStore(),
        _diagnosticsLog = diagnosticsLog ?? PdaDiagnosticsLog.instance,
        _attachmentPicker = attachmentPicker ?? AndroidPdaAttachmentPicker() {
@@ -65,7 +67,7 @@ final class PdaController extends ChangeNotifier {
       );
       _ownsPhoneUse = true;
     }
-    _phoneUse.addListener(_notifyIfAlive);
+    _phoneUse.addListener(_notifySettingsChanged);
     if (keepAliveCoordinator != null) {
       _keepAlive = keepAliveCoordinator;
       _ownsKeepAlive = false;
@@ -73,7 +75,7 @@ final class PdaController extends ChangeNotifier {
       _keepAlive = PdaKeepAliveCoordinator();
       _ownsKeepAlive = true;
     }
-    _keepAlive.addListener(_notifyIfAlive);
+    _keepAlive.addListener(_notifySettingsChanged);
     if (selfUpdater != null) {
       _selfUpdater = selfUpdater;
       _ownsSelfUpdater = false;
@@ -81,7 +83,7 @@ final class PdaController extends ChangeNotifier {
       _selfUpdater = PdaSelfUpdater();
       _ownsSelfUpdater = true;
     }
-    _selfUpdater.addListener(_notifyIfAlive);
+    _selfUpdater.addListener(_notifySettingsChanged);
     if (enableLocalAcpd || localAcpdService != null) {
       _localAcpd = localAcpdService ?? LocalAcpdService();
       _localChangeSub = _localAcpd!.changeStream.listen((_) {
@@ -95,7 +97,7 @@ final class PdaController extends ChangeNotifier {
         } else {
           _relayHostBridge.scheduleInventoryPush();
         }
-        _notifyIfAlive();
+        _notifyNodesChanged();
       });
       _localEnvelopeSub = _localAcpd!.envelopeStream.listen(
         _handleLocalEngineEnvelope,
@@ -119,7 +121,7 @@ final class PdaController extends ChangeNotifier {
       _localRuntimeInstaller = LocalRuntimeInstaller(localAcpd: _localAcpd);
       _ownsLocalRuntimeInstaller = true;
     }
-    _localRuntimeInstaller.addListener(_notifyIfAlive);
+    _localRuntimeInstaller.addListener(_notifyRuntimeAndSettingsChanged);
     _mirrors = PdaSessionMirrorStore(
       findKnownSessionHeader: (nodeId, sessionId) {
         if (isLocalNode(nodeId)) {
@@ -149,10 +151,8 @@ final class PdaController extends ChangeNotifier {
           );
         }
       },
-      onChanged: () {
-        _syncKeepAliveWorkload();
-        _notifyIfAlive();
-      },
+      streamingCoalesceWindow: streamingCoalesceWindow,
+      onMirrorChanged: _handleMirrorChanged,
     );
     _transport = HubClientTransport(
       client: relayClient,
@@ -237,7 +237,7 @@ final class PdaController extends ChangeNotifier {
           _scanLocalSkills(workspacePath),
       availableCommandsForLocal: ({String? agentId}) =>
           _localCommandsForAgent(agentId),
-      onStateChanged: _notifyIfAlive,
+      onStateChanged: _notifySettingsChanged,
     );
   }
 
@@ -259,11 +259,23 @@ final class PdaController extends ChangeNotifier {
   late final bool _ownsPhoneUse;
   bool _terminalBusy = false;
   String _terminalBusyLabel = '';
+  int _keepAliveSyncCount = 0;
+
+  @visibleForTesting
+  int get keepAliveSyncCountForTesting => _keepAliveSyncCount;
   StreamSubscription<void>? _localChangeSub;
   StreamSubscription<HubEnvelope>? _localEnvelopeSub;
   late final HubClientTransport _transport;
   late final PdaRelayHostBridge _relayHostBridge;
   late final PdaSessionMirrorStore _mirrors;
+  final PdaControllerSlices _slices = PdaControllerSlices();
+
+  Listenable get nodesListenable => _slices.nodesListenable;
+  Listenable get settingsListenable => _slices.settingsListenable;
+  Listenable sessionListenableFor(String nodeId, String sessionId) =>
+      _slices.sessionListenableFor(nodeId, sessionId);
+  @visibleForTesting
+  int get activeSessionSliceCount => _slices.activeSessionSliceCount;
 
   PdaSettings _settings = const PdaSettings();
   List<HubNodeInfo>? _nodesOverride;
@@ -372,14 +384,14 @@ final class PdaController extends ChangeNotifier {
   void enterLocalOnlyMode() {
     if (_localOnlyMode) return;
     _localOnlyMode = true;
-    _notifyIfAlive();
+    _notifyNodesChanged(includeSettings: true);
   }
 
   /// Exits Local Mode (returning unpaired users to the Relay Hub pairing screen).
   void exitLocalOnlyMode() {
     if (!_localOnlyMode) return;
     _localOnlyMode = false;
-    _notifyIfAlive();
+    _notifyNodesChanged(includeSettings: true);
   }
 
   Future<void> runLocalExecProbe() async {
@@ -504,7 +516,7 @@ final class PdaController extends ChangeNotifier {
   @visibleForTesting
   void setNodesForTesting(List<HubNodeInfo>? nodes) {
     _nodesOverride = nodes == null ? null : List<HubNodeInfo>.unmodifiable(nodes);
-    _notifyIfAlive();
+    _notifyNodesChanged();
   }
 
   int get totalPendingApprovals {
@@ -541,7 +553,7 @@ final class PdaController extends ChangeNotifier {
     unawaited(_keepAlive.refreshPlatformStatus());
     unawaited(_phoneUse.refreshStatus());
     _initialized = true;
-    _notifyIfAlive();
+    _notifyNodesChanged(includeSettings: true);
     if (_localAcpd != null) {
       unawaited(_localAcpd!.init());
     }
@@ -554,7 +566,7 @@ final class PdaController extends ChangeNotifier {
   Future<HubHealthInfo?> testHubHealth(String serverUrl) async {
     _actionError = null;
     _healthCheckInFlight = true;
-    _notifyIfAlive();
+    _notifySettingsChanged();
     try {
       return await _transport.testConnection(serverUrl);
     } on HubRelayException catch (err) {
@@ -565,7 +577,7 @@ final class PdaController extends ChangeNotifier {
       return null;
     } finally {
       _healthCheckInFlight = false;
-      _notifyIfAlive();
+      _notifySettingsChanged();
     }
   }
 
@@ -580,7 +592,7 @@ final class PdaController extends ChangeNotifier {
   }) async {
     _actionError = null;
     _pairingInFlight = true;
-    _notifyIfAlive();
+    _notifySettingsChanged();
     try {
       final normalizedUri = parseHubBaseUri(serverUrl);
       final cleanName = deviceName.trim().isEmpty
@@ -622,7 +634,7 @@ final class PdaController extends ChangeNotifier {
       return false;
     } finally {
       _pairingInFlight = false;
-      _notifyIfAlive();
+      _notifyNodesChanged(includeSettings: true);
     }
   }
 
@@ -649,7 +661,7 @@ final class PdaController extends ChangeNotifier {
     _localOnlyMode = false;
     _actionError = null;
     await _settingsStore.save(_settings);
-    _notifyIfAlive();
+    _notifyNodesChanged(includeSettings: true);
   }
 
   Future<void> refreshNodes() async {
@@ -666,7 +678,7 @@ final class PdaController extends ChangeNotifier {
   void handleAppBackgrounded() {
     if (_disposed) return;
     _diagnosticsLog.debug('app', 'App backgrounded; flushing local sessions');
-    _localAcpd?.flushPersistedSessions();
+    unawaited(_localAcpd?.flushPersistedSessions());
   }
 
   /// Called when the mobile app returns to the foreground (`AppLifecycleState.resumed`).
@@ -740,7 +752,7 @@ final class PdaController extends ChangeNotifier {
         ..clear()
         ..addAll(currentOnline);
     }
-    _notifyIfAlive();
+    _notifyNodesChanged();
   }
 
   /// Subscribes to live snapshots/deltas for `(nodeId, sessionId)`.
@@ -1049,7 +1061,7 @@ final class PdaController extends ChangeNotifier {
           commands: const <HubRemoteCommandSummary>[],
           fetchedAt: DateTime.now(),
         );
-        _notifyIfAlive();
+        _notifySessionChanged(nodeId, sessionId);
         return;
       }
       if (!_transport.isConnected) return;
@@ -1065,7 +1077,7 @@ final class PdaController extends ChangeNotifier {
         commands: fetched.commands,
         fetchedAt: DateTime.now(),
       );
-      _notifyIfAlive();
+      _notifySessionChanged(nodeId, sessionId);
     } catch (_) {
       // Best-effort popover enrichment; silently degrade to built-in + live ACP commands.
     } finally {
@@ -1490,7 +1502,7 @@ final class PdaController extends ChangeNotifier {
     _settings = _settings.copyWith(sleepTier: tier.id);
     _keepAlive.setTier(tier);
     _syncKeepAliveWorkload();
-    _notifyIfAlive();
+    _notifySettingsChanged();
     await _settingsStore.save(_settings);
   }
 
@@ -1504,6 +1516,7 @@ final class PdaController extends ChangeNotifier {
 
   void _syncKeepAliveWorkload() {
     if (_disposed) return;
+    _keepAliveSyncCount++;
     var activeLocalTurns = 0;
     var queuedLocalCount = 0;
     var activeLabel = '';
@@ -1885,14 +1898,14 @@ final class PdaController extends ChangeNotifier {
   Future<void> setThemeMode(String themeMode) async {
     if (_settings.themeMode == themeMode) return;
     _settings = _settings.copyWith(themeMode: themeMode);
-    _notifyIfAlive();
+    _notifySettingsChanged();
     await _settingsStore.save(_settings);
   }
 
   Future<void> setAccentId(String accentId) async {
     if (_settings.accentId == accentId) return;
     _settings = _settings.copyWith(accentId: accentId);
-    _notifyIfAlive();
+    _notifySettingsChanged();
     await _settingsStore.save(_settings);
   }
 
@@ -1901,7 +1914,7 @@ final class PdaController extends ChangeNotifier {
   Future<void> setShowChainOfThought(bool enabled) async {
     if (_settings.showChainOfThought == enabled) return;
     _settings = _settings.copyWith(showChainOfThought: enabled);
-    _notifyIfAlive();
+    _notifySettingsChanged();
     await _settingsStore.save(_settings);
   }
 
@@ -1909,7 +1922,7 @@ final class PdaController extends ChangeNotifier {
     if (_settings.phoneUseEnabled == enabled) return;
     _settings = _settings.copyWith(phoneUseEnabled: enabled);
     _phoneUse.setEnabled(enabled);
-    _notifyIfAlive();
+    _notifySettingsChanged();
     await _settingsStore.save(_settings);
     if (enabled) {
       unawaited(_phoneUse.refreshStatus());
@@ -1940,7 +1953,7 @@ final class PdaController extends ChangeNotifier {
       agentId: cleanAgent,
       modelId: cleanModel,
     );
-    _notifyIfAlive();
+    _notifySettingsChanged();
     await _settingsStore.save(_settings);
   }
 
@@ -1956,7 +1969,7 @@ final class PdaController extends ChangeNotifier {
       agentId: parts.agentId,
       modelId: parts.modelId,
     );
-    _notifyIfAlive();
+    _notifySettingsChanged();
     await _settingsStore.save(_settings);
   }
 
@@ -2061,7 +2074,7 @@ final class PdaController extends ChangeNotifier {
     if (!enabled) {
       _relayHostBridge.resetConnectionState(clearRoleError: true);
     }
-    _notifyIfAlive();
+    _notifySettingsChanged();
     await _settingsStore.save(_settings);
     if (!_settings.isPaired) return;
     if (enabled) {
@@ -2081,7 +2094,7 @@ final class PdaController extends ChangeNotifier {
   void clearActionError() {
     if (_actionError == null) return;
     _actionError = null;
-    _notifyIfAlive();
+    _notifySettingsChanged();
   }
 
   List<HubRemoteCommandSummary> _localCommandsForAgent(String? agentId) {
@@ -2182,181 +2195,73 @@ final class PdaController extends ChangeNotifier {
     }
   }
 
-  void _notifyIfAlive() {
-    if (!_disposed) {
-      notifyListeners();
+  void _handleMirrorChanged(PdaMirrorChangeEvent event) {
+    if (_disposed) return;
+    if (!event.isStructural &&
+        event.nodeId != null &&
+        event.sessionId != null) {
+      _slices.notifySession(event.nodeId!, event.sessionId!);
+      _notifyRootIfAlive();
+      return;
     }
+    _syncKeepAliveWorkload();
+    _slices.notifyNodes();
+    if (event.nodeId != null && event.sessionId != null) {
+      _slices.notifySession(event.nodeId!, event.sessionId!);
+    } else if (event.nodeId != null) {
+      _slices.notifySessionsForNode(event.nodeId!);
+    } else {
+      _slices.notifyAllSessions();
+    }
+    _notifyRootIfAlive();
+  }
+
+  void _notifyNodesChanged({bool includeSettings = false}) {
+    if (_disposed) return;
+    _slices.notifyNodes();
+    _slices.notifyAllSessions();
+    if (includeSettings) _slices.notifySettings();
+    _notifyRootIfAlive();
+  }
+
+  void _notifyRuntimeAndSettingsChanged() =>
+      _notifyNodesChanged(includeSettings: true);
+
+  void _notifySettingsChanged() {
+    if (_disposed) return;
+    _slices.notifySettings();
+    _notifyRootIfAlive();
+  }
+
+  void _notifySessionChanged(String nodeId, String sessionId) {
+    if (_disposed) return;
+    _slices.notifySession(nodeId, sessionId);
+    _notifyRootIfAlive();
+  }
+
+  void _notifyRootIfAlive() {
+    if (!_disposed) notifyListeners();
   }
 
   @override
   void dispose() {
     _disposed = true;
-    _localRuntimeInstaller.removeListener(_notifyIfAlive);
-    if (_ownsLocalRuntimeInstaller) {
-      _localRuntimeInstaller.dispose();
-    }
-    _selfUpdater.removeListener(_notifyIfAlive);
-    if (_ownsSelfUpdater) {
-      _selfUpdater.dispose();
-    }
-    _keepAlive.removeListener(_notifyIfAlive);
-    if (_ownsKeepAlive) {
-      _keepAlive.dispose();
-    }
-    _phoneUse.removeListener(_notifyIfAlive);
-    if (_ownsPhoneUse) {
-      _phoneUse.dispose();
-    }
+    _localRuntimeInstaller.removeListener(_notifyRuntimeAndSettingsChanged);
+    if (_ownsLocalRuntimeInstaller) _localRuntimeInstaller.dispose();
+    _selfUpdater.removeListener(_notifySettingsChanged);
+    if (_ownsSelfUpdater) _selfUpdater.dispose();
+    _keepAlive.removeListener(_notifySettingsChanged);
+    if (_ownsKeepAlive) _keepAlive.dispose();
+    _phoneUse.removeListener(_notifySettingsChanged);
+    if (_ownsPhoneUse) _phoneUse.dispose();
     unawaited(_localChangeSub?.cancel());
     unawaited(_localEnvelopeSub?.cancel());
+    _mirrors.dispose();
+    _slices.dispose();
     _relayHostBridge.dispose();
     unawaited(_mcpServer.close());
     _localAcpd?.dispose();
     _transport.dispose();
     super.dispose();
-  }
-
-  Future<PdaMcpToolResult> _callRemoteMcpTool({
-    required String nodeId,
-    required String toolName,
-    required Map<String, Object?> args,
-    String? callerSessionId,
-    List<String> delegationChain = const <String>[],
-  }) async {
-    if (!_transport.isConnected) {
-      return PdaMcpToolResult.error(
-        HttpStatus.serviceUnavailable,
-        'Not connected to Relay Hub.',
-      );
-    }
-    final nextChain = <String>[
-      ...delegationChain,
-      if (!delegationChain.contains(kLocalPhoneNodeId)) kLocalPhoneNodeId,
-    ];
-    final waitForTurn =
-        toolName == 'polyglot_send_to_session' && args['waitForTurn'] == true;
-    final requestedTimeoutSec = args['timeoutSec'] is num
-        ? (args['timeoutSec']! as num).toInt()
-        : 120;
-    final timeout = waitForTurn
-        ? Duration(seconds: (requestedTimeoutSec + 15).clamp(20, 620))
-        : const Duration(seconds: 30);
-
-    final env = HubEnvelope(
-      type: HubMessageType.nodeMcpCall,
-      nodeId: nodeId,
-      payload: <String, Object?>{
-        'nodeId': nodeId,
-        'toolName': toolName,
-        'args': args,
-        'callerNodeId': kLocalPhoneNodeId,
-        if (callerSessionId != null && callerSessionId.isNotEmpty)
-          'callerSessionId': callerSessionId,
-        if (nextChain.isNotEmpty) 'delegationChain': nextChain,
-      },
-    );
-    try {
-      final ack = await _transport.sendCorrelatedRpc(
-        env,
-        timeout: timeout,
-        timeoutMessage:
-            'Timed out invoking remote MCP tool "$toolName" on $nodeId.',
-      );
-      final statusCode = ack['statusCode'] is num
-          ? (ack['statusCode']! as num).toInt()
-          : (ack['ok'] == false
-                ? HttpStatus.internalServerError
-                : HttpStatus.ok);
-      final rawBody = ack['body'];
-      final body = rawBody is Map
-          ? rawBody.map((k, v) => MapEntry(k.toString(), v))
-          : Map<String, Object?>.of(ack);
-      return PdaMcpToolResult(statusCode: statusCode, body: body);
-    } on HubRelayException catch (err) {
-      final status = err.code == 'node_offline'
-          ? HttpStatus.serviceUnavailable
-          : HttpStatus.badGateway;
-      return PdaMcpToolResult.error(status, err.message);
-    }
-  }
-
-  Future<RemoteSessionEntriesPage?> _fetchRemoteEntriesFallback({
-    required String nodeId,
-    required String sessionId,
-    int limit = 80,
-  }) async {
-    if (!_transport.isConnected) return null;
-    try {
-      return await _transport.fetchRemoteSessionEntriesPage(
-        nodeId: nodeId,
-        sessionId: sessionId,
-        limit: limit,
-      );
-    } catch (_) {
-      return null;
-    }
-  }
-
-  Future<String?> _waitForLocalTurnCompletion({
-    required String sessionId,
-    required Duration timeout,
-  }) async {
-    if (_disposed) return null;
-    subscribeSession(kLocalPhoneNodeId, sessionId);
-    final completer = Completer<String?>();
-    var sawActive = false;
-
-    String? extractLastReply() {
-      final mirror = _mirrors.mirrorFor(kLocalPhoneNodeId, sessionId);
-      if (mirror != null) {
-        for (var i = mirror.entries.length - 1; i >= 0; i--) {
-          final e = mirror.entries[i];
-          if ((e.type == 'assistant_message' ||
-                  e.type == 'agent_message' ||
-                  e.type == 'assistant') &&
-              e.text.trim().isNotEmpty) {
-            return e.text.trim();
-          }
-        }
-      }
-      final rec = _localAcpd?.sessionStore.records[sessionId];
-      if (rec != null) {
-        for (var i = rec.entries.length - 1; i >= 0; i--) {
-          final e = rec.entries[i];
-          final t = e['type'] as String?;
-          final txt = e['text'] as String?;
-          if ((t == 'assistant_message' ||
-                  t == 'agent_message' ||
-                  t == 'assistant') &&
-              txt != null &&
-              txt.trim().isNotEmpty) {
-            return txt.trim();
-          }
-        }
-      }
-      return null;
-    }
-
-    late final VoidCallback listener;
-    listener = () {
-      if (completer.isCompleted || _disposed) return;
-      final resolved = resolveRunStatus(kLocalPhoneNodeId, sessionId);
-      if (resolved.isActive) {
-        sawActive = true;
-        return;
-      }
-      if (sawActive &&
-          (resolved.phase == PdaRunPhase.idle ||
-              resolved.phase == PdaRunPhase.error)) {
-        completer.complete(extractLastReply() ?? '');
-      }
-    };
-
-    addListener(listener);
-    try {
-      return await completer.future.timeout(timeout, onTimeout: () => null);
-    } finally {
-      removeListener(listener);
-    }
   }
 }

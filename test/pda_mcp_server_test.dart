@@ -747,7 +747,7 @@ void main() {
       expect(promptEnv.payload['mcpServers'], isA<List<Object?>>());
 
       // Ensure persisted JSON never contains the ephemeral MCP token or port.
-      service.flushPersistedSessions();
+      await service.flushPersistedSessions();
       final savedFile = File(
         '${tmpDir.path}${Platform.pathSeparator}local_sessions${Platform.pathSeparator}${LocalSessionStore.safeFileNameForSession(created.id)}',
       );
