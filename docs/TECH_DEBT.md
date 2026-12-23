@@ -18,6 +18,10 @@ Track intentional shortcuts and verified device-level operational gaps here befo
    - **Observed device symptom:** When an agent schedules an in-session background task or timer (e.g. `schedule` tool), the mobile UI treats the session as actively busy / occupied in the foreground composer flow. Sending the next user turn requires interrupting/cancelling the active background task (triggering `[Notice] All your subagents and background tasks have been stopped due to user force cancellation`) rather than letting the background timer coexist cleanly with normal conversational turns.
    - **Target fix:** Decouple **detached background tasks / timers** (`backgroundTasks`) from **foreground turn lock** in mobile composer/session-status UX so users can keep chatting smoothly while background timers or subagents stay alive, with an explicit per-task cancel action instead of implicit force-cancellation on next prompt.
 
+3. **Agent-Adjustable Per-Session Reasoning Effort MCP (`lib/state/pda_mcp_tool_definitions.dart`, `lib/state/pda_mcp_app_dispatch.dart`, `lib/state/pda_controller_session_actions.dart`)**
+   - **Observed UX gap:** Today `polyglot_app` exposes `polyglot_set_cot_visibility` for toggling thought-card visibility, but does not expose an allowlisted per-session `reasoning_effort` switcher. Casual 3-word chat turns stay locked at medium/high reasoning effort (adding latency and unnecessary thinking tokens), while agents cannot proactively dial effort up/down when transitioning between light conversation and deep architecture/debugging.
+   - **Target design:** Add a session-scoped `polyglot_set_reasoning_effort` (or allowlisted `polyglot_set_session_config`) MCP tool wrapping the existing `setSessionConfigOption` RPC, enforcing a safe lower bound (`low`, never `none/off` so the agent retains tool-use judgment to dial back up), preserving explicit user manual override precedence, and resetting cleanly per session.
+
 ## Resolved
 
 - **Per-Session Chain-of-Thought (CoT) Visibility Isolation (`lib/state/pda_settings_store.dart`, `lib/state/pda_mcp_app_dispatch.dart`, `lib/ui/chat_screen.dart`):**
