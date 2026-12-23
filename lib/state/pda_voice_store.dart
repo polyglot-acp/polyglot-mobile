@@ -218,6 +218,7 @@ final class PdaVoiceStore extends ChangeNotifier {
   /// Updates the sliding-window budget and immediately trims unpinned files if
   /// over budget.
   Future<VoiceCacheEvictionResult> setMaxBudgetBytes(int maxBytes) async {
+    await load();
     _maxBudgetBytes = maxBytes.clamp(1024, 1 << 30);
     return enforceBudget();
   }
@@ -233,6 +234,7 @@ final class PdaVoiceStore extends ChangeNotifier {
     bool protectRecord = true,
   }) async {
     if (record.voiceId.isEmpty) return const VoiceCacheEvictionResult();
+    await load();
     _records[record.voiceId] = record;
     final eviction = await _evictOverBudgetLocked(
       maxBytes: _maxBudgetBytes,
@@ -245,6 +247,7 @@ final class PdaVoiceStore extends ChangeNotifier {
 
   /// Updates `lastPlayedAt` for LRU tracking when the user plays a voice clip.
   Future<void> recordPlayback(String voiceId) async {
+    await load();
     final existing = _records[voiceId.trim()];
     if (existing == null) return;
     _records[existing.voiceId] = existing.copyWith(
@@ -256,6 +259,7 @@ final class PdaVoiceStore extends ChangeNotifier {
 
   /// Toggles pin exemption for [voiceId]. Unpinning triggers a budget check.
   Future<PdaVoiceRecord?> togglePin(String voiceId) async {
+    await load();
     final existing = _records[voiceId.trim()];
     if (existing == null) return null;
     if (existing.isCold) return existing;
@@ -278,6 +282,7 @@ final class PdaVoiceStore extends ChangeNotifier {
   /// Preserves `transcript`, `durationMs`, and `waveformPeaks` on evicted
   /// records (transitioned to [VoiceStorageState.cold]).
   Future<VoiceCacheEvictionResult> enforceBudget({int? maxBytes}) async {
+    await load();
     final budget = maxBytes ?? _maxBudgetBytes;
     final result = await _evictOverBudgetLocked(maxBytes: budget);
     if (result.evictedCount > 0) {
@@ -340,6 +345,7 @@ final class PdaVoiceStore extends ChangeNotifier {
   Future<VoiceCacheEvictionResult> deleteForSession(String sessionId) async {
     final clean = sessionId.trim();
     if (clean.isEmpty) return const VoiceCacheEvictionResult();
+    await load();
 
     final toRemove = _records.values
         .where((r) => r.sessionId == clean)

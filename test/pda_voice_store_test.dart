@@ -308,5 +308,83 @@ void main() {
         );
       },
     );
+
+    test(
+      'concurrent load() and upsert() against pre-populated pda_voice_index.json preserves all historical records in memory and on disk',
+      () async {
+        final fHist = await _writeAudioStub(
+          tempDir,
+          'media/voice/hist_1.m4a',
+          900,
+        );
+        final fNew = await _writeAudioStub(
+          tempDir,
+          'media/voice/new_2.m4a',
+          900,
+        );
+
+        // Seed an existing pda_voice_index.json on disk.
+        final seedStore = PdaVoiceStore(
+          directoryProvider: () async => tempDir,
+          clock: () => now,
+        );
+        addTearDown(seedStore.dispose);
+        await seedStore.upsert(
+          PdaVoiceRecord(
+            voiceId: 'hist_1',
+            sessionId: 'sess_hist',
+            nodeId: 'local',
+            localPath: fHist.path,
+            durationMs: 3000,
+            byteSize: 900,
+            waveformPeaks: List<int>.filled(36, 35),
+            transcript: 'Historical voice message',
+            createdAt: now,
+            lastPlayedAt: now,
+          ),
+        );
+
+        // Create a fresh cold store and fire load() + upsert() concurrently
+        // WITHOUT awaiting load() first.
+        final coldStore = PdaVoiceStore(
+          directoryProvider: () async {
+            await Future<void>.delayed(const Duration(milliseconds: 25));
+            return tempDir;
+          },
+          clock: () => now,
+        );
+        addTearDown(coldStore.dispose);
+
+        final loadFuture = coldStore.load();
+        final upsertFuture = coldStore.upsert(
+          PdaVoiceRecord(
+            voiceId: 'new_2',
+            sessionId: 'sess_new',
+            nodeId: 'local',
+            localPath: fNew.path,
+            durationMs: 2200,
+            byteSize: 900,
+            waveformPeaks: List<int>.filled(36, 55),
+            transcript: 'Fresh voice message',
+            createdAt: now.add(const Duration(seconds: 10)),
+            lastPlayedAt: now.add(const Duration(seconds: 10)),
+          ),
+        );
+        await Future.wait<void>(<Future<void>>[loadFuture, upsertFuture]);
+
+        // Both historical and new records exist in memory.
+        expect(coldStore.findByVoiceId('hist_1')?.transcript, 'Historical voice message');
+        expect(coldStore.findByVoiceId('new_2')?.transcript, 'Fresh voice message');
+
+        // Reload from disk to verify pda_voice_index.json kept BOTH records.
+        final verifyStore = PdaVoiceStore(
+          directoryProvider: () async => tempDir,
+        );
+        addTearDown(verifyStore.dispose);
+        await verifyStore.load();
+        expect(verifyStore.findByVoiceId('hist_1')?.transcript, 'Historical voice message');
+        expect(verifyStore.findByVoiceId('new_2')?.transcript, 'Fresh voice message');
+      },
+    );
   });
 }

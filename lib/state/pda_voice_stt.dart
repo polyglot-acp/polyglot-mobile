@@ -265,10 +265,13 @@ final class PdaVoiceSttSession implements VoiceSttSessionHost {
     _adapter?.dispose();
     _adapter = null;
     completeCommitWithFallback();
-    await _socketSub?.cancel();
-    _socketSub = null;
     final ws = _socket;
     _socket = null;
+    final cancelFuture = _socketSub?.cancel();
+    _socketSub = null;
+    if (cancelFuture != null) {
+      unawaited(cancelFuture.catchError((Object _) {}));
+    }
     if (ws != null) {
       try {
         await ws.close();

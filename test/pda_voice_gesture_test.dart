@@ -12,19 +12,42 @@ import 'package:polyglot_mobile/state/pda_voice_audio_bridge.dart';
 import 'package:polyglot_mobile/state/pda_voice_models.dart';
 import 'package:polyglot_mobile/state/pda_voice_secret_store.dart';
 import 'package:polyglot_mobile/state/pda_voice_store.dart';
+import 'package:polyglot_mobile/state/pda_voice_stt.dart';
 import 'package:polyglot_mobile/ui/chat_screen.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
+
+final class _FakeVoiceSttWebSocket implements PdaVoiceWebSocket {
+  final StreamController<Object?> incoming = StreamController<Object?>();
+  final List<Object> sent = <Object>[];
+  bool closed = false;
+
+  @override
+  Stream<Object?> get stream => incoming.stream;
+
+  @override
+  void add(Object data) => sent.add(data);
+
+  @override
+  Future<void> close([int? code, String? reason]) async {
+    closed = true;
+    if (!incoming.isClosed) {
+      await incoming.close();
+    }
+  }
+}
 
 final class _FakeVoiceAudioBridge implements PdaVoiceAudioBridge {
   _FakeVoiceAudioBridge({
     this.permissionInitiallyGranted = true,
     this.requestPermissionCompleter,
     this.startRecordingCompleter,
+    this.startRecordingResult = true,
   });
 
   bool permissionInitiallyGranted;
   Completer<bool>? requestPermissionCompleter;
   Completer<void>? startRecordingCompleter;
+  bool startRecordingResult;
 
   int hasPermissionCalls = 0;
   int requestPermissionCalls = 0;
@@ -63,11 +86,12 @@ final class _FakeVoiceAudioBridge implements PdaVoiceAudioBridge {
   }
 
   @override
-  Future<void> startRecording({String? voiceDir}) async {
+  Future<bool> startRecording({String? voiceDir}) async {
     startRecordingCalls++;
     if (startRecordingCompleter != null) {
       await startRecordingCompleter!.future;
     }
+    return startRecordingResult;
   }
 
   @override
@@ -145,6 +169,8 @@ void main() {
     Future<PdaController> createController({
       required _FakeVoiceAudioBridge bridge,
       PdaVoiceStore? voiceStore,
+      PdaVoiceSecretStore? voiceSecretStore,
+      VoiceWebSocketConnector? voiceSttConnectorOverride,
     }) async {
       final store =
           voiceStore ??
@@ -154,8 +180,9 @@ void main() {
       final controller = PdaController(
         settingsStore: MemoryPdaSettingsStore(),
         voiceStore: store,
-        voiceSecretStore: MemoryPdaVoiceSecretStore(),
+        voiceSecretStore: voiceSecretStore ?? MemoryPdaVoiceSecretStore(),
         voiceAudioBridge: bridge,
+        voiceSttConnectorOverride: voiceSttConnectorOverride,
         autoReconnect: false,
         enableLocalAcpd: false,
       );
@@ -366,6 +393,93 @@ void main() {
           find.byKey(const ValueKey<String>('voice-recorder-overlay')),
           findsNothing,
         );
+      },
+    );
+
+    testWidgets(
+      'handleAppBackgrounded() during locked voice recording closes STT session and dismisses overlay',
+      (tester) async {
+        final bridge = _FakeVoiceAudioBridge();
+        final fakeWs = _FakeVoiceSttWebSocket();
+        final controller = await createController(
+          bridge: bridge,
+          voiceSecretStore: MemoryPdaVoiceSecretStore('sk-example0001'),
+          voiceSttConnectorOverride: (url, {headers}) async => fakeWs,
+        );
+        addTearDown(() {
+          controller.dispose();
+          bridge.dispose();
+        });
+        // Ensure async _initVoiceState() has loaded the BYOK key.
+        await tester.pump(const Duration(milliseconds: 20));
+        expect(controller.isVoiceLiveSttReady, isTrue);
+
+        await tester.pumpWidget(_wrapChatScreen(controller));
+        await tester.pumpAndSettle();
+
+        final micFinder = find.byKey(
+          const ValueKey<String>('chat-voice-mic-button'),
+        );
+        final center = tester.getCenter(micFinder);
+
+        // Press-hold, slide up to lock hands-free recording, then release.
+        final gesture = await tester.startGesture(center);
+        await tester.pump(const Duration(milliseconds: 50));
+        await gesture.moveBy(const Offset(0, -80));
+        await tester.pump();
+        await gesture.up();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        expect(
+          find.byKey(const ValueKey<String>('voice-recorder-overlay')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('voice-locked-send')),
+          findsOneWidget,
+        );
+        expect(fakeWs.sent, isNotEmpty);
+        expect(fakeWs.closed, isFalse);
+
+        // Simulate Android moving app to background.
+        controller.handleAppBackgrounded();
+        await tester.pumpAndSettle();
+
+        expect(fakeWs.closed, isTrue);
+        expect(bridge.cancelRecordingCalls, 1);
+        expect(
+          find.byKey(const ValueKey<String>('voice-recorder-overlay')),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
+      'native startRecording returning cancelled=true (false) aborts capture cleanly without zombie overlay',
+      (tester) async {
+        final bridge = _FakeVoiceAudioBridge(startRecordingResult: false);
+        final controller = await createController(bridge: bridge);
+        addTearDown(() {
+          controller.dispose();
+          bridge.dispose();
+        });
+
+        await tester.pumpWidget(_wrapChatScreen(controller));
+        await tester.pumpAndSettle();
+
+        final micFinder = find.byKey(
+          const ValueKey<String>('chat-voice-mic-button'),
+        );
+        final gesture = await tester.startGesture(tester.getCenter(micFinder));
+        await tester.pumpAndSettle();
+
+        expect(bridge.startRecordingCalls, 1);
+        expect(
+          find.byKey(const ValueKey<String>('voice-recorder-overlay')),
+          findsNothing,
+        );
+        await gesture.up();
+        await tester.pumpAndSettle();
       },
     );
   });

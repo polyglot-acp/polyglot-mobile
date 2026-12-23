@@ -145,6 +145,7 @@ extension PdaControllerVoice on PdaController {
       model: _settings.voiceSttModel,
       corpusText: sidecar.corpusText,
       customEndpointUrl: _settings.voiceSttCustomEndpoint,
+      webSocketConnector: voiceSttConnectorOverride,
     );
   }
 

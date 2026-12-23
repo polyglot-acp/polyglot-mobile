@@ -354,6 +354,7 @@ extension PdaControllerConnection on PdaController {
   void handleAppBackgrounded() {
     if (_disposed) return;
     _diagnosticsLog.debug('app', 'App backgrounded; flushing local sessions');
+    _voiceCancelEpoch.value++;
     unawaited(stopVoicePlayback());
     unawaited(_voiceAudioBridge.cancelRecording());
     unawaited(_localAcpd?.flushPersistedSessions());

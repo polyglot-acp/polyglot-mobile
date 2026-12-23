@@ -10,6 +10,23 @@ extension _ChatScreenVoice on _ChatScreenState {
   bool _isVoiceGestureStale(int gestureSeq) =>
       !mounted || !_voicePointerDown || _voiceGestureSeq != gestureSeq;
 
+  bool _ownsActiveStartSlot(int gestureSeq) =>
+      _voiceActiveStartSeq == gestureSeq;
+
+  bool _ownsVoiceCapture(int gestureSeq) => _voiceGestureSeq == gestureSeq;
+
+  void _handleVoiceBackgroundCancel() {
+    if (!_voiceSnapshot.isRecording && !_voiceStarting) return;
+    _voiceGestureSeq++;
+    _voicePointerDown = false;
+    _voiceHoldOrigin = null;
+    _voiceStarting = false;
+    _voiceActiveStartSeq = null;
+    // Native recording is already cancelled by handleAppBackgrounded(); clean
+    // up Flutter STT/subscriptions/overlay cleanly without a duplicate cancel.
+    unawaited(_cleanupVoiceCapture(cancelNative: false));
+  }
+
   Future<void> _startVoiceHoldRecording(int gestureSeq) async {
     if (_voiceStarting ||
         _voiceSnapshot.isRecording ||
@@ -30,21 +47,27 @@ extension _ChatScreenVoice on _ChatScreenState {
     }
 
     _voiceStarting = true;
+    _voiceActiveStartSeq = gestureSeq;
+    PdaVoiceSttSession? ownedSttSession;
     try {
       var permitted = await bridge.hasRecordPermission();
-      if (_isVoiceGestureStale(gestureSeq)) return;
+      if (!_ownsActiveStartSlot(gestureSeq) || _isVoiceGestureStale(gestureSeq)) {
+        return;
+      }
       if (!permitted) {
         permitted = await bridge.requestRecordPermission();
       }
-      if (!mounted) return;
+      if (!mounted || !_ownsActiveStartSlot(gestureSeq)) return;
       if (!permitted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Microphone permission is required to record voice messages.',
+        if (_ownsVoiceCapture(gestureSeq)) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Microphone permission is required to record voice messages.',
+              ),
             ),
-          ),
-        );
+          );
+        }
         return;
       }
       // If the user released the button (or the Android permission dialog stole
@@ -57,6 +80,7 @@ extension _ChatScreenVoice on _ChatScreenState {
         widget.nodeId,
         widget.sessionId,
       );
+      ownedSttSession = sttSession;
       final directOnly = sttSession == null;
 
       _voiceSttSession = sttSession;
@@ -74,7 +98,11 @@ extension _ChatScreenVoice on _ChatScreenState {
 
       unawaited(_voicePcmSub?.cancel());
       _voicePcmSub = bridge.pcmFrames.listen((frame) {
-        if (!mounted || !_voiceSnapshot.isRecording) return;
+        if (!mounted ||
+            !_voiceSnapshot.isRecording ||
+            !_ownsVoiceCapture(gestureSeq)) {
+          return;
+        }
         _voiceSttSession?.appendPcmChunk(frame.pcm);
         final nextPeaks = List<int>.of(_voiceSnapshot.livePeaks)
           ..add(frame.peak);
@@ -92,7 +120,11 @@ extension _ChatScreenVoice on _ChatScreenState {
       if (sttSession != null) {
         unawaited(_voiceSttSub?.cancel());
         _voiceSttSub = sttSession.updates.listen((update) {
-          if (!mounted || !_voiceSnapshot.isRecording) return;
+          if (!mounted ||
+              !_voiceSnapshot.isRecording ||
+              !_ownsVoiceCapture(gestureSeq)) {
+            return;
+          }
           _updateState(() {
             _voiceSnapshot = _voiceSnapshot.copyWith(
               confirmedText: update.confirmedText,
@@ -107,25 +139,51 @@ extension _ChatScreenVoice on _ChatScreenState {
         unawaited(sttSession.start());
       }
 
+      final bool started;
       try {
-        await bridge.startRecording();
+        started = await bridge.startRecording();
       } catch (err) {
-        await _cleanupVoiceCapture(cancelNative: true);
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Could not start voice recording: $err')),
-          );
+        if (_ownsActiveStartSlot(gestureSeq)) {
+          await _cleanupVoiceCapture(cancelNative: true);
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('Could not start voice recording: $err')),
+            );
+          }
+        } else if (ownedSttSession != null &&
+            !identical(ownedSttSession, _voiceSttSession)) {
+          unawaited(ownedSttSession.close());
+        }
+        return;
+      }
+
+      if (!started) {
+        if (_ownsActiveStartSlot(gestureSeq)) {
+          await _cleanupVoiceCapture(cancelNative: false);
+        } else if (ownedSttSession != null &&
+            !identical(ownedSttSession, _voiceSttSession)) {
+          unawaited(ownedSttSession.close());
         }
         return;
       }
 
       // If pointer was released or cancelled while native startRecording() was
-      // awaiting, cancel native capture immediately instead of running away.
+      // awaiting, cancel native capture immediately — ONLY if this coroutine
+      // still owns the active start slot (so a stale coroutine from a previous
+      // session never tears down a newer session's capture).
       if (_isVoiceGestureStale(gestureSeq)) {
-        await _cleanupVoiceCapture(cancelNative: true);
+        if (_ownsActiveStartSlot(gestureSeq)) {
+          await _cleanupVoiceCapture(cancelNative: true);
+        } else if (ownedSttSession != null &&
+            !identical(ownedSttSession, _voiceSttSession)) {
+          unawaited(ownedSttSession.close());
+        }
       }
     } finally {
-      _voiceStarting = false;
+      if (_voiceActiveStartSeq == gestureSeq) {
+        _voiceStarting = false;
+        _voiceActiveStartSeq = null;
+      }
     }
   }
 
@@ -229,6 +287,7 @@ extension _ChatScreenVoice on _ChatScreenState {
       artifact = results[0] as VoiceRecordingArtifact?;
       finalTranscript = (results[1] as String?)?.trim() ?? '';
     } catch (err) {
+      unawaited(stt?.close());
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Voice finalize failed: $err')),
@@ -240,7 +299,11 @@ extension _ChatScreenVoice on _ChatScreenState {
       }
     }
 
-    if (!mounted || artifact == null) return;
+    if (artifact == null) return;
+    if (!mounted) {
+      _deleteOrphanVoiceFileQuietly(artifact.localPath);
+      return;
+    }
     if (artifact.durationMs < _kMinVoiceDurationMs && finalTranscript.isEmpty) {
       _deleteOrphanVoiceFileQuietly(artifact.localPath);
       ScaffoldMessenger.of(context).showSnackBar(

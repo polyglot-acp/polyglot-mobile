@@ -99,7 +99,7 @@ extension PdaControllerSessionActions on PdaController {
       );
     }
     _mirrors.removeMirror(nodeId, sessionId);
-    await _voiceStore.deleteForSession(sessionId);
+    unawaited(_voiceStore.deleteForSession(sessionId));
     await clearDeletedSessionOverrides(nodeId: nodeId, sessionId: sessionId);
     _syncKeepAliveWorkload();
     _notifyNodesChanged();

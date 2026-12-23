@@ -32,7 +32,10 @@ abstract interface class PdaVoiceAudioBridge {
 
   Future<bool> hasRecordPermission();
   Future<bool> requestRecordPermission();
-  Future<void> startRecording({String? voiceDir});
+
+  /// Starts native voice capture. Returns `true` when capture is active, or
+  /// `false` if the start was cancelled natively before capture began.
+  Future<bool> startRecording({String? voiceDir});
   Future<VoiceRecordingArtifact?> stopRecording();
   Future<void> cancelRecording();
 
@@ -152,17 +155,21 @@ final class AndroidPdaVoiceAudioBridge implements PdaVoiceAudioBridge {
   }
 
   @override
-  Future<void> startRecording({String? voiceDir}) async {
+  Future<bool> startRecording({String? voiceDir}) async {
     if (!isSupported) {
       throw StateError('Native voice recording is supported on Android only.');
     }
-    await _methodChannel.invokeMethod<Object?>(
+    final raw = await _methodChannel.invokeMethod<Object?>(
       'startRecording',
       <String, Object?>{
         if (voiceDir != null && voiceDir.trim().isNotEmpty)
           'voiceDir': voiceDir.trim(),
       },
     );
+    if (raw is Map && raw['cancelled'] == true) {
+      return false;
+    }
+    return true;
   }
 
   @override
@@ -171,7 +178,12 @@ final class AndroidPdaVoiceAudioBridge implements PdaVoiceAudioBridge {
     final raw = await _methodChannel.invokeMapMethod<Object?, Object?>(
       'stopRecording',
     );
-    if (raw == null || raw['cancelled'] == true) return null;
+    if (raw == null) return null;
+    final error = (raw['error'] as String?)?.trim() ?? '';
+    if (error.isNotEmpty) {
+      throw StateError(error);
+    }
+    if (raw['cancelled'] == true) return null;
     final map = raw.map((k, v) => MapEntry(k.toString(), v));
     final localPath = (map['localPath'] as String?)?.trim() ?? '';
     if (localPath.isEmpty) return null;

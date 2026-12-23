@@ -88,6 +88,7 @@ final class _ChatScreenState extends State<ChatScreen> {
   StreamSubscription<PdaVoiceSttUpdate>? _voiceSttSub;
   Offset? _voiceHoldOrigin;
   int _voiceGestureSeq = 0;
+  int? _voiceActiveStartSeq;
   bool _voicePointerDown = false;
   bool _voiceStarting = false;
   late Listenable _chatListenable;
@@ -102,6 +103,7 @@ final class _ChatScreenState extends State<ChatScreen> {
   void initState() {
     super.initState();
     _chatListenable = _createChatListenable();
+    widget.controller.voiceCancelEpoch.addListener(_onVoiceBackgroundCancel);
     _scrollController.addListener(_onScroll);
     _composerFocusNode.addListener(_onFocusChanged);
     _composerController.addListener(_onComposerChanged);
@@ -110,6 +112,12 @@ final class _ChatScreenState extends State<ChatScreen> {
   @override
   void didUpdateWidget(covariant ChatScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller)) {
+      oldWidget.controller.voiceCancelEpoch.removeListener(
+        _onVoiceBackgroundCancel,
+      );
+      widget.controller.voiceCancelEpoch.addListener(_onVoiceBackgroundCancel);
+    }
     if (!identical(oldWidget.controller, widget.controller) ||
         oldWidget.nodeId != widget.nodeId ||
         oldWidget.sessionId != widget.sessionId) {
@@ -118,6 +126,7 @@ final class _ChatScreenState extends State<ChatScreen> {
       _voiceHoldOrigin = null;
       final hadActiveVoice = _voiceSnapshot.isRecording || _voiceStarting;
       _voiceStarting = false;
+      _voiceActiveStartSeq = null;
       unawaited(oldWidget.controller.stopVoicePlayback());
       if (hadActiveVoice) {
         unawaited(_cleanupVoiceCapture(cancelNative: true));
@@ -130,11 +139,13 @@ final class _ChatScreenState extends State<ChatScreen> {
 
   @override
   void dispose() {
+    widget.controller.voiceCancelEpoch.removeListener(_onVoiceBackgroundCancel);
     _voiceGestureSeq++;
     _voicePointerDown = false;
     _voiceHoldOrigin = null;
     final hadActiveVoice = _voiceSnapshot.isRecording || _voiceStarting;
     _voiceStarting = false;
+    _voiceActiveStartSeq = null;
     unawaited(_voicePcmSub?.cancel());
     unawaited(_voiceSttSub?.cancel());
     unawaited(_voiceSttSession?.close());
@@ -168,6 +179,8 @@ final class _ChatScreenState extends State<ChatScreen> {
   }
 
   void _updateState(VoidCallback fn) => setState(fn);
+
+  void _onVoiceBackgroundCancel() => _handleVoiceBackgroundCancel();
 
   @override
   Widget build(BuildContext context) {

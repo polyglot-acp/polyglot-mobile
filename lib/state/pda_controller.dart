@@ -68,6 +68,7 @@ final class PdaController extends ChangeNotifier {
     this.remoteFileUploaderOverride,
     this.remoteFileAborterOverride,
     this.fileBytesReaderOverride,
+    this.voiceSttConnectorOverride,
     bool autoReconnect = true,
     bool enableLocalAcpd = true,
     Duration streamingCoalesceWindow = kDefaultStreamingCoalesceWindow,
@@ -294,11 +295,13 @@ final class PdaController extends ChangeNotifier {
   late final bool _ownsVoiceStore;
   final ValueNotifier<PdaVoicePlaybackState> _voicePlaybackNotifier =
       ValueNotifier<PdaVoicePlaybackState>(PdaVoicePlaybackState.idle);
+  final ValueNotifier<int> _voiceCancelEpoch = ValueNotifier<int>(0);
   StreamSubscription<PdaVoicePlaybackState>? _voicePlaybackSub;
   String _voiceSttApiKey = '';
   final RemoteFileUploader? remoteFileUploaderOverride;
   final RemoteFileTransferAborter? remoteFileAborterOverride;
   final Future<List<int>> Function(String path)? fileBytesReaderOverride;
+  final VoiceWebSocketConnector? voiceSttConnectorOverride;
   LocalAcpdService? _localAcpd;
   late final PdaMcpServer _mcpServer;
   late final LocalRuntimeInstaller _localRuntimeInstaller;
@@ -398,6 +401,7 @@ final class PdaController extends ChangeNotifier {
   PdaAttachmentPicker get attachmentPicker => _attachmentPicker;
   PdaVoiceStore get voiceStore => _voiceStore;
   PdaVoiceAudioBridge get voiceAudioBridge => _voiceAudioBridge;
+  ValueListenable<int> get voiceCancelEpoch => _voiceCancelEpoch;
   PdaKeepAliveCoordinator get keepAlive => _keepAlive;
   PdaMcpServer get mcpServer => _mcpServer;
   PdaSleepTier get sleepTier => PdaSleepTier.fromId(_settings.sleepTier);
@@ -615,6 +619,7 @@ final class PdaController extends ChangeNotifier {
     _disposed = true;
     unawaited(_voicePlaybackSub?.cancel());
     _voicePlaybackNotifier.dispose();
+    _voiceCancelEpoch.dispose();
     _voiceStore.removeListener(_notifySettingsChanged);
     if (_ownsVoiceStore) _voiceStore.dispose();
     _localRuntimeInstaller.removeListener(_notifyRuntimeAndSettingsChanged);
