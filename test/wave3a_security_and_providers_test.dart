@@ -115,6 +115,9 @@ final class _MinimalMcpDelegate implements PdaMcpDelegate {
   ) async {}
 
   @override
+  Future<void> clearSessionShowChainOfThought(String sessionId) async {}
+
+  @override
   Future<void> sendLocalPrompt({
     required String sessionId,
     required String prompt,

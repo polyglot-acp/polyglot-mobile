@@ -487,7 +487,9 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
           );
         case 'steer_state_update':
           final nextPhase = (op['phase'] as String?)?.trim();
-          final nextBuffered = PdaSessionMirrorStore._parseQueuedPrompts(op['bufferedPrompts']);
+          final nextBuffered = PdaSessionMirrorStore._parseQueuedPrompts(
+            op['bufferedPrompts'] ?? op['steerBuffer'],
+          );
           runtimeState = runtimeState.copyWith(
             steerPhase: (nextPhase != null && nextPhase.isNotEmpty)
                 ? nextPhase
@@ -502,9 +504,10 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
             runtimeState = runtimeState.copyWith(plan: nextPlan);
           }
         case 'side_branches_replace':
-          if (op['sideBranches'] is List) {
+          final rawBranches = op['sideBranches'];
+          if (rawBranches == null || rawBranches is List) {
             runtimeState = runtimeState.copyWith(
-              sideBranches: PdaSideBranch.listFromJson(op['sideBranches']),
+              sideBranches: PdaSideBranch.listFromJson(rawBranches),
             );
           }
         case 'background_tasks_replace':

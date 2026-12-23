@@ -1286,6 +1286,337 @@ void main() {
         }, createHttpClient: realHttp.createHttpClient);
       },
     );
+
+    test(
+      'PdaController.authenticateLocalProvider coordinates OAuth keep-alive through PdaKeepAliveCoordinator without stopping L2',
+      () async {
+        final tmpDir = Directory.systemTemp.createTempSync('polyglot_auth_ka_');
+        addTearDown(() {
+          if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+        });
+        final events = StreamController<Map<String, Object?>>.broadcast();
+        addTearDown(events.close);
+        var authStarted = Completer<String>();
+        final localService = LocalAcpdService(
+          supportDirProvider: () async => tmpDir,
+          nativeLibDirProvider: () async => '',
+          testEnvelopeSender: (env) {
+            if (env.type == LocalHubMessageType.providerAuth &&
+                !authStarted.isCompleted) {
+              authStarted.complete(env.id);
+            }
+          },
+          testEngineEvents: events.stream,
+          initialLocalNode: const HubNodeInfo(
+            nodeId: kLocalPhoneNodeId,
+            name: kLocalPhoneNodeName,
+            kind: 'local',
+            platform: 'android',
+            online: true,
+          ),
+        );
+        await localService.init();
+
+        final bridge = _FakeKeepAliveBridge();
+        final coord = PdaKeepAliveCoordinator(
+          bridge: bridge,
+          idleGraceDuration: Duration.zero,
+        );
+        final controller = PdaController(
+          settingsStore: MemoryPdaSettingsStore(),
+          localAcpdService: localService,
+          keepAliveCoordinator: coord,
+        );
+        addTearDown(controller.dispose);
+
+        // Case 1 (L1): holds FGS during OAuth sign-in, releases cleanly on finish.
+        final authFuture1 = controller.authenticateLocalProvider(
+          providerId: 'agy',
+          methodId: 'oauth',
+        );
+        final corr1 = await authStarted.future;
+        await coord.reconcileIdle;
+        expect(coord.hasActiveWork, isTrue);
+        expect(coord.status.serviceRunning, isTrue);
+        expect(bridge.calls.last, contains('Signing in to agy in browser'));
+
+        events.add(
+          HubEnvelope(
+            type: HubMessageType.ack,
+            nodeId: kLocalPhoneNodeId,
+            correlationId: corr1,
+            payload: const <String, Object?>{'ok': true},
+          ).toJson(),
+        );
+        await authFuture1;
+        await coord.reconcileIdle;
+        expect(coord.hasActiveWork, isFalse);
+        expect(coord.status.serviceRunning, isFalse);
+        expect(bridge.calls.last, 'stop');
+
+        // Case 2 (L2): elevates locks during OAuth sign-in and returns to L2 idle
+        // without calling stopKeepAlive.
+        await controller.setSleepTier(PdaSleepTier.l2StandbyNode);
+        await coord.reconcileIdle;
+        bridge.calls.clear();
+        authStarted = Completer<String>();
+
+        final authFuture2 = controller.authenticateLocalProvider(
+          providerId: 'agy',
+          methodId: 'oauth',
+        );
+        final corr2 = await authStarted.future;
+        await coord.reconcileIdle;
+        expect(coord.hasActiveWork, isTrue);
+        expect(bridge.calls.last, contains('wake=true,wifi=true,sticky=true'));
+
+        events.add(
+          HubEnvelope(
+            type: HubMessageType.error,
+            nodeId: kLocalPhoneNodeId,
+            correlationId: corr2,
+            payload: const <String, Object?>{
+              'code': 'auth_cancelled',
+              'message': 'Cancelled',
+            },
+          ).toJson(),
+        );
+        await expectLater(authFuture2, throwsA(isA<HubRelayException>()));
+        await coord.reconcileIdle;
+        expect(coord.hasActiveWork, isFalse);
+        expect(coord.status.serviceRunning, isTrue);
+        expect(bridge.calls.where((c) => c == 'stop'), isEmpty);
+        expect(bridge.calls.last, contains('wake=false,wifi=false,sticky=true'));
+      },
+    );
+
+    test(
+      'cold-start refreshPlatformStatus race preserves L2 start until native onKeepAliveFgsTypeChanged confirms, fails cleanly on empty push, and expires after 3s',
+      () async {
+        var now = DateTime.utc(2026, 12, 23, 12, 0, 0);
+        final bridge = _FakeKeepAliveBridge()
+          ..nativeStatus = const PdaKeepAliveStatus(
+            isIgnoringBatteryOptimizations: true,
+            serviceRunning: false,
+            sdkInt: 35,
+          );
+        final coord = PdaKeepAliveCoordinator(
+          bridge: bridge,
+          idleGraceDuration: Duration.zero,
+          clock: () => now,
+        );
+        addTearDown(coord.dispose);
+
+        // Simulate cold boot: setTier(L2) followed immediately by refreshPlatformStatus()
+        // before AMS runs LocalKeepAliveService.onStartCommand().
+        coord.setTier(PdaSleepTier.l2StandbyNode);
+        await coord.refreshPlatformStatus();
+
+        expect(coord.status.serviceRunning, isTrue);
+        expect(coord.status.isIgnoringBatteryOptimizations, isTrue);
+        expect(coord.status.sdkInt, 35);
+
+        // Milliseconds later, native onStartCommand pushes active FGS type.
+        bridge.emitNativeFgsTypeChanged('specialUse');
+        expect(coord.status.serviceRunning, isTrue);
+        expect(coord.status.activeFgsType, 'specialUse');
+
+        // Empty fgsType push (native startForegroundCompat failure) clears state
+        // and allows subsequent reconcile() to retry cleanly.
+        bridge.emitNativeFgsTypeChanged('');
+        expect(coord.status.serviceRunning, isFalse);
+        expect(coord.status.activeFgsType, isEmpty);
+
+        final callsBeforeRetry = bridge.calls.length;
+        await coord.reconcile();
+        expect(bridge.calls.length, callsBeforeRetry + 1);
+        expect(coord.status.serviceRunning, isTrue);
+
+        // If native never confirms and 3s startup window expires, refreshPlatformStatus
+        // honestly reports stopped and drops _lastApplied for recovery.
+        now = now.add(const Duration(seconds: 4));
+        await coord.refreshPlatformStatus();
+        expect(coord.status.serviceRunning, isFalse);
+        expect(coord.status.activeFgsType, isEmpty);
+
+        // Late confirmation after window expiry still syncs cleanly while desired is L2.
+        bridge.emitNativeFgsTypeChanged('dataSync');
+        expect(coord.status.serviceRunning, isTrue);
+        expect(coord.status.activeFgsType, 'dataSync');
+      },
+    );
+
+    test(
+      'steer_state_update supports steerBuffer alias and LocalAcpdService protects running sideBranches and connecting/needs_permission statuses',
+      () async {
+        final tmpDir = Directory.systemTemp.createTempSync('polyglot_sb_idle_');
+        addTearDown(() {
+          if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+        });
+        final sent = <HubEnvelope>[];
+        final events = StreamController<Map<String, Object?>>.broadcast();
+        addTearDown(events.close);
+
+        final service = LocalAcpdService(
+          supportDirProvider: () async => tmpDir,
+          nativeLibDirProvider: () async => '',
+          idleDisconnectTimeout: const Duration(milliseconds: 60),
+          testEnvelopeSender: (env) {
+            sent.add(env);
+            if (env.type == HubMessageType.promptSend) {
+              events.add(
+                HubEnvelope(
+                  type: HubMessageType.ack,
+                  nodeId: kLocalPhoneNodeId,
+                  correlationId: env.id,
+                  payload: const <String, Object?>{'ok': true},
+                ).toJson(),
+              );
+            }
+          },
+          testEngineEvents: events.stream,
+          initialLocalNode: const HubNodeInfo(
+            nodeId: kLocalPhoneNodeId,
+            name: kLocalPhoneNodeName,
+            kind: 'local',
+            platform: 'android',
+            online: true,
+          ),
+        );
+        addTearDown(service.dispose);
+
+        final controller = PdaController(
+          settingsStore: MemoryPdaSettingsStore(),
+          localAcpdService: service,
+        );
+        addTearDown(controller.dispose);
+
+        await service.sendPrompt(sessionId: 'sess-sb', prompt: 'Fan out');
+
+        // Mainline settles to idle while a side branch is still running.
+        events.add(
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'sessionId': 'sess-sb',
+              'seq': 1,
+              'header': <String, Object?>{
+                'id': 'sess-sb',
+                'nodeId': kLocalPhoneNodeId,
+                'title': 'Side Branch Run',
+                'agentId': 'agy',
+                'status': 'idle',
+              },
+              'sideBranches': <Object?>[
+                <String, Object?>{
+                  'branchId': 'br-1',
+                  'anchorEntryId': 'u-1',
+                  'agentProfileId': 'codex',
+                  'status': 'active',
+                  'turnStatus': 'running',
+                },
+              ],
+              'entries': const <Object?>[],
+            },
+          ).toJson(),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(
+          sent.where((e) => e.type == LocalHubMessageType.sessionDisconnect),
+          isEmpty,
+        );
+
+        // steer_state_update using `steerBuffer` alias updates mirror runtime state.
+        events.add(
+          HubEnvelope(
+            type: HubMessageType.sessionDelta,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'sessionId': 'sess-sb',
+              'seq': 2,
+              'ops': <Object?>[
+                <String, Object?>{
+                  'op': 'steer_state_update',
+                  'phase': 'buffering',
+                  'steerBuffer': <Object?>[
+                    <String, Object?>{'id': 'st-alias', 'text': 'pivot'},
+                  ],
+                },
+              ],
+            },
+          ).toJson(),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(
+          controller
+              .runtimeStateFor(kLocalPhoneNodeId, 'sess-sb')
+              .steerBufferedPrompts,
+          hasLength(1),
+        );
+
+        // Clear steer and sideBranches (omitting sideBranches key), while status
+        // enters `needs_permission` -> still suppresses idle disconnect.
+        events.add(
+          HubEnvelope(
+            type: HubMessageType.sessionDelta,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'sessionId': 'sess-sb',
+              'seq': 3,
+              'ops': <Object?>[
+                <String, Object?>{
+                  'op': 'steer_state_update',
+                  'phase': 'idle',
+                  'bufferedPrompts': const <Object?>[],
+                },
+                <String, Object?>{'op': 'side_branches_replace'},
+                <String, Object?>{
+                  'op': 'status_update',
+                  'status': 'needs_permission',
+                },
+              ],
+            },
+          ).toJson(),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(
+          controller.runtimeStateFor(kLocalPhoneNodeId, 'sess-sb').sideBranches,
+          isEmpty,
+        );
+        expect(
+          sent.where((e) => e.type == LocalHubMessageType.sessionDisconnect),
+          isEmpty,
+        );
+
+        // Transitioning status back to idle arms and fires disconnect.
+        events.add(
+          HubEnvelope(
+            type: HubMessageType.sessionDelta,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'sessionId': 'sess-sb',
+              'seq': 4,
+              'ops': <Object?>[
+                <String, Object?>{
+                  'op': 'status_update',
+                  'status': 'idle',
+                },
+              ],
+            },
+          ).toJson(),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 110));
+        expect(
+          sent.where(
+            (e) =>
+                e.type == LocalHubMessageType.sessionDisconnect &&
+                e.payload['sessionId'] == 'sess-sb',
+          ),
+          hasLength(1),
+        );
+      },
+    );
   });
 
   group('SettingsKeepAlivePrimaryCard OEM checklist', () {

@@ -88,6 +88,10 @@ abstract interface class PdaMcpDelegate {
   /// [sessionId] without affecting sibling sessions or stored transcripts.
   Future<void> setSessionShowChainOfThought(String sessionId, bool visible);
 
+  /// Removes any persisted per-session UI chain-of-thought override for
+  /// [sessionId] (e.g. after deleting a remote session via MCP).
+  Future<void> clearSessionShowChainOfThought(String sessionId);
+
   Future<void> sendLocalPrompt({
     required String sessionId,
     required String prompt,

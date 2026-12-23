@@ -438,7 +438,15 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
       delegationChain: chain,
     );
 
-    if (result.isSuccess) return result;
+    if (result.isSuccess) {
+      if (toolName == 'polyglot_delete_session') {
+        final targetSid = _extractSessionIdArg(forwardedArgs);
+        if (targetSid != null) {
+          await delegate.clearSessionShowChainOfThought(targetSid);
+        }
+      }
+      return result;
+    }
 
     // Graceful fallback for headless remote `polyglot-acpd` nodes that do not
     // host Desktop's `PolyglotLocalApiService`.

@@ -103,6 +103,7 @@ class LocalKeepAliveService : Service() {
             releaseLocks()
             serviceRunning = false
             activeFgsType = ""
+            notifyFgsTypeListener("")
             stopSelf(startId)
             return START_NOT_STICKY
         }

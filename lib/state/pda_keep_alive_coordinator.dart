@@ -340,15 +340,24 @@ final class PdaKeepAliveCoordinator extends ChangeNotifier {
   PdaKeepAliveCoordinator({
     KeepAlivePlatformBridge? bridge,
     this.idleGraceDuration = kKeepAliveIdleGraceDuration,
-  }) : _bridge = bridge ?? MethodChannelKeepAliveBridge() {
+    DateTime Function()? clock,
+  }) : _bridge = bridge ?? MethodChannelKeepAliveBridge(),
+       _clock = clock ?? DateTime.now {
     _bridge.setNativeEventHandlers(
       onTimeout: (fgsType) => handleNativeTimeout(fgsType: fgsType),
       onFgsTypeChanged: handleNativeFgsTypeChanged,
     );
   }
 
+  /// Grace window after issuing an async Android `startForegroundService()`
+  /// during which a concurrent `getKeepAliveStatus()` returning
+  /// `serviceRunning: false` does not clobber optimistic state before
+  /// `LocalKeepAliveService.onStartCommand()` runs and pushes its FGS type.
+  static const Duration kNativeStartConfirmWindow = Duration(seconds: 3);
+
   final KeepAlivePlatformBridge _bridge;
   final Duration idleGraceDuration;
+  final DateTime Function() _clock;
 
   PdaSleepTier _tier = PdaSleepTier.l1TaskGuard;
   bool _hasActiveWork = false;
@@ -359,6 +368,9 @@ final class PdaKeepAliveCoordinator extends ChangeNotifier {
   bool _reconcileInFlight = false;
   bool _reconcileDirty = false;
   bool _startingService = false;
+  bool _earlyStartFailed = false;
+  bool _awaitingNativeStartConfirm = false;
+  DateTime? _lastStartIssuedAt;
   String _earlyStartFgsType = '';
   Completer<void>? _reconcileIdleCompleter;
   PdaKeepAliveStatus _status = const PdaKeepAliveStatus();
@@ -501,27 +513,66 @@ final class PdaKeepAliveCoordinator extends ChangeNotifier {
 
   Future<void> refreshPlatformStatus() async {
     if (_disposed) return;
+    await reconcileIdle;
+    if (_disposed) return;
     final native = await _bridge.getStatus();
     if (_disposed) return;
-    if (!native.serviceRunning && (_lastApplied?.runService ?? false)) {
+    if (native.serviceRunning) {
+      _awaitingNativeStartConfirm = false;
+      _lastStartIssuedAt = null;
+      _status = native.copyWith(
+        activeReason: _lastApplied?.reason ?? _status.activeReason,
+        activeFgsType: native.activeFgsType,
+      );
+      _notify();
+      return;
+    }
+
+    final withinStartWindow =
+        _awaitingNativeStartConfirm &&
+        !native.timedOut &&
+        (_lastApplied?.runService ?? false) &&
+        _lastStartIssuedAt != null &&
+        _clock().difference(_lastStartIssuedAt!) < kNativeStartConfirmWindow;
+    if (withinStartWindow) {
+      // `startForegroundService()` starts asynchronously via AMS Binder IPC;
+      // preserve optimistic running state while refreshing battery/SDK fields
+      // until `onStartCommand()` confirms via `onKeepAliveFgsTypeChanged`.
+      _status = _status.copyWith(
+        isIgnoringBatteryOptimizations: native.isIgnoringBatteryOptimizations,
+        sdkInt: native.sdkInt,
+        timedOut: native.timedOut,
+      );
+      _notify();
+      return;
+    }
+
+    _awaitingNativeStartConfirm = false;
+    _lastStartIssuedAt = null;
+    if (_lastApplied?.runService ?? false) {
       // Android 15+ FGS onTimeout() or system stop cleared the native service;
       // drop cached applied state so the next reconcile re-applies cleanly.
       _lastApplied = null;
     }
-    _status = native.copyWith(
-      activeReason: native.serviceRunning ? (_lastApplied?.reason ?? '') : '',
-      activeFgsType: native.serviceRunning ? native.activeFgsType : '',
-    );
+    _status = native.copyWith(activeReason: '', activeFgsType: '');
     _notify();
   }
 
   /// Updates the active Android foreground-service type pushed asynchronously
-  /// from `LocalKeepAliveService.onStartCommand()` once `startForeground` runs.
+  /// from `LocalKeepAliveService.onStartCommand()` once `startForeground` runs
+  /// (or `""` if `startForegroundCompat` failed and stopped cleanly).
   void handleNativeFgsTypeChanged(String fgsType) {
     if (_disposed) return;
     final clean = fgsType.trim();
     if (_startingService) {
       _earlyStartFgsType = clean;
+      if (clean.isNotEmpty) {
+        _earlyStartFailed = false;
+        _awaitingNativeStartConfirm = false;
+        _lastStartIssuedAt = null;
+      } else {
+        _earlyStartFailed = true;
+      }
       if (_status.activeFgsType != clean) {
         _status = _status.copyWith(activeFgsType: clean);
         _notify();
@@ -529,16 +580,55 @@ final class PdaKeepAliveCoordinator extends ChangeNotifier {
       return;
     }
     if (clean.isEmpty) {
-      if (_status.activeFgsType.isEmpty) return;
-      _status = _status.copyWith(activeFgsType: '');
+      final wasRunning =
+          _status.serviceRunning ||
+          _status.activeFgsType.isNotEmpty ||
+          (_lastApplied?.runService ?? false) ||
+          _awaitingNativeStartConfirm;
+      _awaitingNativeStartConfirm = false;
+      _lastStartIssuedAt = null;
+      if (_lastApplied?.runService ?? false) {
+        _lastApplied = null;
+      }
+      if (!wasRunning) return;
+      _status = _status.copyWith(
+        serviceRunning: false,
+        wakeLockHeld: false,
+        wifiLockHeld: false,
+        activeReason: '',
+        activeFgsType: '',
+      );
       _notify();
       return;
     }
-    if (!_status.serviceRunning && !(_lastApplied?.runService ?? false)) {
+    final desired = _computeCurrentDesired();
+    if (!_status.serviceRunning &&
+        !(_lastApplied?.runService ?? false) &&
+        !desired.runService) {
       return;
     }
-    if (_status.activeFgsType == clean) return;
-    _status = _status.copyWith(activeFgsType: clean);
+    _awaitingNativeStartConfirm = false;
+    _lastStartIssuedAt = null;
+    final nextReason = _status.activeReason.isNotEmpty
+        ? _status.activeReason
+        : (_lastApplied?.reason.isNotEmpty == true
+              ? _lastApplied!.reason
+              : desired.reason);
+    final nextRunning = true;
+    if (_status.serviceRunning == nextRunning &&
+        _status.activeFgsType == clean &&
+        _status.activeReason == nextReason &&
+        !_status.timedOut) {
+      return;
+    }
+    _status = _status.copyWith(
+      serviceRunning: nextRunning,
+      wakeLockHeld: _lastApplied?.wakeLock ?? desired.wakeLock,
+      wifiLockHeld: _lastApplied?.wifiLock ?? desired.wifiLock,
+      timedOut: false,
+      activeReason: nextReason,
+      activeFgsType: clean,
+    );
     _notify();
   }
 
@@ -549,6 +639,8 @@ final class PdaKeepAliveCoordinator extends ChangeNotifier {
     _cancelGraceTimer();
     _inGraceWindow = false;
     _lastApplied = null;
+    _awaitingNativeStartConfirm = false;
+    _lastStartIssuedAt = null;
     _earlyStartFgsType = '';
     _status = _status.copyWith(
       serviceRunning: false,
@@ -622,6 +714,7 @@ final class PdaKeepAliveCoordinator extends ChangeNotifier {
           final wasRunning = _status.serviceRunning;
           if (desired.runService) {
             _startingService = true;
+            _earlyStartFailed = false;
             _earlyStartFgsType = '';
             try {
               await _bridge.startKeepAlive(
@@ -634,15 +727,40 @@ final class PdaKeepAliveCoordinator extends ChangeNotifier {
               _startingService = false;
             }
           } else {
+            _earlyStartFailed = false;
             _earlyStartFgsType = '';
             await _bridge.stopKeepAlive();
           }
           if (_disposed) break;
+          if (desired.runService && _earlyStartFailed) {
+            _earlyStartFailed = false;
+            _earlyStartFgsType = '';
+            _awaitingNativeStartConfirm = false;
+            _lastStartIssuedAt = null;
+            _lastApplied = null;
+            _status = _status.copyWith(
+              serviceRunning: false,
+              wakeLockHeld: false,
+              wifiLockHeld: false,
+              activeReason: '',
+              activeFgsType: '',
+            );
+            _notify();
+            continue;
+          }
           final nextFgsType = desired.runService
               ? (_earlyStartFgsType.isNotEmpty
                     ? _earlyStartFgsType
                     : (wasRunning ? _status.activeFgsType : ''))
               : '';
+          if (desired.runService && !wasRunning && _earlyStartFgsType.isEmpty) {
+            _awaitingNativeStartConfirm = true;
+            _lastStartIssuedAt = _clock();
+          } else if (!desired.runService || _earlyStartFgsType.isNotEmpty) {
+            _awaitingNativeStartConfirm = false;
+            _lastStartIssuedAt = null;
+          }
+          _earlyStartFailed = false;
           _earlyStartFgsType = '';
           _lastApplied = desired;
           _status = _status.copyWith(

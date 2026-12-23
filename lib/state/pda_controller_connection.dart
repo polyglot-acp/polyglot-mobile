@@ -115,12 +115,26 @@ extension PdaControllerConnection on PdaController {
     required String methodId,
     Map<String, Object?>? meta,
     bool logoutFirst = false,
-  }) => _requireLocalAcpd().authenticateProvider(
-    providerId: providerId,
-    methodId: methodId,
-    meta: meta,
-    logoutFirst: logoutFirst,
-  );
+  }) async {
+    final local = _requireLocalAcpd();
+    _providerAuthCount++;
+    _providerAuthLabel = 'Signing in to $providerId in browser';
+    _syncKeepAliveWorkload();
+    try {
+      return await local.authenticateProvider(
+        providerId: providerId,
+        methodId: methodId,
+        meta: meta,
+        logoutFirst: logoutFirst,
+      );
+    } finally {
+      _providerAuthCount = _providerAuthCount > 0 ? _providerAuthCount - 1 : 0;
+      if (_providerAuthCount == 0) {
+        _providerAuthLabel = '';
+      }
+      _syncKeepAliveWorkload();
+    }
+  }
 
   Future<void> cancelLocalProviderAuth(String providerId) =>
       _requireLocalAcpd().cancelProviderAuth(providerId);

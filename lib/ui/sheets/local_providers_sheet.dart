@@ -107,9 +107,6 @@ final class _LocalProvidersSheetState extends State<LocalProvidersSheet> {
   void dispose() {
     unawaited(_authStderrSub?.cancel());
     unawaited(_openUrlSub?.cancel());
-    if (_authingProviderId != null) {
-      unawaited(_stopKeepAlive());
-    }
     _idController.dispose();
     _nameController.dispose();
     _commandController.dispose();
@@ -284,25 +281,6 @@ final class _LocalProvidersSheetState extends State<LocalProvidersSheet> {
     }
   }
 
-  Future<void> _startKeepAlive(String reason) async {
-    try {
-      await _browserChannel.invokeMethod<bool>(
-        'startKeepAlive',
-        <String, Object?>{'reason': reason},
-      );
-    } catch (_) {
-      // Best-effort on Android; ignored on desktop/tests.
-    }
-  }
-
-  Future<void> _stopKeepAlive() async {
-    try {
-      await _browserChannel.invokeMethod<bool>('stopKeepAlive');
-    } catch (_) {
-      // Best-effort on Android; ignored on desktop/tests.
-    }
-  }
-
   Future<void> _handleSignIn(String providerId) async {
     final methods = _discoveredAuthMethods[providerId];
     final catalogMatch = kLocalAgentCatalog
@@ -319,7 +297,6 @@ final class _LocalProvidersSheetState extends State<LocalProvidersSheet> {
       _errorMessage = null;
       _statusMessage = 'Signing in to "$providerId" ($methodId)…';
     });
-    await _startKeepAlive('Signing in to $providerId in browser');
     try {
       await widget.controller.authenticateLocalProvider(
         providerId: providerId,
@@ -337,8 +314,6 @@ final class _LocalProvidersSheetState extends State<LocalProvidersSheet> {
         _statusMessage = null;
         _errorMessage = 'Sign-in failed: $err';
       });
-    } finally {
-      await _stopKeepAlive();
     }
   }
 

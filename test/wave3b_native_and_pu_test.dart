@@ -318,6 +318,7 @@ void main() {
           contains('private fun startForegroundCompat(notification: Notification): Boolean'),
         );
         expect(content, contains('Fallback dataSync FGS start failed'));
+        expect(content, contains('notifyFgsTypeListener("")'));
         expect(content, contains('registerFgsTypeListener'));
         expect(content, contains('unregisterFgsTypeListener'));
         expect(content, contains('FOREGROUND_SERVICE_TYPE_SPECIAL_USE'));

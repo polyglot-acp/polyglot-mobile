@@ -110,6 +110,7 @@ final class LocalAcpdService {
   final Set<String> _busySessionIds = <String>{};
   final Set<String> _queuedSessionIds = <String>{};
   final Set<String> _steerSessionIds = <String>{};
+  final Set<String> _sideBranchSessionIds = <String>{};
   final Set<String> _backgroundTaskSessionIds = <String>{};
   final Map<String, Map<String, String>> _pendingApprovalsBySession =
       <String, Map<String, String>>{};
@@ -584,6 +585,7 @@ final class LocalAcpdService {
     _busySessionIds.remove(sessionId);
     _queuedSessionIds.remove(sessionId);
     _steerSessionIds.remove(sessionId);
+    _sideBranchSessionIds.remove(sessionId);
     _backgroundTaskSessionIds.remove(sessionId);
   }
 
@@ -594,6 +596,7 @@ final class LocalAcpdService {
         _busySessionIds.contains(sessionId) ||
         _queuedSessionIds.contains(sessionId) ||
         _steerSessionIds.contains(sessionId) ||
+        _sideBranchSessionIds.contains(sessionId) ||
         _backgroundTaskSessionIds.contains(sessionId)) {
       return;
     }
@@ -606,6 +609,7 @@ final class LocalAcpdService {
           _busySessionIds.contains(sessionId) ||
           _queuedSessionIds.contains(sessionId) ||
           _steerSessionIds.contains(sessionId) ||
+          _sideBranchSessionIds.contains(sessionId) ||
           _backgroundTaskSessionIds.contains(sessionId)) {
         return;
       }
@@ -617,6 +621,19 @@ final class LocalAcpdService {
             'to reclaim child process RAM',
       );
     });
+  }
+
+  static bool _hasRunningSideBranches(Object? rawBranches) {
+    if (rawBranches is! List) return false;
+    for (final raw in rawBranches) {
+      if (raw is! Map) continue;
+      final turnStatus =
+          (raw['turnStatus'] as String?)?.trim().toLowerCase() ?? '';
+      if (turnStatus == 'running') {
+        return true;
+      }
+    }
+    return false;
   }
 
   static bool _hasRunningBackgroundTasks(Object? rawTasks) {
@@ -675,6 +692,13 @@ final class LocalAcpdService {
         _cancelIdleTimer(sessionId);
       } else {
         _steerSessionIds.remove(sessionId);
+      }
+
+      if (_hasRunningSideBranches(env.payload['sideBranches'])) {
+        _sideBranchSessionIds.add(sessionId);
+        _cancelIdleTimer(sessionId);
+      } else {
+        _sideBranchSessionIds.remove(sessionId);
       }
 
       if (_hasRunningBackgroundTasks(env.payload['backgroundTasks'])) {
@@ -745,6 +769,14 @@ final class LocalAcpdService {
           _steerSessionIds.remove(sessionId);
           _armOneShotIdleDisconnect(sessionId);
         }
+      } else if (op == 'side_branches_replace') {
+        if (_hasRunningSideBranches(rawOp['sideBranches'])) {
+          _sideBranchSessionIds.add(sessionId);
+          _cancelIdleTimer(sessionId);
+        } else {
+          _sideBranchSessionIds.remove(sessionId);
+          _armOneShotIdleDisconnect(sessionId);
+        }
       } else if (op == 'background_tasks_replace') {
         final rawTasks = rawOp['tasks'] ?? rawOp['backgroundTasks'];
         if (_hasRunningBackgroundTasks(rawTasks)) {
@@ -760,6 +792,8 @@ final class LocalAcpdService {
             (rawOp['activityState'] as String?)?.trim().toLowerCase() ?? '';
         final isRunning =
             status == 'running' ||
+            status == 'connecting' ||
+            status == 'needs_permission' ||
             activity == 'thinking' ||
             activity == 'working' ||
             activity == 'talking' ||
@@ -789,6 +823,7 @@ final class LocalAcpdService {
     _busySessionIds.clear();
     _queuedSessionIds.clear();
     _steerSessionIds.clear();
+    _sideBranchSessionIds.clear();
     _backgroundTaskSessionIds.clear();
     _sessionActiveModelIds.clear();
     for (final proc in _activeAuthProcesses.values) {

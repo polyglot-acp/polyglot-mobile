@@ -144,12 +144,14 @@ extension PdaControllerPrompts on PdaController {
     }
 
     final containerInstalling = _containerInstallCount > 0;
+    final providerAuthing = _providerAuthCount > 0;
     final busy =
         activeLocalTurns > 0 ||
         activeBackgroundTasks > 0 ||
         queuedLocalCount > 0 ||
         _terminalBusy ||
-        containerInstalling;
+        containerInstalling ||
+        providerAuthing;
     String summary = '';
     if (activeLocalTurns > 0) {
       summary = activeLabel.isNotEmpty
@@ -172,6 +174,10 @@ extension PdaControllerPrompts on PdaController {
       summary = '$queuedLocalCount queued prompt(s)';
     } else if (containerInstalling) {
       summary = 'Installing embedded Ubuntu 24.04 Linux container';
+    } else if (providerAuthing) {
+      summary = _providerAuthLabel.isNotEmpty
+          ? _providerAuthLabel
+          : 'Signing in to local provider';
     } else if (_terminalBusy) {
       summary = _terminalBusyLabel.isNotEmpty
           ? _terminalBusyLabel

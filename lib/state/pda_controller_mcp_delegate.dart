@@ -101,6 +101,10 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
       _controller.setSessionShowChainOfThought(sessionId, visible);
 
   @override
+  Future<void> clearSessionShowChainOfThought(String sessionId) =>
+      _controller.clearSessionShowChainOfThought(sessionId);
+
+  @override
   Future<void> sendLocalPrompt({
     required String sessionId,
     required String prompt,

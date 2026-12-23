@@ -108,6 +108,11 @@ final class _FakeMcpDelegate implements PdaMcpDelegate {
   }
 
   @override
+  Future<void> clearSessionShowChainOfThought(String sessionId) async {
+    sessionCotOverrides.remove(sessionId);
+  }
+
+  @override
   Future<HubRemoteSession> createSession({
     required String nodeId,
     String? agentId,
@@ -1032,5 +1037,63 @@ void main() {
         'http://127.0.0.1:${mcpServer2.port}/mcp/${Uri.encodeComponent(created.id)}',
       );
     });
+
+    test(
+      'forwarded remote polyglot_delete_session clears local CoT override on success',
+      () async {
+        final delegate = _FakeMcpDelegate(
+          allNodes: const <HubNodeInfo>[
+            HubNodeInfo(
+              nodeId: 'node-desktop-1',
+              name: 'Desktop',
+              kind: 'desktop',
+              online: true,
+              sessions: <HubRemoteSession>[
+                HubRemoteSession(
+                  id: 'sess-remote-del',
+                  nodeId: 'node-desktop-1',
+                  title: 'Remote Session',
+                  agentId: 'agy',
+                  status: 'idle',
+                ),
+              ],
+            ),
+          ],
+        )..sessionCotOverrides['sess-remote-del'] = false;
+
+        delegate.remoteMcpHandler = (nodeId, toolName, args, callerSid) async {
+          return PdaMcpToolResult.ok(<String, Object?>{
+            'ok': true,
+            'deleted': args['id'],
+          });
+        };
+
+        final server = PdaMcpServer(delegate: delegate);
+        await server.ensureStarted();
+        addTearDown(server.close);
+
+        final res = await _postJson(
+          Uri.parse('http://127.0.0.1:${server.port}/mcp'),
+          authHeader: 'Bearer ${server.authTokenForTesting}',
+          payload: <String, Object?>{
+            'jsonrpc': '2.0',
+            'id': 91,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'polyglot_delete_session',
+              'arguments': <String, Object?>{
+                'nodeId': 'node-desktop-1',
+                'id': 'sess-remote-del',
+              },
+            },
+          },
+        );
+        expect(res.statusCode, HttpStatus.ok);
+        expect(
+          delegate.sessionCotOverrides.containsKey('sess-remote-del'),
+          isFalse,
+        );
+      },
+    );
   });
 }

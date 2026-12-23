@@ -264,6 +264,8 @@ final class PdaController extends ChangeNotifier {
   bool _terminalBusy = false;
   String _terminalBusyLabel = '';
   int _containerInstallCount = 0;
+  int _providerAuthCount = 0;
+  String _providerAuthLabel = '';
   int _keepAliveSyncCount = 0;
 
   @visibleForTesting
