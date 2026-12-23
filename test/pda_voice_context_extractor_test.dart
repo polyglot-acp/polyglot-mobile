@@ -57,6 +57,35 @@ void main() {
       },
     );
 
+    test(
+      'never leaks hyphenated API keys (sk-proj-..., sk-ant-api03-...) or email local parts',
+      () {
+        final sidecar = PdaVoiceContextExtractor.extract(
+          workspacePath: '/home/dev/polyglot-mobile',
+          recentTurnTexts: const <String>[
+            'Rotate sk-proj-abc123def456 and sk-ant-api03-xyz789 and glpat-secret_998877',
+            'Contact alice_smith@company.com or bob.jones+ops@sub.example.org about `VoiceAudioHelper.kt`',
+            'Also check ghp_AbCdEfGhIjKlMnOpQrStUvWxYz and AKIAIOSFODNN7EXAMPLE',
+          ],
+        );
+
+        final corpusAndTerms =
+            '${sidecar.corpusText} ${sidecar.terms.join(' ')}'.toLowerCase();
+        expect(sidecar.terms, contains('VoiceAudioHelper.kt'));
+        expect(corpusAndTerms, isNot(contains('sk-proj')));
+        expect(corpusAndTerms, isNot(contains('abc123def456')));
+        expect(corpusAndTerms, isNot(contains('sk-ant')));
+        expect(corpusAndTerms, isNot(contains('api03')));
+        expect(corpusAndTerms, isNot(contains('xyz789')));
+        expect(corpusAndTerms, isNot(contains('glpat')));
+        expect(corpusAndTerms, isNot(contains('ghp_')));
+        expect(corpusAndTerms, isNot(contains('akia')));
+        expect(corpusAndTerms, isNot(contains('alice_smith')));
+        expect(corpusAndTerms, isNot(contains('bob.jones')));
+        expect(corpusAndTerms, isNot(contains('company.com')));
+      },
+    );
+
     test('bounds to last 6 turns, top 30 deduplicated terms, and < 200 chars', () {
       final turns = <String>[
         for (var i = 0; i < 12; i++)

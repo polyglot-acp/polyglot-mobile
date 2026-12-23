@@ -123,60 +123,92 @@ void main() {
       },
     );
 
-    test('exempts pinned voice records from LRU eviction until unpinned', () async {
-      final store = PdaVoiceStore(
-        directoryProvider: () async => tempDir,
-        clock: () => now,
-        maxBudgetBytes: 1500,
-      );
-      addTearDown(store.dispose);
-      await store.load();
+    test(
+      'exempts pinned voice records and protects newly inserted record from self-eviction',
+      () async {
+        final store = PdaVoiceStore(
+          directoryProvider: () async => tempDir,
+          clock: () => now,
+          maxBudgetBytes: 1500,
+        );
+        addTearDown(store.dispose);
+        await store.load();
 
-      final f1 = await _writeAudioStub(tempDir, 'media/voice/p1.m4a', 1000);
-      final f2 = await _writeAudioStub(tempDir, 'media/voice/p2.m4a', 1000);
+        final f1 = await _writeAudioStub(tempDir, 'media/voice/p1.m4a', 1000);
+        final f2 = await _writeAudioStub(tempDir, 'media/voice/u1.m4a', 800);
+        final f3 = await _writeAudioStub(tempDir, 'media/voice/u2.m4a', 800);
 
-      await store.upsert(
-        PdaVoiceRecord(
-          voiceId: 'p1',
-          sessionId: 'sess_1',
-          nodeId: 'local',
-          localPath: f1.path,
-          durationMs: 2000,
-          byteSize: 1000,
-          waveformPeaks: List<int>.filled(36, 30),
-          transcript: 'Pinned audio',
-          createdAt: now,
-          lastPlayedAt: now,
-        ),
-      );
-      await store.togglePin('p1');
-      expect(store.findByVoiceId('p1')!.isPinned, isTrue);
+        await store.upsert(
+          PdaVoiceRecord(
+            voiceId: 'p1',
+            sessionId: 'sess_1',
+            nodeId: 'local',
+            localPath: f1.path,
+            durationMs: 2000,
+            byteSize: 1000,
+            waveformPeaks: List<int>.filled(36, 30),
+            transcript: 'Pinned audio',
+            createdAt: now,
+            lastPlayedAt: now,
+          ),
+        );
+        await store.togglePin('p1');
+        expect(store.findByVoiceId('p1')!.isPinned, isTrue);
 
-      await store.upsert(
-        PdaVoiceRecord(
-          voiceId: 'p2',
-          sessionId: 'sess_1',
-          nodeId: 'local',
-          localPath: f2.path,
-          durationMs: 2500,
-          byteSize: 1000,
-          waveformPeaks: List<int>.filled(36, 50),
-          transcript: 'Unpinned newer audio',
-          createdAt: now.add(const Duration(seconds: 5)),
-          lastPlayedAt: now.add(const Duration(seconds: 5)),
-        ),
-      );
+        // Inserting u1 when pinned p1 already takes 1000/1500 must NOT
+        // self-evict u1 during its own upsert.
+        await store.upsert(
+          PdaVoiceRecord(
+            voiceId: 'u1',
+            sessionId: 'sess_1',
+            nodeId: 'local',
+            localPath: f2.path,
+            durationMs: 2500,
+            byteSize: 800,
+            waveformPeaks: List<int>.filled(36, 50),
+            transcript: 'Unpinned audio 1',
+            createdAt: now.add(const Duration(seconds: 5)),
+            lastPlayedAt: now.add(const Duration(seconds: 5)),
+          ),
+        );
+        expect(store.findByVoiceId('u1')!.storageState, VoiceStorageState.hot);
+        expect(f2.existsSync(), isTrue);
 
-      // Pinned p1 survives even though it is older; unpinned p2 is evicted.
-      expect(store.findByVoiceId('p1')!.isPinned, isTrue);
-      expect(f1.existsSync(), isTrue);
-      expect(store.findByVoiceId('p2')!.storageState, VoiceStorageState.cold);
-      expect(f2.existsSync(), isFalse);
+        // Inserting u2 evicts older unpinned u1 while keeping pinned p1 and
+        // protecting newly inserted u2.
+        await store.upsert(
+          PdaVoiceRecord(
+            voiceId: 'u2',
+            sessionId: 'sess_1',
+            nodeId: 'local',
+            localPath: f3.path,
+            durationMs: 2500,
+            byteSize: 800,
+            waveformPeaks: List<int>.filled(36, 60),
+            transcript: 'Unpinned audio 2',
+            createdAt: now.add(const Duration(seconds: 10)),
+            lastPlayedAt: now.add(const Duration(seconds: 10)),
+          ),
+        );
 
-      // Unpinning when under budget keeps p1 hot.
-      await store.togglePin('p1');
-      expect(store.findByVoiceId('p1')!.storageState, VoiceStorageState.hot);
-    });
+        expect(store.findByVoiceId('p1')!.isPinned, isTrue);
+        expect(f1.existsSync(), isTrue);
+        expect(store.findByVoiceId('u1')!.storageState, VoiceStorageState.cold);
+        expect(f2.existsSync(), isFalse);
+        expect(store.findByVoiceId('u2')!.storageState, VoiceStorageState.hot);
+        expect(f3.existsSync(), isTrue);
+
+        // Explicit budget sweep evicts u2 while pinned p1 remains intact.
+        await store.enforceBudget();
+        expect(store.findByVoiceId('p1')!.isPinned, isTrue);
+        expect(store.findByVoiceId('u2')!.storageState, VoiceStorageState.cold);
+        expect(f3.existsSync(), isFalse);
+
+        // Unpinning when under budget keeps p1 hot.
+        await store.togglePin('p1');
+        expect(store.findByVoiceId('p1')!.storageState, VoiceStorageState.hot);
+      },
+    );
 
     test('deletes orphan audio files when owning session is deleted', () async {
       final store = PdaVoiceStore(

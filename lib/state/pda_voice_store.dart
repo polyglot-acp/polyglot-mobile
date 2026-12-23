@@ -48,6 +48,7 @@ final class PdaVoiceStore extends ChangeNotifier {
 
   final Map<String, PdaVoiceRecord> _records = <String, PdaVoiceRecord>{};
   Future<void> _writeQueue = Future<void>.value();
+  Future<void>? _loadFuture;
   int _writeSeq = 0;
   bool _loaded = false;
   bool _disposed = false;
@@ -111,7 +112,12 @@ final class PdaVoiceStore extends ChangeNotifier {
     return File(p.join(dir.path, _indexFileName));
   }
 
-  Future<void> load() async {
+  Future<void> load() {
+    if (_loaded) return Future<void>.value();
+    return _loadFuture ??= _loadInternal();
+  }
+
+  Future<void> _loadInternal() async {
     try {
       final file = await _resolveIndexFile();
       if (!file.existsSync()) {
@@ -126,7 +132,6 @@ final class PdaVoiceStore extends ChangeNotifier {
         return;
       }
       final rawRecords = decoded['records'];
-      _records.clear();
       var reconciled = false;
       if (rawRecords is List) {
         for (final item in rawRecords) {
@@ -142,7 +147,8 @@ final class PdaVoiceStore extends ChangeNotifier {
             );
             reconciled = true;
           }
-          _records[rec.voiceId] = rec;
+          // Preserve any newer record upserted in memory while initial load was awaiting disk I/O.
+          _records.putIfAbsent(rec.voiceId, () => rec);
         }
       }
       _loaded = true;
@@ -218,10 +224,20 @@ final class PdaVoiceStore extends ChangeNotifier {
 
   /// Inserts or updates [record], persists atomically, and enforces the local
   /// sliding-window LRU budget.
-  Future<VoiceCacheEvictionResult> upsert(PdaVoiceRecord record) async {
+  ///
+  /// When [protectRecord] is `true` (default), [record] itself is never
+  /// immediately self-evicted during its own upsert even if pinned clips
+  /// already fill [maxBudgetBytes].
+  Future<VoiceCacheEvictionResult> upsert(
+    PdaVoiceRecord record, {
+    bool protectRecord = true,
+  }) async {
     if (record.voiceId.isEmpty) return const VoiceCacheEvictionResult();
     _records[record.voiceId] = record;
-    final eviction = await _evictOverBudgetLocked(maxBytes: _maxBudgetBytes);
+    final eviction = await _evictOverBudgetLocked(
+      maxBytes: _maxBudgetBytes,
+      protectedVoiceId: protectRecord ? record.voiceId : null,
+    );
     await _persist();
     _notifyIfAlive();
     return eviction;
@@ -273,6 +289,7 @@ final class PdaVoiceStore extends ChangeNotifier {
 
   Future<VoiceCacheEvictionResult> _evictOverBudgetLocked({
     required int maxBytes,
+    String? protectedVoiceId,
   }) async {
     var currentBytes = totalCachedBytes;
     if (currentBytes <= maxBytes) {
@@ -281,7 +298,10 @@ final class PdaVoiceStore extends ChangeNotifier {
 
     final candidates = _records.values
         .where(
-          (r) => r.storageState == VoiceStorageState.hot && r.hasLocalAudio,
+          (r) =>
+              r.storageState == VoiceStorageState.hot &&
+              r.hasLocalAudio &&
+              (protectedVoiceId == null || r.voiceId != protectedVoiceId),
         )
         .toList()
       ..sort((a, b) {

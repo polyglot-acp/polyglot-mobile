@@ -137,6 +137,7 @@ final class MemoryPdaVoiceSecretStore implements PdaVoiceSecretStore {
 String maskVoiceApiKey(String rawKey) {
   final clean = rawKey.trim();
   if (clean.isEmpty) return '';
+  if (clean.length <= 2) return '••••';
   if (clean.length <= 8) return '••••${clean.substring(clean.length - 2)}';
   return '${clean.substring(0, 3)}••••${clean.substring(clean.length - 4)}';
 }

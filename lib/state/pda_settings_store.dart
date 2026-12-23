@@ -194,6 +194,7 @@ final class PdaSettings {
     this.voiceDirectAudioOnly = false,
     this.voiceSttProvider = kVoiceSttProviderDashScope,
     this.voiceSttModel = kVoiceSttModelQwen3AsrFlash,
+    this.voiceSttCustomEndpoint = '',
     this.voiceCacheMaxMb = kDefaultVoiceCacheMaxMb,
   });
 
@@ -281,10 +282,12 @@ final class PdaSettings {
           ((json['voiceSttProvider'] as String?)?.trim().isNotEmpty ?? false)
           ? (json['voiceSttProvider']! as String).trim()
           : kVoiceSttProviderDashScope,
-      voiceSttModel: switch (json['voiceSttModel']) {
-        kVoiceSttModelParaformerV2 => kVoiceSttModelParaformerV2,
-        _ => kVoiceSttModelQwen3AsrFlash,
-      },
+      voiceSttModel:
+          ((json['voiceSttModel'] as String?)?.trim().isNotEmpty ?? false)
+          ? (json['voiceSttModel']! as String).trim()
+          : kVoiceSttModelQwen3AsrFlash,
+      voiceSttCustomEndpoint:
+          (json['voiceSttCustomEndpoint'] as String?)?.trim() ?? '',
       voiceCacheMaxMb: json['voiceCacheMaxMb'] is num
           ? (json['voiceCacheMaxMb']! as num).round().clamp(50, 4096)
           : kDefaultVoiceCacheMaxMb,
@@ -345,12 +348,14 @@ final class PdaSettings {
   /// direct native audio only.
   final bool voiceDirectAudioOnly;
 
-  /// Selected BYOK streaming STT provider (`dashscope_realtime`).
+  /// Selected BYOK streaming STT provider (default: `dashscope_realtime`).
   final String voiceSttProvider;
 
-  /// Selected DashScope realtime ASR model (`qwen3-asr-flash-realtime` default
-  /// or `paraformer-realtime-v2`).
+  /// Selected realtime ASR model for the active STT provider.
   final String voiceSttModel;
+
+  /// Optional custom `wss://` endpoint override (empty = provider default).
+  final String voiceSttCustomEndpoint;
 
   /// Sliding-window local voice cache budget in MiB (default 500 MiB).
   final int voiceCacheMaxMb;
@@ -578,6 +583,7 @@ final class PdaSettings {
     bool? voiceDirectAudioOnly,
     String? voiceSttProvider,
     String? voiceSttModel,
+    String? voiceSttCustomEndpoint,
     int? voiceCacheMaxMb,
   }) => PdaSettings(
     serverUrl: serverUrl ?? this.serverUrl,
@@ -600,6 +606,8 @@ final class PdaSettings {
     voiceDirectAudioOnly: voiceDirectAudioOnly ?? this.voiceDirectAudioOnly,
     voiceSttProvider: voiceSttProvider ?? this.voiceSttProvider,
     voiceSttModel: voiceSttModel ?? this.voiceSttModel,
+    voiceSttCustomEndpoint:
+        voiceSttCustomEndpoint ?? this.voiceSttCustomEndpoint,
     voiceCacheMaxMb: voiceCacheMaxMb ?? this.voiceCacheMaxMb,
   );
 
@@ -631,6 +639,8 @@ final class PdaSettings {
     'voiceDirectAudioOnly': voiceDirectAudioOnly,
     'voiceSttProvider': voiceSttProvider,
     'voiceSttModel': voiceSttModel,
+    if (voiceSttCustomEndpoint.trim().isNotEmpty)
+      'voiceSttCustomEndpoint': voiceSttCustomEndpoint.trim(),
     'voiceCacheMaxMb': voiceCacheMaxMb,
   };
 }

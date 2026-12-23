@@ -3,7 +3,7 @@ part of 'pda_controller.dart';
 /// Voice settings, BYOK secret key lifecycle, native audio playback, and
 /// multimodal voice dispatch for [PdaController] (ADR 0013).
 extension PdaControllerVoice on PdaController {
-  /// Returns true when a BYOK DashScope STT API key is currently configured.
+  /// Returns true when a BYOK STT API key is currently configured.
   bool get hasVoiceSttApiKey => _voiceSttApiKey.trim().isNotEmpty;
 
   /// Safe masked preview of the stored BYOK API key for Settings display.
@@ -37,12 +37,47 @@ extension PdaControllerVoice on PdaController {
     await _settingsStore.save(_settings);
   }
 
+  Future<void> setVoiceSttProvider(String providerId) async {
+    final provider = VoiceSttProviderRegistry.instance.resolveOrDefault(
+      providerId,
+    );
+    final nextModel = provider.models.any((m) => m.id == _settings.voiceSttModel)
+        ? _settings.voiceSttModel
+        : provider.defaultModel;
+    if (_settings.voiceSttProvider == provider.id &&
+        _settings.voiceSttModel == nextModel) {
+      return;
+    }
+    _settings = _settings.copyWith(
+      voiceSttProvider: provider.id,
+      voiceSttModel: nextModel,
+    );
+    _notifySettingsChanged();
+    await _settingsStore.save(_settings);
+  }
+
   Future<void> setVoiceSttModel(String model) async {
-    final normalized = model == kVoiceSttModelParaformerV2
-        ? kVoiceSttModelParaformerV2
-        : kVoiceSttModelQwen3AsrFlash;
+    final provider = VoiceSttProviderRegistry.instance.resolveOrDefault(
+      _settings.voiceSttProvider,
+    );
+    final clean = model.trim();
+    final normalized = provider.models.any((m) => m.id == clean)
+        ? clean
+        : provider.defaultModel;
     if (_settings.voiceSttModel == normalized) return;
     _settings = _settings.copyWith(voiceSttModel: normalized);
+    _notifySettingsChanged();
+    await _settingsStore.save(_settings);
+  }
+
+  /// Sets or clears the optional custom `wss://` STT endpoint override.
+  ///
+  /// Throws [FormatException] when non-empty and not a valid `wss://` URL.
+  Future<void> setVoiceSttCustomEndpoint(String rawUrl) async {
+    final validated = validateVoiceSttCustomEndpoint(rawUrl);
+    final normalized = validated?.toString() ?? '';
+    if (_settings.voiceSttCustomEndpoint == normalized) return;
+    _settings = _settings.copyWith(voiceSttCustomEndpoint: normalized);
     _notifySettingsChanged();
     await _settingsStore.save(_settings);
   }
@@ -56,7 +91,7 @@ extension PdaControllerVoice on PdaController {
     await _settingsStore.save(_settings);
   }
 
-  /// Encrypts and persists the BYOK DashScope API key in Android Keystore.
+  /// Encrypts and persists the BYOK STT API key in Android Keystore.
   /// Never writes plaintext into `pda_settings.json` or diagnostics logs.
   Future<void> saveVoiceSttApiKey(String rawKey) async {
     final clean = rawKey.trim();
@@ -69,7 +104,7 @@ extension PdaControllerVoice on PdaController {
     _notifySettingsChanged();
   }
 
-  /// Clears the stored BYOK DashScope API key.
+  /// Clears the stored BYOK STT API key.
   Future<void> clearVoiceSttApiKey() async {
     await _voiceSecretStore.clearApiKey();
     _voiceSttApiKey = '';
@@ -106,8 +141,10 @@ extension PdaControllerVoice on PdaController {
     );
     return PdaVoiceSttSession(
       apiKey: _voiceSttApiKey,
+      providerId: _settings.voiceSttProvider,
       model: _settings.voiceSttModel,
       corpusText: sidecar.corpusText,
+      customEndpointUrl: _settings.voiceSttCustomEndpoint,
     );
   }
 
@@ -145,9 +182,12 @@ extension PdaControllerVoice on PdaController {
     _notifySettingsChanged();
   }
 
-  /// Persists a newly recorded [artifact] in [PdaVoiceStore] (enforcing
-  /// sliding-window LRU budget), uploads to a remote node when required, and
-  /// dispatches it as a first-class audio attachment + transcript prompt.
+  /// Uploads a newly recorded [artifact] to a remote node when required,
+  /// dispatches it as a first-class audio attachment + transcript prompt, and
+  /// then persists it into [PdaVoiceStore] with self-eviction protection.
+  ///
+  /// If upload or message dispatch fails, rolls back cleanly by deleting the
+  /// orphan audio file on disk without leaving stale metadata in [PdaVoiceStore].
   Future<PdaVoiceRecord> sendVoiceMessage({
     required String nodeId,
     required String sessionId,
@@ -179,50 +219,67 @@ extension PdaControllerVoice on PdaController {
       createdAt: now,
       lastPlayedAt: now,
     );
-    await _voiceStore.upsert(record);
 
     final isLocal = isLocalNode(nodeId);
-    String targetPath = artifact.localPath;
-    if (!isLocal) {
-      final uploaded = await uploadAttachmentToRemoteNode(
+    try {
+      String targetPath = artifact.localPath;
+      if (!isLocal) {
+        final uploaded = await uploadAttachmentToRemoteNode(
+          nodeId: nodeId,
+          sessionId: sessionId,
+          localPath: artifact.localPath,
+          filename: artifact.fileName,
+          mimeType: artifact.mimeType,
+        );
+        targetPath = uploaded.resolvedPath;
+      }
+
+      final pending = PdaPendingAttachment(
+        id: voiceId,
+        kind: 'audio',
+        displayName: artifact.fileName,
+        mimeType: artifact.mimeType,
+        byteSize: artifact.byteSize,
+        localPath: artifact.localPath,
+        remotePath: isLocal ? null : targetPath,
+        durationMs: artifact.durationMs,
+        voiceId: voiceId,
+      );
+      final wire = pending.toWireJson(isLocal: isLocal);
+      final promptText = formatVoicePromptPayload(
+        transcript: cleanTranscript,
+        audioPath: targetPath,
+        durationLabel: record.durationLabel,
+        codec: record.codec,
+      );
+
+      await sendMessage(
         nodeId: nodeId,
         sessionId: sessionId,
-        localPath: artifact.localPath,
-        filename: artifact.fileName,
-        mimeType: artifact.mimeType,
+        rawInput: promptText,
+        attachments: wire == null
+            ? const <Map<String, Object?>>[]
+            : <Map<String, Object?>>[wire],
+        dispatchMode: dispatchMode,
       );
-      targetPath = uploaded.resolvedPath;
+    } catch (_) {
+      await _deleteVoiceArtifactQuietly(artifact.localPath);
+      rethrow;
     }
 
-    final pending = PdaPendingAttachment(
-      id: voiceId,
-      kind: 'audio',
-      displayName: artifact.fileName,
-      mimeType: artifact.mimeType,
-      byteSize: artifact.byteSize,
-      localPath: artifact.localPath,
-      remotePath: isLocal ? null : targetPath,
-      durationMs: artifact.durationMs,
-      voiceId: voiceId,
-    );
-    final wire = pending.toWireJson(isLocal: isLocal);
-    final promptText = formatVoicePromptPayload(
-      transcript: cleanTranscript,
-      audioPath: targetPath,
-      durationLabel: record.durationLabel,
-      codec: record.codec,
-    );
-
-    await sendMessage(
-      nodeId: nodeId,
-      sessionId: sessionId,
-      rawInput: promptText,
-      attachments: wire == null
-          ? const <Map<String, Object?>>[]
-          : <Map<String, Object?>>[wire],
-      dispatchMode: dispatchMode,
-    );
+    await _voiceStore.upsert(record, protectRecord: true);
     return record;
+  }
+
+  Future<void> _deleteVoiceArtifactQuietly(String path) async {
+    final clean = path.trim();
+    if (clean.isEmpty) return;
+    try {
+      final file = File(clean);
+      if (file.existsSync()) {
+        await file.delete();
+      }
+    } catch (_) {}
   }
 }
 
@@ -250,7 +307,7 @@ String formatVoicePromptPayload({
 /// for clean UI rendering inside [TranscriptEntryCard] when an audio bubble is
 /// already displayed.
 String stripVoicePromptFooter(String rawText) {
-  final idx = rawText.indexOf('[Voice message attached:');
+  final idx = rawText.lastIndexOf('[Voice message attached:');
   if (idx < 0) return rawText.trim();
   return rawText.substring(0, idx).trim();
 }

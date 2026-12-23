@@ -52,11 +52,23 @@ final class PdaVoiceContextExtractor {
   );
   static final RegExp _acronymPattern = RegExp(r'\b[A-Z]{2,10}[0-9]{0,2}\b');
 
+  static final RegExp _emailPattern = RegExp(
+    r'[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}',
+  );
+  static final RegExp _urlPattern = RegExp(
+    r'(?:https?|wss?)://\S+',
+    caseSensitive: false,
+  );
+  static final RegExp _inlineSecretPattern = RegExp(
+    r'(?<![A-Za-z0-9_-])(?:sk|pk|pgt|ghp|gho|ghs|ghu|github_pat|glpat|xoxb|xoxp|xoxa|xoxr|AIza|AKIA|ASIA)(?:[_-][A-Za-z0-9_-]{6,}|[A-Za-z0-9_-]{12,})(?![A-Za-z0-9_-])',
+    caseSensitive: false,
+  );
+
   static final RegExp _singleTechTokenPattern = RegExp(
     r'^[A-Za-z0-9_./:-]{2,48}$',
   );
   static final RegExp _secretPrefixPattern = RegExp(
-    r'^(?:sk|pk|pgt|ghp|gho|ghs|glpat|xoxb|xoxp|AIza|AKIA)[_-]?[A-Za-z0-9]{6,}$',
+    r'^(?:sk|pk|pgt|ghp|gho|ghs|ghu|github_pat|glpat|xoxb|xoxp|xoxa|xoxr|AIza|AKIA|ASIA)(?:[_-][A-Za-z0-9_-]{6,}|[A-Za-z0-9_-]{12,})$',
     caseSensitive: false,
   );
   static final RegExp _longHexOrTokenPattern = RegExp(r'^[A-Fa-f0-9]{20,}$');
@@ -127,8 +139,16 @@ final class PdaVoiceContextExtractor {
     }
 
     for (var i = 0; i < window.length; i++) {
-      final text = window[i];
-      if (text.trim().isEmpty) continue;
+      final rawText = window[i];
+      if (rawText.trim().isEmpty) continue;
+      // Strip emails, URLs, and secret/API-key shaped tokens BEFORE token
+      // extraction so neither email local-parts (e.g. alice_smith@company.com)
+      // nor hyphenated secret segments (e.g. sk-proj-... / sk-ant-api03-...)
+      // can leak into outbound STT corpus biasing.
+      final text = rawText
+          .replaceAll(_emailPattern, ' ')
+          .replaceAll(_urlPattern, ' ')
+          .replaceAll(_inlineSecretPattern, ' ');
       // More recent turns get higher recency weight.
       final recencyBonus = (i + 1) * 2;
 

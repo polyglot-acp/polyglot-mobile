@@ -5,7 +5,7 @@ import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../../state/pda_attachments.dart';
 import '../../state/pda_controller.dart';
-import '../../state/pda_voice_models.dart';
+import '../../state/pda_voice_stt.dart';
 import '../widgets/aerospace_controls.dart';
 import '../widgets/aerospace_sheet.dart';
 import 'settings_sections.dart';
@@ -13,9 +13,9 @@ import 'settings_sections.dart';
 /// Everyday Settings card for **Voice & Live Transcript (BYOK)** (ADR 0013).
 ///
 /// Configures live streaming STT, one-tap Direct Voice Only privacy bypass,
-/// DashScope realtime model selection, and Keystore-encrypted BYOK API key
-/// entry (via a clean Aerospace bottom sheet so Everyday Settings stays
-/// uncluttered and scroll-friendly).
+/// pluggable STT provider & model selection, optional custom `wss://` endpoint
+/// override, and Keystore-encrypted BYOK API key entry via modal sheets so
+/// Everyday Settings stays uncluttered and scroll-friendly.
 final class VoiceSettingsCard extends StatefulWidget {
   const VoiceSettingsCard({super.key, required this.controller});
 
@@ -29,11 +29,12 @@ final class _VoiceSettingsCardState extends State<VoiceSettingsCard> {
   bool _busy = false;
   String? _feedback;
 
-  Future<void> _openApiKeySheet() async {
+  Future<void> _openApiKeySheet(VoiceSttProvider provider) async {
     final saved = await showAerospaceSheet<String>(
       context: context,
       maxHeightFactor: null,
       builder: (sheetCtx) => _VoiceApiKeySheet(
+        providerName: provider.displayName,
         hasExistingKey: widget.controller.hasVoiceSttApiKey,
         maskedKey: widget.controller.voiceSttApiKeyMasked,
       ),
@@ -51,6 +52,39 @@ final class _VoiceSettingsCardState extends State<VoiceSettingsCard> {
     } catch (err) {
       if (mounted) {
         setState(() => _feedback = 'Failed saving key: $err');
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _openEndpointSheet(VoiceSttProvider provider) async {
+    final saved = await showAerospaceSheet<String>(
+      context: context,
+      maxHeightFactor: null,
+      builder: (sheetCtx) => _VoiceCustomEndpointSheet(
+        providerName: provider.displayName,
+        defaultHint: provider.defaultEndpointHint,
+        initialValue: widget.controller.settings.voiceSttCustomEndpoint,
+      ),
+    );
+    if (saved == null || !mounted) return;
+    setState(() {
+      _busy = true;
+      _feedback = null;
+    });
+    try {
+      await widget.controller.setVoiceSttCustomEndpoint(saved);
+      if (mounted) {
+        setState(
+          () => _feedback = saved.trim().isEmpty
+              ? 'Reverted to default ${provider.displayName} endpoint'
+              : 'Custom wss:// STT endpoint saved',
+        );
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() => _feedback = 'Invalid endpoint: $err');
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -80,9 +114,13 @@ final class _VoiceSettingsCardState extends State<VoiceSettingsCard> {
     final c = context.colors;
     final ctrl = widget.controller;
     final s = ctrl.settings;
+    final registry = VoiceSttProviderRegistry.instance;
+    final provider = registry.resolveOrDefault(s.voiceSttProvider);
+    final providers = registry.allProviders;
     final hasKey = ctrl.hasVoiceSttApiKey;
     final sttReady = ctrl.isVoiceLiveSttReady;
     final directOnly = s.voiceDirectAudioOnly;
+    final customEndpoint = s.voiceSttCustomEndpoint.trim();
     final store = ctrl.voiceStore;
     final usedLabel = formatAttachmentSize(store.totalCachedBytes);
 
@@ -98,6 +136,10 @@ final class _VoiceSettingsCardState extends State<VoiceSettingsCard> {
         : sttReady
         ? c.statusOk
         : c.textMuted;
+
+    final selectedModel = provider.models.any((m) => m.id == s.voiceSttModel)
+        ? s.voiceSttModel
+        : provider.defaultModel;
 
     return SettingsSectionCard(
       key: const ValueKey<String>('settings-voice-card'),
@@ -157,7 +199,7 @@ final class _VoiceSettingsCardState extends State<VoiceSettingsCard> {
                     Text(
                       hasKey
                           ? 'Stream real-time captions alongside native M4A audio.'
-                          : 'Set a DashScope API key below, or record Direct Native Audio without STT.',
+                          : 'Set a ${provider.displayName} API key below, or record Direct Native Audio without STT.',
                       style: PolyglotTypography.uiLabel(c.textMuted, size: 11),
                     ),
                   ],
@@ -211,8 +253,33 @@ final class _VoiceSettingsCardState extends State<VoiceSettingsCard> {
           const SizedBox(height: 12),
           Divider(height: 1, color: c.borderSubtle),
           const SizedBox(height: 12),
+          if (providers.length > 1) ...[
+            Text(
+              'STT Provider',
+              style: PolyglotTypography.uiLabel(
+                c.textSecondary,
+                size: 12,
+                weight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 8),
+            AerospaceSegmentedControl<String>(
+              key: const ValueKey<String>('settings-voice-provider-segmented'),
+              selected: provider.id,
+              options: [
+                for (final p in providers)
+                  (
+                    value: p.id,
+                    label: p.displayName,
+                    icon: Icons.cloud_outlined,
+                  ),
+              ],
+              onChanged: (id) => unawaited(ctrl.setVoiceSttProvider(id)),
+            ),
+            const SizedBox(height: 12),
+          ],
           Text(
-            'DashScope Realtime Model',
+            '${provider.displayName} Model',
             style: PolyglotTypography.uiLabel(
               c.textSecondary,
               size: 12,
@@ -222,18 +289,16 @@ final class _VoiceSettingsCardState extends State<VoiceSettingsCard> {
           const SizedBox(height: 8),
           AerospaceSegmentedControl<String>(
             key: const ValueKey<String>('settings-voice-model-segmented'),
-            selected: s.voiceSttModel,
-            options: const [
-              (
-                value: kVoiceSttModelQwen3AsrFlash,
-                label: 'Qwen3 ASR Flash',
-                icon: Icons.bolt_rounded,
-              ),
-              (
-                value: kVoiceSttModelParaformerV2,
-                label: 'Paraformer v2',
-                icon: Icons.graphic_eq_rounded,
-              ),
+            selected: selectedModel,
+            options: [
+              for (final m in provider.models)
+                (
+                  value: m.id,
+                  label: m.label,
+                  icon: m.isDefault
+                      ? Icons.bolt_rounded
+                      : Icons.graphic_eq_rounded,
+                ),
             ],
             onChanged: (model) => unawaited(ctrl.setVoiceSttModel(model)),
           ),
@@ -245,7 +310,7 @@ final class _VoiceSettingsCardState extends State<VoiceSettingsCard> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'DashScope API Key',
+                      '${provider.displayName} API Key',
                       style: PolyglotTypography.uiLabel(
                         c.textSecondary,
                         size: 12,
@@ -280,7 +345,7 @@ final class _VoiceSettingsCardState extends State<VoiceSettingsCard> {
                     borderRadius: BorderRadius.circular(10),
                   ),
                 ),
-                onPressed: _busy ? null : _openApiKeySheet,
+                onPressed: _busy ? null : () => _openApiKeySheet(provider),
                 child: Text(hasKey ? 'Update Key' : 'Set Key'),
               ),
               if (hasKey) ...[
@@ -304,6 +369,58 @@ final class _VoiceSettingsCardState extends State<VoiceSettingsCard> {
               ],
             ],
           ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Custom Endpoint (Optional)',
+                      style: PolyglotTypography.uiLabel(
+                        c.textSecondary,
+                        size: 12,
+                        weight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      customEndpoint.isNotEmpty
+                          ? customEndpoint
+                          : provider.defaultEndpointHint,
+                      key: const ValueKey<String>(
+                        'settings-voice-endpoint-status',
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: PolyglotTypography.monoBadge(
+                        customEndpoint.isNotEmpty
+                            ? c.accentPrimary
+                            : c.textMuted,
+                        size: 10,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton(
+                key: const ValueKey<String>('settings-voice-endpoint-edit'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: c.textSecondary,
+                  side: BorderSide(color: c.borderStrong),
+                  minimumSize: const Size(0, 36),
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                ),
+                onPressed: _busy ? null : () => _openEndpointSheet(provider),
+                child: Text(customEndpoint.isNotEmpty ? 'Edit' : 'Override'),
+              ),
+            ],
+          ),
           if (_feedback != null) ...[
             const SizedBox(height: 6),
             Text(
@@ -324,10 +441,12 @@ final class _VoiceSettingsCardState extends State<VoiceSettingsCard> {
 
 final class _VoiceApiKeySheet extends StatefulWidget {
   const _VoiceApiKeySheet({
+    required this.providerName,
     required this.hasExistingKey,
     required this.maskedKey,
   });
 
+  final String providerName;
   final bool hasExistingKey;
   final String maskedKey;
 
@@ -362,7 +481,7 @@ final class _VoiceApiKeySheetState extends State<_VoiceApiKeySheet> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(
-              'DashScope Realtime API Key',
+              '${widget.providerName} API Key',
               style: PolyglotTypography.uiLabel(
                 c.textPrimary,
                 size: 14.5,
@@ -428,6 +547,134 @@ final class _VoiceApiKeySheetState extends State<_VoiceApiKeySheet> {
                     Navigator.of(context).pop(raw);
                   },
                   child: const Text('Save to Keystore'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+final class _VoiceCustomEndpointSheet extends StatefulWidget {
+  const _VoiceCustomEndpointSheet({
+    required this.providerName,
+    required this.defaultHint,
+    required this.initialValue,
+  });
+
+  final String providerName;
+  final String defaultHint;
+  final String initialValue;
+
+  @override
+  State<_VoiceCustomEndpointSheet> createState() =>
+      _VoiceCustomEndpointSheetState();
+}
+
+final class _VoiceCustomEndpointSheetState
+    extends State<_VoiceCustomEndpointSheet> {
+  late final TextEditingController _controller = TextEditingController(
+    text: widget.initialValue,
+  );
+  String? _error;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _save() {
+    final raw = _controller.text.trim();
+    try {
+      validateVoiceSttCustomEndpoint(raw);
+    } on FormatException catch (err) {
+      setState(() => _error = err.message);
+      return;
+    }
+    Navigator.of(context).pop(raw);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          16,
+          12,
+          16,
+          16 + MediaQuery.viewInsetsOf(context).bottom,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Custom ${widget.providerName} Endpoint',
+              style: PolyglotTypography.uiLabel(
+                c.textPrimary,
+                size: 14.5,
+                weight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Leave empty to use ${widget.defaultHint}, or enter a workspace-dedicated wss:// realtime endpoint.',
+              style: PolyglotTypography.uiLabel(c.textMuted, size: 11.5),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              key: const ValueKey<String>('settings-voice-endpoint-input'),
+              controller: _controller,
+              autofocus: true,
+              autocorrect: false,
+              enableSuggestions: false,
+              keyboardType: TextInputType.url,
+              style: PolyglotTypography.mono(c.textPrimary, size: 12.5),
+              decoration: InputDecoration(
+                hintText: 'wss://stt.example.com/api-ws/v1/realtime',
+                hintStyle: PolyglotTypography.mono(c.textMuted, size: 12),
+                errorText: _error,
+                filled: true,
+                fillColor: c.bgCanvas,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: BorderSide(color: c.borderSubtle),
+                ),
+              ),
+              onChanged: (_) {
+                if (_error != null) setState(() => _error = null);
+              },
+            ),
+            const SizedBox(height: 12),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                if (widget.initialValue.trim().isNotEmpty)
+                  TextButton(
+                    key: const ValueKey<String>(
+                      'settings-voice-endpoint-clear',
+                    ),
+                    onPressed: () => Navigator.of(context).pop(''),
+                    child: const Text('Use Default'),
+                  ),
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  child: const Text('Cancel'),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  key: const ValueKey<String>('settings-voice-endpoint-save'),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: c.accentPrimary,
+                    foregroundColor: c.accentOnPrimary,
+                  ),
+                  onPressed: _save,
+                  child: const Text('Save'),
                 ),
               ],
             ),

@@ -19,18 +19,12 @@ import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
-import java.io.FileInputStream
-import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.abs
 import kotlin.math.max
-import kotlin.math.min
-import kotlin.math.roundToInt
-import kotlin.math.sqrt
 
 /**
  * ADR 0013 native Android voice capture, dual-track fan-out (hardware AAC-LC
@@ -55,6 +49,13 @@ class VoiceAudioHelper(private val activity: Activity) {
         private const val PLAYBACK_TICK_MS = 100L
     }
 
+    private enum class RecordingState {
+        IDLE,
+        STARTING,
+        RECORDING,
+        STOPPING,
+    }
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private val captureExecutor = Executors.newSingleThreadExecutor()
     private val playbackExecutor = Executors.newSingleThreadExecutor()
@@ -62,12 +63,20 @@ class VoiceAudioHelper(private val activity: Activity) {
     private val recordingLock = Any()
     private val isRecording = AtomicBoolean(false)
     private val cancelRequested = AtomicBoolean(false)
+    private var recordingState: RecordingState = RecordingState.IDLE
+    private var recordingSeq: Long = 0L
+    private var activeRecordingSeq: Long = 0L
     private var activeRecordSession: ActiveRecording? = null
+    private val pendingStopResults = ArrayList<MethodChannel.Result>()
 
     private val playbackLock = Any()
     private var mediaPlayer: MediaPlayer? = null
     private var activePlaybackVoiceId: String? = null
     private var activePlaybackDurationMs: Int = 0
+    private var playbackGeneration: Long = 0L
+
+    @Volatile
+    private var disposed: Boolean = false
 
     @Volatile
     private var pcmEventSink: EventChannel.EventSink? = null
@@ -184,19 +193,35 @@ class VoiceAudioHelper(private val activity: Activity) {
     }
 
     fun dispose() {
+        disposed = true
         pendingPermissionResult?.success(false)
         pendingPermissionResult = null
-        cancelRequested.set(true)
-        isRecording.set(false)
+        val orphanedStops: List<MethodChannel.Result>
         synchronized(recordingLock) {
+            cancelRequested.set(true)
+            isRecording.set(false)
+            if (recordingState == RecordingState.STARTING) {
+                recordingState = RecordingState.STOPPING
+            }
             try {
                 activeRecordSession?.audioRecord?.stop()
+            } catch (_: Exception) {
+            }
+            orphanedStops = ArrayList(pendingStopResults)
+            pendingStopResults.clear()
+        }
+        for (cb in orphanedStops) {
+            try {
+                cb.success(mapOf("cancelled" to true))
             } catch (_: Exception) {
             }
         }
         stopPlaybackInternal(emitStopped = false)
         pcmEventSink = null
         playbackEventSink = null
+        mainHandler.removeCallbacksAndMessages(null)
+        captureExecutor.shutdownNow()
+        playbackExecutor.shutdownNow()
     }
 
     private fun hasRecordPermission(): Boolean =
@@ -222,98 +247,185 @@ class VoiceAudioHelper(private val activity: Activity) {
 
     @SuppressLint("MissingPermission")
     private fun startRecording(voiceDir: String?, result: MethodChannel.Result) {
+        if (disposed) {
+            result.error("DISPOSED", "Voice audio helper has been disposed", null)
+            return
+        }
         if (!hasRecordPermission()) {
             result.error("PERMISSION_DENIED", "RECORD_AUDIO permission not granted", null)
             return
         }
+        val mySeq: Long
         synchronized(recordingLock) {
-            if (isRecording.get() || activeRecordSession != null) {
+            if (recordingState != RecordingState.IDLE || activeRecordSession != null) {
                 result.error("ALREADY_RECORDING", "Voice recording is already in progress", null)
                 return
             }
+            mySeq = ++recordingSeq
+            activeRecordingSeq = mySeq
+            recordingState = RecordingState.STARTING
+            cancelRequested.set(false)
+            isRecording.set(false)
+            pendingStopResults.clear()
         }
 
         stopPlaybackInternal(emitStopped = true)
 
-        captureExecutor.execute {
-            val baseDir = if (!voiceDir.isNullOrEmpty()) {
-                File(voiceDir)
-            } else {
-                File(activity.filesDir, "media/voice")
-            }
-            if (!baseDir.exists()) baseDir.mkdirs()
+        try {
+            captureExecutor.execute {
+                fun abortStarting(
+                    errorCode: String? = null,
+                    errorMessage: String? = null,
+                    cancelledResponse: Boolean = false,
+                ) {
+                    val stopCallbacks = synchronized(recordingLock) {
+                        isRecording.set(false)
+                        if (activeRecordingSeq == mySeq) {
+                            activeRecordSession = null
+                            recordingState = RecordingState.IDLE
+                        }
+                        val drained = ArrayList(pendingStopResults)
+                        pendingStopResults.clear()
+                        drained
+                    }
+                    mainHandler.post {
+                        if (errorCode != null) {
+                            result.error(errorCode, errorMessage, null)
+                        } else if (cancelledResponse) {
+                            result.success(mapOf("cancelled" to true))
+                        }
+                        for (cb in stopCallbacks) {
+                            cb.success(mapOf("cancelled" to true))
+                        }
+                    }
+                }
 
-            val minBuf = AudioRecord.getMinBufferSize(
-                SAMPLE_RATE,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-            )
-            val bufferSize = max(
-                if (minBuf > 0) minBuf * 2 else CHUNK_BYTES * 4,
-                SAMPLE_RATE * BYTES_PER_SAMPLE,
-            )
+                val abortedEarly = synchronized(recordingLock) {
+                    disposed ||
+                        activeRecordingSeq != mySeq ||
+                        recordingState != RecordingState.STARTING ||
+                        cancelRequested.get()
+                }
+                if (abortedEarly) {
+                    abortStarting(cancelledResponse = true)
+                    return@execute
+                }
 
-            val audioRecord = createAudioRecord(bufferSize)
-            if (audioRecord == null || audioRecord.state != AudioRecord.STATE_INITIALIZED) {
+                val baseDir = if (!voiceDir.isNullOrEmpty()) {
+                    File(voiceDir)
+                } else {
+                    File(activity.filesDir, "media/voice")
+                }
+                if (!baseDir.exists()) baseDir.mkdirs()
+
+                val minBuf = AudioRecord.getMinBufferSize(
+                    SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                )
+                val bufferSize = max(
+                    if (minBuf > 0) minBuf * 2 else CHUNK_BYTES * 4,
+                    SAMPLE_RATE * BYTES_PER_SAMPLE,
+                )
+
+                val audioRecord = createAudioRecord(bufferSize)
+                if (audioRecord == null || audioRecord.state != AudioRecord.STATE_INITIALIZED) {
+                    try {
+                        audioRecord?.release()
+                    } catch (_: Exception) {
+                    }
+                    abortStarting(
+                        errorCode = "AUDIO_RECORD_INIT_FAILED",
+                        errorMessage = "Failed to initialize microphone",
+                    )
+                    return@execute
+                }
+
+                val abortedAfterInit = synchronized(recordingLock) {
+                    disposed ||
+                        activeRecordingSeq != mySeq ||
+                        recordingState != RecordingState.STARTING ||
+                        cancelRequested.get()
+                }
+                if (abortedAfterInit) {
+                    try {
+                        audioRecord.release()
+                    } catch (_: Exception) {
+                    }
+                    abortStarting(cancelledResponse = true)
+                    return@execute
+                }
+
+                val stamp = System.currentTimeMillis()
+                val tempDir = File(baseDir, ".tmp").apply { mkdirs() }
+                val writer = createAudioWriter(tempDir, stamp)
+                val session = ActiveRecording(
+                    seq = mySeq,
+                    audioRecord = audioRecord,
+                    writer = writer,
+                    baseDir = baseDir,
+                    startedAtMs = SystemClock.elapsedRealtime(),
+                )
+
+                val abortedBeforeStart = synchronized(recordingLock) {
+                    if (disposed ||
+                        activeRecordingSeq != mySeq ||
+                        recordingState != RecordingState.STARTING ||
+                        cancelRequested.get()
+                    ) {
+                        true
+                    } else {
+                        activeRecordSession = session
+                        recordingState = RecordingState.RECORDING
+                        isRecording.set(true)
+                        false
+                    }
+                }
+                if (abortedBeforeStart) {
+                    try {
+                        audioRecord.release()
+                    } catch (_: Exception) {
+                    }
+                    writer.finish(discard = true)
+                    abortStarting(cancelledResponse = true)
+                    return@execute
+                }
+
                 try {
-                    audioRecord?.release()
-                } catch (_: Exception) {
+                    audioRecord.startRecording()
+                } catch (err: Exception) {
+                    try {
+                        audioRecord.release()
+                    } catch (_: Exception) {
+                    }
+                    writer.finish(discard = true)
+                    abortStarting(
+                        errorCode = "AUDIO_RECORD_START_FAILED",
+                        errorMessage = err.message ?: "Failed to start microphone capture",
+                    )
+                    return@execute
                 }
+
                 mainHandler.post {
-                    result.error("AUDIO_RECORD_INIT_FAILED", "Failed to initialize microphone", null)
-                }
-                return@execute
-            }
-
-            val stamp = System.currentTimeMillis()
-            val tempDir = File(baseDir, ".tmp").apply { mkdirs() }
-            val writer = createAudioWriter(tempDir, stamp)
-            val session = ActiveRecording(
-                audioRecord = audioRecord,
-                writer = writer,
-                baseDir = baseDir,
-                startedAtMs = SystemClock.elapsedRealtime(),
-            )
-
-            synchronized(recordingLock) {
-                activeRecordSession = session
-                cancelRequested.set(false)
-                isRecording.set(true)
-            }
-
-            try {
-                audioRecord.startRecording()
-            } catch (err: Exception) {
-                synchronized(recordingLock) {
-                    isRecording.set(false)
-                    activeRecordSession = null
-                }
-                try {
-                    audioRecord.release()
-                } catch (_: Exception) {
-                }
-                writer.finish(discard = true)
-                mainHandler.post {
-                    result.error(
-                        "AUDIO_RECORD_START_FAILED",
-                        err.message ?: "Failed to start microphone capture",
-                        null,
+                    result.success(
+                        mapOf(
+                            "sampleRate" to SAMPLE_RATE,
+                            "channels" to CHANNEL_COUNT,
+                            "codec" to writer.codecName,
+                        ),
                     )
                 }
-                return@execute
-            }
 
-            mainHandler.post {
-                result.success(
-                    mapOf(
-                        "sampleRate" to SAMPLE_RATE,
-                        "channels" to CHANNEL_COUNT,
-                        "codec" to writer.codecName,
-                    ),
-                )
+                runCaptureLoop(session)
             }
-
-            runCaptureLoop(session)
+        } catch (err: Exception) {
+            synchronized(recordingLock) {
+                if (activeRecordingSeq == mySeq) {
+                    activeRecordSession = null
+                    recordingState = RecordingState.IDLE
+                }
+            }
+            result.error("EXECUTOR_REJECTED", err.message ?: "Failed to schedule capture", null)
         }
     }
 
@@ -379,8 +491,9 @@ class VoiceAudioHelper(private val activity: Activity) {
     private fun runCaptureLoop(session: ActiveRecording) {
         val buffer = ByteArray(CHUNK_BYTES)
         val activeWriter = session.writer
+        var encoderError: String? = null
         try {
-            while (isRecording.get()) {
+            while (isRecording.get() && !disposed) {
                 val read = session.audioRecord.read(buffer, 0, buffer.size)
                 if (read <= 0) {
                     if (read == AudioRecord.ERROR_INVALID_OPERATION ||
@@ -397,7 +510,10 @@ class VoiceAudioHelper(private val activity: Activity) {
 
                 try {
                     activeWriter.writePcm(buffer, read)
-                } catch (_: Exception) {
+                } catch (err: Exception) {
+                    encoderError = err.message ?: "Audio encoder write failed"
+                    isRecording.set(false)
+                    break
                 }
 
                 if (pcmEventSink != null && isRecording.get() && !cancelRequested.get()) {
@@ -427,7 +543,7 @@ class VoiceAudioHelper(private val activity: Activity) {
             } catch (_: Exception) {
             }
 
-            val wasCancelled = cancelRequested.get()
+            val wasCancelled = cancelRequested.get() || disposed || encoderError != null
             val finishedOk = try {
                 activeWriter.finish(discard = wasCancelled)
             } catch (_: Exception) {
@@ -436,40 +552,64 @@ class VoiceAudioHelper(private val activity: Activity) {
 
             val responseMap = if (wasCancelled || !finishedOk || !activeWriter.file.isFile || activeWriter.file.length() <= 0L) {
                 activeWriter.file.delete()
-                mapOf("cancelled" to true)
+                if (encoderError != null) {
+                    mapOf("cancelled" to true, "error" to encoderError)
+                } else {
+                    mapOf("cancelled" to true)
+                }
             } else {
                 finalizeRecordedFile(session, activeWriter)
             }
 
-            val pendingStop = synchronized(recordingLock) {
+            val stopCallbacks = synchronized(recordingLock) {
                 isRecording.set(false)
-                val callback = session.stopResult
-                session.stopResult = null
-                if (activeRecordSession === session) {
+                if (activeRecordSession === session || activeRecordingSeq == session.seq) {
                     activeRecordSession = null
+                    recordingState = RecordingState.IDLE
                 }
-                callback
+                val drained = ArrayList(pendingStopResults)
+                pendingStopResults.clear()
+                drained
             }
 
-            if (pendingStop != null) {
-                mainHandler.post { pendingStop.success(responseMap) }
+            if (stopCallbacks.isNotEmpty()) {
+                mainHandler.post {
+                    for (cb in stopCallbacks) {
+                        try {
+                            cb.success(responseMap)
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
             }
         }
     }
 
     private fun stopRecording(cancel: Boolean, result: MethodChannel.Result) {
         synchronized(recordingLock) {
-            val session = activeRecordSession
-            if (session == null) {
-                result.success(mapOf("cancelled" to true))
-                return
-            }
-            if (cancel) cancelRequested.set(true)
-            session.stopResult = result
-            isRecording.set(false)
-            try {
-                session.audioRecord.stop()
-            } catch (_: Exception) {
+            when (recordingState) {
+                RecordingState.IDLE -> {
+                    result.success(mapOf("cancelled" to true))
+                }
+                RecordingState.STARTING -> {
+                    cancelRequested.set(true)
+                    recordingState = RecordingState.STOPPING
+                    pendingStopResults.add(result)
+                }
+                RecordingState.RECORDING -> {
+                    if (cancel) cancelRequested.set(true)
+                    recordingState = RecordingState.STOPPING
+                    pendingStopResults.add(result)
+                    isRecording.set(false)
+                    try {
+                        activeRecordSession?.audioRecord?.stop()
+                    } catch (_: Exception) {
+                    }
+                }
+                RecordingState.STOPPING -> {
+                    if (cancel) cancelRequested.set(true)
+                    pendingStopResults.add(result)
+                }
             }
         }
     }
@@ -482,8 +622,9 @@ class VoiceAudioHelper(private val activity: Activity) {
         val sha256 = sha256Hex(tempFile)
         val monthFolder = SimpleDateFormat("yyyy-MM", Locale.US).format(Date())
         val destDir = File(session.baseDir, monthFolder).apply { mkdirs() }
-        val prefix = sha256.take(16).ifEmpty { System.currentTimeMillis().toString() }
-        val destFile = File(destDir, "$prefix.${writer.extension}")
+        val prefix = sha256.take(12).ifEmpty { "voice" }
+        val stamp = System.currentTimeMillis()
+        val destFile = File(destDir, "${prefix}_$stamp.${writer.extension}")
 
         if (destFile.exists()) {
             tempFile.delete()
@@ -517,84 +658,147 @@ class VoiceAudioHelper(private val activity: Activity) {
         positionMs: Int,
         result: MethodChannel.Result,
     ) {
+        if (disposed) {
+            result.error("DISPOSED", "Voice audio helper has been disposed", null)
+            return
+        }
         val file = File(path)
         if (path.isEmpty() || !file.isFile) {
             result.error("FILE_NOT_FOUND", "Audio file not found: $path", null)
             return
         }
-        playbackExecutor.execute {
-            stopPlaybackInternal(emitStopped = true)
-            try {
-                val player = MediaPlayer().apply {
-                    setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                            .build(),
-                    )
-                    setDataSource(file.absolutePath)
-                    prepare()
+        val oldVoiceId: String?
+        val oldDuration: Int
+        val myGen: Long
+        synchronized(playbackLock) {
+            oldVoiceId = activePlaybackVoiceId
+            oldDuration = activePlaybackDurationMs
+            myGen = ++playbackGeneration
+            releasePlayerLocked()
+        }
+        if (!oldVoiceId.isNullOrEmpty()) {
+            emitPlaybackEvent(
+                mapOf(
+                    "voiceId" to oldVoiceId,
+                    "state" to "stopped",
+                    "positionMs" to 0,
+                    "durationMs" to oldDuration,
+                ),
+            )
+        }
+
+        try {
+            playbackExecutor.execute {
+                val staleBeforePrepare = synchronized(playbackLock) {
+                    disposed || playbackGeneration != myGen
                 }
-                val durationMs = max(player.duration, 0)
-                if (positionMs > 0 && positionMs < durationMs) {
-                    player.seekTo(positionMs)
-                }
-                player.setOnCompletionListener {
-                    val completedDur = synchronized(playbackLock) {
-                        val d = max(activePlaybackDurationMs, durationMs)
-                        if (mediaPlayer === player) releasePlayerLocked()
-                        d
+                if (staleBeforePrepare) {
+                    mainHandler.post {
+                        result.success(mapOf("voiceId" to voiceId, "durationMs" to 0, "cancelled" to true))
                     }
+                    return@execute
+                }
+
+                var preparedPlayer: MediaPlayer? = null
+                try {
+                    val player = MediaPlayer().apply {
+                        setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .build(),
+                        )
+                        setDataSource(file.absolutePath)
+                        prepare()
+                    }
+                    preparedPlayer = player
+                    val durationMs = max(player.duration, 0)
+                    if (positionMs > 0 && positionMs < durationMs) {
+                        player.seekTo(positionMs)
+                    }
+                    player.setOnCompletionListener {
+                        val completedDur = synchronized(playbackLock) {
+                            val d = max(activePlaybackDurationMs, durationMs)
+                            if (mediaPlayer === player) releasePlayerLocked()
+                            d
+                        }
+                        emitPlaybackEvent(
+                            mapOf(
+                                "voiceId" to voiceId,
+                                "state" to "completed",
+                                "positionMs" to completedDur,
+                                "durationMs" to completedDur,
+                            ),
+                        )
+                    }
+                    player.setOnErrorListener { _, what, extra ->
+                        synchronized(playbackLock) {
+                            if (mediaPlayer === player) releasePlayerLocked()
+                        }
+                        emitPlaybackEvent(
+                            mapOf(
+                                "voiceId" to voiceId,
+                                "state" to "error",
+                                "error" to "MediaPlayer error ($what/$extra)",
+                            ),
+                        )
+                        true
+                    }
+
+                    val started = synchronized(playbackLock) {
+                        if (disposed || playbackGeneration != myGen) {
+                            false
+                        } else {
+                            mediaPlayer = player
+                            activePlaybackVoiceId = voiceId
+                            activePlaybackDurationMs = durationMs
+                            player.start()
+                            true
+                        }
+                    }
+
+                    if (!started) {
+                        try {
+                            player.release()
+                        } catch (_: Exception) {
+                        }
+                        mainHandler.post {
+                            result.success(mapOf("voiceId" to voiceId, "durationMs" to 0, "cancelled" to true))
+                        }
+                        return@execute
+                    }
+
                     emitPlaybackEvent(
                         mapOf(
                             "voiceId" to voiceId,
-                            "state" to "completed",
-                            "positionMs" to completedDur,
-                            "durationMs" to completedDur,
+                            "state" to "playing",
+                            "positionMs" to positionMs.coerceIn(0, durationMs),
+                            "durationMs" to durationMs,
                         ),
                     )
-                }
-                player.setOnErrorListener { _, what, extra ->
+                    mainHandler.removeCallbacks(playbackTicker)
+                    mainHandler.postDelayed(playbackTicker, PLAYBACK_TICK_MS)
+
+                    mainHandler.post {
+                        result.success(mapOf("voiceId" to voiceId, "durationMs" to durationMs))
+                    }
+                } catch (err: Exception) {
+                    try {
+                        preparedPlayer?.release()
+                    } catch (_: Exception) {
+                    }
                     synchronized(playbackLock) {
-                        if (mediaPlayer === player) releasePlayerLocked()
+                        if (playbackGeneration == myGen) {
+                            releasePlayerLocked()
+                        }
                     }
-                    emitPlaybackEvent(
-                        mapOf(
-                            "voiceId" to voiceId,
-                            "state" to "error",
-                            "error" to "MediaPlayer error ($what/$extra)",
-                        ),
-                    )
-                    true
-                }
-
-                synchronized(playbackLock) {
-                    mediaPlayer = player
-                    activePlaybackVoiceId = voiceId
-                    activePlaybackDurationMs = durationMs
-                    player.start()
-                }
-
-                emitPlaybackEvent(
-                    mapOf(
-                        "voiceId" to voiceId,
-                        "state" to "playing",
-                        "positionMs" to positionMs.coerceIn(0, durationMs),
-                        "durationMs" to durationMs,
-                    ),
-                )
-                mainHandler.removeCallbacks(playbackTicker)
-                mainHandler.postDelayed(playbackTicker, PLAYBACK_TICK_MS)
-
-                mainHandler.post {
-                    result.success(mapOf("voiceId" to voiceId, "durationMs" to durationMs))
-                }
-            } catch (err: Exception) {
-                stopPlaybackInternal(emitStopped = false)
-                mainHandler.post {
-                    result.error("PLAYBACK_FAILED", err.message ?: "Failed to play audio", null)
+                    mainHandler.post {
+                        result.error("PLAYBACK_FAILED", err.message ?: "Failed to play audio", null)
+                    }
                 }
             }
+        } catch (err: Exception) {
+            result.error("EXECUTOR_REJECTED", err.message ?: "Failed to schedule playback", null)
         }
     }
 
@@ -666,6 +870,7 @@ class VoiceAudioHelper(private val activity: Activity) {
         val oldVoiceId: String?
         val oldDuration: Int
         synchronized(playbackLock) {
+            playbackGeneration++
             oldVoiceId = activePlaybackVoiceId
             oldDuration = activePlaybackDurationMs
             releasePlayerLocked()
@@ -709,69 +914,8 @@ class VoiceAudioHelper(private val activity: Activity) {
         }
     }
 
-    private fun computeNormalizedPeak(pcmBytes: ByteArray, length: Int): Int {
-        val sampleCount = length / 2
-        if (sampleCount <= 0) return 0
-        var sumSq = 0.0
-        var maxAbs = 0
-        var i = 0
-        while (i + 1 < length) {
-            val lo = pcmBytes[i].toInt() and 0xFF
-            val hi = pcmBytes[i + 1].toInt()
-            val sample = (hi shl 8) or lo
-            val absVal = abs(sample)
-            if (absVal > maxAbs) maxAbs = absVal
-            sumSq += sample.toDouble() * sample.toDouble()
-            i += 2
-        }
-        val rms = sqrt(sumSq / sampleCount) / 32768.0
-        val peak = maxAbs / 32768.0
-        val blended = (rms * 0.65 + peak * 0.35).coerceIn(0.0, 1.0)
-        return (sqrt(blended) * 100.0).roundToInt().coerceIn(0, 100)
-    }
-
-    private fun downsampleWaveform(raw: List<Int>, targetCount: Int): List<Int> {
-        if (raw.isEmpty()) return List(targetCount) { 10 }
-        if (raw.size == targetCount) return raw.map { it.coerceIn(4, 100) }
-        val result = ArrayList<Int>(targetCount)
-        if (raw.size > targetCount) {
-            val step = raw.size.toDouble() / targetCount
-            for (i in 0 until targetCount) {
-                val start = (i * step).toInt().coerceIn(0, raw.size - 1)
-                val end = max(start + 1, ((i + 1) * step).toInt().coerceAtMost(raw.size))
-                var bucketMax = 0
-                for (j in start until end) {
-                    if (raw[j] > bucketMax) bucketMax = raw[j]
-                }
-                result.add(bucketMax.coerceIn(4, 100))
-            }
-        } else {
-            for (i in 0 until targetCount) {
-                val pos = if (targetCount <= 1) 0.0 else i.toDouble() * (raw.size - 1) / (targetCount - 1)
-                val lo = pos.toInt().coerceIn(0, raw.size - 1)
-                val hi = min(lo + 1, raw.size - 1)
-                val frac = pos - lo
-                val interp = (raw[lo] * (1.0 - frac) + raw[hi] * frac).roundToInt()
-                result.add(interp.coerceIn(4, 100))
-            }
-        }
-        return result
-    }
-
-    private fun sha256Hex(file: File): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        val buf = ByteArray(8192)
-        FileInputStream(file).use { fis ->
-            while (true) {
-                val n = fis.read(buf)
-                if (n <= 0) break
-                digest.update(buf, 0, n)
-            }
-        }
-        return digest.digest().joinToString("") { "%02x".format(it) }
-    }
-
     private class ActiveRecording(
+        val seq: Long,
         val audioRecord: AudioRecord,
         val writer: VoiceAudioFileWriter,
         val baseDir: File,
@@ -779,6 +923,5 @@ class VoiceAudioHelper(private val activity: Activity) {
     ) {
         var totalPcmBytes: Long = 0L
         val rawPeaks = ArrayList<Int>(128)
-        var stopResult: MethodChannel.Result? = null
     }
 }

@@ -778,24 +778,33 @@ extension _ChatScreenComposer on _ChatScreenState {
         key: const ValueKey<String>('chat-voice-mic-button'),
         behavior: HitTestBehavior.opaque,
         onPointerDown: (event) {
-          if (_sending || _voiceSnapshot.isLocked) return;
+          if (_sending ||
+              _voiceSnapshot.isLocked ||
+              _voiceSnapshot.isRecording ||
+              _voiceSnapshot.isFinalizing ||
+              _voiceStarting) {
+            return;
+          }
+          _voicePointerDown = true;
           _voiceHoldOrigin = event.position;
-          unawaited(_startVoiceHoldRecording());
+          final gestureSeq = ++_voiceGestureSeq;
+          unawaited(_startVoiceHoldRecording(gestureSeq));
         },
         onPointerMove: (event) {
+          if (!_voicePointerDown) return;
           final origin = _voiceHoldOrigin;
           if (origin == null) return;
           _updateVoiceHoldGesture(event.position - origin);
         },
         onPointerUp: (_) {
+          _voicePointerDown = false;
           _voiceHoldOrigin = null;
           unawaited(_endVoiceHoldGesture());
         },
         onPointerCancel: (_) {
+          _voicePointerDown = false;
           _voiceHoldOrigin = null;
-          if (_voiceSnapshot.isRecording && !_voiceSnapshot.isLocked) {
-            unawaited(_cancelVoiceRecording());
-          }
+          unawaited(_abortVoiceHoldGesture());
         },
         child: Tooltip(
           message: 'Hold to talk · Slide up to lock · Slide left to cancel',

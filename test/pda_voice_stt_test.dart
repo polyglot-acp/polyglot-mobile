@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:polyglot_mobile/state/pda_voice_models.dart';
+import 'package:polyglot_mobile/state/pda_voice_secret_store.dart';
 import 'package:polyglot_mobile/state/pda_voice_stt.dart';
 
 final class _FakeVoiceWebSocket implements PdaVoiceWebSocket {
@@ -31,10 +32,75 @@ final class _FakeVoiceWebSocket implements PdaVoiceWebSocket {
       .toList(growable: false);
 }
 
+final class _FakeCustomProvider implements VoiceSttProvider {
+  const _FakeCustomProvider();
+
+  @override
+  String get id => 'custom_demo';
+
+  @override
+  String get displayName => 'Custom Demo STT';
+
+  @override
+  String get defaultEndpointHint => 'stt.example.com';
+
+  @override
+  List<VoiceSttModelOption> get models => const <VoiceSttModelOption>[
+    VoiceSttModelOption(id: 'demo-v1', label: 'Demo v1', isDefault: true),
+  ];
+
+  @override
+  String get defaultModel => 'demo-v1';
+
+  @override
+  VoiceSttProtocolAdapter createAdapter(VoiceSttEndpointConfig config) =>
+      _FakeCustomAdapter();
+}
+
+final class _FakeCustomAdapter implements VoiceSttProtocolAdapter {
+  @override
+  Uri buildWebSocketUri(VoiceSttEndpointConfig config) {
+    final custom = validateVoiceSttCustomEndpoint(config.customEndpointUrl);
+    return custom ?? Uri.parse('wss://stt.example.com/v1/stream');
+  }
+
+  @override
+  Map<String, Object?> buildHeaders(VoiceSttEndpointConfig config) =>
+      <String, Object?>{'X-Api-Key': config.apiKey};
+
+  @override
+  void onConnected(VoiceSttSessionHost host) {
+    host.sendText('{"op":"hello"}');
+    host.markReady();
+  }
+
+  @override
+  void onAudioChunk(VoiceSttSessionHost host, Uint8List pcmBytes) {
+    host.sendBinary(pcmBytes);
+  }
+
+  @override
+  void onCommit(VoiceSttSessionHost host) {
+    host.sendText('{"op":"commit"}');
+  }
+
+  @override
+  void onIncomingMessage(VoiceSttSessionHost host, Object? raw) {
+    if (raw is String && raw.startsWith('FINAL:')) {
+      final text = raw.substring(6);
+      host.updateTranscript(confirmedText: text, interimStash: '', isFinal: true);
+      host.completeCommit(text);
+    }
+  }
+
+  @override
+  void dispose() {}
+}
+
 void main() {
-  group('PdaVoiceSttSession DashScope realtime protocol (ADR 0013)', () {
+  group('PdaVoiceSttSession & VoiceSttProviderRegistry (ADR 0013)', () {
     test(
-      'connects with realtime headers, parses text/stash anti-flicker updates, and commits manually',
+      'buffers PCM until session.updated, parses text/stash anti-flicker updates, and commits manually',
       () async {
         final fakeWs = _FakeVoiceWebSocket();
         String? connectedUrl;
@@ -45,6 +111,7 @@ void main() {
           model: kVoiceSttModelQwen3AsrFlash,
           corpusText: 'polyglot-mobile, MediaCodec, PCM16',
           commitTimeout: const Duration(milliseconds: 500),
+          handshakeFallbackTimeout: const Duration(seconds: 5),
           webSocketConnector: (url, {headers}) async {
             connectedUrl = url;
             connectedHeaders = headers;
@@ -56,7 +123,7 @@ void main() {
         final sub = session.updates.listen(updates.add);
         addTearDown(sub.cancel);
 
-        // Buffer an early audio chunk before WebSocket connects.
+        // Buffer early audio before WebSocket connects & before session.updated.
         session.appendPcmChunk(Uint8List.fromList(const <int>[1, 2, 3, 4]));
         await session.start();
 
@@ -67,10 +134,10 @@ void main() {
         expect(connectedHeaders?['Authorization'], 'Bearer sk-example0001');
         expect(connectedHeaders?['OpenAI-Beta'], 'realtime=v1');
 
-        final sent = fakeWs.sentJsonMaps;
-        expect(sent.length, 2);
-        expect(sent[0]['type'], 'session.update');
-        final sessionCfg = sent[0]['session']! as Map<String, Object?>;
+        // Only session.update has been sent; PCM remains buffered until session.updated.
+        expect(fakeWs.sentJsonMaps, hasLength(1));
+        expect(fakeWs.sentJsonMaps[0]['type'], 'session.update');
+        final sessionCfg = fakeWs.sentJsonMaps[0]['session']! as Map<String, Object?>;
         expect(sessionCfg['modalities'], const <String>['text']);
         expect(sessionCfg['input_audio_format'], 'pcm');
         expect(sessionCfg['sample_rate'], 16000);
@@ -83,9 +150,17 @@ void main() {
           'polyglot-mobile, MediaCodec, PCM16',
         );
 
-        // Early PCM chunk was flushed right after session.update.
-        expect(sent[1]['type'], 'input_audio_buffer.append');
-        expect(sent[1]['audio'], base64Encode(const <int>[1, 2, 3, 4]));
+        // Even after session.created, audio stays buffered until session.updated.
+        fakeWs.incoming.add(jsonEncode(<String, Object?>{'type': 'session.created'}));
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(fakeWs.sentJsonMaps, hasLength(1));
+
+        // Once session.updated arrives, buffered PCM flushes cleanly.
+        fakeWs.incoming.add(jsonEncode(<String, Object?>{'type': 'session.updated'}));
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(fakeWs.sentJsonMaps, hasLength(2));
+        expect(fakeWs.sentJsonMaps[1]['type'], 'input_audio_buffer.append');
+        expect(fakeWs.sentJsonMaps[1]['audio'], base64Encode(const <int>[1, 2, 3, 4]));
 
         // Server streams solid confirmed text + mutable stash.
         fakeWs.incoming.add(
@@ -120,16 +195,18 @@ void main() {
     );
 
     test(
-      'retries session.update cleanly without corpus if server rejects corpus parameter',
+      'retries session.update without corpus while keeping buffered PCM intact until retry succeeds',
       () async {
         final fakeWs = _FakeVoiceWebSocket();
         final session = PdaVoiceSttSession(
           apiKey: 'sk-example0001',
           corpusText: 'polyglot-mobile, AudioRecord',
           commitTimeout: const Duration(milliseconds: 100),
+          handshakeFallbackTimeout: const Duration(seconds: 5),
           webSocketConnector: (url, {headers}) async => fakeWs,
         );
 
+        session.appendPcmChunk(Uint8List.fromList(const <int>[9, 8, 7, 6]));
         await session.start();
         expect(fakeWs.sentJsonMaps, hasLength(1));
 
@@ -144,13 +221,20 @@ void main() {
         );
         await Future<void>.delayed(const Duration(milliseconds: 10));
 
-        final sent = fakeWs.sentJsonMaps;
-        expect(sent, hasLength(2));
-        expect(sent[1]['type'], 'session.update');
+        // Retry sent without corpus; PCM is STILL buffered until session.updated.
+        expect(fakeWs.sentJsonMaps, hasLength(2));
+        expect(fakeWs.sentJsonMaps[1]['type'], 'session.update');
         final retryTranscription =
-            (sent[1]['session']! as Map<String, Object?>)['input_audio_transcription']!
+            (fakeWs.sentJsonMaps[1]['session']! as Map<String, Object?>)['input_audio_transcription']!
                 as Map<String, Object?>;
         expect(retryTranscription.containsKey('corpus'), isFalse);
+
+        // Once retried session.updated arrives, buffered PCM flushes with zero loss.
+        fakeWs.incoming.add(jsonEncode(<String, Object?>{'type': 'session.updated'}));
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(fakeWs.sentJsonMaps, hasLength(3));
+        expect(fakeWs.sentJsonMaps[2]['type'], 'input_audio_buffer.append');
+        expect(fakeWs.sentJsonMaps[2]['audio'], base64Encode(const <int>[9, 8, 7, 6]));
         await session.close();
       },
     );
@@ -175,11 +259,157 @@ void main() {
         );
         await Future<void>.delayed(const Duration(milliseconds: 10));
 
-        // Server never sends `.completed`; send must never block.
         final result = await session.finishAndGetTranscript();
         expect(result, '测试语音消息超时兜底');
         expect(fakeWs.closed, isTrue);
       },
     );
+
+    test(
+      'Paraformer v2 generates a strict 32-char lowercase hex task_id and streams binary PCM after task-started',
+      () async {
+        final fakeWs = _FakeVoiceWebSocket();
+        String? connectedUrl;
+
+        final session = PdaVoiceSttSession(
+          apiKey: 'sk-example0001',
+          model: kVoiceSttModelParaformerV2,
+          commitTimeout: const Duration(milliseconds: 200),
+          webSocketConnector: (url, {headers}) async {
+            connectedUrl = url;
+            return fakeWs;
+          },
+        );
+
+        final pcm = Uint8List.fromList(const <int>[10, 20, 30, 40]);
+        session.appendPcmChunk(pcm);
+        await session.start();
+
+        expect(connectedUrl, PdaVoiceSttSession.paraformerInferenceUrl);
+        expect(fakeWs.sent, hasLength(1));
+        final runTask = fakeWs.sentJsonMaps.first;
+        final header = runTask['header']! as Map<String, Object?>;
+        expect(header['action'], 'run-task');
+        final taskId = header['task_id']! as String;
+        expect(taskId, matches(RegExp(r'^[0-9a-f]{32}$')));
+
+        // Buffer flushes as raw binary once task-started arrives.
+        fakeWs.incoming.add(
+          jsonEncode(<String, Object?>{
+            'header': <String, Object?>{'event': 'task-started', 'task_id': taskId},
+          }),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(fakeWs.sent, hasLength(2));
+        expect(fakeWs.sent[1], isA<Uint8List>());
+        expect(fakeWs.sent[1], pcm);
+
+        fakeWs.incoming.add(
+          jsonEncode(<String, Object?>{
+            'header': <String, Object?>{'event': 'result-generated'},
+            'payload': <String, Object?>{
+              'output': <String, Object?>{
+                'sentence': <String, Object?>{
+                  'text': 'Paraformer 识别完成',
+                  'sentence_end': true,
+                },
+              },
+            },
+          }),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+
+        final finishFuture = session.finishAndGetTranscript();
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        final finishMsg = fakeWs.sentJsonMaps.last;
+        expect((finishMsg['header']! as Map<String, Object?>)['action'], 'finish-task');
+        expect((finishMsg['header']! as Map<String, Object?>)['task_id'], taskId);
+
+        fakeWs.incoming.add(
+          jsonEncode(<String, Object?>{
+            'header': <String, Object?>{'event': 'task-finished'},
+          }),
+        );
+        expect(await finishFuture, 'Paraformer 识别完成');
+      },
+    );
+
+    test(
+      'supports pluggable VoiceSttProviderRegistry and custom wss:// endpoints with scheme validation',
+      () async {
+        // Validation accepts empty or wss:// and rejects ws:// or https://.
+        expect(validateVoiceSttCustomEndpoint(''), isNull);
+        expect(
+          validateVoiceSttCustomEndpoint(
+            'wss://ws-demo.example.com/api-ws/v1/realtime',
+          )?.host,
+          'ws-demo.example.com',
+        );
+        expect(
+          () => validateVoiceSttCustomEndpoint('ws://insecure.example.com/ws'),
+          throwsFormatException,
+        );
+        expect(
+          () => validateVoiceSttCustomEndpoint('https://http.example.com/ws'),
+          throwsFormatException,
+        );
+
+        // Custom DashScope workspace endpoint preserves custom host and appends model query.
+        final dashWs = _FakeVoiceWebSocket();
+        String? dashUrl;
+        final dashSession = PdaVoiceSttSession(
+          apiKey: 'sk-example0001',
+          model: kVoiceSttModelQwen3AsrFlash,
+          customEndpointUrl: 'wss://ws-custom.example.com/api-ws/v1/realtime',
+          webSocketConnector: (url, {headers}) async {
+            dashUrl = url;
+            return dashWs;
+          },
+        );
+        await dashSession.start();
+        expect(
+          dashUrl,
+          'wss://ws-custom.example.com/api-ws/v1/realtime?model=qwen3-asr-flash-realtime',
+        );
+        await dashSession.close();
+
+        // Register a second custom provider in an isolated registry with zero core edits.
+        final registry = VoiceSttProviderRegistry()
+          ..register(const _FakeCustomProvider());
+        expect(registry.byId('custom_demo'), isNotNull);
+
+        final customWs = _FakeVoiceWebSocket();
+        String? customUrl;
+        Map<String, Object?>? customHeaders;
+        final customSession = PdaVoiceSttSession(
+          apiKey: 'demo-key',
+          providerId: 'custom_demo',
+          customEndpointUrl: 'wss://custom-gw.example.com/stream',
+          registry: registry,
+          webSocketConnector: (url, {headers}) async {
+            customUrl = url;
+            customHeaders = headers;
+            return customWs;
+          },
+        );
+        await customSession.start();
+        expect(customUrl, 'wss://custom-gw.example.com/stream');
+        expect(customHeaders?['X-Api-Key'], 'demo-key');
+
+        final fin = customSession.finishAndGetTranscript();
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        customWs.incoming.add('FINAL:pluggable provider ok');
+        expect(await fin, 'pluggable provider ok');
+      },
+    );
+
+    test('maskVoiceApiKey handles 1-to-8-char keys without throwing RangeError', () {
+      expect(maskVoiceApiKey(''), '');
+      expect(maskVoiceApiKey('x'), '••••');
+      expect(maskVoiceApiKey('xy'), '••••');
+      expect(maskVoiceApiKey('abc'), '••••bc');
+      expect(maskVoiceApiKey('12345678'), '••••78');
+      expect(maskVoiceApiKey('sk-1234567890abcd'), 'sk-••••abcd');
+    });
   });
 }

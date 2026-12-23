@@ -1,6 +1,4 @@
-import 'dart:io';
-
-import 'package:flutter/foundation.dart' show ValueListenable, kIsWeb;
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
@@ -63,13 +61,7 @@ final class _VoiceMessageBubbleState extends State<VoiceMessageBubble> {
         : (att.path?.trim().isNotEmpty ?? false)
         ? att.path!.trim()
         : att.displayName;
-    final localPath = (rec?.hasLocalAudio ?? false)
-        ? rec!.localPath!
-        : (!kIsWeb &&
-              (att.path?.trim().isNotEmpty ?? false) &&
-              File(att.path!.trim()).existsSync())
-        ? att.path!.trim()
-        : null;
+    final localPath = (rec?.hasLocalAudio ?? false) ? rec!.localPath! : null;
     final canPlay = localPath != null && widget.onTogglePlay != null;
     final durationMs = rec?.durationMs ?? att.durationMs ?? 0;
     final peaks = (rec != null && rec.waveformPeaks.isNotEmpty)

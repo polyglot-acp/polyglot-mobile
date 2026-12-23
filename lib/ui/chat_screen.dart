@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/services.dart'
     show Clipboard, ClipboardData, HapticFeedback, MethodChannel;
@@ -86,6 +87,9 @@ final class _ChatScreenState extends State<ChatScreen> {
   StreamSubscription<VoicePcmFrame>? _voicePcmSub;
   StreamSubscription<PdaVoiceSttUpdate>? _voiceSttSub;
   Offset? _voiceHoldOrigin;
+  int _voiceGestureSeq = 0;
+  bool _voicePointerDown = false;
+  bool _voiceStarting = false;
   late Listenable _chatListenable;
 
   Listenable _createChatListenable() => Listenable.merge(<Listenable>[
@@ -109,6 +113,15 @@ final class _ChatScreenState extends State<ChatScreen> {
     if (!identical(oldWidget.controller, widget.controller) ||
         oldWidget.nodeId != widget.nodeId ||
         oldWidget.sessionId != widget.sessionId) {
+      _voiceGestureSeq++;
+      _voicePointerDown = false;
+      _voiceHoldOrigin = null;
+      final hadActiveVoice = _voiceSnapshot.isRecording || _voiceStarting;
+      _voiceStarting = false;
+      unawaited(oldWidget.controller.stopVoicePlayback());
+      if (hadActiveVoice) {
+        unawaited(_cleanupVoiceCapture(cancelNative: true));
+      }
       _chatListenable = _createChatListenable();
       _quotedSnippet = null;
       _markedParagraphKey = null;
@@ -117,12 +130,18 @@ final class _ChatScreenState extends State<ChatScreen> {
 
   @override
   void dispose() {
+    _voiceGestureSeq++;
+    _voicePointerDown = false;
+    _voiceHoldOrigin = null;
+    final hadActiveVoice = _voiceSnapshot.isRecording || _voiceStarting;
+    _voiceStarting = false;
     unawaited(_voicePcmSub?.cancel());
     unawaited(_voiceSttSub?.cancel());
     unawaited(_voiceSttSession?.close());
-    if (_voiceSnapshot.isRecording) {
+    if (hadActiveVoice) {
       unawaited(widget.controller.voiceAudioBridge.cancelRecording());
     }
+    unawaited(widget.controller.stopVoicePlayback());
     for (final token in _uploadCancelTokens.values) {
       token.cancel();
     }

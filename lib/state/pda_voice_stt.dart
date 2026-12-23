@@ -1,11 +1,13 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
 
 import 'pda_voice_models.dart';
+import 'pda_voice_stt_provider.dart';
+
+export 'pda_voice_stt_provider.dart';
 
 /// Immutable live transcription update emitted by [PdaVoiceSttSession].
 ///
@@ -64,59 +66,65 @@ typedef VoiceWebSocketConnector =
       Map<String, Object?>? headers,
     });
 
-/// BYOK DashScope streaming STT client (ADR 0013).
+/// Provider-agnostic BYOK streaming STT session runner (ADR 0013).
 ///
-/// Supports:
-/// - `qwen3-asr-flash-realtime` via OpenAI-compatible Realtime WebSocket
-///   (`wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=qwen3-asr-flash-realtime`)
-///   with manual push-to-talk commit (`turn_detection: null`), `corpus.text`
-///   technical biasing (auto-retrying without `corpus` if rejected), and
-///   anti-flicker `text` + `stash` live updates.
-/// - `paraformer-realtime-v2` via DashScope inference WebSocket
-///   (`wss://dashscope.aliyuncs.com/api-ws/v1/inference/`).
-final class PdaVoiceSttSession {
+/// Resolves its wire-protocol adapter from [VoiceSttProviderRegistry] (default:
+/// [DashScopeVoiceSttProvider]) and buffers PCM16 audio frames cleanly until
+/// the adapter signals readiness (`session.updated` / `task-started`).
+final class PdaVoiceSttSession implements VoiceSttSessionHost {
   PdaVoiceSttSession({
     required this.apiKey,
+    this.providerId = kVoiceSttProviderDashScope,
     this.model = kVoiceSttModelQwen3AsrFlash,
     this.language = 'zh',
     this.corpusText = '',
+    this.customEndpointUrl = '',
     this.commitTimeout = const Duration(milliseconds: 2500),
+    this.handshakeFallbackTimeout = const Duration(milliseconds: 600),
+    VoiceSttProviderRegistry? registry,
     VoiceWebSocketConnector? webSocketConnector,
-  }) : _connector = webSocketConnector ?? _defaultConnect;
+  }) : _registry = registry ?? VoiceSttProviderRegistry.instance,
+       _connector = webSocketConnector ?? _defaultConnect;
 
   static const String qwenRealtimeBaseUrl =
-      'wss://dashscope.aliyuncs.com/api-ws/v1/realtime';
+      DashScopeVoiceSttProvider.qwenRealtimeBaseUrl;
   static const String paraformerInferenceUrl =
-      'wss://dashscope.aliyuncs.com/api-ws/v1/inference/';
+      DashScopeVoiceSttProvider.paraformerInferenceUrl;
 
   final String apiKey;
+  final String providerId;
   final String model;
   final String language;
   final String corpusText;
+  final String customEndpointUrl;
   final Duration commitTimeout;
+  final Duration handshakeFallbackTimeout;
+  final VoiceSttProviderRegistry _registry;
   final VoiceWebSocketConnector _connector;
 
   final StreamController<PdaVoiceSttUpdate> _updates =
       StreamController<PdaVoiceSttUpdate>.broadcast();
   final List<Uint8List> _pendingAudioBeforeReady = <Uint8List>[];
 
+  VoiceSttProtocolAdapter? _adapter;
   PdaVoiceWebSocket? _socket;
   StreamSubscription<Object?>? _socketSub;
   Completer<String>? _commitCompleter;
   String _confirmedText = '';
   String _interimStash = '';
-  String _paraformerTaskId = '';
-  bool _paraformerTaskStarted = false;
-  bool _retriedWithoutCorpus = false;
   bool _sessionReady = false;
   bool _closed = false;
-  int _eventSeq = 0;
 
   Stream<PdaVoiceSttUpdate> get updates => _updates.stream;
-  String get confirmedText => _confirmedText;
-  String get interimStash => _interimStash;
-  bool get isParaformer => model.trim().toLowerCase().startsWith('paraformer');
+  bool get isReady => _sessionReady;
 
+  @override
+  String get confirmedText => _confirmedText;
+
+  @override
+  String get interimStash => _interimStash;
+
+  @override
   String get currentCombinedText {
     final c = _confirmedText.trim();
     final s = _interimStash.trim();
@@ -138,51 +146,63 @@ final class PdaVoiceSttSession {
     return _IoVoiceWebSocket(ws);
   }
 
-  /// Connects to DashScope and sends the initial session/task configuration.
+  VoiceSttEndpointConfig _buildConfig(VoiceSttProvider provider) =>
+      VoiceSttEndpointConfig(
+        providerId: provider.id,
+        model: model.trim().isNotEmpty ? model.trim() : provider.defaultModel,
+        apiKey: apiKey.trim(),
+        language: language,
+        corpusText: corpusText,
+        customEndpointUrl: customEndpointUrl.trim(),
+        commitTimeout: commitTimeout,
+        handshakeFallbackTimeout: handshakeFallbackTimeout,
+      );
+
+  /// Connects via the resolved [VoiceSttProvider] and runs its initial
+  /// session/task handshake.
   Future<void> start() async {
     if (_closed) return;
     final cleanKey = apiKey.trim();
     if (cleanKey.isEmpty) {
-      _emit(error: 'Missing DashScope API key');
+      _emit(error: 'Missing STT API key');
       return;
     }
 
-    final effectiveModel = model.trim().isNotEmpty
-        ? model.trim()
-        : kVoiceSttModelQwen3AsrFlash;
-    final url = isParaformer
-        ? paraformerInferenceUrl
-        : '$qwenRealtimeBaseUrl?model=${Uri.encodeQueryComponent(effectiveModel)}';
-    final headers = <String, Object?>{
-      'Authorization': 'Bearer $cleanKey',
-      if (!isParaformer) 'OpenAI-Beta': 'realtime=v1',
-    };
+    final provider = _registry.resolveOrDefault(providerId);
+    final config = _buildConfig(provider);
+    final adapter = provider.createAdapter(config);
+    _adapter = adapter;
+
+    final Uri uri;
+    final Map<String, Object?> headers;
+    try {
+      uri = adapter.buildWebSocketUri(config);
+      headers = adapter.buildHeaders(config);
+    } catch (err) {
+      _emit(connected: false, error: 'Invalid STT endpoint: $err');
+      return;
+    }
 
     try {
-      final ws = await _connector(url, headers: headers);
+      final ws = await _connector(uri.toString(), headers: headers);
       if (_closed) {
         await ws.close();
         return;
       }
       _socket = ws;
       _socketSub = ws.stream.listen(
-        _handleIncomingMessage,
+        (raw) {
+          if (_closed) return;
+          _adapter?.onIncomingMessage(this, raw);
+        },
         onError: (Object err) {
           _emit(connected: false, error: 'STT stream error: $err');
-          _completeCommitWithFallback();
+          completeCommitWithFallback();
         },
-        onDone: () {
-          _completeCommitWithFallback();
-        },
+        onDone: completeCommitWithFallback,
       );
 
-      if (isParaformer) {
-        _sendParaformerRunTask(effectiveModel);
-      } else {
-        _sendQwenSessionUpdate(includeCorpus: corpusText.trim().isNotEmpty);
-        _sessionReady = true;
-        _flushPendingAudio();
-      }
+      adapter.onConnected(this);
       _emit(connected: true);
     } catch (err) {
       _emit(connected: false, error: 'STT connect failed: $err');
@@ -193,13 +213,13 @@ final class PdaVoiceSttSession {
   void appendPcmChunk(Uint8List pcmBytes) {
     if (_closed || pcmBytes.isEmpty) return;
     if (_socket == null || !_sessionReady) {
-      // Cap pre-connect buffer (~3s at 16 kHz PCM16 = ~96 KB).
-      if (_pendingAudioBeforeReady.length < 30) {
+      // Cap pre-ready buffer (~5s at 16 kHz PCM16 = ~160 KB).
+      if (_pendingAudioBeforeReady.length < 50) {
         _pendingAudioBeforeReady.add(pcmBytes);
       }
       return;
     }
-    _sendAudioFrame(pcmBytes);
+    _adapter?.onAudioChunk(this, pcmBytes);
   }
 
   /// Commits manual push-to-talk audio and awaits the finalized transcript up
@@ -208,41 +228,19 @@ final class PdaVoiceSttSession {
   Future<String> finishAndGetTranscript() async {
     if (_closed) return currentCombinedText;
     final ws = _socket;
-    if (ws == null) {
+    final adapter = _adapter;
+    if (ws == null || adapter == null) {
       await close();
       return currentCombinedText;
     }
 
-    _flushPendingAudio();
     final completer = Completer<String>();
     _commitCompleter = completer;
 
     try {
-      if (isParaformer) {
-        if (_paraformerTaskStarted) {
-          ws.add(
-            jsonEncode(<String, Object?>{
-              'header': <String, Object?>{
-                'action': 'finish-task',
-                'task_id': _paraformerTaskId,
-                'streaming': 'duplex',
-              },
-              'payload': <String, Object?>{'input': const <String, Object?>{}},
-            }),
-          );
-        } else {
-          _completeCommitWithFallback();
-        }
-      } else {
-        ws.add(
-          jsonEncode(<String, Object?>{
-            'event_id': _nextEventId(),
-            'type': 'input_audio_buffer.commit',
-          }),
-        );
-      }
+      adapter.onCommit(this);
     } catch (_) {
-      _completeCommitWithFallback();
+      completeCommitWithFallback();
     }
 
     String finalText;
@@ -264,7 +262,9 @@ final class PdaVoiceSttSession {
     if (_closed) return;
     _closed = true;
     _pendingAudioBeforeReady.clear();
-    _completeCommitWithFallback();
+    _adapter?.dispose();
+    _adapter = null;
+    completeCommitWithFallback();
     await _socketSub?.cancel();
     _socketSub = null;
     final ws = _socket;
@@ -279,206 +279,91 @@ final class PdaVoiceSttSession {
     }
   }
 
-  void _sendQwenSessionUpdate({required bool includeCorpus}) {
-    final ws = _socket;
-    if (ws == null || _closed) return;
-    final cleanCorpus = corpusText.trim();
-    final transcription = <String, Object?>{
-      'language': language,
-      if (includeCorpus && cleanCorpus.isNotEmpty)
-        'corpus': <String, Object?>{'text': cleanCorpus},
-    };
-    ws.add(
-      jsonEncode(<String, Object?>{
-        'event_id': _nextEventId(),
-        'type': 'session.update',
-        'session': <String, Object?>{
-          'modalities': const <String>['text'],
-          'input_audio_format': 'pcm',
-          'sample_rate': 16000,
-          'input_audio_transcription': transcription,
-          'turn_detection': null,
-        },
-      }),
-    );
-  }
+  // ---------------------------------------------------------------------------
+  // VoiceSttSessionHost implementation
+  // ---------------------------------------------------------------------------
 
-  void _sendParaformerRunTask(String effectiveModel) {
-    final ws = _socket;
-    if (ws == null || _closed) return;
-    _paraformerTaskId =
-        'voice_${DateTime.now().microsecondsSinceEpoch}_${++_eventSeq}';
-    ws.add(
-      jsonEncode(<String, Object?>{
-        'header': <String, Object?>{
-          'action': 'run-task',
-          'task_id': _paraformerTaskId,
-          'streaming': 'duplex',
-        },
-        'payload': <String, Object?>{
-          'task_group': 'audio',
-          'task': 'asr',
-          'function': 'recognition',
-          'model': effectiveModel,
-          'parameters': <String, Object?>{
-            'format': 'pcm',
-            'sample_rate': 16000,
-            'language_hints': <String>[language, 'en'],
-          },
-          'input': const <String, Object?>{},
-        },
-      }),
-    );
-  }
-
-  void _flushPendingAudio() {
-    if (_socket == null || !_sessionReady || _pendingAudioBeforeReady.isEmpty) {
-      return;
-    }
-    final buffered = List<Uint8List>.of(_pendingAudioBeforeReady);
-    _pendingAudioBeforeReady.clear();
-    for (final chunk in buffered) {
-      _sendAudioFrame(chunk);
-    }
-  }
-
-  void _sendAudioFrame(Uint8List pcmBytes) {
+  @override
+  void sendText(String payload) {
     final ws = _socket;
     if (ws == null || _closed) return;
     try {
-      if (isParaformer) {
-        ws.add(pcmBytes);
-      } else {
-        ws.add(
-          jsonEncode(<String, Object?>{
-            'event_id': _nextEventId(),
-            'type': 'input_audio_buffer.append',
-            'audio': base64Encode(pcmBytes),
-          }),
-        );
-      }
+      ws.add(payload);
+    } catch (err) {
+      _emit(connected: false, error: 'Failed sending STT message: $err');
+    }
+  }
+
+  @override
+  void sendBinary(Uint8List payload) {
+    final ws = _socket;
+    if (ws == null || _closed) return;
+    try {
+      ws.add(payload);
     } catch (err) {
       _emit(connected: false, error: 'Failed sending audio frame: $err');
     }
   }
 
-  void _handleIncomingMessage(Object? raw) {
-    if (_closed || raw is! String) return;
-    final Object? decoded;
-    try {
-      decoded = jsonDecode(raw);
-    } catch (_) {
-      return;
-    }
-    if (decoded is! Map<Object?, Object?>) return;
-    final map = decoded.map((k, v) => MapEntry(k.toString(), v));
+  @override
+  void markReady() {
+    if (_closed) return;
+    _sessionReady = true;
+    _flushPendingAudio();
+    _emit(connected: true);
+  }
 
-    if (isParaformer) {
-      _handleParaformerEvent(map);
-    } else {
-      _handleQwenRealtimeEvent(map);
+  @override
+  void updateTranscript({
+    required String confirmedText,
+    required String interimStash,
+    bool isFinal = false,
+  }) {
+    if (_closed) return;
+    _confirmedText = confirmedText;
+    _interimStash = interimStash;
+    _emit(connected: true, isFinal: isFinal);
+  }
+
+  @override
+  void reportError(
+    String message, {
+    bool connected = true,
+    bool fatal = false,
+  }) {
+    if (_closed) return;
+    _emit(connected: connected, error: message);
+    if (fatal) {
+      completeCommitWithFallback();
     }
   }
 
-  void _handleQwenRealtimeEvent(Map<String, Object?> event) {
-    final type = (event['type'] as String?)?.trim() ?? '';
-    switch (type) {
-      case 'conversation.item.input_audio_transcription.text':
-        final nextText = (event['text'] as String?) ?? '';
-        final nextStash = (event['stash'] as String?) ?? '';
-        _confirmedText = nextText;
-        _interimStash = nextStash;
-        _emit(connected: true);
-      case 'conversation.item.input_audio_transcription.delta':
-        final delta = (event['delta'] as String?) ?? '';
-        if (delta.isNotEmpty) {
-          _interimStash = '$_interimStash$delta';
-          _emit(connected: true);
-        }
-      case 'conversation.item.input_audio_transcription.completed':
-        final transcript = ((event['transcript'] as String?) ?? '').trim();
-        if (transcript.isNotEmpty) {
-          _confirmedText = transcript;
-          _interimStash = '';
-        } else {
-          _confirmedText = currentCombinedText;
-          _interimStash = '';
-        }
-        _emit(connected: true, isFinal: true);
-        _completeCommitWith(_confirmedText);
-      case 'error':
-        final errObj = event['error'];
-        final errMessage = errObj is Map
-            ? (errObj['message']?.toString() ?? errObj.toString())
-            : (event['message']?.toString() ?? 'Realtime STT error');
-        final lower = errMessage.toLowerCase();
-        if (!_retriedWithoutCorpus &&
-            corpusText.trim().isNotEmpty &&
-            (lower.contains('corpus') || lower.contains('invalid_parameter'))) {
-          _retriedWithoutCorpus = true;
-          _sendQwenSessionUpdate(includeCorpus: false);
-          return;
-        }
-        _emit(connected: true, error: errMessage);
-      default:
-        break;
-    }
-  }
-
-  void _handleParaformerEvent(Map<String, Object?> event) {
-    final headerRaw = event['header'];
-    final header = headerRaw is Map
-        ? headerRaw.map((k, v) => MapEntry(k.toString(), v))
-        : const <String, Object?>{};
-    final eventName = (header['event'] as String?)?.trim() ?? '';
-    switch (eventName) {
-      case 'task-started':
-        _paraformerTaskStarted = true;
-        _sessionReady = true;
-        _flushPendingAudio();
-        _emit(connected: true);
-      case 'result-generated':
-        final payload = event['payload'];
-        if (payload is Map) {
-          final output = payload['output'];
-          if (output is Map) {
-            final sentence = output['sentence'];
-            if (sentence is Map) {
-              final text = (sentence['text'] as String?) ?? '';
-              final sentenceEnd = sentence['sentence_end'] == true;
-              if (sentenceEnd) {
-                _confirmedText = '$_confirmedText$text';
-                _interimStash = '';
-              } else {
-                _interimStash = text;
-              }
-              _emit(connected: true);
-            }
-          }
-        }
-      case 'task-finished':
-        _confirmedText = currentCombinedText;
-        _interimStash = '';
-        _emit(connected: true, isFinal: true);
-        _completeCommitWith(_confirmedText);
-      case 'task-failed':
-        final msg = (header['error_message'] as String?) ?? 'Paraformer error';
-        _emit(connected: false, error: msg);
-        _completeCommitWithFallback();
-      default:
-        break;
-    }
-  }
-
-  void _completeCommitWith(String transcript) {
+  @override
+  void completeCommit(String transcript) {
     final completer = _commitCompleter;
     if (completer != null && !completer.isCompleted) {
       completer.complete(transcript.trim());
     }
   }
 
-  void _completeCommitWithFallback() {
-    _completeCommitWith(currentCombinedText);
+  @override
+  void completeCommitWithFallback() {
+    completeCommit(currentCombinedText);
+  }
+
+  void _flushPendingAudio() {
+    if (_socket == null ||
+        !_sessionReady ||
+        _adapter == null ||
+        _pendingAudioBeforeReady.isEmpty) {
+      return;
+    }
+    final buffered = List<Uint8List>.of(_pendingAudioBeforeReady);
+    _pendingAudioBeforeReady.clear();
+    for (final chunk in buffered) {
+      if (_closed) break;
+      _adapter?.onAudioChunk(this, chunk);
+    }
   }
 
   void _emit({
@@ -497,7 +382,4 @@ final class PdaVoiceSttSession {
       ),
     );
   }
-
-  String _nextEventId() =>
-      'evt_${DateTime.now().microsecondsSinceEpoch}_${++_eventSeq}';
 }
