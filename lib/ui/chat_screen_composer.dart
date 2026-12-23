@@ -143,6 +143,8 @@ extension _ChatScreenComposer on _ChatScreenState {
           if (_voiceSnapshot.isRecording)
             VoiceRecorderOverlay(
               snapshot: _voiceSnapshot,
+              isRoomMode: isRoomMode,
+              roomStyle: roomStyle,
               onCancel: () => unawaited(_cancelVoiceRecording()),
               onSend: () => unawaited(_finishAndSendVoiceRecording()),
             ),
@@ -207,11 +209,19 @@ extension _ChatScreenComposer on _ChatScreenState {
                           ),
                           style: IconButton.styleFrom(
                             backgroundColor: _pendingAttachments.isNotEmpty
-                                ? colors.bgAccentSubtle
+                                ? (isRoomMode
+                                      ? roomStyle.accentWarm.withValues(
+                                          alpha: 0.14,
+                                        )
+                                      : colors.bgAccentSubtle)
                                 : Colors.transparent,
                             foregroundColor: _pendingAttachments.isNotEmpty
-                                ? colors.accentPrimary
-                                : colors.textSecondary,
+                                ? (isRoomMode
+                                      ? roomStyle.accentWarm
+                                      : colors.accentPrimary)
+                                : (isRoomMode
+                                      ? roomStyle.inkSecondary
+                                      : colors.textSecondary),
                           ),
                           onPressed: (_pickingAttachment || _sending)
                               ? null
@@ -222,7 +232,9 @@ extension _ChatScreenComposer on _ChatScreenState {
                                   height: 15,
                                   child: CircularProgressIndicator(
                                     strokeWidth: 2,
-                                    color: colors.accentPrimary,
+                                    color: isRoomMode
+                                        ? roomStyle.accentWarm
+                                        : colors.accentPrimary,
                                   ),
                                 )
                               : const Icon(Icons.add_rounded, size: 20),
@@ -239,6 +251,7 @@ extension _ChatScreenComposer on _ChatScreenState {
                     child: TextField(
                       controller: _composerController,
                       focusNode: _composerFocusNode,
+                      cursorColor: isRoomMode ? roomStyle.accentWarm : null,
                       minLines: 1,
                       maxLines: 5,
                       textInputAction: TextInputAction.newline,
@@ -327,7 +340,11 @@ extension _ChatScreenComposer on _ChatScreenState {
                 ],
                 if (!inShellMode && !inSideBranch) ...[
                   const SizedBox(width: 2),
-                  _buildVoiceMicButton(colors),
+                  _buildVoiceMicButton(
+                    colors,
+                    isRoomMode: isRoomMode,
+                    roomStyle: roomStyle,
+                  ),
                 ],
                 const SizedBox(width: 2),
                 Semantics(
@@ -759,17 +776,22 @@ extension _ChatScreenComposer on _ChatScreenState {
     );
   }
 
-  Widget _buildVoiceMicButton(PolyglotColors colors) {
+  Widget _buildVoiceMicButton(
+    PolyglotColors colors, {
+    required bool isRoomMode,
+    required RoomStyle roomStyle,
+  }) {
     final active = _voiceSnapshot.isRecording;
     final inCancel = _voiceSnapshot.inCancelZone;
+    final accent = isRoomMode ? roomStyle.accentWarm : colors.accentPrimary;
+    final onAccent = isRoomMode ? roomStyle.paperBg : colors.accentOnPrimary;
+    final muted = isRoomMode ? roomStyle.inkSecondary : colors.textSecondary;
     final bg = active
-        ? (inCancel ? colors.statusDanger : colors.accentPrimary)
+        ? (inCancel ? colors.statusDanger : accent)
         : Colors.transparent;
     final fg = active
-        ? colors.accentOnPrimary
-        : (widget.controller.isVoiceLiveSttReady
-              ? colors.accentPrimary
-              : colors.textSecondary);
+        ? onAccent
+        : (widget.controller.isVoiceLiveSttReady ? accent : muted);
 
     return Semantics(
       button: true,

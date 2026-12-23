@@ -729,6 +729,14 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(controller.localOnlyMode, isTrue);
+    expect(
+      find.byKey(const ValueKey<String>('home-face-room')),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.byKey(const ValueKey<String>('home-ui-mode-toggle')));
+    await tester.pumpAndSettle();
+
     expect(find.text(kLocalPhoneNodeName), findsOneWidget);
     expect(find.textContaining('Local Mode'), findsOneWidget);
     expect(find.text('Providers'), findsOneWidget);
@@ -745,6 +753,7 @@ void main() {
         serverUrl: 'https://hub.example.com',
         token: 'pgt_example0001',
         deviceName: 'Test Phone',
+        homeMode: PdaSettings.uiModeStudio,
       ),
     );
     final controller = PdaController(

@@ -549,6 +549,19 @@ extension PdaControllerPrompts on PdaController {
     await _settingsStore.save(_settings);
   }
 
+  /// Persists the top-level Home screen face preference (`'room'` or
+  /// `'studio'`).
+  Future<void> setHomeMode(String mode) async {
+    final clean = mode.trim();
+    if (clean != PdaSettings.uiModeRoom && clean != PdaSettings.uiModeStudio) {
+      return;
+    }
+    if (_settings.homeMode == clean) return;
+    _settings = _settings.copyWith(homeMode: clean);
+    _notifySettingsChanged();
+    await _settingsStore.save(_settings);
+  }
+
   /// Persists an explicit per-session UI mode (`'room'` or `'studio'`) for
   /// `(nodeId, sessionId)`.
   Future<void> setSessionUiMode(

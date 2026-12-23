@@ -26,6 +26,7 @@ dependencies:
       ref: cd1cbe3961a776edfa8991aff894bd2808e4aa8a
       path: packages/polyglot_ui_kit
   crypto: ^3.0.6
+  gpt_markdown: ^1.4.2
   material_ui: ^1.1.0
   meta: ^1.16.0
   path: ^1.9.1

@@ -14,17 +14,21 @@ final class PdaRoomStrokeData {
     required this.points,
     this.colorArgb,
     this.strokeWidth = 1.2,
+    this.smooth = false,
   });
 
   final List<({double x, double y})> points;
   final int? colorArgb;
   final double strokeWidth;
+  final bool smooth;
 
   @override
   bool operator ==(Object other) {
     if (identical(this, other)) return true;
     if (other is! PdaRoomStrokeData) return false;
-    if (colorArgb != other.colorArgb || strokeWidth != other.strokeWidth) {
+    if (colorArgb != other.colorArgb ||
+        strokeWidth != other.strokeWidth ||
+        smooth != other.smooth) {
       return false;
     }
     if (points.length != other.points.length) return false;
@@ -36,7 +40,7 @@ final class PdaRoomStrokeData {
 
   @override
   int get hashCode =>
-      Object.hash(Object.hashAll(points), colorArgb, strokeWidth);
+      Object.hash(Object.hashAll(points), colorArgb, strokeWidth, smooth);
 }
 
 /// Validated pure-Dart representation of an optional local `room_pack.json`
@@ -278,6 +282,7 @@ final class PdaRoomPackData {
       final width = rawWidth is num && rawWidth.isFinite
           ? rawWidth.toDouble().clamp(0.5, 4.0)
           : 1.2;
+      final smooth = item['smooth'] == true;
 
       final explicitPoints = _parsePointsList(item['points']);
       if (explicitPoints.length >= 2) {
@@ -286,6 +291,7 @@ final class PdaRoomPackData {
             points: List<({double x, double y})>.unmodifiable(explicitPoints),
             colorArgb: colorArgb,
             strokeWidth: width,
+            smooth: smooth,
           ),
         );
         continue;
@@ -302,6 +308,7 @@ final class PdaRoomPackData {
               points: points,
               colorArgb: colorArgb,
               strokeWidth: width,
+              smooth: smooth,
             ),
           );
         }

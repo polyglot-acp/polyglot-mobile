@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../../state/pda_voice_models.dart';
+import 'room_style.dart';
 
 /// Sleek Aerospace live voice recording overlay with animated waveform bars,
 /// elapsed timer, anti-flicker confirmed + interim captions, and locked
@@ -12,22 +13,35 @@ final class VoiceRecorderOverlay extends StatelessWidget {
     required this.snapshot,
     required this.onCancel,
     required this.onSend,
+    this.isRoomMode = false,
+    this.roomStyle,
   });
 
   final PdaVoiceRecordingSnapshot snapshot;
   final VoidCallback onCancel;
   final VoidCallback onSend;
+  final bool isRoomMode;
+  final RoomStyle? roomStyle;
 
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
+    final style =
+        roomStyle ??
+        (context.isDark ? RoomStyle.editorialNight : RoomStyle.editorialLight);
     final inCancel = snapshot.inCancelZone;
     final inLock = snapshot.inLockZone;
+    final primaryAccent = isRoomMode ? style.accentWarm : c.accentPrimary;
+    final secondaryAccent = isRoomMode ? style.accentWarm : c.accentSecondary;
+    final onPrimary = isRoomMode ? style.paperBg : c.accentOnPrimary;
+    final surfaceBase = isRoomMode ? style.cardBg : c.bgElevated;
+    final primaryInk = isRoomMode ? style.inkPrimary : c.textPrimary;
+    final mutedInk = isRoomMode ? style.inkMuted : c.textMuted;
     final accent = inCancel
         ? c.statusDanger
         : inLock || snapshot.isLocked
-        ? c.accentSecondary
-        : c.accentPrimary;
+        ? secondaryAccent
+        : primaryAccent;
 
     return Container(
       key: const ValueKey<String>('voice-recorder-overlay'),
@@ -35,12 +49,12 @@ final class VoiceRecorderOverlay extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
       decoration: BoxDecoration(
         color: Color.alphaBlend(
-          accent.withValues(alpha: context.isDark ? 0.12 : 0.08),
-          c.bgElevated,
+          accent.withValues(alpha: context.isDark ? 0.10 : 0.07),
+          surfaceBase,
         ),
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
-          color: accent.withValues(alpha: 0.72),
+          color: accent.withValues(alpha: isRoomMode ? 0.55 : 0.72),
           width: 1.2,
         ),
       ),
@@ -51,7 +65,7 @@ final class VoiceRecorderOverlay extends StatelessWidget {
           Row(
             children: [
               StatusDot(
-                color: inCancel ? c.statusDanger : c.accentPrimary,
+                color: inCancel ? c.statusDanger : primaryAccent,
                 size: 8,
                 pulsing: snapshot.isRecording && !snapshot.isFinalizing,
                 glow: true,
@@ -63,7 +77,7 @@ final class VoiceRecorderOverlay extends StatelessWidget {
                     : formatVoiceDuration(snapshot.elapsedMs),
                 key: const ValueKey<String>('voice-recorder-timer'),
                 style: PolyglotTypography.mono(
-                  c.textPrimary,
+                  primaryInk,
                   size: 13,
                   weight: FontWeight.w700,
                 ),
@@ -79,19 +93,19 @@ final class VoiceRecorderOverlay extends StatelessWidget {
               if (snapshot.directAudioOnly)
                 _ModeBadge(
                   label: 'Direct Audio',
-                  color: c.accentSecondary,
+                  color: secondaryAccent,
                   icon: Icons.graphic_eq_rounded,
                 )
               else if (snapshot.sttConnected)
                 _ModeBadge(
                   label: 'Live STT',
-                  color: c.statusOk,
+                  color: isRoomMode ? style.accentWarm : c.statusOk,
                   icon: Icons.subtitles_outlined,
                 )
               else
                 _ModeBadge(
                   label: 'Native Audio',
-                  color: c.textMuted,
+                  color: mutedInk,
                   icon: Icons.mic_rounded,
                 ),
             ],
@@ -110,7 +124,7 @@ final class VoiceRecorderOverlay extends StatelessWidget {
                         TextSpan(
                           text: snapshot.confirmedText,
                           style: PolyglotTypography.body(
-                            c.textPrimary,
+                            primaryInk,
                             size: 13.5,
                           ).copyWith(height: 1.4),
                         ),
@@ -118,7 +132,7 @@ final class VoiceRecorderOverlay extends StatelessWidget {
                         TextSpan(
                           text: snapshot.interimStash,
                           style: PolyglotTypography.body(
-                            c.textPrimary.withValues(alpha: 0.48),
+                            primaryInk.withValues(alpha: 0.48),
                             size: 13.5,
                           ).copyWith(
                             height: 1.4,
@@ -136,7 +150,7 @@ final class VoiceRecorderOverlay extends StatelessWidget {
                   (snapshot.directAudioOnly
                       ? 'Direct native audio — your agent will listen directly.'
                       : 'Listening…'),
-              style: PolyglotTypography.uiLabel(c.textMuted, size: 12),
+              style: PolyglotTypography.uiLabel(mutedInk, size: 12),
             ),
           const SizedBox(height: 8),
           if (snapshot.isLocked)
@@ -163,7 +177,7 @@ final class VoiceRecorderOverlay extends StatelessWidget {
                 Text(
                   'Hands-free locked',
                   style: PolyglotTypography.monoBadge(
-                    c.accentSecondary,
+                    secondaryAccent,
                     size: 10.5,
                   ),
                 ),
@@ -171,8 +185,8 @@ final class VoiceRecorderOverlay extends StatelessWidget {
                 FilledButton.icon(
                   key: const ValueKey<String>('voice-locked-send'),
                   style: FilledButton.styleFrom(
-                    backgroundColor: c.accentPrimary,
-                    foregroundColor: c.accentOnPrimary,
+                    backgroundColor: primaryAccent,
+                    foregroundColor: onPrimary,
                     minimumSize: const Size(0, 40),
                     padding: const EdgeInsets.symmetric(horizontal: 14),
                     shape: RoundedRectangleBorder(
@@ -186,7 +200,7 @@ final class VoiceRecorderOverlay extends StatelessWidget {
                           height: 14,
                           child: CircularProgressIndicator(
                             strokeWidth: 2,
-                            color: c.accentOnPrimary,
+                            color: onPrimary,
                           ),
                         )
                       : const Icon(Icons.arrow_upward_rounded, size: 16),
@@ -204,12 +218,12 @@ final class VoiceRecorderOverlay extends StatelessWidget {
                     Icon(
                       Icons.chevron_left_rounded,
                       size: 15,
-                      color: inCancel ? c.statusDanger : c.textMuted,
+                      color: inCancel ? c.statusDanger : mutedInk,
                     ),
                     Text(
                       inCancel ? 'Release to cancel' : 'Slide left to cancel',
                       style: PolyglotTypography.monoBadge(
-                        inCancel ? c.statusDanger : c.textMuted,
+                        inCancel ? c.statusDanger : mutedInk,
                         size: 10.5,
                       ),
                     ),
@@ -221,13 +235,13 @@ final class VoiceRecorderOverlay extends StatelessWidget {
                     Icon(
                       inLock ? Icons.lock_rounded : Icons.lock_open_rounded,
                       size: 13.5,
-                      color: inLock ? c.accentSecondary : c.textMuted,
+                      color: inLock ? secondaryAccent : mutedInk,
                     ),
                     const SizedBox(width: 4),
                     Text(
                       inLock ? 'Release to lock' : 'Slide up to lock',
                       style: PolyglotTypography.monoBadge(
-                        inLock ? c.accentSecondary : c.textMuted,
+                        inLock ? secondaryAccent : mutedInk,
                         size: 10.5,
                       ),
                     ),

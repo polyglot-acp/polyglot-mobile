@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import 'inline_image_lightbox.dart';
+import 'rich_inline_markdown.dart';
 import 'room_quote_strip.dart';
 import 'room_style.dart';
 
@@ -529,7 +530,9 @@ final class AssistantMarkdownBody extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final style = roomStyle ?? RoomStyle.editorialNight;
+    final style =
+        roomStyle ??
+        (context.isDark ? RoomStyle.editorialNight : RoomStyle.editorialLight);
     final colors = context.colors;
     final blocks = parseAssistantMarkdownBlocks(data);
     if (blocks.isEmpty) {
@@ -614,10 +617,12 @@ final class AssistantMarkdownBody extends StatelessWidget {
         ? accent.withValues(alpha: isRoomMode ? 0.10 : 0.09)
         : Colors.transparent;
 
-    final markdownWidget = PolyglotSimpleMarkdown(
+    final markdownWidget = RichInlineMarkdown(
       data: rawMarkdown,
       isStreaming: isStreaming,
       selectable: false,
+      isRoomMode: isRoomMode,
+      roomStyle: style,
       baseTextStyle: baseTextStyle,
       onTapLink: onTapLink,
     );

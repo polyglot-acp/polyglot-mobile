@@ -28,6 +28,7 @@ Future<PdaController> _createPairedController() async {
       token: 'tok_example0001',
       deviceId: 'dev_01',
       deviceName: 'Mobile Lab',
+      homeMode: PdaSettings.uiModeStudio,
     ),
   );
   final controller = PdaController(

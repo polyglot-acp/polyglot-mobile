@@ -333,7 +333,9 @@ void main() {
           initialLocalNode: localNode,
         );
         final controller = PdaController(
-          settingsStore: MemoryPdaSettingsStore(),
+          settingsStore: MemoryPdaSettingsStore(
+            const PdaSettings(homeMode: PdaSettings.uiModeStudio),
+          ),
           localAcpdService: localService,
           autoReconnect: false,
           enableLocalAcpd: true,

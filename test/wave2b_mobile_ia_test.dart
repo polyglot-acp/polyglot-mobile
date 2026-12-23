@@ -55,6 +55,7 @@ Future<PdaController> _makeController({
   String themeMode = 'dark',
   String accentId = 'supernova',
   bool paired = true,
+  String homeMode = PdaSettings.uiModeStudio,
 }) async {
   final store = MemoryPdaSettingsStore(
     paired
@@ -64,11 +65,13 @@ Future<PdaController> _makeController({
             deviceName: 'Pixel Test',
             themeMode: themeMode,
             accentId: accentId,
+            homeMode: homeMode,
           )
         : PdaSettings(
             deviceName: 'Pixel Test',
             themeMode: themeMode,
             accentId: accentId,
+            homeMode: homeMode,
           ),
   );
   final controller = PdaController(

@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import 'local_acpd_service.dart' show kLocalPhoneNodeId;
 import 'pda_secret_store.dart';
 import 'pda_voice_models.dart';
 
@@ -190,6 +191,7 @@ final class PdaSettings {
     this.showChainOfThought = true,
     this.sessionChainOfThoughtOverrides = const <String, bool>{},
     this.sessionUiModes = const <String, String>{},
+    this.homeMode = uiModeRoom,
     this.voiceLiveTranscriptEnabled = true,
     this.voiceDirectAudioOnly = false,
     this.voiceSttProvider = kVoiceSttProviderDashScope,
@@ -274,6 +276,7 @@ final class PdaSettings {
         cotOverrides,
       ),
       sessionUiModes: Map<String, String>.unmodifiable(uiModes),
+      homeMode: json['homeMode'] == uiModeStudio ? uiModeStudio : uiModeRoom,
       voiceLiveTranscriptEnabled: json['voiceLiveTranscriptEnabled'] is bool
           ? json['voiceLiveTranscriptEnabled']! as bool
           : true,
@@ -341,6 +344,10 @@ final class PdaSettings {
   /// `nodeId::sessionId`.
   final Map<String, String> sessionUiModes;
 
+  /// Top-level Home screen face preference (`'room'` Living Room default on
+  /// mobile, or `'studio'` Mission Control).
+  final String homeMode;
+
   /// Enables live streaming BYOK STT captions while recording (ADR 0013).
   final bool voiceLiveTranscriptEnabled;
 
@@ -376,8 +383,9 @@ final class PdaSettings {
 
   /// Resolves the effective UI mode for `(nodeId, sessionId)`.
   ///
-  /// When unset, remote sessions bound to a code workspace default to
-  /// `'studio'`, while local phone sessions and general sessions default to
+  /// When unset, local phone sessions ALWAYS default to `'room'` (regardless
+  /// of their default workspace path), while remote sessions bound to a code
+  /// workspace default to `'studio'` and general remote sessions default to
   /// `'room'`.
   String resolveSessionUiMode({
     required String nodeId,
@@ -387,8 +395,10 @@ final class PdaSettings {
   }) {
     final stored = storedSessionUiMode(nodeId, sessionId);
     if (stored != null) return stored;
+    final effectiveIsLocal = isLocal || nodeId.trim() == kLocalPhoneNodeId;
+    if (effectiveIsLocal) return uiModeRoom;
     final hasWorkspace = (workspacePath?.trim().isNotEmpty ?? false);
-    return (!isLocal && hasWorkspace) ? uiModeStudio : uiModeRoom;
+    return hasWorkspace ? uiModeStudio : uiModeRoom;
   }
 
   /// Returns a copy with an explicit per-session UI mode (`'room'` or
@@ -579,6 +589,7 @@ final class PdaSettings {
     bool? showChainOfThought,
     Map<String, bool>? sessionChainOfThoughtOverrides,
     Map<String, String>? sessionUiModes,
+    String? homeMode,
     bool? voiceLiveTranscriptEnabled,
     bool? voiceDirectAudioOnly,
     String? voiceSttProvider,
@@ -601,6 +612,7 @@ final class PdaSettings {
     sessionChainOfThoughtOverrides:
         sessionChainOfThoughtOverrides ?? this.sessionChainOfThoughtOverrides,
     sessionUiModes: sessionUiModes ?? this.sessionUiModes,
+    homeMode: homeMode ?? this.homeMode,
     voiceLiveTranscriptEnabled:
         voiceLiveTranscriptEnabled ?? this.voiceLiveTranscriptEnabled,
     voiceDirectAudioOnly: voiceDirectAudioOnly ?? this.voiceDirectAudioOnly,
@@ -635,6 +647,7 @@ final class PdaSettings {
     if (sessionChainOfThoughtOverrides.isNotEmpty)
       'sessionChainOfThoughtOverrides': sessionChainOfThoughtOverrides,
     if (sessionUiModes.isNotEmpty) 'sessionUiModes': sessionUiModes,
+    'homeMode': homeMode,
     'voiceLiveTranscriptEnabled': voiceLiveTranscriptEnabled,
     'voiceDirectAudioOnly': voiceDirectAudioOnly,
     'voiceSttProvider': voiceSttProvider,

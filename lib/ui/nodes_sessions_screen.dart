@@ -6,6 +6,7 @@ import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../state/local_acpd_service.dart';
 import '../state/pda_controller.dart';
+import '../state/pda_settings_store.dart';
 import 'chat_screen.dart';
 import 'project_folder_groups.dart';
 import 'sheets/local_providers_sheet.dart';
@@ -13,6 +14,8 @@ import 'sheets/settings_sheet.dart';
 import 'terminal_screen.dart';
 import 'widgets/create_session_sheet.dart';
 import 'widgets/home_session_widgets.dart';
+import 'widgets/living_room_home.dart';
+import 'widgets/room_style.dart';
 
 part 'nodes_sessions_screen_folders.dart';
 
@@ -54,8 +57,29 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
 
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
+  late Listenable _homeListenable;
 
   PdaController get _controller => widget.controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _homeListenable = Listenable.merge(<Listenable>[
+      widget.controller.nodesListenable,
+      widget.controller.settingsListenable,
+    ]);
+  }
+
+  @override
+  void didUpdateWidget(covariant NodesSessionsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller)) {
+      _homeListenable = Listenable.merge(<Listenable>[
+        widget.controller.nodesListenable,
+        widget.controller.settingsListenable,
+      ]);
+    }
+  }
 
   @override
   void dispose() {
@@ -195,15 +219,63 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
     });
   }
 
+  Future<void> _handleRefresh() async {
+    if (!_controller.isPaired) {
+      await _controller.refreshNodes();
+    } else if (!_controller.isConnected) {
+      await _controller.connect();
+    } else {
+      await _controller.refreshNodes();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: _controller.nodesListenable,
-      builder: (context, _) => _buildScaffold(context),
+      listenable: _homeListenable,
+      builder: (context, _) {
+        final roomStyle = RoomStyle.fromPack(
+          _controller.roomPack,
+          brightness: Theme.of(context).brightness,
+        );
+        final isLivingRoom = _controller.homeMode == PdaSettings.uiModeRoom;
+        final nodes = _controller.nodes;
+        final fabTarget = _defaultNewChatNode(nodes);
+        final disableAnimations = MediaQuery.disableAnimationsOf(context);
+        return AnimatedSwitcher(
+          duration: disableAnimations
+              ? Duration.zero
+              : roomStyle.transitionDuration,
+          switchInCurve: Curves.easeOutQuart,
+          switchOutCurve: Curves.easeOutQuart,
+          child: isLivingRoom
+              ? LivingRoomHome(
+                  key: const ValueKey<String>('home-face-room'),
+                  controller: _controller,
+                  roomStyle: roomStyle,
+                  onToggleStudio: () => unawaited(
+                    _controller.setHomeMode(PdaSettings.uiModeStudio),
+                  ),
+                  onOpenSettings: () => _showSettingsSheet(context),
+                  onOpenSession: (nodeId, sessionId) =>
+                      _openSession(context, nodeId, sessionId),
+                  onNewChat: fabTarget == null
+                      ? null
+                      : () => _handleNewChatFab(context, nodes),
+                  onRefresh: _handleRefresh,
+                  onOpenProviders: () =>
+                      showLocalProvidersSheet(context, _controller),
+                )
+              : KeyedSubtree(
+                  key: const ValueKey<String>('home-face-studio'),
+                  child: _buildStudioScaffold(context, roomStyle),
+                ),
+        );
+      },
     );
   }
 
-  Widget _buildScaffold(BuildContext context) {
+  Widget _buildStudioScaffold(BuildContext context, RoomStyle roomStyle) {
     final colors = context.colors;
     final state = _controller.connectionState;
     final isLocalOnly = !_controller.isPaired && _controller.localOnlyMode;
@@ -257,6 +329,8 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
             children: [
               Text(
                 'Polyglot PDA',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: PolyglotTypography.displayTitle(colors.textPrimary),
               ),
               const SizedBox(height: 1),
@@ -268,11 +342,15 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
                     pulsing: state == HubRelayConnectionState.connecting,
                   ),
                   const SizedBox(width: 6),
-                  Text(
-                    '$statusLabel · ${nodes.length} device${nodes.length == 1 ? '' : 's'}',
-                    style: PolyglotTypography.monoBadge(
-                      colors.textMuted,
-                      size: 10.5,
+                  Flexible(
+                    child: Text(
+                      '$statusLabel · ${nodes.length} device${nodes.length == 1 ? '' : 's'}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: PolyglotTypography.monoBadge(
+                        colors.textMuted,
+                        size: 10.5,
+                      ),
                     ),
                   ),
                 ],
@@ -310,7 +388,15 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
               onPressed: () => _showSettingsSheet(context),
             ),
           ),
-          const SizedBox(width: 4),
+          RoomStudioModeToggle(
+            key: const ValueKey<String>('home-ui-mode-toggle'),
+            isRoomMode: false,
+            roomStyle: roomStyle,
+            onToggle: () => unawaited(
+              _controller.setHomeMode(PdaSettings.uiModeRoom),
+            ),
+          ),
+          const SizedBox(width: 8),
         ],
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(1),
@@ -350,15 +436,7 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
             child: RefreshIndicator(
               color: colors.accentPrimary,
               backgroundColor: colors.bgElevated,
-              onRefresh: () async {
-                if (!_controller.isPaired) {
-                  await _controller.refreshNodes();
-                } else if (!_controller.isConnected) {
-                  await _controller.connect();
-                } else {
-                  await _controller.refreshNodes();
-                }
-              },
+              onRefresh: _handleRefresh,
               child: nodes.isEmpty
                   ? _buildEmptyState(context)
                   : visibleEntries.isEmpty

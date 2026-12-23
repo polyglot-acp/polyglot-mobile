@@ -146,7 +146,9 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
 
   Widget _buildUserCard(BuildContext context, HubRemoteTranscriptEntry entry) {
     final colors = context.colors;
-    final style = widget.roomStyle ?? RoomStyle.editorialNight;
+    final style =
+        widget.roomStyle ??
+        (context.isDark ? RoomStyle.editorialNight : RoomStyle.editorialLight);
     final isRoom = widget.isRoomMode;
     final attachments = widget.attachments;
     final cardRadius = isRoom ? style.bubbleRadius : 14.0;
@@ -160,6 +162,34 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
         ? stripVoicePromptFooter(entry.text)
         : entry.text;
     final hasText = audioAttachments.isEmpty && displayText.trim().isNotEmpty;
+
+    // Room Mode pure voice message: render one cohesive single-layer carbon
+    // slip without double-nested borders or device-name headers.
+    if (isRoom &&
+        audioAttachments.length == 1 &&
+        nonAudioAttachments.isEmpty &&
+        !hasText) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 12, bottom: 6, left: 32),
+        child: Align(
+          alignment: Alignment.centerRight,
+          child: VoiceMessageBubble(
+            attachment: audioAttachments.first,
+            record: widget.voiceRecordResolver?.call(audioAttachments.first),
+            playbackListenable: widget.voicePlaybackListenable,
+            onTogglePlay: widget.onToggleVoicePlay,
+            onSeek: widget.onSeekVoice,
+            onTogglePin: widget.onToggleVoicePin,
+            transcriptOverride: displayText.trim().isNotEmpty
+                ? displayText
+                : null,
+            isRoomMode: true,
+            roomStyle: style,
+          ),
+        ),
+      );
+    }
+
     return Padding(
       padding: const EdgeInsets.only(top: 12, bottom: 6, left: 32),
       child: Align(
@@ -223,6 +253,9 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
                         i == 0 && displayText.trim().isNotEmpty
                         ? displayText
                         : null,
+                    isRoomMode: isRoom,
+                    roomStyle: style,
+                    embedded: isRoom,
                   ),
                 ),
               if (nonAudioAttachments.isNotEmpty)
@@ -233,7 +266,12 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
                     runSpacing: 6,
                     children: [
                       for (final att in nonAudioAttachments)
-                        _buildUserAttachmentBadge(colors, att),
+                        _buildUserAttachmentBadge(
+                          colors,
+                          att,
+                          isRoomMode: isRoom,
+                          roomStyle: style,
+                        ),
                     ],
                   ),
                 ),
@@ -254,8 +292,11 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
 
   Widget _buildUserAttachmentBadge(
     PolyglotColors colors,
-    PdaEntryAttachmentSummary att,
-  ) {
+    PdaEntryAttachmentSummary att, {
+    bool isRoomMode = false,
+    RoomStyle? roomStyle,
+  }) {
+    final style = roomStyle ?? RoomStyle.editorialNight;
     File? localImageFile;
     final trimmedPath = att.path?.trim() ?? '';
     if (!kIsWeb && att.isImage && trimmedPath.isNotEmpty) {
@@ -266,9 +307,11 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
       constraints: const BoxConstraints(maxWidth: 240),
       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
       decoration: BoxDecoration(
-        color: colors.bgSubtle,
+        color: isRoomMode ? style.cardBg : colors.bgSubtle,
         borderRadius: BorderRadius.circular(9),
-        border: Border.all(color: colors.borderSubtle),
+        border: Border.all(
+          color: isRoomMode ? style.hairlineColor : colors.borderSubtle,
+        ),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -284,7 +327,7 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
                 errorBuilder: (_, _, _) => Icon(
                   Icons.image_outlined,
                   size: 15,
-                  color: colors.accentPrimary,
+                  color: isRoomMode ? style.accentWarm : colors.accentPrimary,
                 ),
               ),
             )
@@ -294,7 +337,7 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
                   ? Icons.image_outlined
                   : Icons.description_outlined,
               size: 15,
-              color: colors.accentPrimary,
+              color: isRoomMode ? style.accentWarm : colors.accentPrimary,
             ),
           const SizedBox(width: 6),
           Flexible(
@@ -307,7 +350,7 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: PolyglotTypography.uiLabel(
-                    colors.textPrimary,
+                    isRoomMode ? style.inkPrimary : colors.textPrimary,
                     size: 11.5,
                     weight: FontWeight.w500,
                   ),
@@ -316,7 +359,7 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
                   Text(
                     att.sizeLabel!,
                     style: PolyglotTypography.monoBadge(
-                      colors.textMuted,
+                      isRoomMode ? style.inkMuted : colors.textMuted,
                       size: 9.5,
                     ),
                   ),
@@ -333,7 +376,9 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
     HubRemoteTranscriptEntry entry,
   ) {
     final colors = context.colors;
-    final style = widget.roomStyle ?? RoomStyle.editorialNight;
+    final style =
+        widget.roomStyle ??
+        (context.isDark ? RoomStyle.editorialNight : RoomStyle.editorialLight);
     final showHeader = widget.showSpeakerHeader && !widget.isRoomMode;
     return Padding(
       padding: EdgeInsets.only(top: showHeader ? 2 : 6, bottom: 10),
@@ -370,7 +415,9 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
     HubRemoteTranscriptEntry entry,
   ) {
     final colors = context.colors;
-    final style = widget.roomStyle ?? RoomStyle.editorialNight;
+    final style =
+        widget.roomStyle ??
+        (context.isDark ? RoomStyle.editorialNight : RoomStyle.editorialLight);
     final isRoom = widget.isRoomMode;
     final hasBody = entry.text.trim().isNotEmpty;
     final dotColor = isRoom

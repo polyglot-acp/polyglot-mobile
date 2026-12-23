@@ -370,6 +370,7 @@ final class PdaController extends ChangeNotifier {
 
   PdaSettings get settings => _settings;
   PdaRoomPackData? get roomPack => _roomPackLoader.currentPack;
+  String get homeMode => _settings.homeMode;
   bool get showChainOfThought => _settings.showChainOfThought;
   bool showChainOfThoughtForSession(String? sessionId) =>
       _settings.showChainOfThoughtForSession(sessionId);
@@ -377,25 +378,41 @@ final class PdaController extends ChangeNotifier {
   /// Resolves the effective per-session UI mode (`'room'` or `'studio'`) for
   /// `(nodeId, sessionId)`.
   String sessionUiMode(String nodeId, String sessionId) {
+    final cleanNodeId = nodeId.trim();
+    final cleanSessionId = sessionId.trim();
+    final node = nodeById(cleanNodeId);
+    final selfHubId = _settings.deviceId.trim();
+    final effectiveIsLocal =
+        isLocalNode(cleanNodeId) ||
+        node?.kind.trim().toLowerCase() == 'local' ||
+        (selfHubId.isNotEmpty && cleanNodeId == selfHubId);
+    if (effectiveIsLocal) {
+      return _settings.resolveSessionUiMode(
+        nodeId: cleanNodeId,
+        sessionId: cleanSessionId,
+        isLocal: true,
+      );
+    }
     final mirrorWorkspace =
-        _mirrors.mirrorFor(nodeId, sessionId)?.header?.workspacePath.trim() ??
+        _mirrors
+            .mirrorFor(cleanNodeId, cleanSessionId)
+            ?.header
+            ?.workspacePath
+            .trim() ??
         '';
     var workspacePath = mirrorWorkspace;
-    if (workspacePath.isEmpty) {
-      final node = nodeById(nodeId);
-      if (node != null) {
-        for (final s in node.sessions) {
-          if (s.id == sessionId) {
-            workspacePath = s.workspacePath.trim();
-            break;
-          }
+    if (workspacePath.isEmpty && node != null) {
+      for (final s in node.sessions) {
+        if (s.id.trim() == cleanSessionId) {
+          workspacePath = s.workspacePath.trim();
+          break;
         }
       }
     }
     return _settings.resolveSessionUiMode(
-      nodeId: nodeId,
-      sessionId: sessionId,
-      isLocal: isLocalNode(nodeId),
+      nodeId: cleanNodeId,
+      sessionId: cleanSessionId,
+      isLocal: false,
       workspacePath: workspacePath,
     );
   }
@@ -416,7 +433,7 @@ final class PdaController extends ChangeNotifier {
 
   /// Returns true when [nodeId] refers to the embedded on-device `acpd-ffi`
   /// engine (`This Phone (Local)`).
-  bool isLocalNode(String nodeId) => nodeId == kLocalPhoneNodeId;
+  bool isLocalNode(String nodeId) => nodeId.trim() == kLocalPhoneNodeId;
 
   /// Returns true when the embedded on-device engine is loaded or injected and
   /// ready to operate offline in Local Mode without a Relay Hub.

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show listEquals, mapEquals;
 import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
@@ -12,17 +13,23 @@ final class RoomFooterStroke {
     required this.points,
     required this.color,
     this.strokeWidth = 1.2,
+    this.smooth = false,
   });
 
   final List<Offset> points;
   final Color color;
   final double strokeWidth;
+  final bool smooth;
 
   @override
   bool operator ==(Object other) {
     if (identical(this, other)) return true;
     if (other is! RoomFooterStroke) return false;
-    if (color != other.color || strokeWidth != other.strokeWidth) return false;
+    if (color != other.color ||
+        strokeWidth != other.strokeWidth ||
+        smooth != other.smooth) {
+      return false;
+    }
     if (points.length != other.points.length) return false;
     for (var i = 0; i < points.length; i++) {
       if (points[i] != other.points[i]) return false;
@@ -32,7 +39,7 @@ final class RoomFooterStroke {
 
   @override
   int get hashCode =>
-      Object.hash(Object.hashAll(points), color, strokeWidth);
+      Object.hash(Object.hashAll(points), color, strokeWidth, smooth);
 }
 
 /// Editorial visual palette, micro-motion parameters, and $O(1)$ string
@@ -153,6 +160,7 @@ final class RoomStyle {
                 ? Color(s.colorArgb!)
                 : defaultStrokeColor,
             strokeWidth: s.strokeWidth,
+            smooth: s.smooth,
           ),
         )
         .toList(growable: false);
@@ -216,6 +224,54 @@ final class RoomStyle {
   bool get hasFooterDecoration =>
       footerStrokes.isNotEmpty ||
       (ambientWhisper != null && ambientWhisper!.trim().isNotEmpty);
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    if (other is! RoomStyle) return false;
+    return paperBg == other.paperBg &&
+        userSlipBg == other.userSlipBg &&
+        cardBg == other.cardBg &&
+        inkPrimary == other.inkPrimary &&
+        inkSecondary == other.inkSecondary &&
+        inkMuted == other.inkMuted &&
+        hairlineColor == other.hairlineColor &&
+        accentWarm == other.accentWarm &&
+        accentFocus == other.accentFocus &&
+        cardRadius == other.cardRadius &&
+        bubbleRadius == other.bubbleRadius &&
+        transitionDuration == other.transitionDuration &&
+        transitionCurve == other.transitionCurve &&
+        ambientWhisper == other.ambientWhisper &&
+        listEquals(curtainWarmColors, other.curtainWarmColors) &&
+        listEquals(curtainFocusColors, other.curtainFocusColors) &&
+        mapEquals(strings, other.strings) &&
+        listEquals(footerStrokes, other.footerStrokes);
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    paperBg,
+    userSlipBg,
+    cardBg,
+    inkPrimary,
+    inkSecondary,
+    inkMuted,
+    hairlineColor,
+    accentWarm,
+    accentFocus,
+    cardRadius,
+    bubbleRadius,
+    transitionDuration,
+    transitionCurve,
+    ambientWhisper,
+    Object.hashAll(curtainWarmColors),
+    Object.hashAll(curtainFocusColors),
+    Object.hashAllUnordered(
+      strings.entries.map((e) => Object.hash(e.key, e.value)),
+    ),
+    Object.hashAll(footerStrokes),
+  );
 }
 
 /// Razor-thin 1.5px interactive Curtain Thread placed along the bottom edge of
@@ -358,39 +414,41 @@ final class RoomStudioModeToggle extends StatelessWidget {
             HapticFeedback.lightImpact();
             onToggle();
           },
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: 44, minWidth: 44),
-            child: Center(
-              child: AnimatedContainer(
-                duration: roomStyle.transitionDuration,
-                curve: roomStyle.transitionCurve,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 5,
-                ),
-                decoration: BoxDecoration(
-                  color: bg,
-                  borderRadius: BorderRadius.circular(999),
-                  border: Border.all(color: border),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      isRoomMode ? Icons.tune_rounded : Icons.book_outlined,
-                      size: 13.5,
-                      color: fg,
-                    ),
-                    const SizedBox(width: 5),
-                    Text(
-                      label,
-                      style: PolyglotTypography.uiLabel(
-                        fg,
-                        size: 11.5,
-                        weight: FontWeight.w500,
+          child: ExcludeSemantics(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 44, minWidth: 44),
+              child: Center(
+                child: AnimatedContainer(
+                  duration: roomStyle.transitionDuration,
+                  curve: roomStyle.transitionCurve,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: bg,
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: border),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        isRoomMode ? Icons.tune_rounded : Icons.book_outlined,
+                        size: 13.5,
+                        color: fg,
                       ),
-                    ),
-                  ],
+                      const SizedBox(width: 5),
+                      Text(
+                        label,
+                        style: PolyglotTypography.uiLabel(
+                          fg,
+                          size: 11.5,
+                          weight: FontWeight.w500,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -415,39 +473,92 @@ final class RoomFooterMark extends StatelessWidget {
       return const SizedBox.shrink();
     }
     final whisper = roomStyle.ambientWhisper?.trim();
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    final animDuration = disableAnimations
+        ? Duration.zero
+        : roomStyle.transitionDuration;
+
     return Padding(
-      padding: const EdgeInsets.only(top: 14, bottom: 8),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (roomStyle.footerStrokes.isNotEmpty)
-            CustomPaint(
-              key: const ValueKey<String>('room-footer-strokes'),
-              size: const Size(46, 16),
-              painter: _RoomFooterStrokesPainter(roomStyle.footerStrokes),
-            ),
-          if (whisper != null && whisper.isNotEmpty) ...[
-            if (roomStyle.footerStrokes.isNotEmpty) const SizedBox(height: 6),
-            Text(
-              whisper,
-              key: const ValueKey<String>('room-ambient-whisper'),
-              textAlign: TextAlign.center,
-              style: PolyglotTypography.body(
-                roomStyle.inkMuted,
-                size: 11.5,
-              ).copyWith(fontStyle: FontStyle.italic, height: 1.4),
-            ),
+      padding: const EdgeInsets.only(top: 28, bottom: 20),
+      child: TweenAnimationBuilder<double>(
+        tween: Tween<double>(begin: disableAnimations ? 1.0 : 0.0, end: 1.0),
+        duration: animDuration,
+        curve: Curves.easeOutQuart,
+        builder: (context, opacity, child) => Opacity(
+          opacity: opacity,
+          child: child,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (roomStyle.footerStrokes.isNotEmpty)
+              CustomPaint(
+                key: const ValueKey<String>('room-footer-strokes'),
+                size: const Size(46, 16),
+                painter: RoomFooterPainter(roomStyle.footerStrokes),
+              ),
+            if (whisper != null && whisper.isNotEmpty) ...[
+              if (roomStyle.footerStrokes.isNotEmpty) const SizedBox(height: 8),
+              AnimatedSwitcher(
+                duration: animDuration,
+                switchInCurve: Curves.easeOutQuart,
+                switchOutCurve: Curves.easeInCubic,
+                child: KeyedSubtree(
+                  key: ValueKey<String>('room-ambient-whisper-slot-$whisper'),
+                  child: Text(
+                    whisper,
+                    key: const ValueKey<String>('room-ambient-whisper'),
+                    textAlign: TextAlign.center,
+                    style: PolyglotTypography.body(
+                      roomStyle.inkMuted,
+                      size: 11.5,
+                    ).copyWith(fontStyle: FontStyle.italic, height: 1.45),
+                  ),
+                ),
+              ),
+            ],
           ],
-        ],
+        ),
       ),
     );
   }
 }
 
-final class _RoomFooterStrokesPainter extends CustomPainter {
-  const _RoomFooterStrokesPainter(this.strokes);
+/// Custom painter drawing optional `46×16` Room Mode footer vector strokes,
+/// supporting both crisp polylines (`smooth == false`) and smooth quadratic
+/// Bezier mid-point splines (`smooth == true`).
+final class RoomFooterPainter extends CustomPainter {
+  const RoomFooterPainter(this.strokes);
 
   final List<RoomFooterStroke> strokes;
+
+  /// Builds the [Path] for a single [stroke] within [size].
+  static Path buildStrokePath(RoomFooterStroke stroke, Size size) {
+    final path = Path();
+    if (stroke.points.length < 2) return path;
+    final pts = stroke.points
+        .map(
+          (pt) => Offset(
+            pt.dx.clamp(0.0, size.width),
+            pt.dy.clamp(0.0, size.height),
+          ),
+        )
+        .toList(growable: false);
+    path.moveTo(pts.first.dx, pts.first.dy);
+    if (stroke.smooth && pts.length >= 3) {
+      for (var i = 1; i < pts.length - 1; i++) {
+        final midX = (pts[i].dx + pts[i + 1].dx) * 0.5;
+        final midY = (pts[i].dy + pts[i + 1].dy) * 0.5;
+        path.quadraticBezierTo(pts[i].dx, pts[i].dy, midX, midY);
+      }
+      path.lineTo(pts.last.dx, pts.last.dy);
+    } else {
+      for (var i = 1; i < pts.length; i++) {
+        path.lineTo(pts[i].dx, pts[i].dy);
+      }
+    }
+    return path;
+  }
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -460,23 +571,12 @@ final class _RoomFooterStrokesPainter extends CustomPainter {
         ..strokeCap = StrokeCap.round
         ..strokeJoin = StrokeJoin.round
         ..isAntiAlias = true;
-      final path = Path()
-        ..moveTo(
-          stroke.points.first.dx.clamp(0.0, size.width),
-          stroke.points.first.dy.clamp(0.0, size.height),
-        );
-      for (var i = 1; i < stroke.points.length; i++) {
-        path.lineTo(
-          stroke.points[i].dx.clamp(0.0, size.width),
-          stroke.points[i].dy.clamp(0.0, size.height),
-        );
-      }
-      canvas.drawPath(path, paint);
+      canvas.drawPath(buildStrokePath(stroke, size), paint);
     }
   }
 
   @override
-  bool shouldRepaint(covariant _RoomFooterStrokesPainter oldDelegate) {
+  bool shouldRepaint(covariant RoomFooterPainter oldDelegate) {
     if (oldDelegate.strokes.length != strokes.length) return true;
     for (var i = 0; i < strokes.length; i++) {
       if (oldDelegate.strokes[i] != strokes[i]) return true;
