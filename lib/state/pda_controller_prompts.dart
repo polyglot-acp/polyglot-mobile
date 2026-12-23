@@ -143,11 +143,13 @@ extension PdaControllerPrompts on PdaController {
       inspectLocalSession(mirror.nodeId, mirror.sessionId);
     }
 
+    final containerInstalling = _containerInstallCount > 0;
     final busy =
         activeLocalTurns > 0 ||
         activeBackgroundTasks > 0 ||
         queuedLocalCount > 0 ||
-        _terminalBusy;
+        _terminalBusy ||
+        containerInstalling;
     String summary = '';
     if (activeLocalTurns > 0) {
       summary = activeLabel.isNotEmpty
@@ -168,6 +170,8 @@ extension PdaControllerPrompts on PdaController {
       }
     } else if (queuedLocalCount > 0) {
       summary = '$queuedLocalCount queued prompt(s)';
+    } else if (containerInstalling) {
+      summary = 'Installing embedded Ubuntu 24.04 Linux container';
     } else if (_terminalBusy) {
       summary = _terminalBusyLabel.isNotEmpty
           ? _terminalBusyLabel

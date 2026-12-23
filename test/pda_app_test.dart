@@ -447,7 +447,10 @@ final class _StubKeepAliveBridge implements KeepAlivePlatformBridge {
   Future<void> openDeveloperOptionsSettings() async {}
 
   @override
-  void setTimeoutHandler(void Function(int? fgsType)? handler) {}
+  void setNativeEventHandlers({
+    void Function(int? fgsType)? onTimeout,
+    void Function(String fgsType)? onFgsTypeChanged,
+  }) {}
 
   @override
   Future<void> startKeepAlive({

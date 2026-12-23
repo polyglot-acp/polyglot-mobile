@@ -98,13 +98,21 @@ class LocalKeepAliveService : Service() {
 
         ensureNotificationChannel()
         val notification = buildNotification(reason)
-        startForegroundCompat(notification)
+        if (!startForegroundCompat(notification)) {
+            clearPersistedState(this)
+            releaseLocks()
+            serviceRunning = false
+            activeFgsType = ""
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         serviceRunning = true
+        notifyFgsTypeListener(activeFgsType)
         updateLocks(holdWakeLock = holdWakeLock, holdWifiLock = holdWifiLock)
         return if (sticky) START_STICKY else START_NOT_STICKY
     }
 
-    private fun startForegroundCompat(notification: Notification) {
+    private fun startForegroundCompat(notification: Notification): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             try {
                 startForeground(
@@ -113,29 +121,56 @@ class LocalKeepAliveService : Service() {
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
                 )
                 activeFgsType = "specialUse"
-                return
+                return true
             } catch (err: Exception) {
                 Log.w(
                     TAG,
                     "specialUse FGS start failed (${err.javaClass.simpleName}: ${err.message}); falling back to dataSync.",
                 )
             }
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
-            )
-            activeFgsType = "dataSync"
+            return try {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+                )
+                activeFgsType = "dataSync"
+                true
+            } catch (err: Exception) {
+                Log.e(
+                    TAG,
+                    "Fallback dataSync FGS start failed (${err.javaClass.simpleName}: ${err.message}); stopping cleanly.",
+                )
+                false
+            }
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
-            )
-            activeFgsType = "dataSync"
+            return try {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+                )
+                activeFgsType = "dataSync"
+                true
+            } catch (err: Exception) {
+                Log.e(
+                    TAG,
+                    "dataSync FGS start failed (${err.javaClass.simpleName}: ${err.message}); stopping cleanly.",
+                )
+                false
+            }
         } else {
-            startForeground(NOTIFICATION_ID, notification)
-            activeFgsType = "legacy"
+            return try {
+                startForeground(NOTIFICATION_ID, notification)
+                activeFgsType = "legacy"
+                true
+            } catch (err: Exception) {
+                Log.e(
+                    TAG,
+                    "Legacy FGS start failed (${err.javaClass.simpleName}: ${err.message}); stopping cleanly.",
+                )
+                false
+            }
         }
     }
 
@@ -338,6 +373,11 @@ class LocalKeepAliveService : Service() {
         val ref: WeakReference<(Int?) -> Unit>,
     )
 
+    private data class FgsTypeListenerRegistration(
+        val token: Any,
+        val ref: WeakReference<(String) -> Unit>,
+    )
+
     companion object {
         private const val TAG = "LocalKeepAliveService"
         private const val PREFS_NAME = "polyglot_keep_alive_state"
@@ -387,6 +427,7 @@ class LocalKeepAliveService : Service() {
             private set
 
         private val timeoutListenerRef = AtomicReference<TimeoutListenerRegistration?>(null)
+        private val fgsTypeListenerRef = AtomicReference<FgsTypeListenerRegistration?>(null)
 
         fun registerTimeoutListener(listener: (Int?) -> Unit): Any {
             val token = Any()
@@ -399,6 +440,34 @@ class LocalKeepAliveService : Service() {
             val current = timeoutListenerRef.get()
             if (current != null && current.token === token) {
                 timeoutListenerRef.compareAndSet(current, null)
+            }
+        }
+
+        fun registerFgsTypeListener(listener: (String) -> Unit): Any {
+            val token = Any()
+            fgsTypeListenerRef.set(FgsTypeListenerRegistration(token, WeakReference(listener)))
+            return token
+        }
+
+        fun unregisterFgsTypeListener(token: Any?) {
+            if (token == null) return
+            val current = fgsTypeListenerRef.get()
+            if (current != null && current.token === token) {
+                fgsTypeListenerRef.compareAndSet(current, null)
+            }
+        }
+
+        private fun notifyFgsTypeListener(fgsType: String) {
+            val reg = fgsTypeListenerRef.get() ?: return
+            val listener = reg.ref.get()
+            if (listener == null) {
+                fgsTypeListenerRef.compareAndSet(reg, null)
+                return
+            }
+            try {
+                listener.invoke(fgsType)
+            } catch (_: Exception) {
+                // Best-effort notification.
             }
         }
 

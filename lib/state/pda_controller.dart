@@ -263,6 +263,7 @@ final class PdaController extends ChangeNotifier {
   late final bool _ownsPhoneUse;
   bool _terminalBusy = false;
   String _terminalBusyLabel = '';
+  int _containerInstallCount = 0;
   int _keepAliveSyncCount = 0;
 
   @visibleForTesting

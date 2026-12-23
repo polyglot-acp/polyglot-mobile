@@ -509,7 +509,7 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
           }
         case 'background_tasks_replace':
           final rawTasks = op['tasks'] ?? op['backgroundTasks'];
-          if (rawTasks is List) {
+          if (rawTasks == null || rawTasks is List) {
             runtimeState = runtimeState.copyWith(
               backgroundTasks: PdaBackgroundTask.listFromJson(rawTasks),
             );

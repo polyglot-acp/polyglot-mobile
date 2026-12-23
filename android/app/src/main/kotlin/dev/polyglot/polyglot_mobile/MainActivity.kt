@@ -34,6 +34,8 @@ class MainActivity : FlutterActivity() {
     private var emergencyStopToken: Any? = null
     private var keepAliveTimeoutListener: ((Int?) -> Unit)? = null
     private var keepAliveTimeoutToken: Any? = null
+    private var keepAliveFgsTypeListener: ((String) -> Unit)? = null
+    private var keepAliveFgsTypeToken: Any? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -100,6 +102,21 @@ class MainActivity : FlutterActivity() {
         }
         keepAliveTimeoutListener = timeoutCallback
         keepAliveTimeoutToken = LocalKeepAliveService.registerTimeoutListener(timeoutCallback)
+
+        val fgsTypeCallback: (String) -> Unit = { fgsType ->
+            runOnUiThread {
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                try {
+                    keepAliveChannel?.invokeMethod(
+                        "onKeepAliveFgsTypeChanged",
+                        mapOf("fgsType" to fgsType),
+                    )
+                } catch (_: Exception) {
+                }
+            }
+        }
+        keepAliveFgsTypeListener = fgsTypeCallback
+        keepAliveFgsTypeToken = LocalKeepAliveService.registerFgsTypeListener(fgsTypeCallback)
 
         activeKeepAliveChannel.setMethodCallHandler { call, result ->
             when (call.method) {
@@ -555,6 +572,10 @@ class MainActivity : FlutterActivity() {
         LocalKeepAliveService.unregisterTimeoutListener(keepAliveTimeoutToken)
         keepAliveTimeoutToken = null
         keepAliveTimeoutListener = null
+
+        LocalKeepAliveService.unregisterFgsTypeListener(keepAliveFgsTypeToken)
+        keepAliveFgsTypeToken = null
+        keepAliveFgsTypeListener = null
 
         attachmentsChannel?.setMethodCallHandler(null)
         attachmentsChannel = null

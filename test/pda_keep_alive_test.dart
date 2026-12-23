@@ -13,6 +13,8 @@ import 'package:polyglot_mobile/state/pda_settings_store.dart';
 import 'package:polyglot_mobile/ui/settings/settings_automation_cards.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
+final class _PassthroughHttpOverrides extends HttpOverrides {}
+
 final class _FakeKeepAliveBridge implements KeepAlivePlatformBridge {
   final List<String> calls = <String>[];
   PdaKeepAliveStatus nativeStatus = const PdaKeepAliveStatus(
@@ -21,14 +23,23 @@ final class _FakeKeepAliveBridge implements KeepAlivePlatformBridge {
   int batteryRequestCount = 0;
   int appDetailsRequestCount = 0;
   int devOptionsRequestCount = 0;
+  int getStatusCount = 0;
   void Function(int? fgsType)? _timeoutHandler;
+  void Function(String fgsType)? _fgsTypeHandler;
 
   void emitNativeTimeout({int? fgsType}) {
     _timeoutHandler?.call(fgsType);
   }
 
+  void emitNativeFgsTypeChanged(String fgsType) {
+    _fgsTypeHandler?.call(fgsType);
+  }
+
   @override
-  Future<PdaKeepAliveStatus> getStatus() async => nativeStatus;
+  Future<PdaKeepAliveStatus> getStatus() async {
+    getStatusCount++;
+    return nativeStatus;
+  }
 
   @override
   Future<void> requestIgnoreBatteryOptimizations() async {
@@ -49,8 +60,12 @@ final class _FakeKeepAliveBridge implements KeepAlivePlatformBridge {
   }
 
   @override
-  void setTimeoutHandler(void Function(int? fgsType)? handler) {
-    _timeoutHandler = handler;
+  void setNativeEventHandlers({
+    void Function(int? fgsType)? onTimeout,
+    void Function(String fgsType)? onFgsTypeChanged,
+  }) {
+    _timeoutHandler = onTimeout;
+    _fgsTypeHandler = onFgsTypeChanged;
   }
 
   @override
@@ -291,37 +306,53 @@ void main() {
       expect(coord.status.timedOut, isFalse);
     });
 
-    test('reconcile syncs activeFgsType on start and clears it on stop', () async {
-      final bridge = _FakeKeepAliveBridge()
-        ..nativeStatus = const PdaKeepAliveStatus(
-          serviceRunning: true,
-          activeFgsType: 'specialUse',
+    test(
+      'activeFgsType updates via native push without racy getStatus polling and clears on stop/cold start',
+      () async {
+        final bridge = _FakeKeepAliveBridge();
+        final coord = PdaKeepAliveCoordinator(
+          bridge: bridge,
+          idleGraceDuration: Duration.zero,
         );
-      final coord = PdaKeepAliveCoordinator(
-        bridge: bridge,
-        idleGraceDuration: Duration.zero,
-      );
-      addTearDown(coord.dispose);
+        addTearDown(coord.dispose);
 
-      coord.updateWorkload(hasActiveWork: true, activeWorkLabel: 'Build run');
-      await coord.reconcileIdle;
-      expect(coord.status.serviceRunning, isTrue);
-      expect(coord.status.activeFgsType, 'specialUse');
+        coord.updateWorkload(hasActiveWork: true, activeWorkLabel: 'Build run');
+        await coord.reconcileIdle;
+        expect(coord.status.serviceRunning, isTrue);
+        expect(coord.status.activeFgsType, isEmpty);
+        expect(bridge.getStatusCount, 0);
 
-      coord.setTier(PdaSleepTier.l0PowerSaver);
-      await coord.reconcileIdle;
-      expect(coord.status.serviceRunning, isFalse);
-      expect(coord.status.activeFgsType, isEmpty);
+        // Native onStartCommand confirms the actual FGS type asynchronously.
+        bridge.emitNativeFgsTypeChanged('specialUse');
+        expect(coord.status.activeFgsType, 'specialUse');
 
-      bridge.nativeStatus = const PdaKeepAliveStatus(
-        serviceRunning: true,
-        activeFgsType: 'dataSync',
-      );
-      coord.setTier(PdaSleepTier.l2StandbyNode);
-      await coord.reconcileIdle;
-      expect(coord.status.serviceRunning, isTrue);
-      expect(coord.status.activeFgsType, 'dataSync');
-    });
+        // Label updates while already running preserve confirmed activeFgsType
+        // without polling getStatus.
+        coord.updateWorkload(
+          hasActiveWork: true,
+          activeWorkLabel: 'Running tests',
+        );
+        await coord.reconcileIdle;
+        expect(coord.status.activeFgsType, 'specialUse');
+        expect(bridge.getStatusCount, 0);
+
+        // Stopping clears activeFgsType immediately.
+        coord.setTier(PdaSleepTier.l0PowerSaver);
+        await coord.reconcileIdle;
+        expect(coord.status.serviceRunning, isFalse);
+        expect(coord.status.activeFgsType, isEmpty);
+
+        // Cold restart clears activeFgsType until native reports the new type.
+        coord.setTier(PdaSleepTier.l2StandbyNode);
+        await coord.reconcileIdle;
+        expect(coord.status.serviceRunning, isTrue);
+        expect(coord.status.activeFgsType, isEmpty);
+
+        bridge.emitNativeFgsTypeChanged('dataSync');
+        expect(coord.status.activeFgsType, 'dataSync');
+        expect(bridge.getStatusCount, 0);
+      },
+    );
 
     testWidgets(
       'MethodChannelKeepAliveBridge guards overlapping coordinator lifecycles and rejects unknown methods',
@@ -329,6 +360,17 @@ void main() {
         const testChannel = MethodChannel(
           'dev.polyglot.polyglot_mobile/keep_alive_test',
         );
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(testChannel, (call) async {
+          if (call.method == 'startKeepAlive' ||
+              call.method == 'stopKeepAlive') {
+            return true;
+          }
+          return null;
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(testChannel, null));
+
         final bridge1 = MethodChannelKeepAliveBridge(
           channel: testChannel,
           forcePlatformEnabled: true,
@@ -350,9 +392,24 @@ void main() {
         // Disposing the older coordinator must NOT clear the newer handler.
         coord1.dispose();
 
+        coord2.setTier(PdaSleepTier.l2StandbyNode);
+        await coord2.reconcileIdle;
+        expect(coord2.status.serviceRunning, isTrue);
+
         const codec = StandardMethodCodec();
-        final messenger =
-            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        ByteData? fgsTypeReply;
+        await messenger.handlePlatformMessage(
+          testChannel.name,
+          codec.encodeMethodCall(
+            const MethodCall('onKeepAliveFgsTypeChanged', <String, Object?>{
+              'fgsType': 'specialUse',
+            }),
+          ),
+          (data) => fgsTypeReply = data,
+        );
+        expect(fgsTypeReply, isNotNull);
+        expect(coord2.status.activeFgsType, 'specialUse');
+
         ByteData? timeoutReply;
         await messenger.handlePlatformMessage(
           testChannel.name,
@@ -365,6 +422,7 @@ void main() {
         );
         expect(timeoutReply, isNotNull);
         expect(coord2.status.timedOut, isTrue);
+        expect(coord2.status.activeFgsType, isEmpty);
 
         // Unknown method calls must fail with MissingPluginException (null reply).
         ByteData? unknownReply = ByteData(1);
@@ -929,6 +987,303 @@ void main() {
         );
         expect(coord.hasActiveWork, isFalse);
         expect(bridge.calls.last, 'stop');
+      },
+    );
+
+    testWidgets(
+      'background_tasks_replace delta omitting tasks resets backgroundTasks and releases L1',
+      (tester) async {
+        final bridge = _FakeKeepAliveBridge();
+        final coord = PdaKeepAliveCoordinator(
+          bridge: bridge,
+          idleGraceDuration: Duration.zero,
+        );
+        final controller = PdaController(
+          settingsStore: MemoryPdaSettingsStore(),
+          keepAliveCoordinator: coord,
+        );
+        addTearDown(controller.dispose);
+
+        controller.mirrorStore.handleSessionSnapshot(
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'sessionId': 'local-bg-omit',
+              'seq': 1,
+              'header': <String, Object?>{
+                'id': 'local-bg-omit',
+                'nodeId': kLocalPhoneNodeId,
+                'title': 'Omit Delta',
+                'agentId': 'agy',
+                'status': 'idle',
+              },
+              'backgroundTasks': <Object?>[
+                <String, Object?>{
+                  'id': 'bg-d1',
+                  'title': 'Timer alpha',
+                  'kind': 'timer',
+                  'status': 'running',
+                },
+              ],
+              'entries': const <Object?>[],
+            },
+          ),
+        );
+        await tester.pump();
+        expect(coord.hasActiveWork, isTrue);
+
+        // Delta omits `tasks` key (matching serde skip_serializing_if empty Vec).
+        controller.mirrorStore.handleSessionDelta(
+          HubEnvelope(
+            type: HubMessageType.sessionDelta,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'sessionId': 'local-bg-omit',
+              'seq': 2,
+              'ops': <Object?>[
+                <String, Object?>{'op': 'background_tasks_replace'},
+              ],
+            },
+          ),
+        );
+        await tester.pump();
+
+        expect(
+          controller
+              .runtimeStateFor(kLocalPhoneNodeId, 'local-bg-omit')
+              .backgroundTasks,
+          isEmpty,
+        );
+        expect(coord.hasActiveWork, isFalse);
+        expect(bridge.calls.last, 'stop');
+      },
+    );
+
+    test(
+      'LocalAcpdService tracks steerBuffer independently from queuedPrompts and arms idle disconnect on steer_state_update idle',
+      () async {
+        final tmpDir = Directory.systemTemp.createTempSync('polyglot_steer_');
+        addTearDown(() {
+          if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+        });
+        final sent = <HubEnvelope>[];
+        final events = StreamController<Map<String, Object?>>.broadcast();
+        addTearDown(events.close);
+
+        final service = LocalAcpdService(
+          supportDirProvider: () async => tmpDir,
+          nativeLibDirProvider: () async => '',
+          idleDisconnectTimeout: const Duration(milliseconds: 60),
+          testEnvelopeSender: (env) {
+            sent.add(env);
+            if (env.type == HubMessageType.promptSend) {
+              events.add(
+                HubEnvelope(
+                  type: HubMessageType.ack,
+                  nodeId: kLocalPhoneNodeId,
+                  correlationId: env.id,
+                  payload: const <String, Object?>{'ok': true},
+                ).toJson(),
+              );
+            }
+          },
+          testEngineEvents: events.stream,
+          initialLocalNode: const HubNodeInfo(
+            nodeId: kLocalPhoneNodeId,
+            name: kLocalPhoneNodeName,
+            kind: 'local',
+            platform: 'android',
+            online: true,
+          ),
+        );
+        addTearDown(service.dispose);
+
+        await service.sendPrompt(sessionId: 'sess-steer', prompt: 'Start');
+
+        // Snapshot reports idle status but non-empty steerBuffer.
+        events.add(
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'sessionId': 'sess-steer',
+              'seq': 1,
+              'header': <String, Object?>{
+                'id': 'sess-steer',
+                'status': 'idle',
+              },
+              'steerBuffer': <Object?>[
+                <String, Object?>{'id': 'st-1', 'text': 'pivot'},
+              ],
+              'entries': const <Object?>[],
+            },
+          ).toJson(),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 90));
+        expect(
+          sent.where((e) => e.type == LocalHubMessageType.sessionDisconnect),
+          isEmpty,
+        );
+
+        // Empty queue_replace must NOT clear steerBuffer protection.
+        events.add(
+          HubEnvelope(
+            type: HubMessageType.sessionDelta,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'sessionId': 'sess-steer',
+              'seq': 2,
+              'ops': <Object?>[
+                <String, Object?>{
+                  'op': 'queue_replace',
+                  'queuedPrompts': const <Object?>[],
+                },
+              ],
+            },
+          ).toJson(),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 90));
+        expect(
+          sent.where((e) => e.type == LocalHubMessageType.sessionDisconnect),
+          isEmpty,
+        );
+
+        // steer_state_update settling to idle with empty buffer arms disconnect.
+        events.add(
+          HubEnvelope(
+            type: HubMessageType.sessionDelta,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'sessionId': 'sess-steer',
+              'seq': 3,
+              'ops': <Object?>[
+                <String, Object?>{
+                  'op': 'steer_state_update',
+                  'phase': 'idle',
+                  'bufferedPrompts': const <Object?>[],
+                },
+              ],
+            },
+          ).toJson(),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 110));
+        expect(
+          sent.where(
+            (e) =>
+                e.type == LocalHubMessageType.sessionDisconnect &&
+                e.payload['sessionId'] == 'sess-steer',
+          ),
+          hasLength(1),
+        );
+      },
+    );
+
+    test(
+      'PdaController.installLocalLinuxContainer coordinates keep-alive through PdaKeepAliveCoordinator without stopping L2',
+      () async {
+        final realHttp = _PassthroughHttpOverrides();
+        await HttpOverrides.runZoned(() async {
+          final tmpDir = Directory.systemTemp.createTempSync(
+            'polyglot_container_ka_',
+          );
+          addTearDown(() {
+            if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+          });
+
+          final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+          addTearDown(() => server.close(force: true));
+          var releaseGate = Completer<void>();
+          var requestStarted = Completer<void>();
+          server.listen((req) async {
+            if (!requestStarted.isCompleted) {
+              requestStarted.complete();
+            }
+            await releaseGate.future;
+            req.response.statusCode = HttpStatus.internalServerError;
+            await req.response.close();
+          });
+
+          final events = StreamController<Map<String, Object?>>.broadcast();
+          addTearDown(events.close);
+          final localService = LocalAcpdService(
+            supportDirProvider: () async => tmpDir,
+            nativeLibDirProvider: () async => '',
+            testEnvelopeSender: (_) {},
+            testEngineEvents: events.stream,
+            initialLocalNode: const HubNodeInfo(
+              nodeId: kLocalPhoneNodeId,
+              name: kLocalPhoneNodeName,
+              kind: 'local',
+              platform: 'android',
+              online: true,
+            ),
+          );
+          await localService.init();
+
+          final bridge = _FakeKeepAliveBridge();
+          final coord = PdaKeepAliveCoordinator(
+            bridge: bridge,
+            idleGraceDuration: Duration.zero,
+          );
+          final controller = PdaController(
+            settingsStore: MemoryPdaSettingsStore(),
+            localAcpdService: localService,
+            keepAliveCoordinator: coord,
+          );
+          addTearDown(controller.dispose);
+
+          final url = 'http://127.0.0.1:${server.port}/rootfs.tar.gz';
+
+          // Case 1 (L1): holds FGS during install, releases cleanly in finally.
+          final installFuture1 = controller.installLocalLinuxContainer(
+            url: url,
+            expectedSha256: null,
+          );
+          await requestStarted.future;
+          await coord.reconcileIdle;
+          expect(coord.hasActiveWork, isTrue);
+          expect(coord.status.serviceRunning, isTrue);
+          expect(
+            bridge.calls.last,
+            contains('Installing embedded Ubuntu 24.04 Linux container'),
+          );
+
+          releaseGate.complete();
+          await expectLater(installFuture1, throwsA(isA<Object>()));
+          await coord.reconcileIdle;
+          expect(coord.hasActiveWork, isFalse);
+          expect(coord.status.serviceRunning, isFalse);
+          expect(bridge.calls.last, 'stop');
+
+          // Case 2 (L2): elevates locks during install and returns to L2 idle
+          // without calling stopKeepAlive.
+          await controller.setSleepTier(PdaSleepTier.l2StandbyNode);
+          await coord.reconcileIdle;
+          bridge.calls.clear();
+          requestStarted = Completer<void>();
+          releaseGate = Completer<void>();
+
+          final installFuture2 = controller.installLocalLinuxContainer(
+            url: url,
+            expectedSha256: null,
+          );
+          await requestStarted.future;
+          await coord.reconcileIdle;
+          expect(coord.hasActiveWork, isTrue);
+          expect(bridge.calls.last, contains('wake=true,wifi=true,sticky=true'));
+
+          releaseGate.complete();
+          await expectLater(installFuture2, throwsA(isA<Object>()));
+          await coord.reconcileIdle;
+          expect(coord.hasActiveWork, isFalse);
+          expect(coord.status.serviceRunning, isTrue);
+          expect(bridge.calls.where((c) => c == 'stop'), isEmpty);
+          expect(
+            bridge.calls.last,
+            contains('wake=false,wifi=false,sticky=true'),
+          );
+        }, createHttpClient: realHttp.createHttpClient);
       },
     );
   });

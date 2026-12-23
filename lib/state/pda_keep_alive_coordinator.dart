@@ -170,7 +170,10 @@ abstract interface class KeepAlivePlatformBridge {
 
   Future<void> openDeveloperOptionsSettings();
 
-  void setTimeoutHandler(void Function(int? fgsType)? handler);
+  void setNativeEventHandlers({
+    void Function(int? fgsType)? onTimeout,
+    void Function(String fgsType)? onFgsTypeChanged,
+  });
 }
 
 final class MethodChannelKeepAliveBridge implements KeepAlivePlatformBridge {
@@ -184,10 +187,24 @@ final class MethodChannelKeepAliveBridge implements KeepAlivePlatformBridge {
   static const MethodChannel _defaultChannel = MethodChannel(channelName);
 
   // Per-channel ownership guard so overlapping coordinator lifecycles never
-  // let an older disposed coordinator clear a newer coordinator's callback.
-  static final Map<String, ({Object owner, void Function(int? fgsType) handler})>
+  // let an older disposed coordinator clear a newer coordinator's callbacks.
+  static final Map<
+    String,
+    ({
+      Object owner,
+      void Function(int? fgsType)? onTimeout,
+      void Function(String fgsType)? onFgsTypeChanged,
+    })
+  >
   _activeHandlers =
-      <String, ({Object owner, void Function(int? fgsType) handler})>{};
+      <
+        String,
+        ({
+          Object owner,
+          void Function(int? fgsType)? onTimeout,
+          void Function(String fgsType)? onFgsTypeChanged,
+        })
+      >{};
 
   final MethodChannel _channel;
   @visibleForTesting
@@ -263,11 +280,14 @@ final class MethodChannelKeepAliveBridge implements KeepAlivePlatformBridge {
   }
 
   @override
-  void setTimeoutHandler(void Function(int? fgsType)? handler) {
+  void setNativeEventHandlers({
+    void Function(int? fgsType)? onTimeout,
+    void Function(String fgsType)? onFgsTypeChanged,
+  }) {
     if (!_isAndroidSupported) return;
     final key = _channel.name;
     try {
-      if (handler == null) {
+      if (onTimeout == null && onFgsTypeChanged == null) {
         final current = _activeHandlers[key];
         if (current != null && identical(current.owner, _ownerToken)) {
           _activeHandlers.remove(key);
@@ -275,15 +295,27 @@ final class MethodChannelKeepAliveBridge implements KeepAlivePlatformBridge {
         }
         return;
       }
-      _activeHandlers[key] = (owner: _ownerToken, handler: handler);
+      _activeHandlers[key] = (
+        owner: _ownerToken,
+        onTimeout: onTimeout,
+        onFgsTypeChanged: onFgsTypeChanged,
+      );
       _channel.setMethodCallHandler((call) async {
+        final active = _activeHandlers[key];
         if (call.method == 'onKeepAliveTimeout') {
-          final active = _activeHandlers[key];
-          if (active == null) return null;
+          if (active?.onTimeout == null) return null;
           final rawArgs = call.arguments;
           final rawType = rawArgs is Map ? rawArgs['fgsType'] : null;
           final fgsType = rawType is num ? rawType.toInt() : null;
-          active.handler(fgsType);
+          active!.onTimeout!(fgsType);
+          return null;
+        }
+        if (call.method == 'onKeepAliveFgsTypeChanged') {
+          if (active?.onFgsTypeChanged == null) return null;
+          final rawArgs = call.arguments;
+          final rawType = rawArgs is Map ? rawArgs['fgsType'] : null;
+          final fgsType = rawType is String ? rawType.trim() : '';
+          active!.onFgsTypeChanged!(fgsType);
           return null;
         }
         throw MissingPluginException(
@@ -309,7 +341,10 @@ final class PdaKeepAliveCoordinator extends ChangeNotifier {
     KeepAlivePlatformBridge? bridge,
     this.idleGraceDuration = kKeepAliveIdleGraceDuration,
   }) : _bridge = bridge ?? MethodChannelKeepAliveBridge() {
-    _bridge.setTimeoutHandler((fgsType) => handleNativeTimeout(fgsType: fgsType));
+    _bridge.setNativeEventHandlers(
+      onTimeout: (fgsType) => handleNativeTimeout(fgsType: fgsType),
+      onFgsTypeChanged: handleNativeFgsTypeChanged,
+    );
   }
 
   final KeepAlivePlatformBridge _bridge;
@@ -323,6 +358,8 @@ final class PdaKeepAliveCoordinator extends ChangeNotifier {
   KeepAliveDesiredState? _lastApplied;
   bool _reconcileInFlight = false;
   bool _reconcileDirty = false;
+  bool _startingService = false;
+  String _earlyStartFgsType = '';
   Completer<void>? _reconcileIdleCompleter;
   PdaKeepAliveStatus _status = const PdaKeepAliveStatus();
   bool _disposed = false;
@@ -478,6 +515,33 @@ final class PdaKeepAliveCoordinator extends ChangeNotifier {
     _notify();
   }
 
+  /// Updates the active Android foreground-service type pushed asynchronously
+  /// from `LocalKeepAliveService.onStartCommand()` once `startForeground` runs.
+  void handleNativeFgsTypeChanged(String fgsType) {
+    if (_disposed) return;
+    final clean = fgsType.trim();
+    if (_startingService) {
+      _earlyStartFgsType = clean;
+      if (_status.activeFgsType != clean) {
+        _status = _status.copyWith(activeFgsType: clean);
+        _notify();
+      }
+      return;
+    }
+    if (clean.isEmpty) {
+      if (_status.activeFgsType.isEmpty) return;
+      _status = _status.copyWith(activeFgsType: '');
+      _notify();
+      return;
+    }
+    if (!_status.serviceRunning && !(_lastApplied?.runService ?? false)) {
+      return;
+    }
+    if (_status.activeFgsType == clean) return;
+    _status = _status.copyWith(activeFgsType: clean);
+    _notify();
+  }
+
   /// Handles an Android 14/15+ foreground-service `onTimeout` callback pushed
   /// from `LocalKeepAliveService` so Dart state stays in sync with the OS.
   void handleNativeTimeout({int? fgsType}) {
@@ -485,6 +549,7 @@ final class PdaKeepAliveCoordinator extends ChangeNotifier {
     _cancelGraceTimer();
     _inGraceWindow = false;
     _lastApplied = null;
+    _earlyStartFgsType = '';
     _status = _status.copyWith(
       serviceRunning: false,
       wakeLockHeld: false,
@@ -554,24 +619,31 @@ final class PdaKeepAliveCoordinator extends ChangeNotifier {
         if (desired == _lastApplied) continue;
 
         try {
-          var nextFgsType = '';
+          final wasRunning = _status.serviceRunning;
           if (desired.runService) {
-            await _bridge.startKeepAlive(
-              reason: desired.reason,
-              wakeLock: desired.wakeLock,
-              wifiLock: desired.wifiLock,
-              sticky: desired.sticky,
-            );
+            _startingService = true;
+            _earlyStartFgsType = '';
             try {
-              final native = await _bridge.getStatus();
-              nextFgsType = native.activeFgsType;
-            } catch (_) {
-              // Best-effort FGS type readback.
+              await _bridge.startKeepAlive(
+                reason: desired.reason,
+                wakeLock: desired.wakeLock,
+                wifiLock: desired.wifiLock,
+                sticky: desired.sticky,
+              );
+            } finally {
+              _startingService = false;
             }
           } else {
+            _earlyStartFgsType = '';
             await _bridge.stopKeepAlive();
           }
           if (_disposed) break;
+          final nextFgsType = desired.runService
+              ? (_earlyStartFgsType.isNotEmpty
+                    ? _earlyStartFgsType
+                    : (wasRunning ? _status.activeFgsType : ''))
+              : '';
+          _earlyStartFgsType = '';
           _lastApplied = desired;
           _status = _status.copyWith(
             serviceRunning: desired.runService,
@@ -618,7 +690,7 @@ final class PdaKeepAliveCoordinator extends ChangeNotifier {
     _disposed = true;
     _reconcileDirty = false;
     _cancelGraceTimer();
-    _bridge.setTimeoutHandler(null);
+    _bridge.setNativeEventHandlers();
     super.dispose();
   }
 }

@@ -62,35 +62,20 @@ extension LocalAcpdRuntime on LocalAcpdService {
     if (_rootfsDir.isEmpty || rtDir.isEmpty) {
       throw StateError('Local sandbox directories are not initialized yet.');
     }
-    if (!kIsWeb && Platform.isAndroid && testEnvelopeSender == null) {
-      try {
-        await LocalAcpdService._platformChannel.invokeMethod<bool>('startKeepAlive', <String, Object>{
-          'reason': 'Installing embedded Ubuntu 24.04 Linux container',
-        });
-      } catch (_) {}
-    }
-    try {
-      final status = await _linuxContainer.installRootfs(
-        rootfsDir: _rootfsDir,
-        runtimeDir: rtDir,
-        workspacesDir: _diagnostics.workspacesDir,
-        nativeLibDir: _nativeLibDir,
-        url: url,
-        expectedSha256: expectedSha256,
-        onProgress: onProgress,
-        onLog: onLog,
-      );
-      _linuxContainerStatus = status;
-      await _ensureSandboxShims(rtDir);
-      _notify();
-      return status;
-    } finally {
-      if (!kIsWeb && Platform.isAndroid && testEnvelopeSender == null) {
-        try {
-          await LocalAcpdService._platformChannel.invokeMethod<bool>('stopKeepAlive');
-        } catch (_) {}
-      }
-    }
+    final status = await _linuxContainer.installRootfs(
+      rootfsDir: _rootfsDir,
+      runtimeDir: rtDir,
+      workspacesDir: _diagnostics.workspacesDir,
+      nativeLibDir: _nativeLibDir,
+      url: url,
+      expectedSha256: expectedSha256,
+      onProgress: onProgress,
+      onLog: onLog,
+    );
+    _linuxContainerStatus = status;
+    await _ensureSandboxShims(rtDir);
+    _notify();
+    return status;
   }
 
   /// Runs a fast PRoot + Ubuntu self-test (`uname -m` + `/etc/os-release`).

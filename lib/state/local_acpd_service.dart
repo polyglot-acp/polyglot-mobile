@@ -109,6 +109,7 @@ final class LocalAcpdService {
   final Set<String> _warmSessionIds = <String>{};
   final Set<String> _busySessionIds = <String>{};
   final Set<String> _queuedSessionIds = <String>{};
+  final Set<String> _steerSessionIds = <String>{};
   final Set<String> _backgroundTaskSessionIds = <String>{};
   final Map<String, Map<String, String>> _pendingApprovalsBySession =
       <String, Map<String, String>>{};
@@ -582,6 +583,7 @@ final class LocalAcpdService {
     _warmSessionIds.remove(sessionId);
     _busySessionIds.remove(sessionId);
     _queuedSessionIds.remove(sessionId);
+    _steerSessionIds.remove(sessionId);
     _backgroundTaskSessionIds.remove(sessionId);
   }
 
@@ -591,6 +593,7 @@ final class LocalAcpdService {
         !_warmSessionIds.contains(sessionId) ||
         _busySessionIds.contains(sessionId) ||
         _queuedSessionIds.contains(sessionId) ||
+        _steerSessionIds.contains(sessionId) ||
         _backgroundTaskSessionIds.contains(sessionId)) {
       return;
     }
@@ -602,6 +605,7 @@ final class LocalAcpdService {
           !_warmSessionIds.contains(sessionId) ||
           _busySessionIds.contains(sessionId) ||
           _queuedSessionIds.contains(sessionId) ||
+          _steerSessionIds.contains(sessionId) ||
           _backgroundTaskSessionIds.contains(sessionId)) {
         return;
       }
@@ -650,18 +654,27 @@ final class LocalAcpdService {
     if (env.type == HubMessageType.sessionSnapshot) {
       // Authoritative `session.snapshot` omits empty arrays via serde
       // `skip_serializing_if = "Vec::is_empty"`, so omitted keys MUST clear
-      // previously tracked queued / background-task state.
+      // previously tracked queued / steer / background-task state.
       final rawQueue = env.payload['queuedPrompts'];
-      final rawSteer =
-          env.payload['steerBuffer'] ?? env.payload['bufferedPrompts'];
-      final hasQueued =
-          (rawQueue is List && rawQueue.isNotEmpty) ||
-          (rawSteer is List && rawSteer.isNotEmpty);
-      if (hasQueued) {
+      if (rawQueue is List && rawQueue.isNotEmpty) {
         _queuedSessionIds.add(sessionId);
         _cancelIdleTimer(sessionId);
       } else {
         _queuedSessionIds.remove(sessionId);
+      }
+
+      final rawSteer =
+          env.payload['steerBuffer'] ?? env.payload['bufferedPrompts'];
+      final steerPhase =
+          (env.payload['steerPhase'] as String?)?.trim().toLowerCase() ?? '';
+      final hasSteer =
+          (rawSteer is List && rawSteer.isNotEmpty) ||
+          (steerPhase.isNotEmpty && steerPhase != 'idle');
+      if (hasSteer) {
+        _steerSessionIds.add(sessionId);
+        _cancelIdleTimer(sessionId);
+      } else {
+        _steerSessionIds.remove(sessionId);
       }
 
       if (_hasRunningBackgroundTasks(env.payload['backgroundTasks'])) {
@@ -719,6 +732,19 @@ final class LocalAcpdService {
           _queuedSessionIds.remove(sessionId);
           _armOneShotIdleDisconnect(sessionId);
         }
+      } else if (op == 'steer_state_update') {
+        final rawSteer = rawOp['bufferedPrompts'] ?? rawOp['steerBuffer'];
+        final phase = (rawOp['phase'] as String?)?.trim().toLowerCase() ?? '';
+        final hasSteer =
+            (rawSteer is List && rawSteer.isNotEmpty) ||
+            (phase.isNotEmpty && phase != 'idle');
+        if (hasSteer) {
+          _steerSessionIds.add(sessionId);
+          _cancelIdleTimer(sessionId);
+        } else {
+          _steerSessionIds.remove(sessionId);
+          _armOneShotIdleDisconnect(sessionId);
+        }
       } else if (op == 'background_tasks_replace') {
         final rawTasks = rawOp['tasks'] ?? rawOp['backgroundTasks'];
         if (_hasRunningBackgroundTasks(rawTasks)) {
@@ -762,6 +788,7 @@ final class LocalAcpdService {
     _warmSessionIds.clear();
     _busySessionIds.clear();
     _queuedSessionIds.clear();
+    _steerSessionIds.clear();
     _backgroundTaskSessionIds.clear();
     _sessionActiveModelIds.clear();
     for (final proc in _activeAuthProcesses.values) {

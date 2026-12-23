@@ -38,12 +38,24 @@ extension PdaControllerConnection on PdaController {
     String? expectedSha256 = kDefaultUbuntuRootfsSha256,
     void Function(int receivedBytes, int? totalBytes)? onProgress,
     void Function(String line)? onLog,
-  }) => _requireLocalAcpd().installLinuxContainer(
-    url: url,
-    expectedSha256: expectedSha256,
-    onProgress: onProgress,
-    onLog: onLog,
-  );
+  }) async {
+    final local = _requireLocalAcpd();
+    _containerInstallCount++;
+    _syncKeepAliveWorkload();
+    try {
+      return await local.installLinuxContainer(
+        url: url,
+        expectedSha256: expectedSha256,
+        onProgress: onProgress,
+        onLog: onLog,
+      );
+    } finally {
+      _containerInstallCount = _containerInstallCount > 0
+          ? _containerInstallCount - 1
+          : 0;
+      _syncKeepAliveWorkload();
+    }
+  }
 
   Future<ProcessResult> selfTestLocalLinuxContainer() =>
       _requireLocalAcpd().selfTestLinuxContainer();

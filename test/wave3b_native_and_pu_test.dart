@@ -66,7 +66,10 @@ final class _ControllableKeepAliveBridge implements KeepAlivePlatformBridge {
   Future<void> openDeveloperOptionsSettings() async {}
 
   @override
-  void setTimeoutHandler(void Function(int? fgsType)? handler) {}
+  void setNativeEventHandlers({
+    void Function(int? fgsType)? onTimeout,
+    void Function(String fgsType)? onFgsTypeChanged,
+  }) {}
 }
 
 void main() {
@@ -310,6 +313,13 @@ void main() {
           content,
           contains('override fun onTimeout(startId: Int, fgsType: Int)'),
         );
+        expect(
+          content,
+          contains('private fun startForegroundCompat(notification: Notification): Boolean'),
+        );
+        expect(content, contains('Fallback dataSync FGS start failed'));
+        expect(content, contains('registerFgsTypeListener'));
+        expect(content, contains('unregisterFgsTypeListener'));
         expect(content, contains('FOREGROUND_SERVICE_TYPE_SPECIAL_USE'));
         expect(content, contains('FOREGROUND_SERVICE_TYPE_DATA_SYNC'));
         expect(content, contains('stopSelf(startId)'));
@@ -334,6 +344,9 @@ void main() {
         expect(content, contains('override fun cleanUpFlutterEngine'));
         expect(content, contains('override fun onDestroy()'));
         expect(content, contains('"dev.polyglot.polyglot_mobile/keep_alive"'));
+        expect(content, contains('registerFgsTypeListener'));
+        expect(content, contains('unregisterFgsTypeListener'));
+        expect(content, contains('"onKeepAliveFgsTypeChanged"'));
         expect(content, contains('"openAppDetailsSettings"'));
         expect(content, contains('"openDeveloperOptionsSettings"'));
         expect(

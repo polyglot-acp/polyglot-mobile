@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_core/polyglot_core.dart';
@@ -238,5 +240,91 @@ void main() {
       expect(controller.showChainOfThought, isFalse);
       expect(store.current.showChainOfThought, isFalse);
     });
+
+    test(
+      'deleteSession awaits persisted CoT override removal before resolving',
+      () async {
+        final saveGate = Completer<void>();
+        final store = _BlockingSaveSettingsStore(
+          const PdaSettings(
+            sessionChainOfThoughtOverrides: <String, bool>{
+              'sess-del-cot': false,
+              'sess-keep-cot': true,
+            },
+          ),
+          saveGate: saveGate,
+        );
+        final controller = PdaController(
+          settingsStore: store,
+          enableLocalAcpd: false,
+        );
+        addTearDown(controller.dispose);
+        await controller.init(autoConnect: false);
+        controller.setNodesForTesting(const <HubNodeInfo>[
+          HubNodeInfo(
+            nodeId: 'node-1',
+            name: 'Remote Node',
+            kind: 'desktop',
+            online: true,
+            sessions: <HubRemoteSession>[
+              HubRemoteSession(
+                id: 'sess-del-cot',
+                nodeId: 'node-1',
+                title: 'Delete Target',
+                agentId: 'agy',
+                status: 'idle',
+              ),
+            ],
+          ),
+        ]);
+
+        expect(controller.showChainOfThoughtForSession('sess-del-cot'), isFalse);
+
+        var deleteCompleted = false;
+        final deleteFuture = controller
+            .deleteSession(nodeId: 'node-1', sessionId: 'sess-del-cot')
+            .then((_) => deleteCompleted = true);
+
+        await Future<void>.delayed(Duration.zero);
+        expect(store.saveCalls, 1);
+        expect(deleteCompleted, isFalse);
+
+        saveGate.complete();
+        await deleteFuture;
+
+        expect(deleteCompleted, isTrue);
+        expect(
+          store.current.sessionChainOfThoughtOverrides.containsKey(
+            'sess-del-cot',
+          ),
+          isFalse,
+        );
+        expect(
+          store.current.sessionChainOfThoughtOverrides['sess-keep-cot'],
+          isTrue,
+        );
+        expect(controller.showChainOfThoughtForSession('sess-del-cot'), isTrue);
+      },
+    );
   });
+}
+
+final class _BlockingSaveSettingsStore implements PdaSettingsStore {
+  _BlockingSaveSettingsStore(this._current, {required this.saveGate});
+
+  PdaSettings _current;
+  final Completer<void> saveGate;
+  int saveCalls = 0;
+
+  PdaSettings get current => _current;
+
+  @override
+  Future<PdaSettings> load() async => _current;
+
+  @override
+  Future<void> save(PdaSettings settings) async {
+    saveCalls++;
+    await saveGate.future;
+    _current = settings;
+  }
 }
