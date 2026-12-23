@@ -20,6 +20,12 @@ import 'pda_room_pack_loader.dart';
 import 'pda_self_updater.dart';
 import 'pda_session_mirror.dart';
 import 'pda_settings_store.dart';
+import 'pda_voice_audio_bridge.dart';
+import 'pda_voice_context_extractor.dart';
+import 'pda_voice_models.dart';
+import 'pda_voice_secret_store.dart';
+import 'pda_voice_store.dart';
+import 'pda_voice_stt.dart';
 import 'phone_use_service.dart';
 
 part 'pda_controller_mcp_delegate.dart';
@@ -27,6 +33,7 @@ part 'pda_controller_session_actions.dart';
 part 'pda_controller_connection.dart';
 part 'pda_controller_prompts.dart';
 part 'pda_controller_sessions.dart';
+part 'pda_controller_voice.dart';
 
 /// Discovered local `(agentId, modelId)` choice presented in Auto-Compact
 /// settings (`ADR 0009 v2`).
@@ -55,6 +62,9 @@ final class PdaController extends ChangeNotifier {
     PhoneUseService? phoneUseService,
     PdaAttachmentPicker? attachmentPicker,
     PdaRoomPackLoader? roomPackLoader,
+    PdaVoiceStore? voiceStore,
+    PdaVoiceSecretStore? voiceSecretStore,
+    PdaVoiceAudioBridge? voiceAudioBridge,
     this.remoteFileUploaderOverride,
     this.remoteFileAborterOverride,
     this.fileBytesReaderOverride,
@@ -63,7 +73,27 @@ final class PdaController extends ChangeNotifier {
     Duration streamingCoalesceWindow = kDefaultStreamingCoalesceWindow,
   }) : _settingsStore = settingsStore ?? FilePdaSettingsStore(),
        _diagnosticsLog = diagnosticsLog ?? PdaDiagnosticsLog.instance,
-       _attachmentPicker = attachmentPicker ?? AndroidPdaAttachmentPicker() {
+       _attachmentPicker = attachmentPicker ?? AndroidPdaAttachmentPicker(),
+       _voiceSecretStore = voiceSecretStore ?? KeystorePdaVoiceSecretStore(),
+       _voiceAudioBridge = voiceAudioBridge ?? AndroidPdaVoiceAudioBridge() {
+    if (voiceStore != null) {
+      _voiceStore = voiceStore;
+      _ownsVoiceStore = false;
+    } else {
+      _voiceStore = PdaVoiceStore();
+      _ownsVoiceStore = true;
+    }
+    _voiceStore.addListener(_notifySettingsChanged);
+    _voicePlaybackSub = _voiceAudioBridge.playbackStates.listen((state) {
+      if (_disposed) return;
+      if (state.status == 'completed' ||
+          state.status == 'stopped' ||
+          state.status == 'error') {
+        _voicePlaybackNotifier.value = PdaVoicePlaybackState.idle;
+      } else {
+        _voicePlaybackNotifier.value = state;
+      }
+    });
     if (phoneUseService != null) {
       _phoneUse = phoneUseService;
       _ownsPhoneUse = false;
@@ -258,6 +288,14 @@ final class PdaController extends ChangeNotifier {
   final PdaSettingsStore _settingsStore;
   final PdaDiagnosticsLog _diagnosticsLog;
   final PdaAttachmentPicker _attachmentPicker;
+  final PdaVoiceSecretStore _voiceSecretStore;
+  final PdaVoiceAudioBridge _voiceAudioBridge;
+  late final PdaVoiceStore _voiceStore;
+  late final bool _ownsVoiceStore;
+  final ValueNotifier<PdaVoicePlaybackState> _voicePlaybackNotifier =
+      ValueNotifier<PdaVoicePlaybackState>(PdaVoicePlaybackState.idle);
+  StreamSubscription<PdaVoicePlaybackState>? _voicePlaybackSub;
+  String _voiceSttApiKey = '';
   final RemoteFileUploader? remoteFileUploaderOverride;
   final RemoteFileTransferAborter? remoteFileAborterOverride;
   final Future<List<int>> Function(String path)? fileBytesReaderOverride;
@@ -358,6 +396,8 @@ final class PdaController extends ChangeNotifier {
   }
   PdaDiagnosticsLog get diagnosticsLog => _diagnosticsLog;
   PdaAttachmentPicker get attachmentPicker => _attachmentPicker;
+  PdaVoiceStore get voiceStore => _voiceStore;
+  PdaVoiceAudioBridge get voiceAudioBridge => _voiceAudioBridge;
   PdaKeepAliveCoordinator get keepAlive => _keepAlive;
   PdaMcpServer get mcpServer => _mcpServer;
   PdaSleepTier get sleepTier => PdaSleepTier.fromId(_settings.sleepTier);
@@ -573,6 +613,10 @@ final class PdaController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    unawaited(_voicePlaybackSub?.cancel());
+    _voicePlaybackNotifier.dispose();
+    _voiceStore.removeListener(_notifySettingsChanged);
+    if (_ownsVoiceStore) _voiceStore.dispose();
     _localRuntimeInstaller.removeListener(_notifyRuntimeAndSettingsChanged);
     if (_ownsLocalRuntimeInstaller) _localRuntimeInstaller.dispose();
     _selfUpdater.removeListener(_notifySettingsChanged);

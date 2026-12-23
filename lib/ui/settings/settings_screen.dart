@@ -9,6 +9,7 @@ import '../widgets/aerospace_controls.dart';
 import 'auto_compact_section.dart';
 import 'developer_diagnostics_screen.dart';
 import 'settings_sections.dart';
+import 'voice_settings_section.dart';
 
 /// User-first full-screen Settings route (ADR 0012 Wave 2B).
 ///
@@ -40,6 +41,7 @@ final class _SettingsScreenState extends State<SettingsScreen> {
       widget.controller.selfUpdater,
       widget.controller.keepAlive,
       widget.controller.phoneUse,
+      widget.controller.voiceStore,
     ]);
     unawaited(widget.controller.selfUpdater.ensureLocalVersionLoaded());
     unawaited(widget.controller.keepAlive.refreshPlatformStatus());
@@ -179,6 +181,8 @@ final class _SettingsScreenState extends State<SettingsScreen> {
                 SettingsKeepAlivePrimaryCard(controller: ctrl),
                 const SizedBox(height: 10),
                 SettingsPhoneUsePrimaryCard(controller: ctrl),
+                const SizedBox(height: 10),
+                VoiceSettingsCard(controller: ctrl),
                 const SizedBox(height: 22),
                 const SettingsSectionHeader(title: 'About'),
                 const SizedBox(height: 8),

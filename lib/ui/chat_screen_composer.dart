@@ -140,6 +140,12 @@ extension _ChatScreenComposer on _ChatScreenState {
                   : const SizedBox.shrink(),
             ),
           ),
+          if (_voiceSnapshot.isRecording)
+            VoiceRecorderOverlay(
+              snapshot: _voiceSnapshot,
+              onCancel: () => unawaited(_cancelVoiceRecording()),
+              onSend: () => unawaited(_finishAndSendVoiceRecording()),
+            ),
           if (_pendingAttachments.isNotEmpty) ...[
             ComposerAttachmentStrip(
               attachments: _pendingAttachments,
@@ -318,6 +324,10 @@ extension _ChatScreenComposer on _ChatScreenState {
                       ),
                     ),
                   ),
+                ],
+                if (!inShellMode && !inSideBranch) ...[
+                  const SizedBox(width: 2),
+                  _buildVoiceMicButton(colors),
                 ],
                 const SizedBox(width: 2),
                 Semantics(
@@ -745,6 +755,71 @@ extension _ChatScreenComposer on _ChatScreenState {
             color: fg.withValues(alpha: 0.78),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildVoiceMicButton(PolyglotColors colors) {
+    final active = _voiceSnapshot.isRecording;
+    final inCancel = _voiceSnapshot.inCancelZone;
+    final bg = active
+        ? (inCancel ? colors.statusDanger : colors.accentPrimary)
+        : Colors.transparent;
+    final fg = active
+        ? colors.accentOnPrimary
+        : (widget.controller.isVoiceLiveSttReady
+              ? colors.accentPrimary
+              : colors.textSecondary);
+
+    return Semantics(
+      button: true,
+      label: 'Hold to record voice message',
+      child: Listener(
+        key: const ValueKey<String>('chat-voice-mic-button'),
+        behavior: HitTestBehavior.opaque,
+        onPointerDown: (event) {
+          if (_sending || _voiceSnapshot.isLocked) return;
+          _voiceHoldOrigin = event.position;
+          unawaited(_startVoiceHoldRecording());
+        },
+        onPointerMove: (event) {
+          final origin = _voiceHoldOrigin;
+          if (origin == null) return;
+          _updateVoiceHoldGesture(event.position - origin);
+        },
+        onPointerUp: (_) {
+          _voiceHoldOrigin = null;
+          unawaited(_endVoiceHoldGesture());
+        },
+        onPointerCancel: (_) {
+          _voiceHoldOrigin = null;
+          if (_voiceSnapshot.isRecording && !_voiceSnapshot.isLocked) {
+            unawaited(_cancelVoiceRecording());
+          }
+        },
+        child: Tooltip(
+          message: 'Hold to talk · Slide up to lock · Slide left to cancel',
+          child: SizedBox(
+            width: 44,
+            height: 44,
+            child: Center(
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 120),
+                width: active ? 40 : 36,
+                height: active ? 40 : 36,
+                decoration: BoxDecoration(
+                  color: bg,
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(
+                  active ? Icons.mic_rounded : Icons.mic_none_rounded,
+                  size: 20,
+                  color: fg,
+                ),
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }

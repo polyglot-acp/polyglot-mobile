@@ -200,6 +200,7 @@ extension PdaControllerConnection on PdaController {
           .toCompactionPolicyJson(agentId: agentId, modelId: modelId),
       syncExistingSessions: false,
     );
+    unawaited(_initVoiceState());
     unawaited(_keepAlive.refreshPlatformStatus());
     unawaited(_phoneUse.refreshStatus());
     unawaited(reloadRoomPack());
@@ -216,6 +217,24 @@ extension PdaControllerConnection on PdaController {
     }
     if (autoConnect && _settings.isPaired) {
       unawaited(connect());
+    }
+  }
+
+  Future<void> _initVoiceState() async {
+    try {
+      final loadedKey = await _voiceSecretStore.loadApiKey();
+      if (_disposed) return;
+      _voiceSttApiKey = loadedKey;
+      await _voiceStore.load();
+      if (_disposed) return;
+      await _voiceStore.setMaxBudgetBytes(
+        _settings.voiceCacheMaxMb * 1024 * 1024,
+      );
+      if (!_disposed) {
+        _notifySettingsChanged();
+      }
+    } catch (_) {
+      // Best-effort startup load; safe when path_provider is absent in tests.
     }
   }
 

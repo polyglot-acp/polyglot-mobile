@@ -1,0 +1,80 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:polyglot_mobile/state/pda_voice_context_extractor.dart';
+
+void main() {
+  group('PdaVoiceContextExtractor (ADR 0013 L0/L1 technical context)', () {
+    test(
+      'extracts workspace name, backtick code terms, identifiers, and acronyms',
+      () {
+        final sidecar = PdaVoiceContextExtractor.extract(
+          workspacePath: '/data/workspaces/polyglot-mobile',
+          recentTurnTexts: const <String>[
+            'Let us inspect `VoiceAudioHelper.kt` and `pda_voice_store.dart` for PCM16 streaming.',
+            'MediaCodec uses AAC-LC over MediaMuxer and emits waveformPeaks to PdaController.',
+            'We also test qwen3-asr-flash-realtime with BYOK and LRU cache eviction.',
+          ],
+        );
+
+        expect(sidecar.workspaceName, 'polyglot-mobile');
+        expect(sidecar.terms, contains('polyglot-mobile'));
+        expect(sidecar.terms, contains('VoiceAudioHelper.kt'));
+        expect(sidecar.terms, contains('pda_voice_store.dart'));
+        expect(sidecar.terms, contains('MediaCodec'));
+        expect(sidecar.terms, contains('waveformPeaks'));
+        expect(sidecar.terms, contains('qwen3-asr-flash-realtime'));
+        expect(sidecar.terms, contains('PCM16'));
+        expect(sidecar.terms, contains('BYOK'));
+        expect(sidecar.terms, contains('LRU'));
+        expect(sidecar.terms.length, lessThanOrEqualTo(30));
+        expect(sidecar.corpusText.length, lessThan(200));
+      },
+    );
+
+    test(
+      'enforces strict privacy hygiene: strips personal prose, slang, secrets, emails, and IPs',
+      () {
+        final sidecar = PdaVoiceContextExtractor.extract(
+          workspacePath: '/home/dev/polyglot-mobile',
+          recentTurnTexts: const <String>[
+            '今天好累想摸鱼喝奶茶，顺便把 `AudioRecord` 修一下',
+            'My email is dev@example.com and server is 192.0.2.15 with key sk-secret1234567890 and pgt_token9988776655',
+            'Check `some private multi word chat` and 0123456789abcdef0123456789abcdef',
+            'Visit https://hub.example.com/secret/path and fix `PdaVoiceStore`',
+          ],
+        );
+
+        final joined = sidecar.terms.join(' ');
+        expect(sidecar.terms, contains('AudioRecord'));
+        expect(sidecar.terms, contains('PdaVoiceStore'));
+        expect(joined, isNot(contains('摸鱼')));
+        expect(joined, isNot(contains('奶茶')));
+        expect(joined, isNot(contains('dev@example.com')));
+        expect(joined, isNot(contains('192.0.2.15')));
+        expect(joined, isNot(contains('sk-secret')));
+        expect(joined, isNot(contains('pgt_token')));
+        expect(joined, isNot(contains('0123456789abcdef0123456789abcdef')));
+        expect(joined, isNot(contains('some private')));
+      },
+    );
+
+    test('bounds to last 6 turns, top 30 deduplicated terms, and < 200 chars', () {
+      final turns = <String>[
+        for (var i = 0; i < 12; i++)
+          'Turn $i mentions `LegacyTerm$i` and `Module_$i.dart` plus `camelCaseToken$i` and `kebab-term-$i`.',
+      ];
+
+      final sidecar = PdaVoiceContextExtractor.extract(
+        workspacePath: 'polyglot-mobile',
+        recentTurnTexts: turns,
+      );
+
+      // Turns 0..5 are outside the latest 6-turn window.
+      expect(sidecar.terms, isNot(contains('LegacyTerm0')));
+      expect(sidecar.terms, isNot(contains('LegacyTerm5')));
+      // Recent turns 6..11 are captured.
+      expect(sidecar.terms, contains('LegacyTerm11'));
+      expect(sidecar.terms.length, lessThanOrEqualTo(30));
+      expect(sidecar.corpusText.length, lessThan(200));
+    });
+  });
+}

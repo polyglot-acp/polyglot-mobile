@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import 'pda_secret_store.dart';
+import 'pda_voice_models.dart';
 
 /// Per-model auto-compaction ceiling policy (`ADR 0004`, `ADR 0009 v2`).
 ///
@@ -189,6 +190,11 @@ final class PdaSettings {
     this.showChainOfThought = true,
     this.sessionChainOfThoughtOverrides = const <String, bool>{},
     this.sessionUiModes = const <String, String>{},
+    this.voiceLiveTranscriptEnabled = true,
+    this.voiceDirectAudioOnly = false,
+    this.voiceSttProvider = kVoiceSttProviderDashScope,
+    this.voiceSttModel = kVoiceSttModelQwen3AsrFlash,
+    this.voiceCacheMaxMb = kDefaultVoiceCacheMaxMb,
   });
 
   static const String uiModeRoom = 'room';
@@ -267,6 +273,21 @@ final class PdaSettings {
         cotOverrides,
       ),
       sessionUiModes: Map<String, String>.unmodifiable(uiModes),
+      voiceLiveTranscriptEnabled: json['voiceLiveTranscriptEnabled'] is bool
+          ? json['voiceLiveTranscriptEnabled']! as bool
+          : true,
+      voiceDirectAudioOnly: json['voiceDirectAudioOnly'] == true,
+      voiceSttProvider:
+          ((json['voiceSttProvider'] as String?)?.trim().isNotEmpty ?? false)
+          ? (json['voiceSttProvider']! as String).trim()
+          : kVoiceSttProviderDashScope,
+      voiceSttModel: switch (json['voiceSttModel']) {
+        kVoiceSttModelParaformerV2 => kVoiceSttModelParaformerV2,
+        _ => kVoiceSttModelQwen3AsrFlash,
+      },
+      voiceCacheMaxMb: json['voiceCacheMaxMb'] is num
+          ? (json['voiceCacheMaxMb']! as num).round().clamp(50, 4096)
+          : kDefaultVoiceCacheMaxMb,
     );
   }
 
@@ -316,6 +337,23 @@ final class PdaSettings {
   /// Per-session UI mode overrides (`'room'` or `'studio'`) keyed by
   /// `nodeId::sessionId`.
   final Map<String, String> sessionUiModes;
+
+  /// Enables live streaming BYOK STT captions while recording (ADR 0013).
+  final bool voiceLiveTranscriptEnabled;
+
+  /// One-tap privacy switch that bypasses external STT completely and sends
+  /// direct native audio only.
+  final bool voiceDirectAudioOnly;
+
+  /// Selected BYOK streaming STT provider (`dashscope_realtime`).
+  final String voiceSttProvider;
+
+  /// Selected DashScope realtime ASR model (`qwen3-asr-flash-realtime` default
+  /// or `paraformer-realtime-v2`).
+  final String voiceSttModel;
+
+  /// Sliding-window local voice cache budget in MiB (default 500 MiB).
+  final int voiceCacheMaxMb;
 
   /// Canonical storage key for a per-session UI mode override.
   static String sessionUiModeKey(String nodeId, String sessionId) =>
@@ -536,6 +574,11 @@ final class PdaSettings {
     bool? showChainOfThought,
     Map<String, bool>? sessionChainOfThoughtOverrides,
     Map<String, String>? sessionUiModes,
+    bool? voiceLiveTranscriptEnabled,
+    bool? voiceDirectAudioOnly,
+    String? voiceSttProvider,
+    String? voiceSttModel,
+    int? voiceCacheMaxMb,
   }) => PdaSettings(
     serverUrl: serverUrl ?? this.serverUrl,
     token: token ?? this.token,
@@ -552,6 +595,12 @@ final class PdaSettings {
     sessionChainOfThoughtOverrides:
         sessionChainOfThoughtOverrides ?? this.sessionChainOfThoughtOverrides,
     sessionUiModes: sessionUiModes ?? this.sessionUiModes,
+    voiceLiveTranscriptEnabled:
+        voiceLiveTranscriptEnabled ?? this.voiceLiveTranscriptEnabled,
+    voiceDirectAudioOnly: voiceDirectAudioOnly ?? this.voiceDirectAudioOnly,
+    voiceSttProvider: voiceSttProvider ?? this.voiceSttProvider,
+    voiceSttModel: voiceSttModel ?? this.voiceSttModel,
+    voiceCacheMaxMb: voiceCacheMaxMb ?? this.voiceCacheMaxMb,
   );
 
   PdaSettings clearPairing() => copyWith(
@@ -578,6 +627,11 @@ final class PdaSettings {
     if (sessionChainOfThoughtOverrides.isNotEmpty)
       'sessionChainOfThoughtOverrides': sessionChainOfThoughtOverrides,
     if (sessionUiModes.isNotEmpty) 'sessionUiModes': sessionUiModes,
+    'voiceLiveTranscriptEnabled': voiceLiveTranscriptEnabled,
+    'voiceDirectAudioOnly': voiceDirectAudioOnly,
+    'voiceSttProvider': voiceSttProvider,
+    'voiceSttModel': voiceSttModel,
+    'voiceCacheMaxMb': voiceCacheMaxMb,
   };
 }
 

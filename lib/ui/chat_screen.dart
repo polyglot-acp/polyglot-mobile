@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/services.dart'
-    show Clipboard, ClipboardData, MethodChannel;
+    show Clipboard, ClipboardData, HapticFeedback, MethodChannel;
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
@@ -11,6 +11,9 @@ import '../state/pda_branches.dart';
 import '../state/pda_controller.dart';
 import '../state/pda_session_mirror.dart';
 import '../state/pda_settings_store.dart';
+import '../state/pda_voice_audio_bridge.dart';
+import '../state/pda_voice_models.dart';
+import '../state/pda_voice_stt.dart';
 import 'sheets/branch_fanout_sheet.dart';
 import 'sheets/switch_provider_sheet.dart';
 import 'widgets/aerospace_controls.dart';
@@ -24,11 +27,13 @@ import 'widgets/inline_anchor_branch_strip.dart';
 import 'widgets/room_quote_strip.dart';
 import 'widgets/room_style.dart';
 import 'widgets/transcript_entry_card.dart';
+import 'widgets/voice_recorder_overlay.dart';
 
 part 'chat_screen_models.dart';
 part 'chat_screen_actions.dart';
 part 'chat_screen_composer.dart';
 part 'chat_screen_timeline.dart';
+part 'chat_screen_voice.dart';
 
 /// Full-screen Aerospace streaming session screen for Polyglot PDA.
 final class ChatScreen extends StatefulWidget {
@@ -76,11 +81,17 @@ final class _ChatScreenState extends State<ChatScreen> {
   final Map<String, HubRelayCancellationToken> _uploadCancelTokens =
       <String, HubRelayCancellationToken>{};
   final Map<String, String> _optimisticConfigValues = <String, String>{};
+  PdaVoiceRecordingSnapshot _voiceSnapshot = PdaVoiceRecordingSnapshot.inactive;
+  PdaVoiceSttSession? _voiceSttSession;
+  StreamSubscription<VoicePcmFrame>? _voicePcmSub;
+  StreamSubscription<PdaVoiceSttUpdate>? _voiceSttSub;
+  Offset? _voiceHoldOrigin;
   late Listenable _chatListenable;
 
   Listenable _createChatListenable() => Listenable.merge(<Listenable>[
     widget.controller.sessionListenableFor(widget.nodeId, widget.sessionId),
     widget.controller.settingsListenable,
+    widget.controller.voiceStore,
   ]);
 
   @override
@@ -106,6 +117,12 @@ final class _ChatScreenState extends State<ChatScreen> {
 
   @override
   void dispose() {
+    unawaited(_voicePcmSub?.cancel());
+    unawaited(_voiceSttSub?.cancel());
+    unawaited(_voiceSttSession?.close());
+    if (_voiceSnapshot.isRecording) {
+      unawaited(widget.controller.voiceAudioBridge.cancelRecording());
+    }
     for (final token in _uploadCancelTokens.values) {
       token.cancel();
     }
@@ -674,6 +691,37 @@ final class _ChatScreenState extends State<ChatScreen> {
                                             widget.sessionId,
                                             row.entry.id,
                                           ),
+                                      voiceRecordResolver: (att) => widget
+                                          .controller
+                                          .voiceStore
+                                          .findByAttachment(
+                                            voiceId: att.voiceId,
+                                            path: att.path,
+                                            displayName: att.displayName,
+                                          ),
+                                      voicePlaybackListenable: widget
+                                          .controller
+                                          .voicePlaybackListenable,
+                                      onToggleVoicePlay: (voiceId, path) =>
+                                          unawaited(
+                                            widget.controller
+                                                .toggleVoicePlayback(
+                                                  voiceId: voiceId,
+                                                  localPath: path,
+                                                ),
+                                          ),
+                                      onSeekVoice: (voiceId, posMs) =>
+                                          unawaited(
+                                            widget.controller.seekVoicePlayback(
+                                              voiceId,
+                                              posMs,
+                                            ),
+                                          ),
+                                      onToggleVoicePin: (voiceId) => unawaited(
+                                        widget.controller.toggleVoicePin(
+                                          voiceId,
+                                        ),
+                                      ),
                                       isRoomMode: isRoomMode,
                                       roomStyle: roomStyle,
                                       markedParagraphKey: _markedParagraphKey,

@@ -1,0 +1,280 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:polyglot_mobile/state/pda_secret_store.dart';
+import 'package:polyglot_mobile/state/pda_voice_models.dart';
+import 'package:polyglot_mobile/state/pda_voice_secret_store.dart';
+import 'package:polyglot_mobile/state/pda_voice_store.dart';
+
+Future<File> _writeAudioStub(Directory dir, String name, int bytes) async {
+  final file = File(p.join(dir.path, name));
+  await file.parent.create(recursive: true);
+  await file.writeAsBytes(List<int>.filled(bytes, 42), flush: true);
+  return file;
+}
+
+void main() {
+  group('PdaVoiceStore sliding-window LRU, pin exemption & orphan GC', () {
+    late Directory tempDir;
+    late DateTime now;
+
+    setUp(() async {
+      tempDir = await Directory.systemTemp.createTemp('pda_voice_store_test_');
+      now = DateTime.utc(2026, 12, 23, 12, 0, 0);
+    });
+
+    tearDown(() async {
+      if (tempDir.existsSync()) {
+        await tempDir.delete(recursive: true);
+      }
+    });
+
+    test(
+      'evicts oldest unpinned audio files while preserving transcript and waveformPeaks',
+      () async {
+        final store = PdaVoiceStore(
+          directoryProvider: () async => tempDir,
+          clock: () => now,
+          maxBudgetBytes: 2500,
+        );
+        addTearDown(store.dispose);
+        await store.load();
+
+        final f1 = await _writeAudioStub(tempDir, 'media/voice/v1.m4a', 1000);
+        final f2 = await _writeAudioStub(tempDir, 'media/voice/v2.m4a', 1000);
+        final f3 = await _writeAudioStub(tempDir, 'media/voice/v3.m4a', 1000);
+
+        final peaks1 = List<int>.generate(36, (i) => (i * 3) % 100);
+        await store.upsert(
+          PdaVoiceRecord(
+            voiceId: 'v1',
+            sessionId: 'sess_1',
+            nodeId: 'local',
+            localPath: f1.path,
+            durationMs: 4200,
+            byteSize: 1000,
+            waveformPeaks: peaks1,
+            transcript: 'First voice note transcript',
+            transcriptSource: VoiceTranscriptSource.dashscopeRealtime,
+            createdAt: now,
+            lastPlayedAt: now,
+          ),
+        );
+        await store.upsert(
+          PdaVoiceRecord(
+            voiceId: 'v2',
+            sessionId: 'sess_1',
+            nodeId: 'local',
+            localPath: f2.path,
+            durationMs: 3100,
+            byteSize: 1000,
+            waveformPeaks: List<int>.filled(36, 40),
+            transcript: 'Second voice note',
+            transcriptSource: VoiceTranscriptSource.dashscopeRealtime,
+            createdAt: now.add(const Duration(seconds: 5)),
+            lastPlayedAt: now.add(const Duration(seconds: 5)),
+          ),
+        );
+
+        // Touch v1 so v2 becomes the least-recently-played candidate.
+        now = now.add(const Duration(seconds: 10));
+        await store.recordPlayback('v1');
+
+        // Inserting v3 pushes total bytes to 3000 > 2500 -> v2 must be evicted.
+        final eviction = await store.upsert(
+          PdaVoiceRecord(
+            voiceId: 'v3',
+            sessionId: 'sess_1',
+            nodeId: 'local',
+            localPath: f3.path,
+            durationMs: 5000,
+            byteSize: 1000,
+            waveformPeaks: List<int>.filled(36, 60),
+            transcript: 'Third voice note',
+            transcriptSource: VoiceTranscriptSource.dashscopeRealtime,
+            createdAt: now.add(const Duration(seconds: 1)),
+            lastPlayedAt: now.add(const Duration(seconds: 1)),
+          ),
+        );
+
+        expect(eviction.evictedCount, 1);
+        expect(eviction.freedBytes, 1000);
+        expect(f1.existsSync(), isTrue);
+        expect(f2.existsSync(), isFalse);
+        expect(f3.existsSync(), isTrue);
+
+        final v2 = store.findByVoiceId('v2')!;
+        expect(v2.storageState, VoiceStorageState.cold);
+        expect(v2.localPath, isNull);
+        expect(v2.transcript, 'Second voice note');
+        expect(v2.durationMs, 3100);
+        expect(v2.waveformPeaks, hasLength(36));
+
+        // Reload from disk and verify persistence.
+        final reloaded = PdaVoiceStore(
+          directoryProvider: () async => tempDir,
+          maxBudgetBytes: 2500,
+        );
+        addTearDown(reloaded.dispose);
+        await reloaded.load();
+        expect(reloaded.findByVoiceId('v2')!.storageState, VoiceStorageState.cold);
+        expect(reloaded.findByVoiceId('v1')!.hasLocalAudio, isTrue);
+      },
+    );
+
+    test('exempts pinned voice records from LRU eviction until unpinned', () async {
+      final store = PdaVoiceStore(
+        directoryProvider: () async => tempDir,
+        clock: () => now,
+        maxBudgetBytes: 1500,
+      );
+      addTearDown(store.dispose);
+      await store.load();
+
+      final f1 = await _writeAudioStub(tempDir, 'media/voice/p1.m4a', 1000);
+      final f2 = await _writeAudioStub(tempDir, 'media/voice/p2.m4a', 1000);
+
+      await store.upsert(
+        PdaVoiceRecord(
+          voiceId: 'p1',
+          sessionId: 'sess_1',
+          nodeId: 'local',
+          localPath: f1.path,
+          durationMs: 2000,
+          byteSize: 1000,
+          waveformPeaks: List<int>.filled(36, 30),
+          transcript: 'Pinned audio',
+          createdAt: now,
+          lastPlayedAt: now,
+        ),
+      );
+      await store.togglePin('p1');
+      expect(store.findByVoiceId('p1')!.isPinned, isTrue);
+
+      await store.upsert(
+        PdaVoiceRecord(
+          voiceId: 'p2',
+          sessionId: 'sess_1',
+          nodeId: 'local',
+          localPath: f2.path,
+          durationMs: 2500,
+          byteSize: 1000,
+          waveformPeaks: List<int>.filled(36, 50),
+          transcript: 'Unpinned newer audio',
+          createdAt: now.add(const Duration(seconds: 5)),
+          lastPlayedAt: now.add(const Duration(seconds: 5)),
+        ),
+      );
+
+      // Pinned p1 survives even though it is older; unpinned p2 is evicted.
+      expect(store.findByVoiceId('p1')!.isPinned, isTrue);
+      expect(f1.existsSync(), isTrue);
+      expect(store.findByVoiceId('p2')!.storageState, VoiceStorageState.cold);
+      expect(f2.existsSync(), isFalse);
+
+      // Unpinning when under budget keeps p1 hot.
+      await store.togglePin('p1');
+      expect(store.findByVoiceId('p1')!.storageState, VoiceStorageState.hot);
+    });
+
+    test('deletes orphan audio files when owning session is deleted', () async {
+      final store = PdaVoiceStore(
+        directoryProvider: () async => tempDir,
+        clock: () => now,
+      );
+      addTearDown(store.dispose);
+      await store.load();
+
+      final orphanFile = await _writeAudioStub(
+        tempDir,
+        'media/voice/orphan.m4a',
+        800,
+      );
+      final sharedFile = await _writeAudioStub(
+        tempDir,
+        'media/voice/shared.m4a',
+        800,
+      );
+
+      await store.upsert(
+        PdaVoiceRecord(
+          voiceId: 'v_orphan',
+          sessionId: 'sess_drop',
+          nodeId: 'local',
+          localPath: orphanFile.path,
+          durationMs: 1200,
+          byteSize: 800,
+          waveformPeaks: List<int>.filled(36, 20),
+          createdAt: now,
+          lastPlayedAt: now,
+        ),
+      );
+      await store.upsert(
+        PdaVoiceRecord(
+          voiceId: 'v_shared_a',
+          sessionId: 'sess_drop',
+          nodeId: 'local',
+          localPath: sharedFile.path,
+          durationMs: 1200,
+          byteSize: 800,
+          waveformPeaks: List<int>.filled(36, 20),
+          createdAt: now,
+          lastPlayedAt: now,
+        ),
+      );
+      await store.upsert(
+        PdaVoiceRecord(
+          voiceId: 'v_shared_b',
+          sessionId: 'sess_keep',
+          nodeId: 'local',
+          localPath: sharedFile.path,
+          durationMs: 1200,
+          byteSize: 800,
+          waveformPeaks: List<int>.filled(36, 20),
+          createdAt: now,
+          lastPlayedAt: now,
+        ),
+      );
+
+      final gc = await store.deleteForSession('sess_drop');
+      expect(gc.evictedCount, 1);
+      expect(orphanFile.existsSync(), isFalse);
+      // Shared content-addressed file still referenced by sess_keep survives.
+      expect(sharedFile.existsSync(), isTrue);
+      expect(store.recordsForSession('sess_drop'), isEmpty);
+      expect(store.recordsForSession('sess_keep'), hasLength(1));
+    });
+
+    test(
+      'KeystorePdaVoiceSecretStore stores ciphertext only and fails closed without cipher',
+      () async {
+        final cipher = InMemoryTestSecretCipher(available: true);
+        final secretStore = KeystorePdaVoiceSecretStore(
+          directoryProvider: () async => tempDir,
+          secretCipher: cipher,
+        );
+
+        await secretStore.saveApiKey('sk-example0001-secret');
+        final rawOnDisk = File(
+          p.join(tempDir.path, 'pda_voice_secrets.json'),
+        ).readAsStringSync();
+        expect(rawOnDisk, isNot(contains('sk-example0001-secret')));
+        expect(rawOnDisk, contains(kSecretPayloadPrefix));
+
+        expect(await secretStore.loadApiKey(), 'sk-example0001-secret');
+        await secretStore.clearApiKey();
+        expect(await secretStore.loadApiKey(), isEmpty);
+
+        final unavailableStore = KeystorePdaVoiceSecretStore(
+          directoryProvider: () async => tempDir,
+          secretCipher: InMemoryTestSecretCipher(available: false),
+        );
+        await expectLater(
+          () => unavailableStore.saveApiKey('sk-example0002'),
+          throwsStateError,
+        );
+      },
+    );
+  });
+}

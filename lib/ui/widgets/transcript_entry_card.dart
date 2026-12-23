@@ -1,14 +1,17 @@
 import 'dart:io' show File;
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show ValueListenable, kIsWeb;
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../../state/pda_attachments.dart';
+import '../../state/pda_controller.dart';
+import '../../state/pda_voice_models.dart';
 import 'aerospace_controls.dart';
 import 'assistant_markdown_blocks.dart';
 import 'room_style.dart';
+import 'voice_message_bubble.dart';
 
 /// Compact collapsible Aerospace timeline grouping consecutive `thought` and
 /// `tool_call` entries into a single quiet bar so tool-heavy turns stay easy to
@@ -229,6 +232,11 @@ final class TranscriptEntryCard extends StatefulWidget {
     this.markedParagraphKey,
     this.onToggleMarkParagraph,
     this.onQuoteParagraph,
+    this.voiceRecordResolver,
+    this.voicePlaybackListenable,
+    this.onToggleVoicePlay,
+    this.onSeekVoice,
+    this.onToggleVoicePin,
     this.onTapLink,
   });
 
@@ -244,6 +252,12 @@ final class TranscriptEntryCard extends StatefulWidget {
 
   /// Optional attachment summaries attached to a `user_prompt` entry.
   final List<PdaEntryAttachmentSummary> attachments;
+  final PdaVoiceRecord? Function(PdaEntryAttachmentSummary att)?
+  voiceRecordResolver;
+  final ValueListenable<PdaVoicePlaybackState>? voicePlaybackListenable;
+  final void Function(String voiceId, String localPath)? onToggleVoicePlay;
+  final void Function(String voiceId, int positionMs)? onSeekVoice;
+  final ValueChanged<String>? onToggleVoicePin;
 
   /// Whether Room Mode editorial styling and header declutter are active.
   final bool isRoomMode;
@@ -338,8 +352,17 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
     final style = widget.roomStyle ?? RoomStyle.editorialNight;
     final isRoom = widget.isRoomMode;
     final attachments = widget.attachments;
-    final hasText = entry.text.trim().isNotEmpty;
     final cardRadius = isRoom ? style.bubbleRadius : 14.0;
+    final audioAttachments = attachments
+        .where((a) => a.isAudio)
+        .toList(growable: false);
+    final nonAudioAttachments = attachments
+        .where((a) => !a.isAudio)
+        .toList(growable: false);
+    final displayText = audioAttachments.isNotEmpty
+        ? stripVoicePromptFooter(entry.text)
+        : entry.text;
+    final hasText = audioAttachments.isEmpty && displayText.trim().isNotEmpty;
     return Padding(
       padding: const EdgeInsets.only(top: 12, bottom: 6, left: 32),
       child: Align(
@@ -381,21 +404,45 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
                     ),
                   ),
                 ),
-              if (attachments.isNotEmpty)
+              for (var i = 0; i < audioAttachments.length; i++)
+                Padding(
+                  padding: EdgeInsets.only(
+                    bottom:
+                        (i < audioAttachments.length - 1 ||
+                            nonAudioAttachments.isNotEmpty)
+                        ? 6
+                        : 0,
+                  ),
+                  child: VoiceMessageBubble(
+                    attachment: audioAttachments[i],
+                    record: widget.voiceRecordResolver?.call(
+                      audioAttachments[i],
+                    ),
+                    playbackListenable: widget.voicePlaybackListenable,
+                    onTogglePlay: widget.onToggleVoicePlay,
+                    onSeek: widget.onSeekVoice,
+                    onTogglePin: widget.onToggleVoicePin,
+                    transcriptOverride:
+                        i == 0 && displayText.trim().isNotEmpty
+                        ? displayText
+                        : null,
+                  ),
+                ),
+              if (nonAudioAttachments.isNotEmpty)
                 Padding(
                   padding: EdgeInsets.only(bottom: hasText ? 7 : 0),
                   child: Wrap(
                     spacing: 6,
                     runSpacing: 6,
                     children: [
-                      for (final att in attachments)
+                      for (final att in nonAudioAttachments)
                         _buildUserAttachmentBadge(colors, att),
                     ],
                   ),
                 ),
               if (hasText)
                 SelectableText(
-                  entry.text,
+                  displayText,
                   style: PolyglotTypography.body(
                     isRoom ? style.inkPrimary : colors.textPrimary,
                     size: isRoom ? 14.2 : 14,

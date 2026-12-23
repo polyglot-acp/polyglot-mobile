@@ -30,6 +30,18 @@ String formatAttachmentSize(int? bytes) {
   return '${mb.toStringAsFixed(1)} MB';
 }
 
+bool _hasAudioExtension(String? pathOrName) {
+  final raw = pathOrName?.trim().toLowerCase() ?? '';
+  if (raw.isEmpty) return false;
+  return raw.endsWith('.m4a') ||
+      raw.endsWith('.wav') ||
+      raw.endsWith('.mp3') ||
+      raw.endsWith('.aac') ||
+      raw.endsWith('.ogg') ||
+      raw.endsWith('.opus') ||
+      raw.endsWith('.flac');
+}
+
 /// Lightweight attachment summary parsed from `session.snapshot` /
 /// `session.delta` / `session.entries.page` `user_prompt` entries.
 @immutable
@@ -42,11 +54,15 @@ final class PdaEntryAttachmentSummary {
     this.sizeLabel,
     this.mimeType,
     this.byteSize,
+    this.durationMs,
+    this.voiceId,
   });
 
   factory PdaEntryAttachmentSummary.fromJson(Map<String, Object?> json) {
     final byteSizeRaw = json['byteSize'];
     final byteSize = byteSizeRaw is num ? byteSizeRaw.toInt() : null;
+    final durationRaw = json['durationMs'];
+    final durationMs = durationRaw is num ? durationRaw.toInt() : null;
     final rawSizeLabel = (json['sizeLabel'] as String?)?.trim();
     return PdaEntryAttachmentSummary(
       kind: ((json['kind'] as String?)?.trim().toLowerCase() ?? 'file'),
@@ -63,6 +79,8 @@ final class PdaEntryAttachmentSummary {
           : (byteSize != null ? formatAttachmentSize(byteSize) : null),
       mimeType: (json['mimeType'] as String?)?.trim(),
       byteSize: byteSize,
+      durationMs: durationMs,
+      voiceId: (json['voiceId'] as String?)?.trim(),
     );
   }
 
@@ -84,9 +102,17 @@ final class PdaEntryAttachmentSummary {
   final String? sizeLabel;
   final String? mimeType;
   final int? byteSize;
+  final int? durationMs;
+  final String? voiceId;
 
   bool get isImage =>
       kind == 'image' || (mimeType?.toLowerCase().startsWith('image/') ?? false);
+
+  bool get isAudio =>
+      kind == 'audio' ||
+      (mimeType?.toLowerCase().startsWith('audio/') ?? false) ||
+      _hasAudioExtension(path) ||
+      _hasAudioExtension(displayName);
 }
 
 /// Staged attachment waiting inside the mobile composer before dispatch.
@@ -108,6 +134,8 @@ final class PdaPendingAttachment {
     this.uploadStatus = PdaAttachmentUploadStatus.ready,
     this.uploadProgress = 100,
     this.uploadError,
+    this.durationMs,
+    this.voiceId,
   });
 
   factory PdaPendingAttachment.fromPlatformMap(
@@ -115,9 +143,12 @@ final class PdaPendingAttachment {
     required String id,
   }) {
     final map = raw.map((k, v) => MapEntry(k.toString(), v));
-    final kind = ((map['kind'] as String?)?.trim().toLowerCase() == 'image')
-        ? 'image'
-        : 'file';
+    final rawKind = (map['kind'] as String?)?.trim().toLowerCase() ?? 'file';
+    final kind = switch (rawKind) {
+      'image' => 'image',
+      'audio' => 'audio',
+      _ => 'file',
+    };
     final displayName =
         ((map['displayName'] as String?)?.trim().isNotEmpty ?? false)
         ? (map['displayName']! as String).trim()
@@ -125,9 +156,15 @@ final class PdaPendingAttachment {
     final mimeType =
         ((map['mimeType'] as String?)?.trim().isNotEmpty ?? false)
         ? (map['mimeType']! as String).trim()
-        : (kind == 'image' ? 'image/jpeg' : 'application/octet-stream');
+        : (kind == 'image'
+              ? 'image/jpeg'
+              : kind == 'audio'
+              ? 'audio/mp4'
+              : 'application/octet-stream');
     final byteSizeRaw = map['byteSize'];
     final byteSize = byteSizeRaw is num ? byteSizeRaw.toInt() : 0;
+    final durationRaw = map['durationMs'];
+    final durationMs = durationRaw is num ? durationRaw.toInt() : null;
     final localPath = (map['localPath'] as String?)?.trim() ?? '';
     return PdaPendingAttachment(
       id: id,
@@ -136,6 +173,8 @@ final class PdaPendingAttachment {
       mimeType: mimeType,
       byteSize: byteSize,
       localPath: localPath,
+      durationMs: durationMs,
+      voiceId: (map['voiceId'] as String?)?.trim(),
     );
   }
 
@@ -150,8 +189,12 @@ final class PdaPendingAttachment {
   final PdaAttachmentUploadStatus uploadStatus;
   final int uploadProgress;
   final String? uploadError;
+  final int? durationMs;
+  final String? voiceId;
 
   bool get isImage => kind == 'image';
+  bool get isAudio =>
+      kind == 'audio' || mimeType.toLowerCase().startsWith('audio/');
   bool get isUploading => uploadStatus == PdaAttachmentUploadStatus.uploading;
   bool get isFailed => uploadStatus == PdaAttachmentUploadStatus.failed;
   bool get isReady => uploadStatus == PdaAttachmentUploadStatus.ready;
@@ -168,6 +211,8 @@ final class PdaPendingAttachment {
     int? uploadProgress,
     String? uploadError,
     bool clearUploadError = false,
+    int? durationMs,
+    String? voiceId,
   }) => PdaPendingAttachment(
     id: id,
     kind: kind ?? this.kind,
@@ -180,6 +225,8 @@ final class PdaPendingAttachment {
     uploadStatus: uploadStatus ?? this.uploadStatus,
     uploadProgress: uploadProgress ?? this.uploadProgress,
     uploadError: clearUploadError ? null : (uploadError ?? this.uploadError),
+    durationMs: durationMs ?? this.durationMs,
+    voiceId: voiceId ?? this.voiceId,
   );
 
   /// Target filesystem path on the executing node (on-device path for local
@@ -201,12 +248,18 @@ final class PdaPendingAttachment {
     final label = sizeLabel;
     return <String, Object?>{
       'id': id,
-      'kind': isImage ? 'image' : 'file',
+      'kind': isImage
+          ? 'image'
+          : isAudio
+          ? 'audio'
+          : 'file',
       'displayName': displayName,
       'path': path,
       'mimeType': mimeType,
       'byteSize': byteSize,
       if (label.isNotEmpty) 'sizeLabel': label,
+      if (durationMs != null && durationMs! > 0) 'durationMs': durationMs,
+      if (voiceId != null && voiceId!.isNotEmpty) 'voiceId': voiceId,
     };
   }
 }

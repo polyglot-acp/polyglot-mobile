@@ -14,14 +14,19 @@ import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 
 class MainActivity : FlutterActivity() {
     private lateinit var attachmentPicker: AttachmentPickerHelper
+    private lateinit var voiceAudioHelper: VoiceAudioHelper
     private val secretStoreHelper = SecretStoreHelper()
 
     private var attachmentsChannel: MethodChannel? = null
+    private var voiceAudioChannel: MethodChannel? = null
+    private var voicePcmEventChannel: EventChannel? = null
+    private var voicePlaybackEventChannel: EventChannel? = null
     private var secretStoreChannel: MethodChannel? = null
     private var browserChannel: MethodChannel? = null
     private var keepAliveChannel: MethodChannel? = null
@@ -57,6 +62,7 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         detachChannelsAndListeners()
         attachmentPicker = AttachmentPickerHelper(this)
+        voiceAudioHelper = VoiceAudioHelper(this)
 
         attachmentsChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
@@ -65,6 +71,29 @@ class MainActivity : FlutterActivity() {
             channel.setMethodCallHandler { call, result ->
                 attachmentPicker.handleMethodCall(call, result)
             }
+        }
+
+        voiceAudioChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            VoiceAudioHelper.METHOD_CHANNEL,
+        ).also { channel ->
+            channel.setMethodCallHandler { call, result ->
+                voiceAudioHelper.handleMethodCall(call, result)
+            }
+        }
+
+        voicePcmEventChannel = EventChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            VoiceAudioHelper.PCM_EVENT_CHANNEL,
+        ).also { channel ->
+            channel.setStreamHandler(voiceAudioHelper.pcmStreamHandler)
+        }
+
+        voicePlaybackEventChannel = EventChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            VoiceAudioHelper.PLAYBACK_EVENT_CHANNEL,
+        ).also { channel ->
+            channel.setStreamHandler(voiceAudioHelper.playbackStreamHandler)
         }
 
         secretStoreChannel = MethodChannel(
@@ -579,6 +608,15 @@ class MainActivity : FlutterActivity() {
 
         attachmentsChannel?.setMethodCallHandler(null)
         attachmentsChannel = null
+        voiceAudioChannel?.setMethodCallHandler(null)
+        voiceAudioChannel = null
+        voicePcmEventChannel?.setStreamHandler(null)
+        voicePcmEventChannel = null
+        voicePlaybackEventChannel?.setStreamHandler(null)
+        voicePlaybackEventChannel = null
+        if (::voiceAudioHelper.isInitialized) {
+            voiceAudioHelper.dispose()
+        }
         secretStoreChannel?.setMethodCallHandler(null)
         secretStoreChannel = null
         browserChannel?.setMethodCallHandler(null)
@@ -607,5 +645,18 @@ class MainActivity : FlutterActivity() {
             return
         }
         super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        if (::voiceAudioHelper.isInitialized &&
+            voiceAudioHelper.handlePermissionResult(requestCode, permissions, grantResults)
+        ) {
+            return
+        }
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
     }
 }
