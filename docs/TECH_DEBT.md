@@ -14,6 +14,10 @@ Track intentional shortcuts and verified device-level operational gaps here befo
      2. **OEM ROM policy & Play Store distribution:** Aggressive OEM task killers still require the user to complete the Settings OEM checklist manually, and any future `targetSdk` bump for Play Store distribution will require formal Play Console justification for `specialUse`.
    - **Recommended workflow for unattended / long-running timers:** Switch Keep-Alive to `L2 (Standby Node)` or `L3 (Workstation)`, complete the Settings OEM checklist, and keep long-lived remote jobs inside remote `tmux`.
 
+2. **Active Background Task / Timer Blocks Seamless Foreground Chat Continuation (`lib/ui/chat_screen_composer.dart`, `lib/state/pda_controller_prompts.dart`, `lib/state/pda_session_mirror_reducer.dart`)**
+   - **Observed device symptom:** When an agent schedules an in-session background task or timer (e.g. `schedule` tool), the mobile UI treats the session as actively busy / occupied in the foreground composer flow. Sending the next user turn requires interrupting/cancelling the active background task (triggering `[Notice] All your subagents and background tasks have been stopped due to user force cancellation`) rather than letting the background timer coexist cleanly with normal conversational turns.
+   - **Target fix:** Decouple **detached background tasks / timers** (`backgroundTasks`) from **foreground turn lock** in mobile composer/session-status UX so users can keep chatting smoothly while background timers or subagents stay alive, with an explicit per-task cancel action instead of implicit force-cancellation on next prompt.
+
 ## Resolved
 
 - **Per-Session Chain-of-Thought (CoT) Visibility Isolation (`lib/state/pda_settings_store.dart`, `lib/state/pda_mcp_app_dispatch.dart`, `lib/ui/chat_screen.dart`):**
