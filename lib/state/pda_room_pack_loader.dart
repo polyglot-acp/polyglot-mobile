@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -465,7 +466,8 @@ final class PdaRoomPackLoader {
   String? _loadedPath;
   DateTime? _loadedModified;
   int? _loadedLength;
-  int _reloadGeneration = 0;
+  Future<bool>? _inFlightReload;
+  bool _rerunRequested = false;
 
   /// Currently loaded local overlay, or `null` when absent/invalid.
   PdaRoomPackData? get currentPack => _currentPack;
@@ -519,71 +521,108 @@ final class PdaRoomPackLoader {
     return candidates;
   }
 
-  /// Checks candidate overlay files using lightweight `stat()` checks and
-  /// reloads only when the active file path, mtime, or byte size changed.
+  /// Checks candidate overlay files using lightweight `stat()` checks (following
+  /// symlinks to inspect the real target file's path, mtime, and byte size) and
+  /// reloads only when the resolved target file changed.
   ///
-  /// Uses a monotonic generation token so overlapping reloads completing out of
-  /// order can never overwrite newer state with stale data.
+  /// Serializes overlapping calls via single-flight coalescing: if another
+  /// reload is already in flight, schedules one trailing pass after it finishes
+  /// so concurrent calls can never clobber newer state with stale data or
+  /// starve under rapid event bursts.
   ///
   /// Returns `true` when [currentPack] changed. Never throws.
-  Future<bool> reloadIfChanged() async {
-    final gen = ++_reloadGeneration;
+  Future<bool> reloadIfChanged() {
+    final existing = _inFlightReload;
+    if (existing != null) {
+      _rerunRequested = true;
+      return existing;
+    }
+    final completer = Completer<bool>();
+    _inFlightReload = completer.future;
+    unawaited(_runCoalescedReload(completer));
+    return completer.future;
+  }
+
+  Future<void> _runCoalescedReload(Completer<bool> completer) async {
+    final initialPack = _currentPack;
+    var stagedPack = initialPack;
+    var changed = false;
+    try {
+      do {
+        _rerunRequested = false;
+        stagedPack = await _reloadOnce(stagedPack);
+      } while (_rerunRequested);
+      _currentPack = stagedPack;
+      changed = _currentPack != initialPack;
+    } catch (_) {
+      changed = false;
+    } finally {
+      _inFlightReload = null;
+      if (!completer.isCompleted) {
+        completer.complete(changed);
+      }
+    }
+  }
+
+  Future<PdaRoomPackData?> _reloadOnce(PdaRoomPackData? current) async {
     try {
       final candidates = await _resolveCandidates();
-      if (gen != _reloadGeneration) return false;
-      File? activeFile;
+      String? activeResolvedPath;
       FileStat? activeStat;
       for (final file in candidates) {
         try {
-          final stat = await FileStat.stat(file.path);
-          if (gen != _reloadGeneration) return false;
+          // Resolve symlinks (relative or absolute) before stat() so edits to
+          // a symlinked target file or retargeted symlinks are detected
+          // accurately across both POSIX and Windows.
+          final resolvedPath = await file.resolveSymbolicLinks();
+          final stat = await FileStat.stat(resolvedPath);
           if (stat.type == FileSystemEntityType.file) {
-            activeFile = file;
+            activeResolvedPath = resolvedPath;
             activeStat = stat;
             break;
           }
         } catch (_) {
-          // Ignore inaccessible candidate paths.
+          // Ignore missing, dangling symlink, or inaccessible candidate paths.
         }
       }
-      if (gen != _reloadGeneration) return false;
 
-      if (activeFile == null || activeStat == null) {
-        final hadPack = _currentPack != null;
-        _currentPack = null;
+      if (activeResolvedPath == null || activeStat == null) {
         _loadedPath = null;
         _loadedModified = null;
         _loadedLength = null;
-        return hadPack;
+        return null;
       }
 
-      if (_loadedPath == activeFile.path &&
+      if (_loadedPath == activeResolvedPath &&
           _loadedModified == activeStat.modified &&
           _loadedLength == activeStat.size) {
-        return false;
+        return current;
       }
 
       PdaRoomPackData? nextPack;
       if (activeStat.size > 0 && activeStat.size <= _maxFileBytes) {
+        final List<int> bytes;
         try {
-          final raw = await activeFile.readAsString();
-          if (gen != _reloadGeneration) return false;
-          nextPack = PdaRoomPackData.tryParseJsonString(raw);
+          bytes = await File(activeResolvedPath).readAsBytes();
         } catch (_) {
-          if (gen != _reloadGeneration) return false;
+          // Transient I/O failure (e.g. mid-write sharing violation or atomic
+          // rename race): keep the current pack and stat cache intact so the
+          // next event retries cleanly.
+          return current;
+        }
+        try {
+          nextPack = PdaRoomPackData.tryParseJsonString(utf8.decode(bytes));
+        } on FormatException {
           nextPack = null;
         }
       }
-      if (gen != _reloadGeneration) return false;
 
-      final changed = _currentPack != nextPack;
-      _currentPack = nextPack;
-      _loadedPath = activeFile.path;
+      _loadedPath = activeResolvedPath;
       _loadedModified = activeStat.modified;
       _loadedLength = activeStat.size;
-      return changed;
+      return nextPack;
     } catch (_) {
-      return false;
+      return current;
     }
   }
 }

@@ -167,6 +167,7 @@ final class PdaController extends ChangeNotifier {
             return rt.isEmpty ? null : p.join(rt, 'home');
           },
         );
+    _lastNotifiedRoomPack = _roomPackLoader.currentPack;
     _mirrors = PdaSessionMirrorStore(
       findKnownSessionHeader: (nodeId, sessionId) {
         if (isLocalNode(nodeId)) {
@@ -313,6 +314,7 @@ final class PdaController extends ChangeNotifier {
   late final PhoneUseService _phoneUse;
   late final bool _ownsPhoneUse;
   late final PdaRoomPackLoader _roomPackLoader;
+  PdaRoomPackData? _lastNotifiedRoomPack;
   bool _terminalBusy = false;
   String _terminalBusyLabel = '';
   int _containerInstallCount = 0;
@@ -522,9 +524,13 @@ final class PdaController extends ChangeNotifier {
         }
       case HubMessageType.sessionSnapshot:
         _mirrors.handleSessionSnapshot(env);
+        unawaited(refreshRoomPack());
       case HubMessageType.sessionDelta:
         _logSessionDeltaErrors(env);
         _mirrors.handleSessionDelta(env);
+        if (_shouldRefreshRoomPackForDelta(env)) {
+          unawaited(refreshRoomPack());
+        }
       case HubMessageType.error:
         final code = (env.payload['code'] as String?)?.trim() ?? '';
         final message = (env.payload['message'] as String?)?.trim() ?? '';
@@ -564,6 +570,59 @@ final class PdaController extends ChangeNotifier {
         'Session error$sidLabel: ${detail.isNotEmpty ? detail : 'unknown error'}',
       );
     }
+  }
+
+  /// Returns `true` when [env] represents a turn/tool completion or session
+  /// return to `idle`, triggering a zero-polling event-driven `room_pack.json`
+  /// mtime check without touching hot streaming text deltas.
+  static bool _shouldRefreshRoomPackForDelta(HubEnvelope env) {
+    final ops = env.payload['ops'];
+    if (ops is! List || ops.isEmpty) return false;
+    for (final rawOp in ops) {
+      if (rawOp is! Map) continue;
+      final op = (rawOp['op'] as String?)?.trim();
+      if (op == 'entry_finalize') return true;
+      if (op == 'status_update') {
+        final status = (rawOp['status'] as String?)?.trim().toLowerCase() ?? '';
+        final activity =
+            (rawOp['activityState'] as String?)?.trim().toLowerCase() ?? '';
+        if (status == 'idle' ||
+            status == 'done' ||
+            status == 'completed' ||
+            activity == 'idle' ||
+            activity == 'done') {
+          return true;
+        }
+      } else if (op == 'tool_call_patch') {
+        final status = (rawOp['status'] as String?)?.trim().toLowerCase() ?? '';
+        if (status == 'completed' ||
+            status == 'failed' ||
+            status == 'done' ||
+            status == 'succeeded') {
+          return true;
+        }
+      } else if (op == 'entry_update' || op == 'entry_append') {
+        final entry = rawOp['entry'];
+        if (entry is Map) {
+          final type = (entry['type'] as String?)?.trim();
+          if ((type == 'local_shell' || type == 'shell_command') &&
+              entry['isRunning'] == false) {
+            return true;
+          }
+          if (type == 'tool_call') {
+            final status =
+                (entry['status'] as String?)?.trim().toLowerCase() ?? '';
+            if (status == 'completed' ||
+                status == 'failed' ||
+                status == 'done' ||
+                status == 'succeeded') {
+              return true;
+            }
+          }
+        }
+      }
+    }
+    return false;
   }
 
   void _handleMirrorChanged(PdaMirrorChangeEvent event) {

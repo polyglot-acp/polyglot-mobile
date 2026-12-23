@@ -586,16 +586,24 @@ extension PdaControllerPrompts on PdaController {
     await _settingsStore.save(_settings);
   }
 
-  /// Silently reloads the optional local `room_pack.json` overlay when its
-  /// file metadata changes, notifying UI listeners only on actual updates.
-  Future<bool> reloadRoomPack() async {
+  /// Silently checks the optional local `room_pack.json` overlay (following
+  /// symlinks) and reloads only when the resolved target path, mtime, or byte
+  /// size changed, notifying UI listeners once per actual pack transition.
+  Future<bool> refreshRoomPack() async {
     if (_disposed) return false;
     final changed = await _roomPackLoader.reloadIfChanged();
-    if (changed && !_disposed) {
+    if (_disposed) return false;
+    final current = _roomPackLoader.currentPack;
+    final notified = current != _lastNotifiedRoomPack;
+    if (notified) {
+      _lastNotifiedRoomPack = current;
       _notifySettingsChanged();
     }
-    return changed;
+    return changed || notified;
   }
+
+  /// Alias for [refreshRoomPack].
+  Future<bool> reloadRoomPack() => refreshRoomPack();
 
   Future<void> setPhoneUseEnabled(bool enabled) async {
     if (_settings.phoneUseEnabled == enabled) return;
