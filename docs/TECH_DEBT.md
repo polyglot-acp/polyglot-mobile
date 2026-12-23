@@ -2,17 +2,23 @@
 
 Track intentional shortcuts and verified device-level operational gaps here before scheduling implementation waves.
 
-## Active Debt
+## Active Debt / Upstream Boundaries
 
-1. **[HIGH PRIORITY] Background Keep-Alive Blind Spot for Agent Background Tasks & Scheduled Timers (`lib/state/pda_keep_alive_coordinator.dart`, `android/.../LocalKeepAliveService.kt`)**
-   - **Observed symptom:** Under the default `L1 (Task Guard)` sleep tier, `PdaKeepAliveCoordinator` releases `LocalKeepAliveService` and wake locks 25 seconds (`kKeepAliveIdleGraceDuration`) after the last foreground turn finishes. When an on-device agent session still holds pending `schedule` timers, subagents, or async background tasks while the screen is locked, dropping FGS demotes the process out of `PERCEPTIBLE_APP` (`oom_score_adj=200`), causing aggressive OEM background managers / Android Doze to send `SIGTERM` to `acp-server` within ~10 minutes and wipe in-memory timers/tasks.
-   - **Target fixes:**
-     1. **Background-workload awareness in L1:** Extend `PdaKeepAliveCoordinator` workload tracking beyond foreground turn streaming so active local agent background tasks, subagents, and pending `schedule` timers keep FGS (and optional `WakeLock`) active until completion or explicit cancellation.
-     2. **FGS type for long-lived workstation sessions:** `LocalKeepAliveService` currently declares `foregroundServiceType="dataSync"`, which carries a 6-hour rolling quota timeout on Android 15+ (`onTimeout`). Evaluate migrating long-running local terminal/agent hosting (`L2`/`L3`) to `specialUse` (with proper `PROPERTY_SPECIAL_USE_FGS_SUBTYPE` declaration) if `targetSdk` is bumped beyond the current `targetSdk = 28` sideload profile.
-     3. **In-app OEM keep-alive checklist:** Surface a compact diagnostic checklist in Keep-Alive settings guiding users through battery-optimization exemption, unrestricted background activity / auto-start, and Android's "Disable child process restrictions" (`PhantomProcessKiller` protection for PRoot child processes).
-   - **Workaround until fixed:** Switch Keep-Alive tier to `L2 (Standby Node)` or `L3 (Workstation)`, exempt the app in OS battery/background settings, and run long-lived remote jobs inside remote `tmux` rather than holding a phone-side blocking SSH process.
+1. **Background Keep-Alive — Upstream Provider-Private Timer Visibility & OS/OEM Limits (`lib/state/pda_keep_alive_coordinator.dart`, `android/.../LocalKeepAliveService.kt`)**
+   - **What is now shipped:**
+     1. **L1 background-workload awareness (zero polling):** `PdaSessionMirrorStore`, `PdaController._syncKeepAliveWorkload`, and `LocalAcpdService` now track `acpd-core`'s `backgroundTasks` snapshot field and `background_tasks_replace` delta op alongside active foreground turns, queued/steered prompts, active side branches, running `local_shell`/`tool_call` entries, and Linux Terminal commands. `LocalAcpdService` also suppresses its 10-minute idle child-process disconnect while a tracked background task is running.
+     2. **API 34+ `specialUse` FGS hardening (preserving `targetSdk = 28` sideload profile):** `AndroidManifest.xml` declares `FOREGROUND_SERVICE_SPECIAL_USE`, `foregroundServiceType="specialUse|dataSync"`, and `PROPERTY_SPECIAL_USE_FGS_SUBTYPE`; `LocalKeepAliveService.kt` prefers `FOREGROUND_SERVICE_TYPE_SPECIAL_USE` on Android 14+ with an automatic `try/catch` fallback to `dataSync` (and keeps `onTimeout` compliance wired back to `PdaKeepAliveCoordinator.handleNativeTimeout`).
+     3. **In-app OEM Keep-Alive checklist:** Settings now surfaces battery-optimization whitelist status (`Allow`), App Info shortcut for unrestricted background/auto-start, and Developer Options shortcut for "Disable child process restrictions" (`PhantomProcessKiller` protection for Ubuntu PRoot child processes), plus clear L2/L3 guidance for long scheduled jobs.
+   - **Remaining upstream / OS boundaries (not solvable in mobile UI without polling hacks):**
+     1. **Opaque provider-internal timers:** `acpd-core` only classifies detached timers/cron/daemons/subagents that surface through ACP tool calls (`schedule`, `CronCreate`, `Monitor`, `IsDaemon`, etc.) or ACP v2 `state_update.background` / `_meta.asyncTasks`. If a provider holds an internal timer without emitting ACP background-task metadata, L1 cannot observe it; upstream ACP / agent runtimes must expose live background-task state explicitly.
+     2. **OEM ROM policy & Play Store distribution:** Aggressive OEM task killers still require the user to complete the Settings OEM checklist manually, and any future `targetSdk` bump for Play Store distribution will require formal Play Console justification for `specialUse`.
+   - **Recommended workflow for unattended / long-running timers:** Switch Keep-Alive to `L2 (Standby Node)` or `L3 (Workstation)`, complete the Settings OEM checklist, and keep long-lived remote jobs inside remote `tmux`.
 
-2. **Chain-of-Thought (CoT) Visibility Toggle Is App-Global Instead of Session-Scoped (`lib/state/pda_mcp_app_dispatch.dart`, `showChainOfThought` / `polyglot_set_cot_visibility`)**
-   - **Current state:** Both the top-bar CoT toggle and the `polyglot_set_cot_visibility` MCP tool mutate a single app-wide `showChainOfThought` preference (`delegate.setShowChainOfThought`). When multiple concurrent sessions have different visibility needs (e.g., an engineering debugging session wanting CoT visible while a casual chat session hides it), toggling CoT in one session overwrites the other.
-   - **Target fix:** Support per-session CoT visibility state (falling back to the app-wide default when unset), persist it alongside session metadata, and pass `callerSessionId` (plus optional explicit `sessionId` / `scope` argument) through `polyglot_set_cot_visibility` so UI toggles and agent calls stay isolated per session (coordinate schema parity with upstream desktop `polyglot-client` / `polyglot_core`).
+## Resolved
+
+- **Per-Session Chain-of-Thought (CoT) Visibility Isolation (`lib/state/pda_settings_store.dart`, `lib/state/pda_mcp_app_dispatch.dart`, `lib/ui/chat_screen.dart`):**
+  - App-wide `showChainOfThought` in Settings remains the default; per-session overrides (`sessionChainOfThoughtOverrides`) are persisted per `sessionId` and cleaned up on session deletion.
+  - `ChatScreen` top-bar CoT toggle reads/writes only the active session; `polyglot_set_cot_visibility` defaults to `args['sessionId'] ?? callerSessionId` (with optional `scope: 'global'` and backward-compatible global fallback when no session ID is present).
+  - *Optional cross-repo follow-up:* Mirror the `sessionId` / `scope` schema parameters in upstream desktop `polyglot-client` if desktop adds per-session CoT overrides.
+
 

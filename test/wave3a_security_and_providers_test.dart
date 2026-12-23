@@ -50,6 +50,9 @@ final class _MinimalMcpDelegate implements PdaMcpDelegate {
   bool showChainOfThought = true;
 
   @override
+  bool showChainOfThoughtForSession(String? sessionId) => showChainOfThought;
+
+  @override
   List<HubNodeInfo> get allNodes => const <HubNodeInfo>[];
 
   @override
@@ -104,6 +107,12 @@ final class _MinimalMcpDelegate implements PdaMcpDelegate {
   Future<void> setShowChainOfThought(bool visible) async {
     showChainOfThought = visible;
   }
+
+  @override
+  Future<void> setSessionShowChainOfThought(
+    String sessionId,
+    bool visible,
+  ) async {}
 
   @override
   Future<void> sendLocalPrompt({

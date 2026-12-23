@@ -99,6 +99,12 @@ extension PdaControllerSessionActions on PdaController {
       );
     }
     _mirrors.removeMirror(nodeId, sessionId);
+    final nextSettings = _settings.withoutSessionChainOfThought(sessionId);
+    if (!identical(nextSettings, _settings)) {
+      _settings = nextSettings;
+      unawaited(_settingsStore.save(_settings));
+      _notifySettingsChanged();
+    }
     _notifyNodesChanged();
   }
 }

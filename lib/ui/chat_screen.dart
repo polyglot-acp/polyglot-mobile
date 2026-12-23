@@ -171,7 +171,8 @@ final class _ChatScreenState extends State<ChatScreen> {
             if (replyBranch != null) break;
           }
         }
-        final showChainOfThought = widget.controller.showChainOfThought;
+        final showChainOfThought = widget.controller
+            .showChainOfThoughtForSession(widget.sessionId);
         final allEntries =
             mirror?.entries ?? const <HubRemoteTranscriptEntry>[];
         final rawMainlineEntries = filterEntriesForBranch(
@@ -351,7 +352,8 @@ final class _ChatScreenState extends State<ChatScreen> {
                         : colors.textMuted,
                   ),
                   onPressed: () => unawaited(
-                    widget.controller.setShowChainOfThought(
+                    widget.controller.setSessionShowChainOfThought(
+                      widget.sessionId,
                       !showChainOfThought,
                     ),
                   ),

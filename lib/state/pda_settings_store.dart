@@ -187,6 +187,7 @@ final class PdaSettings {
     this.shareAsRelayNode = false,
     this.modelCompactionPolicies = const <String, ModelCompactionPolicy>{},
     this.showChainOfThought = true,
+    this.sessionChainOfThoughtOverrides = const <String, bool>{},
   });
 
   factory PdaSettings.fromJson(Map<String, Object?> json) {
@@ -203,6 +204,17 @@ final class PdaSettings {
         if (!policy.isNativeDefault) {
           policies[key] = policy;
         }
+      }
+    }
+
+    final cotOverrides = <String, bool>{};
+    final rawCotOverrides = json['sessionChainOfThoughtOverrides'];
+    if (rawCotOverrides is Map<Object?, Object?>) {
+      for (final entry in rawCotOverrides.entries) {
+        final key = entry.key?.toString().trim() ?? '';
+        final val = entry.value;
+        if (key.isEmpty || val is! bool) continue;
+        cotOverrides[key] = val;
       }
     }
 
@@ -234,6 +246,9 @@ final class PdaSettings {
       showChainOfThought: json['showChainOfThought'] is bool
           ? json['showChainOfThought']! as bool
           : true,
+      sessionChainOfThoughtOverrides: Map<String, bool>.unmodifiable(
+        cotOverrides,
+      ),
     );
   }
 
@@ -270,10 +285,53 @@ final class PdaSettings {
   /// (`ADR 0009 v2`).
   final Map<String, ModelCompactionPolicy> modelCompactionPolicies;
 
-  /// Pure display preference controlling whether model reasoning (`thought` /
-  /// `agent_thought`) blocks render in transcripts and inline side branches.
-  /// Underlying entries remain persisted so toggling back on reveals history.
+  /// App-wide default display preference controlling whether model reasoning
+  /// (`thought` / `agent_thought`) blocks render in transcripts and inline side
+  /// branches when a session has no explicit override. Underlying entries
+  /// remain persisted so toggling back on reveals history.
   final bool showChainOfThought;
+
+  /// Per-session CoT visibility overrides keyed by `sessionId`, isolating
+  /// individual chats from the global [showChainOfThought] default.
+  final Map<String, bool> sessionChainOfThoughtOverrides;
+
+  /// Resolves the effective CoT visibility for [sessionId], falling back to
+  /// the global [showChainOfThought] default when unset or empty.
+  bool showChainOfThoughtForSession(String? sessionId) {
+    final clean = sessionId?.trim() ?? '';
+    if (clean.isEmpty) return showChainOfThought;
+    return sessionChainOfThoughtOverrides[clean] ?? showChainOfThought;
+  }
+
+  /// Returns a copy with an explicit per-session CoT visibility override set
+  /// for [sessionId].
+  PdaSettings withSessionChainOfThought(String sessionId, bool visible) {
+    final clean = sessionId.trim();
+    if (clean.isEmpty) return this;
+    if (sessionChainOfThoughtOverrides.containsKey(clean) &&
+        sessionChainOfThoughtOverrides[clean] == visible) {
+      return this;
+    }
+    final next = Map<String, bool>.from(sessionChainOfThoughtOverrides)
+      ..[clean] = visible;
+    return copyWith(
+      sessionChainOfThoughtOverrides: Map<String, bool>.unmodifiable(next),
+    );
+  }
+
+  /// Returns a copy with any stored per-session CoT override removed for
+  /// [sessionId].
+  PdaSettings withoutSessionChainOfThought(String sessionId) {
+    final clean = sessionId.trim();
+    if (clean.isEmpty || !sessionChainOfThoughtOverrides.containsKey(clean)) {
+      return this;
+    }
+    final next = Map<String, bool>.from(sessionChainOfThoughtOverrides)
+      ..remove(clean);
+    return copyWith(
+      sessionChainOfThoughtOverrides: Map<String, bool>.unmodifiable(next),
+    );
+  }
 
   bool get isPaired => serverUrl.trim().isNotEmpty && token.trim().isNotEmpty;
 
@@ -394,6 +452,7 @@ final class PdaSettings {
     bool? shareAsRelayNode,
     Map<String, ModelCompactionPolicy>? modelCompactionPolicies,
     bool? showChainOfThought,
+    Map<String, bool>? sessionChainOfThoughtOverrides,
   }) => PdaSettings(
     serverUrl: serverUrl ?? this.serverUrl,
     token: token ?? this.token,
@@ -407,6 +466,8 @@ final class PdaSettings {
     modelCompactionPolicies:
         modelCompactionPolicies ?? this.modelCompactionPolicies,
     showChainOfThought: showChainOfThought ?? this.showChainOfThought,
+    sessionChainOfThoughtOverrides:
+        sessionChainOfThoughtOverrides ?? this.sessionChainOfThoughtOverrides,
   );
 
   PdaSettings clearPairing() => copyWith(
@@ -430,6 +491,8 @@ final class PdaSettings {
           entry.key: entry.value.toJson(),
       },
     'showChainOfThought': showChainOfThought,
+    if (sessionChainOfThoughtOverrides.isNotEmpty)
+      'sessionChainOfThoughtOverrides': sessionChainOfThoughtOverrides,
   };
 }
 

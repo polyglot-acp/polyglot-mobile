@@ -190,8 +190,8 @@ final class SettingsReasoningToggleRow extends StatelessWidget {
           const SizedBox(height: 4),
           Text(
             enabled
-                ? 'Displays model reasoning steps in conversations and side branches.'
-                : 'Hides model reasoning steps from view. Saved reasoning stays intact.',
+                ? 'Default on for conversations and side branches. Each chat top bar can override independently.'
+                : 'Default off for conversations. Individual chats can still toggle reasoning on without mutating history.',
             style: PolyglotTypography.uiLabel(c.textMuted, size: 11.5),
           ),
         ],

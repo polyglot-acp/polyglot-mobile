@@ -34,62 +34,135 @@ extension PdaControllerPrompts on PdaController {
     _syncKeepAliveWorkload();
   }
 
+  static String _backgroundTaskLabel(PdaBackgroundTask task) {
+    final title = task.title.trim();
+    final prefix = switch (task.kind) {
+      'timer' || 'cron' => 'Scheduled timer',
+      'subagent' => 'Subagent running',
+      'monitor' => 'Monitor active',
+      'daemon' => 'Background daemon',
+      'terminal' => 'Background command',
+      _ => 'Background task',
+    };
+    if (title.isEmpty || title.toLowerCase() == prefix.toLowerCase()) {
+      return prefix;
+    }
+    return '$prefix · $title';
+  }
+
   void _syncKeepAliveWorkload() {
     if (_disposed) return;
     _keepAliveSyncCount++;
     var activeLocalTurns = 0;
+    var activeBackgroundTasks = 0;
     var queuedLocalCount = 0;
     var activeLabel = '';
+    var backgroundLabel = '';
+
+    void inspectLocalSession(
+      String nodeId,
+      String sessionId, {
+      String? headerStatus,
+    }) {
+      final resolved = resolveRunStatus(nodeId, sessionId);
+      final rt = _mirrors.runtimeStateFor(nodeId, sessionId);
+      if (!rt.isQueuePaused) {
+        queuedLocalCount += rt.queuedPrompts.length;
+      }
+      queuedLocalCount += rt.steerBufferedPrompts.length;
+
+      final branchRunning = rt.sideBranches.any((b) => b.isRunning);
+      final runningTasks = rt.backgroundTasks
+          .where((task) => task.isRunning)
+          .toList(growable: false);
+      if (runningTasks.isNotEmpty) {
+        activeBackgroundTasks += runningTasks.length;
+        if (backgroundLabel.isEmpty) {
+          backgroundLabel = _backgroundTaskLabel(runningTasks.first);
+        }
+      }
+
+      final mirror = _mirrors.mirrorFor(nodeId, sessionId);
+      var runningEntryLabel = '';
+      if (mirror != null) {
+        for (var i = mirror.entries.length - 1; i >= 0; i--) {
+          final entry = mirror.entries[i];
+          if ((entry.type == 'local_shell' || entry.type == 'shell_command') &&
+              entry.isRunning) {
+            runningEntryLabel = 'Running shell command';
+            break;
+          }
+          if (entry.type == 'tool_call' &&
+              (entry.status == 'in_progress' || entry.status == 'pending')) {
+            final toolTitle = entry.title?.trim() ?? '';
+            runningEntryLabel = toolTitle.isNotEmpty
+                ? 'Running · $toolTitle'
+                : 'Running tool';
+            break;
+          }
+        }
+      }
+
+      final status = headerStatus ?? mirror?.header?.status ?? '';
+      if (resolved.isActive ||
+          branchRunning ||
+          runningEntryLabel.isNotEmpty ||
+          resolved.phase == PdaRunPhase.needsApproval ||
+          status == 'running' ||
+          status == 'connecting' ||
+          status == 'needs_permission') {
+        activeLocalTurns++;
+        if (activeLabel.isEmpty) {
+          if (resolved.isActive) {
+            activeLabel = resolved.label;
+          } else if (runningEntryLabel.isNotEmpty) {
+            activeLabel = runningEntryLabel;
+          } else if (branchRunning) {
+            activeLabel = 'Running side branch';
+          } else if (resolved.phase == PdaRunPhase.needsApproval ||
+              status == 'needs_permission') {
+            activeLabel = 'Waiting for approval';
+          }
+        }
+      }
+    }
 
     final localSessions =
         _localAcpd?.localNode?.sessions ?? const <HubRemoteSession>[];
     final seenLocalIds = <String>{};
     for (final s in localSessions) {
       seenLocalIds.add(s.id);
-      final resolved = resolveRunStatus(kLocalPhoneNodeId, s.id);
-      final rt = _mirrors.runtimeStateFor(kLocalPhoneNodeId, s.id);
-      if (!rt.isQueuePaused) {
-        queuedLocalCount += rt.queuedPrompts.length;
-      }
-      final branchRunning = rt.sideBranches.any((b) => b.isRunning);
-      if (resolved.isActive ||
-          branchRunning ||
-          resolved.phase == PdaRunPhase.needsApproval ||
-          s.status == 'running' ||
-          s.status == 'connecting' ||
-          s.status == 'needs_permission') {
-        activeLocalTurns++;
-        if (activeLabel.isEmpty) {
-          activeLabel = resolved.isActive
-              ? resolved.label
-              : 'Running side branch';
-        }
-      }
+      inspectLocalSession(kLocalPhoneNodeId, s.id, headerStatus: s.status);
     }
     for (final mirror in _mirrors.mirrors.values) {
       if (!isLocalNode(mirror.nodeId) ||
           seenLocalIds.contains(mirror.sessionId)) {
         continue;
       }
-      final resolved = resolveRunStatus(mirror.nodeId, mirror.sessionId);
-      final rt = _mirrors.runtimeStateFor(mirror.nodeId, mirror.sessionId);
-      if (!rt.isQueuePaused) {
-        queuedLocalCount += rt.queuedPrompts.length;
-      }
-      if (resolved.isActive || resolved.phase == PdaRunPhase.needsApproval) {
-        activeLocalTurns++;
-        if (activeLabel.isEmpty) {
-          activeLabel = resolved.label;
-        }
-      }
+      seenLocalIds.add(mirror.sessionId);
+      inspectLocalSession(mirror.nodeId, mirror.sessionId);
     }
 
-    final busy = activeLocalTurns > 0 || queuedLocalCount > 0 || _terminalBusy;
+    final busy =
+        activeLocalTurns > 0 ||
+        activeBackgroundTasks > 0 ||
+        queuedLocalCount > 0 ||
+        _terminalBusy;
     String summary = '';
     if (activeLocalTurns > 0) {
       summary = activeLabel.isNotEmpty
           ? activeLabel
           : '$activeLocalTurns local turn(s) active';
+      if (activeBackgroundTasks > 0) {
+        summary = '$summary · $activeBackgroundTasks bg task(s)';
+      }
+      if (queuedLocalCount > 0) {
+        summary = '$summary · $queuedLocalCount queued';
+      }
+    } else if (activeBackgroundTasks > 0) {
+      summary = backgroundLabel.isNotEmpty
+          ? backgroundLabel
+          : '$activeBackgroundTasks background task(s) active';
       if (queuedLocalCount > 0) {
         summary = '$summary · $queuedLocalCount queued';
       }
@@ -429,11 +502,39 @@ extension PdaControllerPrompts on PdaController {
     await _settingsStore.save(_settings);
   }
 
-  /// Toggles pure display visibility of model chain-of-thought (`thought` /
-  /// `agent_thought`) blocks across transcripts and inline side branches.
+  /// Toggles the app-wide default display visibility of model chain-of-thought
+  /// (`thought` / `agent_thought`) blocks for sessions without an explicit
+  /// per-session override.
   Future<void> setShowChainOfThought(bool enabled) async {
     if (_settings.showChainOfThought == enabled) return;
     _settings = _settings.copyWith(showChainOfThought: enabled);
+    _notifySettingsChanged();
+    await _settingsStore.save(_settings);
+  }
+
+  /// Sets an isolated per-session chain-of-thought visibility override for
+  /// [sessionId] without modifying the global default or sibling sessions.
+  Future<void> setSessionShowChainOfThought(
+    String sessionId,
+    bool visible,
+  ) async {
+    final clean = sessionId.trim();
+    if (clean.isEmpty) return;
+    final next = _settings.withSessionChainOfThought(clean, visible);
+    if (identical(next, _settings)) return;
+    _settings = next;
+    _notifySettingsChanged();
+    await _settingsStore.save(_settings);
+  }
+
+  /// Removes any persisted per-session chain-of-thought override for
+  /// [sessionId] (for example when the session is deleted).
+  Future<void> clearSessionShowChainOfThought(String sessionId) async {
+    final clean = sessionId.trim();
+    if (clean.isEmpty) return;
+    final next = _settings.withoutSessionChainOfThought(clean);
+    if (identical(next, _settings)) return;
+    _settings = next;
     _notifySettingsChanged();
     await _settingsStore.save(_settings);
   }

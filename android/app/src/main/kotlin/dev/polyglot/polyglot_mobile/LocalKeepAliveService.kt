@@ -44,6 +44,7 @@ class LocalKeepAliveService : Service() {
             releaseLocks()
             stopForegroundCompat()
             serviceRunning = false
+            activeFgsType = ""
             timedOut = false
             stopSelf(startId)
             return START_NOT_STICKY
@@ -63,6 +64,7 @@ class LocalKeepAliveService : Service() {
                 releaseLocks()
                 stopForegroundCompat()
                 serviceRunning = false
+                activeFgsType = ""
                 stopSelf(startId)
                 return START_NOT_STICKY
             }
@@ -96,18 +98,45 @@ class LocalKeepAliveService : Service() {
 
         ensureNotificationChannel()
         val notification = buildNotification(reason)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        startForegroundCompat(notification)
+        serviceRunning = true
+        updateLocks(holdWakeLock = holdWakeLock, holdWifiLock = holdWifiLock)
+        return if (sticky) START_STICKY else START_NOT_STICKY
+    }
+
+    private fun startForegroundCompat(notification: Notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            try {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+                )
+                activeFgsType = "specialUse"
+                return
+            } catch (err: Exception) {
+                Log.w(
+                    TAG,
+                    "specialUse FGS start failed (${err.javaClass.simpleName}: ${err.message}); falling back to dataSync.",
+                )
+            }
             startForeground(
                 NOTIFICATION_ID,
                 notification,
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
             )
+            activeFgsType = "dataSync"
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+            )
+            activeFgsType = "dataSync"
         } else {
             startForeground(NOTIFICATION_ID, notification)
+            activeFgsType = "legacy"
         }
-        serviceRunning = true
-        updateLocks(holdWakeLock = holdWakeLock, holdWifiLock = holdWifiLock)
-        return if (sticky) START_STICKY else START_NOT_STICKY
     }
 
     /**
@@ -135,6 +164,7 @@ class LocalKeepAliveService : Service() {
         releaseLocks()
         stopForegroundCompat()
         serviceRunning = false
+        activeFgsType = ""
         timedOut = true
         lastTimeoutAtMs = System.currentTimeMillis()
         lastTimeoutFgsType = fgsType
@@ -146,6 +176,7 @@ class LocalKeepAliveService : Service() {
         releaseLocks()
         stopForegroundCompat()
         serviceRunning = false
+        activeFgsType = ""
         super.onDestroy()
     }
 
@@ -332,6 +363,10 @@ class LocalKeepAliveService : Service() {
             private set
 
         @Volatile
+        var activeFgsType: String = ""
+            private set
+
+        @Volatile
         var wakeLockHeld: Boolean = false
             private set
 
@@ -463,6 +498,7 @@ class LocalKeepAliveService : Service() {
         fun stop(context: Context) {
             clearPersistedState(context)
             serviceRunning = false
+            activeFgsType = ""
             wakeLockHeld = false
             wifiLockHeld = false
             timedOut = false

@@ -127,6 +127,9 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
     final parsedSideBranches = env.payload.containsKey('sideBranches')
         ? PdaSideBranch.listFromJson(env.payload['sideBranches'])
         : (_runtimeStates[key]?.sideBranches ?? const <PdaSideBranch>[]);
+    final parsedBackgroundTasks = env.payload.containsKey('backgroundTasks')
+        ? PdaBackgroundTask.listFromJson(env.payload['backgroundTasks'])
+        : (_runtimeStates[key]?.backgroundTasks ?? const <PdaBackgroundTask>[]);
     final parsedCommands = env.payload.containsKey('availableCommands')
         ? PdaSessionMirrorStore._parseCommands(env.payload['availableCommands'])
         : (providerChanged
@@ -145,6 +148,7 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
       steerBufferedPrompts: steerBuffered,
       plan: List<Map<String, Object?>>.unmodifiable(parsedPlan),
       sideBranches: parsedSideBranches,
+      backgroundTasks: parsedBackgroundTasks,
       availableCommands: parsedCommands,
     );
 
@@ -496,6 +500,13 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
           if (op['sideBranches'] is List) {
             runtimeState = runtimeState.copyWith(
               sideBranches: PdaSideBranch.listFromJson(op['sideBranches']),
+            );
+          }
+        case 'background_tasks_replace':
+          final rawTasks = op['tasks'] ?? op['backgroundTasks'];
+          if (rawTasks is List) {
+            runtimeState = runtimeState.copyWith(
+              backgroundTasks: PdaBackgroundTask.listFromJson(rawTasks),
             );
           }
       }

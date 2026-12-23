@@ -34,6 +34,17 @@ final class _FakeMcpDelegate implements PdaMcpDelegate {
   @override
   bool showChainOfThought = true;
 
+  final Map<String, bool> sessionCotOverrides = <String, bool>{};
+
+  @override
+  bool showChainOfThoughtForSession(String? sessionId) {
+    final clean = sessionId?.trim() ?? '';
+    if (clean.isNotEmpty && sessionCotOverrides.containsKey(clean)) {
+      return sessionCotOverrides[clean]!;
+    }
+    return showChainOfThought;
+  }
+
   @override
   List<HubNodeInfo> allNodes;
 
@@ -89,6 +100,14 @@ final class _FakeMcpDelegate implements PdaMcpDelegate {
   }
 
   @override
+  Future<void> setSessionShowChainOfThought(
+    String sessionId,
+    bool visible,
+  ) async {
+    sessionCotOverrides[sessionId] = visible;
+  }
+
+  @override
   Future<HubRemoteSession> createSession({
     required String nodeId,
     String? agentId,
@@ -109,6 +128,7 @@ final class _FakeMcpDelegate implements PdaMcpDelegate {
   @override
   Future<void> deleteLocalSession(String sessionId) async {
     localSessionRecords.remove(sessionId);
+    sessionCotOverrides.remove(sessionId);
   }
 
   @override
@@ -375,6 +395,7 @@ void main() {
       );
       final cotQueryBody = _decodeToolResultJson(cotQuery.body);
       expect(cotQueryBody['ok'], isTrue);
+      expect(cotQueryBody['scope'], 'global');
       expect(cotQueryBody['showChainOfThought'], isTrue);
       expect(cotQueryBody['changed'], isFalse);
 
@@ -393,6 +414,7 @@ void main() {
       );
       final cotHideBody = _decodeToolResultJson(cotHide.body);
       expect(cotHideBody['ok'], isTrue);
+      expect(cotHideBody['scope'], 'global');
       expect(cotHideBody['showChainOfThought'], isFalse);
       expect(cotHideBody['previous'], isTrue);
       expect(cotHideBody['changed'], isTrue);
@@ -413,6 +435,7 @@ void main() {
       );
       final cotShowBody = _decodeToolResultJson(cotShow.body);
       expect(cotShowBody['ok'], isTrue);
+      expect(cotShowBody['scope'], 'global');
       expect(cotShowBody['showChainOfThought'], isTrue);
       expect(delegate.showChainOfThought, isTrue);
 
@@ -457,6 +480,123 @@ void main() {
       expect((sessionsBody['sessions']! as List).length, 2);
       expect(sessionsBody['remoteNodesSummary'], isA<List<Object?>>());
     });
+
+    test(
+      'polyglot_set_cot_visibility isolates caller session, supports explicit sessionId and global scope',
+      () async {
+        final s1Url = Uri.parse('http://127.0.0.1:${server.port}/mcp/local-s1');
+        final rootUrl = Uri.parse('http://127.0.0.1:${server.port}/mcp');
+        final auth = 'Bearer ${server.authTokenForTesting}';
+
+        // Hiding from /mcp/local-s1 affects ONLY local-s1.
+        final hideS1 = await _postJson(
+          s1Url,
+          authHeader: auth,
+          payload: <String, Object?>{
+            'jsonrpc': '2.0',
+            'id': 41,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'polyglot_set_cot_visibility',
+              'arguments': <String, Object?>{'visible': false},
+            },
+          },
+        );
+        final hideS1Body = _decodeToolResultJson(hideS1.body);
+        expect(hideS1Body['ok'], isTrue);
+        expect(hideS1Body['scope'], 'session');
+        expect(hideS1Body['sessionId'], 'local-s1');
+        expect(hideS1Body['showChainOfThought'], isFalse);
+        expect(hideS1Body['changed'], isTrue);
+        expect(delegate.showChainOfThought, isTrue);
+        expect(delegate.showChainOfThoughtForSession('local-s1'), isFalse);
+        expect(delegate.showChainOfThoughtForSession('local-s2'), isTrue);
+
+        // Explicit sessionId targets local-s2 without touching local-s1 or global.
+        final hideS2 = await _postJson(
+          s1Url,
+          authHeader: auth,
+          payload: <String, Object?>{
+            'jsonrpc': '2.0',
+            'id': 42,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'polyglot_set_cot_visibility',
+              'arguments': <String, Object?>{
+                'sessionId': 'local-s2',
+                'visible': false,
+              },
+            },
+          },
+        );
+        final hideS2Body = _decodeToolResultJson(hideS2.body);
+        expect(hideS2Body['ok'], isTrue);
+        expect(hideS2Body['scope'], 'session');
+        expect(hideS2Body['sessionId'], 'local-s2');
+        expect(delegate.showChainOfThoughtForSession('local-s2'), isFalse);
+        expect(delegate.showChainOfThought, isTrue);
+
+        // Explicit scope='global' updates app default even when called from /mcp/local-s1.
+        final globalHide = await _postJson(
+          s1Url,
+          authHeader: auth,
+          payload: <String, Object?>{
+            'jsonrpc': '2.0',
+            'id': 43,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'polyglot_set_cot_visibility',
+              'arguments': <String, Object?>{
+                'scope': 'global',
+                'visible': false,
+              },
+            },
+          },
+        );
+        final globalBody = _decodeToolResultJson(globalHide.body);
+        expect(globalBody['ok'], isTrue);
+        expect(globalBody['scope'], 'global');
+        expect(globalBody.containsKey('sessionId'), isFalse);
+        expect(delegate.showChainOfThought, isFalse);
+
+        // scope='session' without any sessionId fails cleanly.
+        final missingSid = await _postJson(
+          rootUrl,
+          authHeader: auth,
+          payload: <String, Object?>{
+            'jsonrpc': '2.0',
+            'id': 44,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'polyglot_set_cot_visibility',
+              'arguments': <String, Object?>{
+                'scope': 'session',
+                'visible': true,
+              },
+            },
+          },
+        );
+        final missingSidBody = _decodeToolResultJson(missingSid.body);
+        expect(missingSidBody['ok'], isFalse);
+
+        // Invalid scope value fails cleanly.
+        final badScope = await _postJson(
+          s1Url,
+          authHeader: auth,
+          payload: <String, Object?>{
+            'jsonrpc': '2.0',
+            'id': 45,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'polyglot_set_cot_visibility',
+              'arguments': <String, Object?>{'scope': 'workspace'},
+            },
+          },
+        );
+        final badScopeBody = _decodeToolResultJson(badScope.body);
+        expect(badScopeBody['ok'], isFalse);
+      },
+    );
 
     test('reads local session with filters and auto-routes remote session', () async {
       final url = Uri.parse('http://127.0.0.1:${server.port}/mcp/local-s2');

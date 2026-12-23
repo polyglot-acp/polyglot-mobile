@@ -313,6 +313,8 @@ final class PdaController extends ChangeNotifier {
 
   PdaSettings get settings => _settings;
   bool get showChainOfThought => _settings.showChainOfThought;
+  bool showChainOfThoughtForSession(String? sessionId) =>
+      _settings.showChainOfThoughtForSession(sessionId);
   PdaDiagnosticsLog get diagnosticsLog => _diagnosticsLog;
   PdaAttachmentPicker get attachmentPicker => _attachmentPicker;
   PdaKeepAliveCoordinator get keepAlive => _keepAlive;

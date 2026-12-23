@@ -24,6 +24,10 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
   bool get showChainOfThought => _controller.showChainOfThought;
 
   @override
+  bool showChainOfThoughtForSession(String? sessionId) =>
+      _controller.showChainOfThoughtForSession(sessionId);
+
+  @override
   List<HubNodeInfo> get allNodes => _controller.nodes;
 
   @override
@@ -70,8 +74,10 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
   );
 
   @override
-  Future<void> deleteLocalSession(String sessionId) =>
-      _controller._requireLocalAcpd().deleteSession(sessionId);
+  Future<void> deleteLocalSession(String sessionId) async {
+    await _controller._requireLocalAcpd().deleteSession(sessionId);
+    await _controller.clearSessionShowChainOfThought(sessionId);
+  }
 
   @override
   Future<void> updateLocalSessionMetadata({
@@ -87,6 +93,10 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
   @override
   Future<void> setShowChainOfThought(bool visible) =>
       _controller.setShowChainOfThought(visible);
+
+  @override
+  Future<void> setSessionShowChainOfThought(String sessionId, bool visible) =>
+      _controller.setSessionShowChainOfThought(sessionId, visible);
 
   @override
   Future<void> sendLocalPrompt({

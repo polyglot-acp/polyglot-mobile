@@ -441,6 +441,15 @@ final class _StubKeepAliveBridge implements KeepAlivePlatformBridge {
   Future<void> requestIgnoreBatteryOptimizations() async {}
 
   @override
+  Future<void> openAppDetailsSettings() async {}
+
+  @override
+  Future<void> openDeveloperOptionsSettings() async {}
+
+  @override
+  void setTimeoutHandler(void Function(int? fgsType)? handler) {}
+
+  @override
   Future<void> startKeepAlive({
     required String reason,
     required bool wakeLock,

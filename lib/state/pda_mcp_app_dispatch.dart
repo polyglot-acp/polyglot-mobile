@@ -204,7 +204,7 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
       case 'polyglot_send_to_session':
         return _sendToLocalSession(args, callerSessionId: callerSessionId);
       case 'polyglot_set_cot_visibility':
-        return _setLocalCotVisibility(args);
+        return _setLocalCotVisibility(args, callerSessionId: callerSessionId);
       case 'polyglot_update_project':
       case 'polyglot_update_folder':
       case 'polyglot_remove_project':
@@ -225,8 +225,9 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
   }
 
   Future<PdaMcpToolResult> _setLocalCotVisibility(
-    Map<String, Object?> args,
-  ) async {
+    Map<String, Object?> args, {
+    String? callerSessionId,
+  }) async {
     final rawVisible = args['visible'];
     if (rawVisible != null && rawVisible is! bool) {
       return PdaMcpToolResult.error(
@@ -234,22 +235,86 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
         'Argument "visible" must be a boolean when provided.',
       );
     }
-    final previous = delegate.showChainOfThought;
+
+    final rawScope = args['scope'];
+    String? scope;
+    if (rawScope != null) {
+      if (rawScope is! String) {
+        return PdaMcpToolResult.error(
+          HttpStatus.badRequest,
+          'Argument "scope" must be "session" or "global".',
+        );
+      }
+      final normalized = rawScope.trim().toLowerCase();
+      if (normalized != 'session' && normalized != 'global') {
+        return PdaMcpToolResult.error(
+          HttpStatus.badRequest,
+          'Argument "scope" must be "session" or "global".',
+        );
+      }
+      scope = normalized;
+    }
+
+    final explicitSessionId = _extractSessionIdArg(args);
+    final effectiveSessionId = explicitSessionId ??
+        ((callerSessionId != null && callerSessionId.trim().isNotEmpty)
+            ? callerSessionId.trim()
+            : null);
+
+    if (scope == 'session' && effectiveSessionId == null) {
+      return PdaMcpToolResult.error(
+        HttpStatus.badRequest,
+        'Argument "sessionId" is required when scope is "session" without a caller session context.',
+      );
+    }
+
+    final useGlobal = scope == 'global' ||
+        (scope == null && effectiveSessionId == null);
+
+    if (useGlobal) {
+      final previous = delegate.showChainOfThought;
+      if (rawVisible == null) {
+        return PdaMcpToolResult.ok(<String, Object?>{
+          'ok': true,
+          'scope': 'global',
+          'showChainOfThought': previous,
+          'previous': previous,
+          'changed': false,
+        });
+      }
+      final next = rawVisible as bool;
+      if (next != previous) {
+        await delegate.setShowChainOfThought(next);
+      }
+      final current = delegate.showChainOfThought;
+      return PdaMcpToolResult.ok(<String, Object?>{
+        'ok': true,
+        'scope': 'global',
+        'showChainOfThought': current,
+        'previous': previous,
+        'changed': current != previous,
+      });
+    }
+
+    final targetSessionId = effectiveSessionId!;
+    final previous = delegate.showChainOfThoughtForSession(targetSessionId);
     if (rawVisible == null) {
       return PdaMcpToolResult.ok(<String, Object?>{
         'ok': true,
+        'scope': 'session',
+        'sessionId': targetSessionId,
         'showChainOfThought': previous,
         'previous': previous,
         'changed': false,
       });
     }
     final next = rawVisible as bool;
-    if (next != previous) {
-      await delegate.setShowChainOfThought(next);
-    }
-    final current = delegate.showChainOfThought;
+    await delegate.setSessionShowChainOfThought(targetSessionId, next);
+    final current = delegate.showChainOfThoughtForSession(targetSessionId);
     return PdaMcpToolResult.ok(<String, Object?>{
       'ok': true,
+      'scope': 'session',
+      'sessionId': targetSessionId,
       'showChainOfThought': current,
       'previous': previous,
       'changed': current != previous,

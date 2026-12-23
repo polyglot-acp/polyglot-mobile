@@ -26,11 +26,11 @@ final class SettingsKeepAlivePrimaryCard extends StatelessWidget {
     PdaSleepTier.l0PowerSaver =>
       'Lets Android pause background work to save battery.',
     PdaSleepTier.l1TaskGuard =>
-      'Stays active while an AI task or command is running (Recommended).',
+      'Auto keep-alive during active runs, queued prompts, and tracked background tasks (Recommended).',
     PdaSleepTier.l2StandbyNode =>
-      'Keeps the app ready in the background for quick resume.',
+      'Keeps the background service alive for quick resume, standby hosting, and scheduled timers.',
     PdaSleepTier.l3Workstation =>
-      'Keeps processing and Wi-Fi awake continuously.',
+      'Keeps CPU and Wi-Fi awake continuously for long unattended jobs and terminal runs.',
   };
 
   @override
@@ -96,33 +96,203 @@ final class SettingsKeepAlivePrimaryCard extends StatelessWidget {
             humanDescription(tier),
             style: PolyglotTypography.uiLabel(c.textMuted, size: 11.5),
           ),
-          if (!status.isIgnoringBatteryOptimizations) ...[
+          if (status.timedOut) ...[
             const SizedBox(height: 8),
-            Row(
-              children: [
-                StatusDot(color: c.accentPrimary, size: 6),
-                const SizedBox(width: 7),
-                Expanded(
-                  child: Text(
-                    'Battery optimization is restricting background tasks.',
-                    style: PolyglotTypography.uiLabel(
-                      c.textSecondary,
-                      size: 11.5,
+            Container(
+              key: const ValueKey<String>('settings-keep-alive-timeout-banner'),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: c.statusDanger.withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: c.statusDanger.withValues(alpha: 0.35),
+                ),
+              ),
+              child: Row(
+                children: [
+                  StatusDot(color: c.statusDanger, size: 6),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: Text(
+                      'Android stopped the background service after a system timeout.',
+                      style: PolyglotTypography.uiLabel(
+                        c.statusDanger,
+                        size: 11,
+                      ),
                     ),
                   ),
-                ),
-                TextButton(
-                  key: const ValueKey<String>('settings-allow-background-btn'),
-                  onPressed: () => unawaited(
-                    keepAlive.requestIgnoreBatteryOptimizations(),
+                  TextButton(
+                    key: const ValueKey<String>(
+                      'settings-keep-alive-resume-btn',
+                    ),
+                    onPressed: () => unawaited(keepAlive.reconcile()),
+                    child: const Text('Resume'),
                   ),
-                  child: const Text('Allow'),
-                ),
-              ],
+                ],
+              ),
             ),
           ],
+          const SizedBox(height: 10),
+          _KeepAliveOemChecklist(
+            keepAlive: keepAlive,
+            status: status,
+          ),
         ],
       ),
+    );
+  }
+}
+
+final class _KeepAliveOemChecklist extends StatelessWidget {
+  const _KeepAliveOemChecklist({
+    required this.keepAlive,
+    required this.status,
+  });
+
+  final PdaKeepAliveCoordinator keepAlive;
+  final PdaKeepAliveStatus status;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final batteryOk = status.isIgnoringBatteryOptimizations;
+
+    return Container(
+      key: const ValueKey<String>('settings-keep-alive-checklist'),
+      padding: const EdgeInsets.fromLTRB(10, 8, 8, 8),
+      decoration: BoxDecoration(
+        color: c.bgElevated,
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: c.borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Android / OEM Background Checklist',
+            style: PolyglotTypography.uiLabel(
+              c.textSecondary,
+              size: 11,
+              weight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 6),
+          _KeepAliveChecklistRow(
+            dotColor: batteryOk ? c.statusOk : c.accentPrimary,
+            title: batteryOk
+                ? 'Battery optimization: Unrestricted'
+                : 'Battery optimization: Restricted',
+            subtitle: batteryOk
+                ? 'OS Doze whitelist granted.'
+                : 'Exempt Polyglot PDA so Android does not freeze local runs.',
+            action: batteryOk
+                ? Text(
+                    'OK',
+                    style: PolyglotTypography.monoBadge(
+                      c.statusOk,
+                      size: 10.5,
+                      weight: FontWeight.w600,
+                    ),
+                  )
+                : TextButton(
+                    key: const ValueKey<String>(
+                      'settings-allow-background-btn',
+                    ),
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    onPressed: () => unawaited(
+                      keepAlive.requestIgnoreBatteryOptimizations(),
+                    ),
+                    child: const Text('Allow'),
+                  ),
+          ),
+          Divider(height: 12, thickness: 1, color: c.borderSubtle),
+          _KeepAliveChecklistRow(
+            dotColor: c.textMuted,
+            title: 'Unrestricted background & auto-start',
+            subtitle:
+                'Allow full background activity / auto-launch in OEM App Info.',
+            action: TextButton(
+              key: const ValueKey<String>('settings-keep-alive-app-info-btn'),
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              onPressed: () => unawaited(keepAlive.openAppDetailsSettings()),
+              child: const Text('App Info'),
+            ),
+          ),
+          Divider(height: 12, thickness: 1, color: c.borderSubtle),
+          _KeepAliveChecklistRow(
+            dotColor: c.textMuted,
+            title: 'Disable child process restrictions',
+            subtitle:
+                'In Developer Options, prevent PhantomProcessKiller from terminating Ubuntu PRoot child processes.',
+            action: TextButton(
+              key: const ValueKey<String>(
+                'settings-keep-alive-dev-options-btn',
+              ),
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              onPressed: () =>
+                  unawaited(keepAlive.openDeveloperOptionsSettings()),
+              child: const Text('Dev Options'),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+final class _KeepAliveChecklistRow extends StatelessWidget {
+  const _KeepAliveChecklistRow({
+    required this.dotColor,
+    required this.title,
+    required this.subtitle,
+    required this.action,
+  });
+
+  final Color dotColor;
+  final String title;
+  final String subtitle;
+  final Widget action;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        StatusDot(color: dotColor, size: 5.5),
+        const SizedBox(width: 7),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                style: PolyglotTypography.uiLabel(
+                  c.textPrimary,
+                  size: 11.5,
+                  weight: FontWeight.w500,
+                ),
+              ),
+              const SizedBox(height: 1),
+              Text(
+                subtitle,
+                style: PolyglotTypography.uiLabel(c.textMuted, size: 10.5),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 6),
+        action,
+      ],
     );
   }
 }

@@ -58,6 +58,15 @@ final class _ControllableKeepAliveBridge implements KeepAlivePlatformBridge {
 
   @override
   Future<void> requestIgnoreBatteryOptimizations() async {}
+
+  @override
+  Future<void> openAppDetailsSettings() async {}
+
+  @override
+  Future<void> openDeveloperOptionsSettings() async {}
+
+  @override
+  void setTimeoutHandler(void Function(int? fgsType)? handler) {}
 }
 
 void main() {
@@ -289,9 +298,11 @@ void main() {
     const kotlinDir = 'android/app/src/main/kotlin/dev/polyglot/polyglot_mobile';
 
     test(
-      'LocalKeepAliveService overrides Android 14/15 onTimeout and handles START_STICKY null-intent recovery',
+      'LocalKeepAliveService overrides Android 14/15 onTimeout, prefers specialUse with dataSync fallback, and handles START_STICKY null-intent recovery',
       () {
         final content = File('$kotlinDir/LocalKeepAliveService.kt')
+            .readAsStringSync();
+        final manifest = File('android/app/src/main/AndroidManifest.xml')
             .readAsStringSync();
 
         expect(content, contains('override fun onTimeout(startId: Int)'));
@@ -299,14 +310,18 @@ void main() {
           content,
           contains('override fun onTimeout(startId: Int, fgsType: Int)'),
         );
+        expect(content, contains('FOREGROUND_SERVICE_TYPE_SPECIAL_USE'));
+        expect(content, contains('FOREGROUND_SERVICE_TYPE_DATA_SYNC'));
         expect(content, contains('stopSelf(startId)'));
         expect(content, contains('if (intent == null)'));
         expect(content, contains('getSharedPreferences'));
+        expect(manifest, contains('FOREGROUND_SERVICE_SPECIAL_USE'));
+        expect(manifest, contains('PROPERTY_SPECIAL_USE_FGS_SUBTYPE'));
       },
     );
 
     test(
-      'MainActivity unregisters static service listeners in cleanUpFlutterEngine & onDestroy and avoids unconditional openUrl FGS clobber',
+      'MainActivity unregisters static service listeners in cleanUpFlutterEngine & onDestroy, avoids unconditional openUrl FGS clobber, and exposes OEM settings shortcuts',
       () {
         final content = File('$kotlinDir/MainActivity.kt').readAsStringSync();
 
@@ -318,6 +333,8 @@ void main() {
         expect(content, contains('unregisterEmergencyStopListener'));
         expect(content, contains('override fun cleanUpFlutterEngine'));
         expect(content, contains('override fun onDestroy()'));
+        expect(content, contains('"openAppDetailsSettings"'));
+        expect(content, contains('"openDeveloperOptionsSettings"'));
         expect(
           content,
           contains('if (requestKeepAlive && !LocalKeepAliveService.serviceRunning)'),

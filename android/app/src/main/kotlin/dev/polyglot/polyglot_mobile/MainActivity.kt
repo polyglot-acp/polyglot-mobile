@@ -160,6 +160,7 @@ class MainActivity : FlutterActivity() {
                         mapOf(
                             "isIgnoringBatteryOptimizations" to ignoringBattery,
                             "serviceRunning" to LocalKeepAliveService.serviceRunning,
+                            "fgsType" to LocalKeepAliveService.activeFgsType,
                             "wakeLockHeld" to LocalKeepAliveService.wakeLockHeld,
                             "wifiLockHeld" to LocalKeepAliveService.wifiLockHeld,
                             "timedOut" to LocalKeepAliveService.timedOut,
@@ -198,6 +199,31 @@ class MainActivity : FlutterActivity() {
                             )
                         }
                     }
+                }
+                "openAppDetailsSettings" -> {
+                    result.success(PolyglotPhoneUseService.openAppDetailsSettings(this))
+                }
+                "openDeveloperOptionsSettings" -> {
+                    val launched = try {
+                        startActivity(
+                            Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            },
+                        )
+                        true
+                    } catch (_: Exception) {
+                        try {
+                            startActivity(
+                                Intent(Settings.ACTION_SETTINGS).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                },
+                            )
+                            true
+                        } catch (_: Exception) {
+                            false
+                        }
+                    }
+                    result.success(launched)
                 }
                 "getNativeLibraryDir" -> {
                     result.success(applicationInfo.nativeLibraryDir ?: "")

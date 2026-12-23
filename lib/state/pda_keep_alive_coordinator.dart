@@ -25,30 +25,32 @@ enum PdaSleepTier {
   ),
 
   /// L1 (default): Auto-elevates to FGS (`oom_score_adj=200`) + CPU/Wi-Fi wake
-  /// locks only while a local turn, queue, or terminal command is active.
+  /// locks while a local turn, queue, tracked background task, or terminal
+  /// command is active.
   l1TaskGuard(
     id: 'l1',
     shortLabel: 'L1',
     title: 'Task Guard',
-    subtitle: 'Auto FGS + WakeLock during active runs (Recommended)',
+    subtitle: 'Auto FGS + WakeLock for active runs, queues & tracked bg tasks',
   ),
 
   /// L2: Keeps FGS alive continuously (`oom_score_adj=200`) to prevent `lmkd`
-  /// kills, acquiring WakeLock only while a turn is actively running.
+  /// kills during standby hosting or long scheduled timers, acquiring WakeLock
+  /// while work is actively running.
   l2StandbyNode(
     id: 'l2',
     shortLabel: 'L2',
     title: 'Standby Node',
-    subtitle: 'Persistent FGS (OOM 200) · WakeLock on demand',
+    subtitle: 'Persistent FGS (OOM 200) · Ideal for standby & scheduled timers',
   ),
 
   /// L3: Continuous FGS + partial CPU WakeLock + Wi-Fi Lock even when screen
-  /// is locked, for uninterrupted workstation workloads.
+  /// is locked, for uninterrupted workstation workloads & unattended jobs.
   l3Workstation(
     id: 'l3',
     shortLabel: 'L3',
     title: 'Workstation',
-    subtitle: 'Always-on FGS + WakeLock + Wi-Fi Lock',
+    subtitle: 'Always-on FGS + WakeLock + Wi-Fi · Long unattended jobs',
   );
 
   const PdaSleepTier({
@@ -81,6 +83,8 @@ final class PdaKeepAliveStatus {
     this.wifiLockHeld = false,
     this.timedOut = false,
     this.activeReason = '',
+    this.activeFgsType = '',
+    this.sdkInt = 0,
   });
 
   final bool isIgnoringBatteryOptimizations;
@@ -89,6 +93,8 @@ final class PdaKeepAliveStatus {
   final bool wifiLockHeld;
   final bool timedOut;
   final String activeReason;
+  final String activeFgsType;
+  final int sdkInt;
 
   PdaKeepAliveStatus copyWith({
     bool? isIgnoringBatteryOptimizations,
@@ -97,6 +103,8 @@ final class PdaKeepAliveStatus {
     bool? wifiLockHeld,
     bool? timedOut,
     String? activeReason,
+    String? activeFgsType,
+    int? sdkInt,
   }) => PdaKeepAliveStatus(
     isIgnoringBatteryOptimizations:
         isIgnoringBatteryOptimizations ?? this.isIgnoringBatteryOptimizations,
@@ -105,6 +113,8 @@ final class PdaKeepAliveStatus {
     wifiLockHeld: wifiLockHeld ?? this.wifiLockHeld,
     timedOut: timedOut ?? this.timedOut,
     activeReason: activeReason ?? this.activeReason,
+    activeFgsType: activeFgsType ?? this.activeFgsType,
+    sdkInt: sdkInt ?? this.sdkInt,
   );
 }
 
@@ -141,7 +151,7 @@ final class KeepAliveDesiredState {
 }
 
 /// Platform bridge for starting/stopping `LocalKeepAliveService` and querying
-/// Android battery optimization exemptions.
+/// Android battery optimization / OEM background exemptions.
 abstract interface class KeepAlivePlatformBridge {
   Future<void> startKeepAlive({
     required String reason,
@@ -155,6 +165,12 @@ abstract interface class KeepAlivePlatformBridge {
   Future<PdaKeepAliveStatus> getStatus();
 
   Future<void> requestIgnoreBatteryOptimizations();
+
+  Future<void> openAppDetailsSettings();
+
+  Future<void> openDeveloperOptionsSettings();
+
+  void setTimeoutHandler(void Function(int? fgsType)? handler);
 }
 
 final class MethodChannelKeepAliveBridge implements KeepAlivePlatformBridge {
@@ -203,6 +219,8 @@ final class MethodChannelKeepAliveBridge implements KeepAlivePlatformBridge {
         wakeLockHeld: raw['wakeLockHeld'] == true,
         wifiLockHeld: raw['wifiLockHeld'] == true,
         timedOut: raw['timedOut'] == true,
+        activeFgsType: (raw['fgsType'] as String?)?.trim() ?? '',
+        sdkInt: raw['sdkInt'] is num ? (raw['sdkInt']! as num).toInt() : 0,
       );
     } catch (_) {
       return const PdaKeepAliveStatus();
@@ -213,6 +231,39 @@ final class MethodChannelKeepAliveBridge implements KeepAlivePlatformBridge {
   Future<void> requestIgnoreBatteryOptimizations() async {
     if (kIsWeb || !Platform.isAndroid) return;
     await _channel.invokeMethod<bool>('requestIgnoreBatteryOptimizations');
+  }
+
+  @override
+  Future<void> openAppDetailsSettings() async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    await _channel.invokeMethod<bool>('openAppDetailsSettings');
+  }
+
+  @override
+  Future<void> openDeveloperOptionsSettings() async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    await _channel.invokeMethod<bool>('openDeveloperOptionsSettings');
+  }
+
+  @override
+  void setTimeoutHandler(void Function(int? fgsType)? handler) {
+    if (kIsWeb || !Platform.isAndroid) return;
+    try {
+      if (handler == null) {
+        _channel.setMethodCallHandler(null);
+        return;
+      }
+      _channel.setMethodCallHandler((call) async {
+        if (call.method == 'onKeepAliveTimeout') {
+          final rawArgs = call.arguments;
+          final rawType = rawArgs is Map ? rawArgs['fgsType'] : null;
+          final fgsType = rawType is num ? rawType.toInt() : null;
+          handler(fgsType);
+        }
+      });
+    } catch (_) {
+      // Ignore when Flutter bindings are not initialized in pure-Dart tests.
+    }
   }
 }
 
@@ -228,7 +279,9 @@ final class PdaKeepAliveCoordinator extends ChangeNotifier {
   PdaKeepAliveCoordinator({
     KeepAlivePlatformBridge? bridge,
     this.idleGraceDuration = kKeepAliveIdleGraceDuration,
-  }) : _bridge = bridge ?? const MethodChannelKeepAliveBridge();
+  }) : _bridge = bridge ?? const MethodChannelKeepAliveBridge() {
+    _bridge.setTimeoutHandler((fgsType) => handleNativeTimeout(fgsType: fgsType));
+  }
 
   final KeepAlivePlatformBridge _bridge;
   final Duration idleGraceDuration;
@@ -395,6 +448,28 @@ final class PdaKeepAliveCoordinator extends ChangeNotifier {
     _notify();
   }
 
+  /// Handles an Android 14/15+ foreground-service `onTimeout` callback pushed
+  /// from `LocalKeepAliveService` so Dart state stays in sync with the OS.
+  void handleNativeTimeout({int? fgsType}) {
+    if (_disposed) return;
+    _cancelGraceTimer();
+    _inGraceWindow = false;
+    _lastApplied = null;
+    _status = _status.copyWith(
+      serviceRunning: false,
+      wakeLockHeld: false,
+      wifiLockHeld: false,
+      timedOut: true,
+      activeReason: '',
+      activeFgsType: '',
+    );
+    PdaDiagnosticsLog.instance.warn(
+      'local',
+      'Native keep-alive service timed out (fgsType=${fgsType ?? 'unknown'}); locks released',
+    );
+    _notify();
+  }
+
   Future<void> requestIgnoreBatteryOptimizations() async {
     if (_disposed) return;
     PdaDiagnosticsLog.instance.info(
@@ -402,6 +477,24 @@ final class PdaKeepAliveCoordinator extends ChangeNotifier {
       'Opening Android battery optimization exemption settings',
     );
     await _bridge.requestIgnoreBatteryOptimizations();
+  }
+
+  Future<void> openAppDetailsSettings() async {
+    if (_disposed) return;
+    PdaDiagnosticsLog.instance.info(
+      'local',
+      'Opening Android App Info settings for background & auto-start setup',
+    );
+    await _bridge.openAppDetailsSettings();
+  }
+
+  Future<void> openDeveloperOptionsSettings() async {
+    if (_disposed) return;
+    PdaDiagnosticsLog.instance.info(
+      'local',
+      'Opening Android Developer Options for child process restriction setup',
+    );
+    await _bridge.openDeveloperOptionsSettings();
   }
 
   KeepAliveDesiredState _computeCurrentDesired() {
@@ -487,6 +580,7 @@ final class PdaKeepAliveCoordinator extends ChangeNotifier {
     _disposed = true;
     _reconcileDirty = false;
     _cancelGraceTimer();
+    _bridge.setTimeoutHandler(null);
     super.dispose();
   }
 }

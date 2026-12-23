@@ -109,6 +109,7 @@ final class LocalAcpdService {
   final Set<String> _warmSessionIds = <String>{};
   final Set<String> _busySessionIds = <String>{};
   final Set<String> _queuedSessionIds = <String>{};
+  final Set<String> _backgroundTaskSessionIds = <String>{};
   final Map<String, Map<String, String>> _pendingApprovalsBySession =
       <String, Map<String, String>>{};
   final LocalLinuxContainer _linuxContainer;
@@ -581,6 +582,7 @@ final class LocalAcpdService {
     _warmSessionIds.remove(sessionId);
     _busySessionIds.remove(sessionId);
     _queuedSessionIds.remove(sessionId);
+    _backgroundTaskSessionIds.remove(sessionId);
   }
 
   void _armOneShotIdleDisconnect(String sessionId) {
@@ -588,7 +590,8 @@ final class LocalAcpdService {
         idleDisconnectTimeout <= Duration.zero ||
         !_warmSessionIds.contains(sessionId) ||
         _busySessionIds.contains(sessionId) ||
-        _queuedSessionIds.contains(sessionId)) {
+        _queuedSessionIds.contains(sessionId) ||
+        _backgroundTaskSessionIds.contains(sessionId)) {
       return;
     }
     _cancelIdleTimer(sessionId);
@@ -598,7 +601,8 @@ final class LocalAcpdService {
           !isAvailable ||
           !_warmSessionIds.contains(sessionId) ||
           _busySessionIds.contains(sessionId) ||
-          _queuedSessionIds.contains(sessionId)) {
+          _queuedSessionIds.contains(sessionId) ||
+          _backgroundTaskSessionIds.contains(sessionId)) {
         return;
       }
       disconnectSession(sessionId, evict: false);
@@ -611,13 +615,50 @@ final class LocalAcpdService {
     });
   }
 
+  static bool _hasRunningBackgroundTasks(Object? rawTasks) {
+    if (rawTasks is! List) return false;
+    for (final raw in rawTasks) {
+      if (raw is! Map) continue;
+      final status = (raw['status'] as String?)?.trim().toLowerCase() ?? '';
+      if (status.isEmpty || status == 'running') {
+        return true;
+      }
+    }
+    return false;
+  }
+
   void _trackIdleLifecycleFromEnvelope(HubEnvelope env) {
-    final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
+    var sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
+    if (sessionId.isEmpty && env.payload['header'] is Map) {
+      final header = env.payload['header']! as Map;
+      sessionId = (header['id'] as String?)?.trim() ?? '';
+    }
     if (sessionId.isEmpty) return;
 
     if (env.type == HubMessageType.approvalRequested ||
         env.type == HubMessageType.approvalRequestAlias) {
       _markSessionActive(sessionId);
+      return;
+    }
+
+    if (env.type == HubMessageType.sessionSnapshot) {
+      if (env.payload.containsKey('queuedPrompts')) {
+        final rawQueue = env.payload['queuedPrompts'];
+        if (rawQueue is List && rawQueue.isNotEmpty) {
+          _queuedSessionIds.add(sessionId);
+          _cancelIdleTimer(sessionId);
+        } else {
+          _queuedSessionIds.remove(sessionId);
+        }
+      }
+      if (env.payload.containsKey('backgroundTasks')) {
+        if (_hasRunningBackgroundTasks(env.payload['backgroundTasks'])) {
+          _backgroundTaskSessionIds.add(sessionId);
+          _cancelIdleTimer(sessionId);
+        } else {
+          _backgroundTaskSessionIds.remove(sessionId);
+        }
+      }
       return;
     }
 
@@ -636,6 +677,16 @@ final class LocalAcpdService {
           _cancelIdleTimer(sessionId);
         } else {
           _queuedSessionIds.remove(sessionId);
+          _armOneShotIdleDisconnect(sessionId);
+        }
+      } else if (op == 'background_tasks_replace') {
+        final rawTasks = rawOp['tasks'] ?? rawOp['backgroundTasks'];
+        if (_hasRunningBackgroundTasks(rawTasks)) {
+          _backgroundTaskSessionIds.add(sessionId);
+          _cancelIdleTimer(sessionId);
+        } else {
+          _backgroundTaskSessionIds.remove(sessionId);
+          _armOneShotIdleDisconnect(sessionId);
         }
       } else if (op == 'status_update') {
         final status = (rawOp['status'] as String?)?.trim().toLowerCase() ?? '';
@@ -671,6 +722,7 @@ final class LocalAcpdService {
     _warmSessionIds.clear();
     _busySessionIds.clear();
     _queuedSessionIds.clear();
+    _backgroundTaskSessionIds.clear();
     _sessionActiveModelIds.clear();
     for (final proc in _activeAuthProcesses.values) {
       proc.kill();

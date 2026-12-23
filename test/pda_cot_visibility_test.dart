@@ -25,20 +25,53 @@ Widget _wrapApp(Widget home) {
 
 void main() {
   group('Chain-of-thought visibility toggle (Mobile PDA)', () {
-    test('PdaSettings defaults showChainOfThought=true and round-trips false', () {
-      const defaults = PdaSettings();
-      expect(defaults.showChainOfThought, isTrue);
+    test(
+      'PdaSettings defaults showChainOfThought=true and round-trips per-session overrides',
+      () {
+        const defaults = PdaSettings();
+        expect(defaults.showChainOfThought, isTrue);
+        expect(defaults.showChainOfThoughtForSession('sess-a'), isTrue);
 
-      final hidden = defaults.copyWith(showChainOfThought: false);
-      final restored = PdaSettings.fromJson(hidden.toJson());
-      expect(restored.showChainOfThought, isFalse);
+        final hiddenGlobal = defaults.copyWith(showChainOfThought: false);
+        final restoredGlobal = PdaSettings.fromJson(hiddenGlobal.toJson());
+        expect(restoredGlobal.showChainOfThought, isFalse);
+        expect(restoredGlobal.showChainOfThoughtForSession('sess-a'), isFalse);
 
-      final legacy = PdaSettings.fromJson(const <String, Object?>{});
-      expect(legacy.showChainOfThought, isTrue);
-    });
+        final perSession = defaults
+            .withSessionChainOfThought('sess-a', false)
+            .withSessionChainOfThought('sess-b', true);
+        final restoredPerSession = PdaSettings.fromJson(perSession.toJson());
+        expect(restoredPerSession.showChainOfThought, isTrue);
+        expect(
+          restoredPerSession.showChainOfThoughtForSession('sess-a'),
+          isFalse,
+        );
+        expect(
+          restoredPerSession.showChainOfThoughtForSession('sess-b'),
+          isTrue,
+        );
+        expect(
+          restoredPerSession.showChainOfThoughtForSession('sess-unset'),
+          isTrue,
+        );
+
+        final cleaned = restoredPerSession.withoutSessionChainOfThought(
+          'sess-a',
+        );
+        expect(
+          cleaned.sessionChainOfThoughtOverrides.containsKey('sess-a'),
+          isFalse,
+        );
+        expect(cleaned.showChainOfThoughtForSession('sess-a'), isTrue);
+
+        final legacy = PdaSettings.fromJson(const <String, Object?>{});
+        expect(legacy.showChainOfThought, isTrue);
+        expect(legacy.sessionChainOfThoughtOverrides, isEmpty);
+      },
+    );
 
     testWidgets(
-      'ChatScreen quick toggle hides and restores mainline and side-branch thoughts while keeping tools and replies',
+      'ChatScreen quick toggle isolates current session CoT visibility without mutating global default or sibling sessions',
       (tester) async {
         final store = MemoryPdaSettingsStore();
         final controller = PdaController(settingsStore: store);
@@ -130,12 +163,18 @@ void main() {
         expect(find.text('Front-stage hello!'), findsOneWidget);
         expect(find.text('Branch visible reply'), findsOneWidget);
 
-        // Tap quick AppBar toggle to hide CoT.
+        // Tap quick AppBar toggle to hide CoT for this session only.
         await tester.tap(find.byKey(const ValueKey<String>('chat-toggle-cot')));
         await tester.pumpAndSettle();
 
-        expect(controller.showChainOfThought, isFalse);
-        expect(store.current.showChainOfThought, isFalse);
+        expect(controller.showChainOfThoughtForSession('sess-cot'), isFalse);
+        expect(controller.showChainOfThought, isTrue);
+        expect(controller.showChainOfThoughtForSession('sess-other'), isTrue);
+        expect(store.current.showChainOfThought, isTrue);
+        expect(
+          store.current.sessionChainOfThoughtOverrides['sess-cot'],
+          isFalse,
+        );
         expect(find.text('Thought'), findsNothing);
         expect(find.text('Front-stage hello!'), findsOneWidget);
         expect(find.text('Branch visible reply'), findsOneWidget);
@@ -149,11 +188,18 @@ void main() {
           2,
         );
 
-        // Tap again to restore historical thoughts immediately.
+        // Tap again to restore historical thoughts immediately for this session.
         await tester.tap(find.byKey(const ValueKey<String>('chat-toggle-cot')));
         await tester.pumpAndSettle();
-        expect(controller.showChainOfThought, isTrue);
+        expect(controller.showChainOfThoughtForSession('sess-cot'), isTrue);
         expect(find.text('Thought'), findsNWidgets(2));
+
+        // Clearing the override removes the persisted session key cleanly.
+        await controller.clearSessionShowChainOfThought('sess-cot');
+        expect(
+          store.current.sessionChainOfThoughtOverrides.containsKey('sess-cot'),
+          isFalse,
+        );
       },
     );
 

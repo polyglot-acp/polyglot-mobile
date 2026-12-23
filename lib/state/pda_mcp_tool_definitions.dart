@@ -500,7 +500,7 @@ const List<Map<String, Object?>> _baseAppToolDefinitions =
       <String, Object?>{
         'name': 'polyglot_set_cot_visibility',
         'description':
-            'Show or hide agent chain-of-thought (CoT) reasoning cards in the Polyglot UI locally or on a remote desktop node (global display toggle; stored transcript history is never mutated). Omit "visible" to query the current state.',
+            'Show or hide agent chain-of-thought (CoT) reasoning cards in the Polyglot UI locally or on a remote desktop node (stored transcript history is never mutated). Defaults to session-scoped isolation for args.sessionId or the calling session so concurrent sessions stay independent; pass scope="global" (or omit session context) to change the app-wide default. Omit "visible" to query the current state.',
         'annotations': <String, Object?>{
           'readOnlyHint': false,
           'destructiveHint': false,
@@ -513,7 +513,18 @@ const List<Map<String, Object?>> _baseAppToolDefinitions =
             'visible': <String, Object?>{
               'type': 'boolean',
               'description':
-                  'When true, show agent thought cards; when false, hide them across transcripts and side branches. Omit to query the current setting.',
+                  'When true, show agent thought cards; when false, hide them for the target session (or global default when scope="global"). Omit to query the current setting.',
+            },
+            'sessionId': <String, Object?>{
+              'type': 'string',
+              'description':
+                  'Optional target session ID. Defaults to the calling session when invoked from a session-scoped MCP endpoint.',
+            },
+            'scope': <String, Object?>{
+              'type': 'string',
+              'enum': <String>['session', 'global'],
+              'description':
+                  'Visibility scope: "session" (default whenever sessionId or caller session context is present) or "global" (app-wide default).',
             },
           },
         },

@@ -52,6 +52,7 @@ abstract interface class PdaMcpDelegate {
   String get localDeviceName;
   String get localWorkspacesDir;
   bool get showChainOfThought;
+  bool showChainOfThoughtForSession(String? sessionId);
   List<HubNodeInfo> get allNodes;
   HubNodeInfo? get localNode;
   Map<String, LocalSessionRecord> get localSessionRecords;
@@ -82,6 +83,10 @@ abstract interface class PdaMcpDelegate {
   /// Persists the global UI chain-of-thought visibility preference without
   /// mutating stored transcript history.
   Future<void> setShowChainOfThought(bool visible);
+
+  /// Persists a per-session UI chain-of-thought visibility override for
+  /// [sessionId] without affecting sibling sessions or stored transcripts.
+  Future<void> setSessionShowChainOfThought(String sessionId, bool visible);
 
   Future<void> sendLocalPrompt({
     required String sessionId,

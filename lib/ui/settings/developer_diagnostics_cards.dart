@@ -18,12 +18,17 @@ final class DevKeepAliveDiagnosticsCard extends StatelessWidget {
     final c = context.colors;
     final tier = controller.sleepTier;
     final status = controller.keepAlive.status;
+    final fgsLabel = status.activeFgsType.isNotEmpty
+        ? 'FGS (${status.activeFgsType} · OOM 200)'
+        : 'FGS (OOM 200)';
     final locks = <String>[
-      if (status.serviceRunning) 'FGS (OOM 200)',
+      if (status.serviceRunning) fgsLabel,
       if (status.wakeLockHeld) 'WakeLock',
       if (status.wifiLockHeld) 'Wi-Fi Lock',
     ];
-    final lockSummary = locks.isEmpty
+    final lockSummary = status.timedOut
+        ? 'Timed out · OS stopped foreground service'
+        : locks.isEmpty
         ? 'Idle · No background lock held'
         : 'Active · ${locks.join(' · ')}';
 

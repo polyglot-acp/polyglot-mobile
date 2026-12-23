@@ -2,8 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
@@ -36,9 +34,6 @@ final class TerminalScreen extends StatefulWidget {
 }
 
 final class _TerminalScreenState extends State<TerminalScreen> {
-  static const MethodChannel _platformChannel = MethodChannel(
-    'dev.polyglot.polyglot_mobile/browser',
-  );
   static const int _maxLines = 400;
   static final RegExp _ansiEscapeRe = RegExp(r'\x1B\[[0-9;?]*[ -/]*[@-~]');
 
@@ -111,28 +106,11 @@ final class _TerminalScreenState extends State<TerminalScreen> {
     });
   }
 
-  Future<void> _setKeepAlive(bool active, {String reason = ''}) async {
+  void _setKeepAlive(bool active, {String reason = ''}) {
     widget.controller.setTerminalBusy(
       active,
       label: reason.trim().isNotEmpty ? reason.trim() : 'Linux Terminal running',
     );
-    if (kIsWeb || !Platform.isAndroid) return;
-    if (active) {
-      try {
-        await _platformChannel.invokeMethod<bool>(
-          'startKeepAlive',
-          <String, Object>{
-            'reason': reason.trim().isNotEmpty
-                ? reason.trim()
-                : 'Linux Terminal running',
-            'wakeLock': true,
-            'wifiLock': true,
-          },
-        );
-      } catch (_) {
-        // Best-effort keep-alive.
-      }
-    }
   }
 
   Future<void> _installContainer() async {
@@ -212,7 +190,7 @@ final class _TerminalScreenState extends State<TerminalScreen> {
       return;
     }
 
-    await _setKeepAlive(true, reason: 'Running Linux container command');
+    _setKeepAlive(true, reason: 'Running Linux container command');
     try {
       final proc = await Process.start(
         spec.executable,
@@ -242,7 +220,7 @@ final class _TerminalScreenState extends State<TerminalScreen> {
     } catch (err) {
       _appendLine('Process error: $err', _TerminalLineKind.stderr);
     } finally {
-      await _setKeepAlive(false);
+      _setKeepAlive(false);
       widget.controller.refreshLocalLinuxContainerStatus();
       if (mounted) {
         setState(() => _activeProcess = null);

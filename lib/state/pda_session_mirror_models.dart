@@ -28,8 +28,63 @@ final class PdaQueuedPrompt {
   }
 }
 
+/// A detached background or scheduled task tracked by `acpd-core`
+/// (`schedule`, `CronCreate`, `Monitor`, `IsDaemon`, subagents, or async tools).
+final class PdaBackgroundTask {
+  const PdaBackgroundTask({
+    required this.id,
+    required this.title,
+    this.toolCallId,
+    this.kind = 'other',
+    this.status = 'running',
+    this.startedAt,
+    this.detail,
+  });
+
+  final String id;
+  final String? toolCallId;
+  final String title;
+  final String kind;
+  final String status;
+  final DateTime? startedAt;
+  final String? detail;
+
+  bool get isRunning => status == 'running';
+
+  factory PdaBackgroundTask.fromJson(Map<String, Object?> json) {
+    final startedRaw = json['startedAt'];
+    final rawStatus = (json['status'] as String?)?.trim().toLowerCase() ?? '';
+    final rawKind = (json['kind'] as String?)?.trim().toLowerCase() ?? '';
+    final rawTitle = (json['title'] as String?)?.trim() ?? '';
+    final rawId = (json['id'] as String?)?.trim() ?? '';
+    return PdaBackgroundTask(
+      id: rawId.isNotEmpty ? rawId : rawTitle,
+      toolCallId: (json['toolCallId'] as String?)?.trim(),
+      title: rawTitle.isNotEmpty ? rawTitle : 'Background task',
+      kind: rawKind.isNotEmpty ? rawKind : 'other',
+      status: rawStatus.isNotEmpty ? rawStatus : 'running',
+      startedAt: startedRaw is String ? DateTime.tryParse(startedRaw) : null,
+      detail: (json['detail'] as String?)?.trim(),
+    );
+  }
+
+  static List<PdaBackgroundTask> listFromJson(Object? raw) {
+    if (raw is! List) return const <PdaBackgroundTask>[];
+    final out = <PdaBackgroundTask>[];
+    for (final item in raw) {
+      if (item is! Map) continue;
+      final map = item.map((k, v) => MapEntry(k.toString(), v));
+      final parsed = PdaBackgroundTask.fromJson(map);
+      if (parsed.id.isEmpty && parsed.title.isEmpty) continue;
+      out.add(parsed);
+    }
+    return List<PdaBackgroundTask>.unmodifiable(out);
+  }
+}
+
 /// Sidecar live runtime state tracked alongside [RemoteSessionMirror] for
-/// `acpd-core` activity reporting, FIFO prompt queues, and mid-turn steering.
+/// `acpd-core` activity reporting, FIFO prompt queues, mid-turn steering, and
+/// detached background tasks.
 final class PdaSessionRuntimeState {
   const PdaSessionRuntimeState({
     this.activityState = 'idle',
@@ -42,6 +97,7 @@ final class PdaSessionRuntimeState {
     this.steerBufferedPrompts = const <PdaQueuedPrompt>[],
     this.plan = const <Map<String, Object?>>[],
     this.sideBranches = const <PdaSideBranch>[],
+    this.backgroundTasks = const <PdaBackgroundTask>[],
     this.availableCommands = const <HubRemoteCommandSummary>[],
   });
 
@@ -55,6 +111,7 @@ final class PdaSessionRuntimeState {
   final List<PdaQueuedPrompt> steerBufferedPrompts;
   final List<Map<String, Object?>> plan;
   final List<PdaSideBranch> sideBranches;
+  final List<PdaBackgroundTask> backgroundTasks;
   final List<HubRemoteCommandSummary> availableCommands;
 
   bool get isSteering => steerPhase.isNotEmpty && steerPhase != 'idle';
@@ -62,6 +119,10 @@ final class PdaSessionRuntimeState {
       queuedPrompts.isNotEmpty ||
       steerBufferedPrompts.isNotEmpty ||
       isQueuePaused;
+  bool get hasRunningBackgroundTasks =>
+      backgroundTasks.any((task) => task.isRunning);
+  int get runningBackgroundTaskCount =>
+      backgroundTasks.where((task) => task.isRunning).length;
 
   PdaSessionRuntimeState copyWith({
     String? activityState,
@@ -77,6 +138,7 @@ final class PdaSessionRuntimeState {
     List<PdaQueuedPrompt>? steerBufferedPrompts,
     List<Map<String, Object?>>? plan,
     List<PdaSideBranch>? sideBranches,
+    List<PdaBackgroundTask>? backgroundTasks,
     List<HubRemoteCommandSummary>? availableCommands,
   }) => PdaSessionRuntimeState(
     activityState: activityState ?? this.activityState,
@@ -93,6 +155,7 @@ final class PdaSessionRuntimeState {
     steerBufferedPrompts: steerBufferedPrompts ?? this.steerBufferedPrompts,
     plan: plan ?? this.plan,
     sideBranches: sideBranches ?? this.sideBranches,
+    backgroundTasks: backgroundTasks ?? this.backgroundTasks,
     availableCommands: availableCommands ?? this.availableCommands,
   );
 }
