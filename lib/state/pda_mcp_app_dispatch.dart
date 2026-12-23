@@ -443,6 +443,7 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
         final targetSid = _extractSessionIdArg(forwardedArgs);
         if (targetSid != null) {
           await delegate.clearSessionShowChainOfThought(targetSid);
+          await delegate.clearSessionUiMode(nodeId, targetSid);
         }
       }
       return result;

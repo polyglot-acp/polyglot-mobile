@@ -188,7 +188,11 @@ final class PdaSettings {
     this.modelCompactionPolicies = const <String, ModelCompactionPolicy>{},
     this.showChainOfThought = true,
     this.sessionChainOfThoughtOverrides = const <String, bool>{},
+    this.sessionUiModes = const <String, String>{},
   });
+
+  static const String uiModeRoom = 'room';
+  static const String uiModeStudio = 'studio';
 
   factory PdaSettings.fromJson(Map<String, Object?> json) {
     final policies = <String, ModelCompactionPolicy>{};
@@ -215,6 +219,19 @@ final class PdaSettings {
         final val = entry.value;
         if (key.isEmpty || val is! bool) continue;
         cotOverrides[key] = val;
+      }
+    }
+
+    final uiModes = <String, String>{};
+    final rawUiModes = json['sessionUiModes'];
+    if (rawUiModes is Map<Object?, Object?>) {
+      for (final entry in rawUiModes.entries) {
+        final key = entry.key?.toString().trim() ?? '';
+        final val = entry.value?.toString().trim();
+        if (key.isEmpty) continue;
+        if (val == uiModeRoom || val == uiModeStudio) {
+          uiModes[key] = val!;
+        }
       }
     }
 
@@ -249,6 +266,7 @@ final class PdaSettings {
       sessionChainOfThoughtOverrides: Map<String, bool>.unmodifiable(
         cotOverrides,
       ),
+      sessionUiModes: Map<String, String>.unmodifiable(uiModes),
     );
   }
 
@@ -294,6 +312,70 @@ final class PdaSettings {
   /// Per-session CoT visibility overrides keyed by `sessionId`, isolating
   /// individual chats from the global [showChainOfThought] default.
   final Map<String, bool> sessionChainOfThoughtOverrides;
+
+  /// Per-session UI mode overrides (`'room'` or `'studio'`) keyed by
+  /// `nodeId::sessionId`.
+  final Map<String, String> sessionUiModes;
+
+  /// Canonical storage key for a per-session UI mode override.
+  static String sessionUiModeKey(String nodeId, String sessionId) =>
+      '${nodeId.trim()}::${sessionId.trim()}';
+
+  /// Returns the explicitly persisted UI mode (`'room'` or `'studio'`) for
+  /// `(nodeId, sessionId)`, or `null` when unset.
+  String? storedSessionUiMode(String nodeId, String sessionId) {
+    final cleanNode = nodeId.trim();
+    final cleanSession = sessionId.trim();
+    if (cleanNode.isEmpty || cleanSession.isEmpty) return null;
+    final stored = sessionUiModes[sessionUiModeKey(cleanNode, cleanSession)];
+    return (stored == uiModeRoom || stored == uiModeStudio) ? stored : null;
+  }
+
+  /// Resolves the effective UI mode for `(nodeId, sessionId)`.
+  ///
+  /// When unset, remote sessions bound to a code workspace default to
+  /// `'studio'`, while local phone sessions and general sessions default to
+  /// `'room'`.
+  String resolveSessionUiMode({
+    required String nodeId,
+    required String sessionId,
+    required bool isLocal,
+    String? workspacePath,
+  }) {
+    final stored = storedSessionUiMode(nodeId, sessionId);
+    if (stored != null) return stored;
+    final hasWorkspace = (workspacePath?.trim().isNotEmpty ?? false);
+    return (!isLocal && hasWorkspace) ? uiModeStudio : uiModeRoom;
+  }
+
+  /// Returns a copy with an explicit per-session UI mode (`'room'` or
+  /// `'studio'`) persisted for `(nodeId, sessionId)`.
+  PdaSettings withSessionUiMode(String nodeId, String sessionId, String mode) {
+    final cleanNode = nodeId.trim();
+    final cleanSession = sessionId.trim();
+    final cleanMode = mode.trim();
+    if (cleanNode.isEmpty ||
+        cleanSession.isEmpty ||
+        (cleanMode != uiModeRoom && cleanMode != uiModeStudio)) {
+      return this;
+    }
+    final key = sessionUiModeKey(cleanNode, cleanSession);
+    if (sessionUiModes[key] == cleanMode) return this;
+    final next = Map<String, String>.from(sessionUiModes)..[key] = cleanMode;
+    return copyWith(sessionUiModes: Map<String, String>.unmodifiable(next));
+  }
+
+  /// Returns a copy with any stored UI mode override removed for
+  /// `(nodeId, sessionId)`.
+  PdaSettings withoutSessionUiMode(String nodeId, String sessionId) {
+    final cleanNode = nodeId.trim();
+    final cleanSession = sessionId.trim();
+    if (cleanNode.isEmpty || cleanSession.isEmpty) return this;
+    final key = sessionUiModeKey(cleanNode, cleanSession);
+    if (!sessionUiModes.containsKey(key)) return this;
+    final next = Map<String, String>.from(sessionUiModes)..remove(key);
+    return copyWith(sessionUiModes: Map<String, String>.unmodifiable(next));
+  }
 
   /// Resolves the effective CoT visibility for [sessionId], falling back to
   /// the global [showChainOfThought] default when unset or empty.
@@ -453,6 +535,7 @@ final class PdaSettings {
     Map<String, ModelCompactionPolicy>? modelCompactionPolicies,
     bool? showChainOfThought,
     Map<String, bool>? sessionChainOfThoughtOverrides,
+    Map<String, String>? sessionUiModes,
   }) => PdaSettings(
     serverUrl: serverUrl ?? this.serverUrl,
     token: token ?? this.token,
@@ -468,6 +551,7 @@ final class PdaSettings {
     showChainOfThought: showChainOfThought ?? this.showChainOfThought,
     sessionChainOfThoughtOverrides:
         sessionChainOfThoughtOverrides ?? this.sessionChainOfThoughtOverrides,
+    sessionUiModes: sessionUiModes ?? this.sessionUiModes,
   );
 
   PdaSettings clearPairing() => copyWith(
@@ -493,6 +577,7 @@ final class PdaSettings {
     'showChainOfThought': showChainOfThought,
     if (sessionChainOfThoughtOverrides.isNotEmpty)
       'sessionChainOfThoughtOverrides': sessionChainOfThoughtOverrides,
+    if (sessionUiModes.isNotEmpty) 'sessionUiModes': sessionUiModes,
   };
 }
 

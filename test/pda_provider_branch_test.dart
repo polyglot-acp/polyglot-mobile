@@ -421,6 +421,14 @@ void main() {
           },
         });
 
+        await tester.runAsync(
+          () => controller.setSessionUiMode(
+            kLocalPhoneNodeId,
+            created.id,
+            PdaSettings.uiModeStudio,
+          ),
+        );
+
         await tester.pumpWidget(
           PolyglotWindowScope(
             isWindowFocused: true,

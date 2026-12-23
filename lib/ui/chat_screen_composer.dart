@@ -13,6 +13,8 @@ extension _ChatScreenComposer on _ChatScreenState {
     required String currentAgentLabel,
     required bool hasNodeAgents,
     required PdaSideBranch? replyBranch,
+    required bool isRoomMode,
+    required RoomStyle roomStyle,
   }) {
     final colors = context.colors;
     final inSideBranch = replyBranch != null;
@@ -24,21 +26,50 @@ extension _ChatScreenComposer on _ChatScreenState {
     final steerSelected =
         !inSideBranch &&
         !inShellMode &&
+        !isRoomMode &&
         isRunning &&
         isLocal &&
         _dispatchMode == 'steer';
     final armedFanout = inSideBranch ? null : _armedFanout;
     final showConfigBar =
+        !isRoomMode &&
         !inSideBranch &&
         (configOptions.isNotEmpty ||
             hasNodeAgents ||
             (isRunning && isLocal));
 
-    return Container(
-      padding: const EdgeInsets.fromLTRB(12, 2, 12, 8),
+    final composerSurface = isRoomMode ? roomStyle.paperBg : colors.bgCanvas;
+    final composerTopBorder = isRoomMode
+        ? roomStyle.hairlineColor
+        : colors.borderSubtle;
+    final inputFill = isRoomMode ? roomStyle.userSlipBg : colors.bgSubtle;
+    final inputBorder = inShellMode
+        ? shellAccent.withValues(alpha: 0.85)
+        : steerSelected
+        ? colors.accentPrimary
+        : _composerFocused
+        ? (isRoomMode
+              ? roomStyle.accentWarm.withValues(alpha: 0.65)
+              : colors.accentPrimary.withValues(alpha: 0.75))
+        : (isRoomMode ? roomStyle.hairlineColor : colors.borderSubtle);
+    final inputTextColor = isRoomMode
+        ? roomStyle.inkPrimary
+        : colors.textPrimary;
+    final inputHintColor = isRoomMode ? roomStyle.inkMuted : colors.textMuted;
+    final sendBg = inShellMode
+        ? shellAccent
+        : (isRoomMode ? roomStyle.accentWarm : colors.accentPrimary);
+    final sendFg = inShellMode
+        ? colors.accentOnPrimary
+        : (isRoomMode ? roomStyle.paperBg : colors.accentOnPrimary);
+
+    return AnimatedContainer(
+      duration: roomStyle.transitionDuration,
+      curve: roomStyle.transitionCurve,
+      padding: EdgeInsets.fromLTRB(12, isRoomMode ? 6 : 2, 12, 8),
       decoration: BoxDecoration(
-        color: colors.bgCanvas,
-        border: Border(top: BorderSide(color: colors.borderSubtle)),
+        color: composerSurface,
+        border: Border(top: BorderSide(color: composerTopBorder)),
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -61,17 +92,54 @@ extension _ChatScreenComposer on _ChatScreenState {
             _buildArmedFanoutStrip(colors, armedFanout, currentAgentId),
             const SizedBox(height: 6),
           ],
-          if (showConfigBar) ...[
-            _buildComposerConfigBar(
-              context,
-              configOptions,
-              showDispatchToggle: isRunning && isLocal,
-              currentAgentId: currentAgentId,
-              currentAgentLabel: currentAgentLabel,
-              hasNodeAgents: hasNodeAgents,
+          AnimatedSize(
+            duration: roomStyle.transitionDuration,
+            curve: roomStyle.transitionCurve,
+            alignment: Alignment.topCenter,
+            child: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 220),
+              switchInCurve: roomStyle.transitionCurve,
+              switchOutCurve: roomStyle.transitionCurve,
+              child: showConfigBar
+                  ? Padding(
+                      key: const ValueKey<String>('composer-config-bar-wrap'),
+                      padding: const EdgeInsets.only(bottom: 2),
+                      child: _buildComposerConfigBar(
+                        context,
+                        configOptions,
+                        showDispatchToggle: isRunning && isLocal,
+                        currentAgentId: currentAgentId,
+                        currentAgentLabel: currentAgentLabel,
+                        hasNodeAgents: hasNodeAgents,
+                      ),
+                    )
+                  : const SizedBox.shrink(),
             ),
-            const SizedBox(height: 2),
-          ],
+          ),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 260),
+            curve: roomStyle.transitionCurve,
+            alignment: Alignment.bottomCenter,
+            child: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 220),
+              switchInCurve: roomStyle.transitionCurve,
+              switchOutCurve: roomStyle.transitionCurve,
+              child: _quotedSnippet != null
+                  ? Padding(
+                      key: const ValueKey<String>('room-quote-strip-wrap'),
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: RoomQuoteStrip(
+                        snippet: _quotedSnippet!,
+                        roomStyle: roomStyle,
+                        isRoomMode: isRoomMode,
+                        onDismiss: () => _updateState(() {
+                          _quotedSnippet = null;
+                        }),
+                      ),
+                    )
+                  : const SizedBox.shrink(),
+            ),
+          ),
           if (_pendingAttachments.isNotEmpty) ...[
             ComposerAttachmentStrip(
               attachments: _pendingAttachments,
@@ -80,25 +148,21 @@ extension _ChatScreenComposer on _ChatScreenState {
             ),
             const SizedBox(height: 6),
           ],
-          Container(
+          AnimatedContainer(
+            duration: roomStyle.transitionDuration,
+            curve: roomStyle.transitionCurve,
             padding: const EdgeInsets.fromLTRB(6, 4, 6, 4),
             decoration: BoxDecoration(
               color: inShellMode
                   ? Color.alphaBlend(
                       shellAccent.withValues(alpha: context.isDark ? 0.08 : 0.05),
-                      colors.bgSubtle,
+                      inputFill,
                     )
-                  : colors.bgSubtle,
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(
-                color: inShellMode
-                    ? shellAccent.withValues(alpha: 0.85)
-                    : steerSelected
-                    ? colors.accentPrimary
-                    : _composerFocused
-                    ? colors.accentPrimary.withValues(alpha: 0.75)
-                    : colors.borderSubtle,
+                  : inputFill,
+              borderRadius: BorderRadius.circular(
+                isRoomMode ? roomStyle.bubbleRadius + 4 : 20,
               ),
+              border: Border.all(color: inputBorder),
             ),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.end,
@@ -175,11 +239,11 @@ extension _ChatScreenComposer on _ChatScreenState {
                       style:
                           (inShellMode
                                   ? PolyglotTypography.mono(
-                                      colors.textPrimary,
+                                      inputTextColor,
                                       size: 13.5,
                                     )
                                   : PolyglotTypography.body(
-                                      colors.textPrimary,
+                                      inputTextColor,
                                       size: 14,
                                     ))
                               .copyWith(height: 1.45),
@@ -196,11 +260,16 @@ extension _ChatScreenComposer on _ChatScreenState {
                             ? 'Add a caption or tap Send…'
                             : steerSelected
                             ? 'Steer active turn immediately…'
+                            : isRoomMode
+                            ? roomStyle.text(
+                                'room.input_placeholder',
+                                fallback: 'Write a message…',
+                              )
                             : isRunning
                             ? 'Queue follow-up prompt or !cmd…'
                             : 'Ask or type /cmd, @file, !cmd…',
                         hintStyle: PolyglotTypography.body(
-                          colors.textMuted,
+                          inputHintColor,
                           size: 13.5,
                         ).copyWith(height: 1.45),
                         isDense: true,
@@ -277,10 +346,8 @@ extension _ChatScreenComposer on _ChatScreenState {
                         minHeight: 44,
                       ),
                       style: IconButton.styleFrom(
-                        backgroundColor: inShellMode
-                            ? shellAccent
-                            : colors.accentPrimary,
-                        foregroundColor: colors.accentOnPrimary,
+                        backgroundColor: sendBg,
+                        foregroundColor: sendFg,
                       ),
                       onPressed: _sending ? null : _handleSend,
                       icon: _sending
@@ -289,7 +356,7 @@ extension _ChatScreenComposer on _ChatScreenState {
                               height: 15,
                               child: CircularProgressIndicator(
                                 strokeWidth: 2,
-                                color: colors.accentOnPrimary,
+                                color: sendFg,
                               ),
                             )
                           : Icon(

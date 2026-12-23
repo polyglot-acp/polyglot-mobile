@@ -10,6 +10,7 @@ import '../state/pda_attachments.dart';
 import '../state/pda_branches.dart';
 import '../state/pda_controller.dart';
 import '../state/pda_session_mirror.dart';
+import '../state/pda_settings_store.dart';
 import 'sheets/branch_fanout_sheet.dart';
 import 'sheets/switch_provider_sheet.dart';
 import 'widgets/aerospace_controls.dart';
@@ -20,6 +21,8 @@ import 'widgets/code_quick_bar.dart';
 import 'widgets/composer_attachments.dart';
 import 'widgets/composer_intellisense.dart';
 import 'widgets/inline_anchor_branch_strip.dart';
+import 'widgets/room_quote_strip.dart';
+import 'widgets/room_style.dart';
 import 'widgets/transcript_entry_card.dart';
 
 part 'chat_screen_models.dart';
@@ -59,6 +62,8 @@ final class _ChatScreenState extends State<ChatScreen> {
   bool _branchActionInFlight = false;
   String _dispatchMode = 'normal';
   String? _replyBranchId;
+  String? _quotedSnippet;
+  String? _markedParagraphKey;
   PdaFanoutConfig? _armedFanout;
   PdaComposerShellMode _shellMode = PdaComposerShellMode.none;
   ComposerTrigger? _activeTrigger;
@@ -94,6 +99,8 @@ final class _ChatScreenState extends State<ChatScreen> {
         oldWidget.nodeId != widget.nodeId ||
         oldWidget.sessionId != widget.sessionId) {
       _chatListenable = _createChatListenable();
+      _quotedSnippet = null;
+      _markedParagraphKey = null;
     }
   }
 
@@ -173,18 +180,20 @@ final class _ChatScreenState extends State<ChatScreen> {
         }
         final showChainOfThought = widget.controller
             .showChainOfThoughtForSession(widget.sessionId);
-        final allEntries =
-            mirror?.entries ?? const <HubRemoteTranscriptEntry>[];
-        final rawMainlineEntries = filterEntriesForBranch(
-          allEntries,
-          activeBranchId: null,
+        final uiMode = widget.controller.sessionUiMode(
+          widget.nodeId,
+          widget.sessionId,
         );
-        final mainlineEntries = showChainOfThought
-            ? rawMainlineEntries
-            : rawMainlineEntries
-                  .where((e) => !_ChatScreenTimeline._isThoughtEntry(e))
-                  .toList(growable: false);
-        final rows = _ChatScreenTimeline._buildRows(mainlineEntries);
+        final isRoomMode = uiMode == PdaSettings.uiModeRoom;
+        final roomStyle = RoomStyle.fromPack(
+          widget.controller.roomPack,
+          brightness: Theme.of(context).brightness,
+        );
+        final pendingApprovalToolCallIds = <String>{
+          for (final req in pendingApprovals)
+            if ((req.permission?.toolCallId ?? '').trim().isNotEmpty)
+              req.permission!.toolCallId!.trim(),
+        };
         final pendingApprovalNames = <String>{
           for (final req in pendingApprovals) ...[
             if ((req.permission?.toolName ?? '').trim().isNotEmpty)
@@ -193,11 +202,41 @@ final class _ChatScreenState extends State<ChatScreen> {
               req.permission!.title!.trim().toLowerCase(),
           ],
         };
+        final allEntries =
+            mirror?.entries ?? const <HubRemoteTranscriptEntry>[];
+        final rawMainlineEntries = filterEntriesForBranch(
+          allEntries,
+          activeBranchId: null,
+        );
+        final mainlineEntries = rawMainlineEntries
+            .where((e) {
+              if (!showChainOfThought &&
+                  _ChatScreenTimeline._isThoughtEntry(e)) {
+                return false;
+              }
+              if (isRoomMode &&
+                  !_ChatScreenTimeline._shouldDisplayEntryInRoomMode(
+                    e,
+                    pendingApprovalToolCallIds: pendingApprovalToolCallIds,
+                    pendingApprovalNames: pendingApprovalNames,
+                  )) {
+                return false;
+              }
+              return true;
+            })
+            .toList(growable: false);
+        final rows = _ChatScreenTimeline._buildRows(
+          mainlineEntries,
+          isRoomMode: isRoomMode,
+        );
         final timelineItems = _ChatScreenTimeline._buildTimelineItems(
           mainlineRows: rows,
           groupedBranches: groupedBranches,
+          pendingApprovalToolCallIds: pendingApprovalToolCallIds,
           pendingApprovalNames: pendingApprovalNames,
+          isRoomMode: isRoomMode,
         );
+        final showRoomFooter = isRoomMode && roomStyle.hasFooterDecoration;
         final hasLoadMore = mirror?.hasMoreBefore ?? false;
         final effectiveOptions = _effectiveConfigOptions(mirror);
         final extraConfigOptions = effectiveOptions
@@ -267,407 +306,556 @@ final class _ChatScreenState extends State<ChatScreen> {
               )
             : const <PdaAtSuggestion>[];
         final showQuickBar =
+            !isRoomMode &&
             !showCompletionPopover &&
             _composerFocused &&
             MediaQuery.viewInsetsOf(context).bottom > 80;
+        final scaffoldBg = isRoomMode ? roomStyle.paperBg : colors.bgCanvas;
+        final titleColor = isRoomMode
+            ? roomStyle.inkPrimary
+            : colors.textPrimary;
+        final roomDotColor = resolvedStatus.isAttention
+            ? statusColor
+            : (resolvedStatus.isActive
+                  ? roomStyle.accentWarm
+                  : roomStyle.inkMuted.withValues(alpha: 0.72));
 
         return Scaffold(
-          backgroundColor: colors.bgCanvas,
+          backgroundColor: scaffoldBg,
           appBar: AppBar(
-            backgroundColor: colors.bgCanvas,
+            backgroundColor: scaffoldBg,
+            foregroundColor: titleColor,
             surfaceTintColor: Colors.transparent,
             elevation: 0,
             titleSpacing: 0,
             title: Semantics(
               header: true,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: PolyglotTypography.uiLabel(
-                      colors.textPrimary,
-                      size: 15,
-                      weight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 1),
-                  Semantics(
-                    liveRegion: true,
-                    child: Row(
+              child: isRoomMode
+                  ? Row(
                       children: [
                         StatusDot(
-                          color: statusColor,
-                          size: 5.5,
+                          color: roomDotColor,
+                          size: 6,
                           pulsing:
                               resolvedStatus.isActive ||
                               resolvedStatus.isSyncing ||
                               resolvedStatus.phase == PdaRunPhase.needsApproval,
                         ),
-                        const SizedBox(width: 6),
+                        const SizedBox(width: 9),
                         Expanded(
                           child: Text(
-                            subtitleParts.isEmpty
-                                ? resolvedStatus.label
-                                : subtitleParts.join(' · '),
+                            title,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: PolyglotTypography.monoBadge(
-                              resolvedStatus.isAttention
-                                  ? statusColor
-                                  : colors.textMuted,
-                              size: 10.5,
+                            style: PolyglotTypography.uiLabel(
+                              titleColor,
+                              size: 15.5,
+                              weight: FontWeight.w500,
                             ),
                           ),
                         ),
                       ],
+                    )
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: PolyglotTypography.uiLabel(
+                            colors.textPrimary,
+                            size: 15,
+                            weight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 1),
+                        Semantics(
+                          liveRegion: true,
+                          child: Row(
+                            children: [
+                              StatusDot(
+                                color: statusColor,
+                                size: 5.5,
+                                pulsing:
+                                    resolvedStatus.isActive ||
+                                    resolvedStatus.isSyncing ||
+                                    resolvedStatus.phase ==
+                                        PdaRunPhase.needsApproval,
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  subtitleParts.isEmpty
+                                      ? resolvedStatus.label
+                                      : subtitleParts.join(' · '),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: PolyglotTypography.monoBadge(
+                                    resolvedStatus.isAttention
+                                        ? statusColor
+                                        : colors.textMuted,
+                                    size: 10.5,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                     ),
+            ),
+            actions: [
+              if (!isRoomMode) ...[
+                Semantics(
+                  button: true,
+                  toggled: showChainOfThought,
+                  label: showChainOfThought
+                      ? 'Hide chain of thought'
+                      : 'Show chain of thought',
+                  child: IconButton(
+                    key: const ValueKey<String>('chat-toggle-cot'),
+                    tooltip: showChainOfThought
+                        ? 'Hide chain of thought'
+                        : 'Show chain of thought',
+                    constraints: const BoxConstraints(
+                      minWidth: 44,
+                      minHeight: 44,
+                    ),
+                    icon: Icon(
+                      Icons.psychology_outlined,
+                      size: 20,
+                      color: showChainOfThought
+                          ? colors.accentPrimary
+                          : colors.textMuted,
+                    ),
+                    onPressed: () => unawaited(
+                      widget.controller.setSessionShowChainOfThought(
+                        widget.sessionId,
+                        !showChainOfThought,
+                      ),
+                    ),
+                  ),
+                ),
+                Semantics(
+                  button: true,
+                  label: 'Resync session',
+                  child: IconButton(
+                    tooltip: 'Resync session',
+                    constraints: const BoxConstraints(
+                      minWidth: 44,
+                      minHeight: 44,
+                    ),
+                    icon: Icon(
+                      Icons.sync_rounded,
+                      size: 20,
+                      color: colors.textSecondary,
+                    ),
+                    onPressed: () => unawaited(
+                      widget.controller.forceResyncSession(
+                        widget.nodeId,
+                        widget.sessionId,
+                      ),
+                    ),
+                  ),
+                ),
+                Semantics(
+                  button: true,
+                  label: 'Session actions',
+                  child: IconButton(
+                    key: const ValueKey<String>('chat-session-actions-btn'),
+                    tooltip: 'Session actions',
+                    constraints: const BoxConstraints(
+                      minWidth: 44,
+                      minHeight: 44,
+                    ),
+                    icon: Icon(
+                      Icons.more_vert_rounded,
+                      size: 20,
+                      color: colors.textSecondary,
+                    ),
+                    onPressed: () => unawaited(
+                      showChatSessionActionsSheet(
+                        context,
+                        controller: widget.controller,
+                        nodeId: widget.nodeId,
+                        sessionId: widget.sessionId,
+                        title: title,
+                        nodeName: node?.name ?? widget.nodeId,
+                        workspacePath: header?.workspacePath ?? '',
+                        modelLabel: fallbackSpeakerLabel,
+                        entryCount:
+                            header?.entryCount ?? mainlineEntries.length,
+                        statusLabel: resolvedStatus.label,
+                        entries: mainlineEntries,
+                        onCompact: _handleCompact,
+                        onDeleted: () {
+                          if (mounted) {
+                            Navigator.of(context).pop();
+                          }
+                        },
+                        advancedOptions: extraConfigOptions,
+                        onApplyConfigOption: _applyConfigOption,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+              RoomStudioModeToggle(
+                key: const ValueKey<String>('chat-ui-mode-toggle'),
+                isRoomMode: isRoomMode,
+                roomStyle: roomStyle,
+                onToggle: () => unawaited(
+                  widget.controller.setSessionUiMode(
+                    widget.nodeId,
+                    widget.sessionId,
+                    isRoomMode
+                        ? PdaSettings.uiModeStudio
+                        : PdaSettings.uiModeRoom,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+            ],
+            bottom: isRoomMode
+                ? PreferredSize(
+                    preferredSize: const Size.fromHeight(18),
+                    child: RoomCurtainThread(
+                      key: const ValueKey<String>('chat-toggle-cot'),
+                      roomStyle: roomStyle,
+                      showChainOfThought: showChainOfThought,
+                      onToggle: () => unawaited(
+                        widget.controller.setSessionShowChainOfThought(
+                          widget.sessionId,
+                          !showChainOfThought,
+                        ),
+                      ),
+                    ),
+                  )
+                : PreferredSize(
+                    preferredSize: const Size.fromHeight(1),
+                    child: Divider(
+                      height: 1,
+                      thickness: 1,
+                      color: colors.borderSubtle,
+                    ),
+                  ),
+          ),
+          body: AnimatedContainer(
+            duration: roomStyle.transitionDuration,
+            curve: roomStyle.transitionCurve,
+            color: scaffoldBg,
+            child: SafeArea(
+              top: false,
+              child: Column(
+                children: [
+                  Expanded(
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.translucent,
+                      onTap: () {
+                        FocusScope.of(context).unfocus();
+                        if (_markedParagraphKey != null) {
+                          setState(() => _markedParagraphKey = null);
+                        }
+                      },
+                      child: Stack(
+                        children: [
+                          if (timelineItems.isEmpty)
+                            Center(
+                              child: Padding(
+                                padding: const EdgeInsets.all(24),
+                                child: (mirror == null ||
+                                        (mirror.lastSeq == 0 &&
+                                            (mirror.header?.entryCount ?? 0) >
+                                                0))
+                                    ? Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          SizedBox(
+                                            width: 20,
+                                            height: 20,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
+                                              color: isRoomMode
+                                                  ? roomStyle.accentWarm
+                                                  : colors.accentPrimary,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 12),
+                                          Text(
+                                            'Loading transcript…',
+                                            style: PolyglotTypography.uiLabel(
+                                              isRoomMode
+                                                  ? roomStyle.inkMuted
+                                                  : colors.textMuted,
+                                              size: 12.5,
+                                            ),
+                                          ),
+                                        ],
+                                      )
+                                    : Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text(
+                                            mirror.isSubscribed
+                                                ? (rawMainlineEntries.isNotEmpty
+                                                      ? roomStyle.text(
+                                                          'room.filtered_empty',
+                                                          fallback:
+                                                              'Background activity hidden.',
+                                                        )
+                                                      : (isRoomMode
+                                                            ? roomStyle.text(
+                                                                'room.empty_prompt',
+                                                                fallback:
+                                                                    'Begin a quiet conversation.',
+                                                              )
+                                                            : 'Choose model, effort, or permissions below and start typing.'))
+                                                : 'Subscribing to remote session…',
+                                            textAlign: TextAlign.center,
+                                            style: PolyglotTypography.body(
+                                              isRoomMode
+                                                  ? roomStyle.inkMuted
+                                                  : colors.textMuted,
+                                              size: 14,
+                                            ),
+                                          ),
+                                          if (showRoomFooter)
+                                            RoomFooterMark(
+                                              roomStyle: roomStyle,
+                                            ),
+                                        ],
+                                      ),
+                              ),
+                            )
+                          else
+                            ListView.builder(
+                              controller: _scrollController,
+                              reverse: true,
+                              padding: const EdgeInsets.fromLTRB(
+                                14,
+                                10,
+                                14,
+                                14,
+                              ),
+                              itemCount:
+                                  timelineItems.length +
+                                  (hasLoadMore ? 1 : 0) +
+                                  (showRoomFooter ? 1 : 0),
+                              itemBuilder: (context, reverseIndex) {
+                                if (showRoomFooter && reverseIndex == 0) {
+                                  return RoomFooterMark(roomStyle: roomStyle);
+                                }
+                                final adjustedReverse = showRoomFooter
+                                    ? reverseIndex - 1
+                                    : reverseIndex;
+                                if (hasLoadMore &&
+                                    adjustedReverse == timelineItems.length) {
+                                  return _buildLoadEarlierButton(
+                                    context,
+                                    mirror!,
+                                  );
+                                }
+                                final item =
+                                    timelineItems[timelineItems.length -
+                                        1 -
+                                        adjustedReverse];
+                                return switch (item) {
+                                  _EntryTimelineItem(:final row) =>
+                                    TranscriptEntryCard(
+                                      key: ValueKey(row.entry.id),
+                                      entry: row.entry,
+                                      showSpeakerHeader: row.showSpeakerHeader,
+                                      fallbackSpeakerLabel:
+                                          fallbackSpeakerLabel,
+                                      attachments: widget.controller
+                                          .entryAttachments(
+                                            widget.nodeId,
+                                            widget.sessionId,
+                                            row.entry.id,
+                                          ),
+                                      isRoomMode: isRoomMode,
+                                      roomStyle: roomStyle,
+                                      markedParagraphKey: _markedParagraphKey,
+                                      onToggleMarkParagraph: (key) {
+                                        setState(
+                                          () => _markedParagraphKey = key,
+                                        );
+                                      },
+                                      onQuoteParagraph: (snippet) {
+                                        setState(() {
+                                          _quotedSnippet = snippet;
+                                          _markedParagraphKey = null;
+                                        });
+                                        _composerFocusNode.requestFocus();
+                                      },
+                                      onTapLink: (url, _) =>
+                                          unawaited(_openExternalUrl(url)),
+                                    ),
+                                  _ActivityGroupTimelineItem(
+                                    :final entries,
+                                    :final showSpeakerHeader,
+                                  ) =>
+                                    ActivityStepGroupCard(
+                                      key: ValueKey<String>(
+                                        'activity-group-${entries.first.id}',
+                                      ),
+                                      entries: entries,
+                                      showSpeakerHeader: showSpeakerHeader,
+                                      fallbackSpeakerLabel:
+                                          fallbackSpeakerLabel,
+                                      onTapLink: (url, _) =>
+                                          unawaited(_openExternalUrl(url)),
+                                    ),
+                                  _BranchStripTimelineItem(
+                                    :final anchorEntryId,
+                                    :final branches,
+                                    :final isOrphan,
+                                  ) =>
+                                    InlineAnchorBranchStrip(
+                                      key: ValueKey<String>(
+                                        'branch-strip-host-${anchorEntryId.isEmpty ? 'orphan' : anchorEntryId}',
+                                      ),
+                                      anchorEntryId: anchorEntryId,
+                                      branches: branches,
+                                      allEntries: allEntries,
+                                      replyTargetBranchId:
+                                          replyBranch?.branchId,
+                                      busy: _branchActionInFlight,
+                                      isOrphan: isOrphan,
+                                      showChainOfThought: showChainOfThought,
+                                      attachmentsForEntry: (entryId) => widget
+                                          .controller
+                                          .entryAttachments(
+                                            widget.nodeId,
+                                            widget.sessionId,
+                                            entryId,
+                                          ),
+                                      onToggleReplyTarget: (branch) {
+                                        setState(() {
+                                          _replyBranchId = branch?.branchId;
+                                          if (branch != null) {
+                                            _armedFanout = null;
+                                          }
+                                        });
+                                        if (branch != null) {
+                                          _composerFocusNode.requestFocus();
+                                        }
+                                      },
+                                      onLandBranch: (b) =>
+                                          unawaited(_handleLandBranch(b)),
+                                      onPruneBranch: (b) =>
+                                          unawaited(_handlePruneBranch(b)),
+                                      onCancelBranch: (b) =>
+                                          unawaited(_handleCancelBranch(b)),
+                                      onTapLink: (url, _) =>
+                                          unawaited(_openExternalUrl(url)),
+                                    ),
+                                };
+                              },
+                            ),
+                          if (!_atBottom && timelineItems.isNotEmpty)
+                            Positioned(
+                              right: 14,
+                              bottom: 12,
+                              child: FloatingActionButton.small(
+                                elevation: 2,
+                                backgroundColor: isRoomMode
+                                    ? roomStyle.cardBg
+                                    : colors.bgElevated,
+                                foregroundColor: isRoomMode
+                                    ? roomStyle.inkPrimary
+                                    : colors.textPrimary,
+                                shape: CircleBorder(
+                                  side: BorderSide(
+                                    color: isRoomMode
+                                        ? roomStyle.hairlineColor
+                                        : colors.borderStrong,
+                                  ),
+                                ),
+                                onPressed: () {
+                                  setState(() => _atBottom = true);
+                                  _scrollToBottom();
+                                },
+                                child: const Icon(
+                                  Icons.arrow_downward_rounded,
+                                  size: 18,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  if (pendingApprovals.isNotEmpty)
+                    ApprovalSheetCard(
+                      request: pendingApprovals.first,
+                      pendingCount: pendingApprovals.length,
+                      onDecide: (outcome) {
+                        final err = widget.controller.decideApproval(
+                          request: pendingApprovals.first,
+                          outcome: outcome,
+                        );
+                        if (err != null && mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text('Approval failed: $err')),
+                          );
+                        }
+                      },
+                    ),
+                  if (pendingApprovals.isEmpty &&
+                      _shouldShowLiveStatusBanner(resolvedStatus))
+                    _buildLiveStatusBanner(
+                      context,
+                      resolvedStatus: resolvedStatus,
+                      isLocal: isLocal,
+                    ),
+                  if (runtimeState.hasQueuedWork)
+                    _buildPromptQueueStrip(
+                      context,
+                      runtimeState: runtimeState,
+                      isLocal: isLocal,
+                    ),
+                  if (showCompletionPopover)
+                    PdaComposerCompletionPopover(
+                      kind: _activeTrigger!.kind,
+                      query: _activeTrigger!.query,
+                      slashItems: slashSuggestions,
+                      atItems: atSuggestions,
+                      loading: _loadingSuggestions,
+                      onSelectSlash: (item) =>
+                          _applyTriggerReplacement(item.insertText),
+                      onSelectAt: (item) =>
+                          _applyTriggerReplacement(item.insertText),
+                      onDismiss: _dismissPopover,
+                    ),
+                  AnimatedSize(
+                    duration: PolyglotMotion.fast(context),
+                    curve: PolyglotMotion.easeOut,
+                    child: showQuickBar
+                        ? CodeQuickBar(
+                            onInsertToken: _insertToken,
+                            onCompact: () => unawaited(_handleCompact()),
+                          )
+                        : const SizedBox.shrink(),
+                  ),
+                  _buildComposer(
+                    context,
+                    isRunning: replyBranch != null
+                        ? replyBranch.isRunning
+                        : isRunning,
+                    isLocal: isLocal,
+                    remoteNodeName: isLocal ? null : node?.name,
+                    configOptions: effectiveOptions,
+                    currentAgentId: currentAgentId,
+                    currentAgentLabel: currentAgentLabel,
+                    hasNodeAgents: nodeAgents.isNotEmpty,
+                    replyBranch: replyBranch,
+                    isRoomMode: isRoomMode,
+                    roomStyle: roomStyle,
                   ),
                 ],
               ),
-            ),
-            actions: [
-              Semantics(
-                button: true,
-                toggled: showChainOfThought,
-                label: showChainOfThought
-                    ? 'Hide chain of thought'
-                    : 'Show chain of thought',
-                child: IconButton(
-                  key: const ValueKey<String>('chat-toggle-cot'),
-                  tooltip: showChainOfThought
-                      ? 'Hide chain of thought'
-                      : 'Show chain of thought',
-                  constraints: const BoxConstraints(
-                    minWidth: 48,
-                    minHeight: 48,
-                  ),
-                  icon: Icon(
-                    Icons.psychology_outlined,
-                    size: 20,
-                    color: showChainOfThought
-                        ? colors.accentPrimary
-                        : colors.textMuted,
-                  ),
-                  onPressed: () => unawaited(
-                    widget.controller.setSessionShowChainOfThought(
-                      widget.sessionId,
-                      !showChainOfThought,
-                    ),
-                  ),
-                ),
-              ),
-              Semantics(
-                button: true,
-                label: 'Resync session',
-                child: IconButton(
-                  tooltip: 'Resync session',
-                  constraints: const BoxConstraints(
-                    minWidth: 48,
-                    minHeight: 48,
-                  ),
-                  icon: Icon(
-                    Icons.sync_rounded,
-                    size: 20,
-                    color: colors.textSecondary,
-                  ),
-                  onPressed: () => unawaited(
-                    widget.controller.forceResyncSession(
-                      widget.nodeId,
-                      widget.sessionId,
-                    ),
-                  ),
-                ),
-              ),
-              Semantics(
-                button: true,
-                label: 'Session actions',
-                child: IconButton(
-                  key: const ValueKey<String>('chat-session-actions-btn'),
-                  tooltip: 'Session actions',
-                  constraints: const BoxConstraints(
-                    minWidth: 48,
-                    minHeight: 48,
-                  ),
-                  icon: Icon(
-                    Icons.more_vert_rounded,
-                    size: 20,
-                    color: colors.textSecondary,
-                  ),
-                  onPressed: () => unawaited(
-                    showChatSessionActionsSheet(
-                      context,
-                      controller: widget.controller,
-                      nodeId: widget.nodeId,
-                      sessionId: widget.sessionId,
-                      title: title,
-                      nodeName: node?.name ?? widget.nodeId,
-                      workspacePath: header?.workspacePath ?? '',
-                      modelLabel: fallbackSpeakerLabel,
-                      entryCount: header?.entryCount ?? mainlineEntries.length,
-                      statusLabel: resolvedStatus.label,
-                      entries: mainlineEntries,
-                      onCompact: _handleCompact,
-                      onDeleted: () {
-                        if (mounted) {
-                          Navigator.of(context).pop();
-                        }
-                      },
-                      advancedOptions: extraConfigOptions,
-                      onApplyConfigOption: _applyConfigOption,
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 2),
-            ],
-            bottom: PreferredSize(
-              preferredSize: const Size.fromHeight(1),
-              child: Divider(
-                height: 1,
-                thickness: 1,
-                color: colors.borderSubtle,
-              ),
-            ),
-          ),
-          body: SafeArea(
-            top: false,
-            child: Column(
-              children: [
-                Expanded(
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.translucent,
-                    onTap: () => FocusScope.of(context).unfocus(),
-                    child: Stack(
-                      children: [
-                        if (timelineItems.isEmpty)
-                          Center(
-                            child: Padding(
-                              padding: const EdgeInsets.all(24),
-                              child: (mirror == null ||
-                                      (mirror.lastSeq == 0 &&
-                                          (mirror.header?.entryCount ?? 0) > 0))
-                                  ? Column(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        SizedBox(
-                                          width: 20,
-                                          height: 20,
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 2,
-                                            color: colors.accentPrimary,
-                                          ),
-                                        ),
-                                        const SizedBox(height: 12),
-                                        Text(
-                                          'Loading transcript…',
-                                          style: PolyglotTypography.uiLabel(
-                                            colors.textMuted,
-                                            size: 12.5,
-                                          ),
-                                        ),
-                                      ],
-                                    )
-                                  : Text(
-                                      mirror.isSubscribed
-                                          ? 'Choose model, effort, or permissions below and start typing.'
-                                          : 'Subscribing to remote session…',
-                                      textAlign: TextAlign.center,
-                                      style: PolyglotTypography.body(
-                                        colors.textMuted,
-                                        size: 14,
-                                      ),
-                                    ),
-                            ),
-                          )
-                        else
-                          ListView.builder(
-                            controller: _scrollController,
-                            reverse: true,
-                            padding: const EdgeInsets.fromLTRB(14, 10, 14, 14),
-                            itemCount:
-                                timelineItems.length + (hasLoadMore ? 1 : 0),
-                            itemBuilder: (context, reverseIndex) {
-                              if (hasLoadMore &&
-                                  reverseIndex == timelineItems.length) {
-                                return _buildLoadEarlierButton(
-                                  context,
-                                  mirror!,
-                                );
-                              }
-                              final item =
-                                  timelineItems[timelineItems.length -
-                                      1 -
-                                      reverseIndex];
-                              return switch (item) {
-                                _EntryTimelineItem(:final row) =>
-                                  TranscriptEntryCard(
-                                    key: ValueKey(row.entry.id),
-                                    entry: row.entry,
-                                    showSpeakerHeader: row.showSpeakerHeader,
-                                    fallbackSpeakerLabel: fallbackSpeakerLabel,
-                                    attachments: widget.controller
-                                        .entryAttachments(
-                                          widget.nodeId,
-                                          widget.sessionId,
-                                          row.entry.id,
-                                        ),
-                                    onTapLink: (url, _) =>
-                                        unawaited(_openExternalUrl(url)),
-                                  ),
-                                _ActivityGroupTimelineItem(
-                                  :final entries,
-                                  :final showSpeakerHeader,
-                                ) =>
-                                  ActivityStepGroupCard(
-                                    key: ValueKey<String>(
-                                      'activity-group-${entries.first.id}',
-                                    ),
-                                    entries: entries,
-                                    showSpeakerHeader: showSpeakerHeader,
-                                    fallbackSpeakerLabel: fallbackSpeakerLabel,
-                                    onTapLink: (url, _) =>
-                                        unawaited(_openExternalUrl(url)),
-                                  ),
-                                _BranchStripTimelineItem(
-                                  :final anchorEntryId,
-                                  :final branches,
-                                  :final isOrphan,
-                                ) =>
-                                  InlineAnchorBranchStrip(
-                                    key: ValueKey<String>(
-                                      'branch-strip-host-${anchorEntryId.isEmpty ? 'orphan' : anchorEntryId}',
-                                    ),
-                                    anchorEntryId: anchorEntryId,
-                                    branches: branches,
-                                    allEntries: allEntries,
-                                    replyTargetBranchId: replyBranch?.branchId,
-                                    busy: _branchActionInFlight,
-                                    isOrphan: isOrphan,
-                                    showChainOfThought: showChainOfThought,
-                                    attachmentsForEntry: (entryId) => widget
-                                        .controller
-                                        .entryAttachments(
-                                          widget.nodeId,
-                                          widget.sessionId,
-                                          entryId,
-                                        ),
-                                    onToggleReplyTarget: (branch) {
-                                      setState(() {
-                                        _replyBranchId = branch?.branchId;
-                                        if (branch != null) {
-                                          _armedFanout = null;
-                                        }
-                                      });
-                                      if (branch != null) {
-                                        _composerFocusNode.requestFocus();
-                                      }
-                                    },
-                                    onLandBranch: (b) =>
-                                        unawaited(_handleLandBranch(b)),
-                                    onPruneBranch: (b) =>
-                                        unawaited(_handlePruneBranch(b)),
-                                    onCancelBranch: (b) =>
-                                        unawaited(_handleCancelBranch(b)),
-                                    onTapLink: (url, _) =>
-                                        unawaited(_openExternalUrl(url)),
-                                  ),
-                              };
-                            },
-                          ),
-                        if (!_atBottom && timelineItems.isNotEmpty)
-                          Positioned(
-                            right: 14,
-                            bottom: 12,
-                            child: FloatingActionButton.small(
-                              elevation: 2,
-                              backgroundColor: colors.bgElevated,
-                              foregroundColor: colors.textPrimary,
-                              shape: CircleBorder(
-                                side: BorderSide(color: colors.borderStrong),
-                              ),
-                              onPressed: () {
-                                setState(() => _atBottom = true);
-                                _scrollToBottom();
-                              },
-                              child: const Icon(
-                                Icons.arrow_downward_rounded,
-                                size: 18,
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
-                if (pendingApprovals.isNotEmpty)
-                  ApprovalSheetCard(
-                    request: pendingApprovals.first,
-                    pendingCount: pendingApprovals.length,
-                    onDecide: (outcome) {
-                      final err = widget.controller.decideApproval(
-                        request: pendingApprovals.first,
-                        outcome: outcome,
-                      );
-                      if (err != null && mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(content: Text('Approval failed: $err')),
-                        );
-                      }
-                    },
-                  ),
-                if (pendingApprovals.isEmpty &&
-                    _shouldShowLiveStatusBanner(resolvedStatus))
-                  _buildLiveStatusBanner(
-                    context,
-                    resolvedStatus: resolvedStatus,
-                    isLocal: isLocal,
-                  ),
-                if (runtimeState.hasQueuedWork)
-                  _buildPromptQueueStrip(
-                    context,
-                    runtimeState: runtimeState,
-                    isLocal: isLocal,
-                  ),
-                if (showCompletionPopover)
-                  PdaComposerCompletionPopover(
-                    kind: _activeTrigger!.kind,
-                    query: _activeTrigger!.query,
-                    slashItems: slashSuggestions,
-                    atItems: atSuggestions,
-                    loading: _loadingSuggestions,
-                    onSelectSlash: (item) =>
-                        _applyTriggerReplacement(item.insertText),
-                    onSelectAt: (item) =>
-                        _applyTriggerReplacement(item.insertText),
-                    onDismiss: _dismissPopover,
-                  ),
-                AnimatedSize(
-                  duration: PolyglotMotion.fast(context),
-                  curve: PolyglotMotion.easeOut,
-                  child: showQuickBar
-                      ? CodeQuickBar(
-                          onInsertToken: _insertToken,
-                          onCompact: () => unawaited(_handleCompact()),
-                        )
-                      : const SizedBox.shrink(),
-                ),
-                _buildComposer(
-                  context,
-                  isRunning: replyBranch != null
-                      ? replyBranch.isRunning
-                      : isRunning,
-                  isLocal: isLocal,
-                  remoteNodeName: isLocal ? null : node?.name,
-                  configOptions: effectiveOptions,
-                  currentAgentId: currentAgentId,
-                  currentAgentLabel: currentAgentLabel,
-                  hasNodeAgents: nodeAgents.isNotEmpty,
-                  replyBranch: replyBranch,
-                ),
-              ],
             ),
           ),
         );

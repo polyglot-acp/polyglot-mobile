@@ -549,6 +549,54 @@ extension PdaControllerPrompts on PdaController {
     await _settingsStore.save(_settings);
   }
 
+  /// Persists an explicit per-session UI mode (`'room'` or `'studio'`) for
+  /// `(nodeId, sessionId)`.
+  Future<void> setSessionUiMode(
+    String nodeId,
+    String sessionId,
+    String mode,
+  ) async {
+    final next = _settings.withSessionUiMode(nodeId, sessionId, mode);
+    if (identical(next, _settings)) return;
+    _settings = next;
+    _notifySettingsChanged();
+    await _settingsStore.save(_settings);
+  }
+
+  /// Removes any stored per-session UI mode override for `(nodeId, sessionId)`.
+  Future<void> clearSessionUiMode(String nodeId, String sessionId) async {
+    final next = _settings.withoutSessionUiMode(nodeId, sessionId);
+    if (identical(next, _settings)) return;
+    _settings = next;
+    _notifySettingsChanged();
+    await _settingsStore.save(_settings);
+  }
+
+  /// Atomically removes all persisted per-session display overrides (CoT and
+  /// Room/Studio UI mode) for a deleted session in a single settings write.
+  Future<void> clearDeletedSessionOverrides({
+    required String nodeId,
+    required String sessionId,
+  }) async {
+    var next = _settings.withoutSessionChainOfThought(sessionId);
+    next = next.withoutSessionUiMode(nodeId, sessionId);
+    if (identical(next, _settings)) return;
+    _settings = next;
+    _notifySettingsChanged();
+    await _settingsStore.save(_settings);
+  }
+
+  /// Silently reloads the optional local `room_pack.json` overlay when its
+  /// file metadata changes, notifying UI listeners only on actual updates.
+  Future<bool> reloadRoomPack() async {
+    if (_disposed) return false;
+    final changed = await _roomPackLoader.reloadIfChanged();
+    if (changed && !_disposed) {
+      _notifySettingsChanged();
+    }
+    return changed;
+  }
+
   Future<void> setPhoneUseEnabled(bool enabled) async {
     if (_settings.phoneUseEnabled == enabled) return;
     _settings = _settings.copyWith(phoneUseEnabled: enabled);

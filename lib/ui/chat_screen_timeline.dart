@@ -6,6 +6,52 @@ extension _ChatScreenTimeline on _ChatScreenState {
   static bool _isThoughtEntry(HubRemoteTranscriptEntry entry) =>
       entry.type == 'thought' || entry.type == 'agent_thought';
 
+  static String _normalizeToolStatus(String? raw) =>
+      (raw ?? '').trim().toLowerCase().replaceAll(RegExp(r'[\s_-]+'), '');
+
+  static bool _isSafetyRelevantToolStatus(String normalizedStatus) =>
+      normalizedStatus == 'failed' ||
+      normalizedStatus == 'error' ||
+      normalizedStatus == 'needspermission' ||
+      normalizedStatus == 'awaitingapproval' ||
+      normalizedStatus == 'rejected' ||
+      normalizedStatus == 'denied';
+
+  static bool _isTerminalCompletedToolStatus(String normalizedStatus) =>
+      normalizedStatus == 'completed' ||
+      normalizedStatus == 'done' ||
+      normalizedStatus == 'succeeded' ||
+      normalizedStatus == 'success';
+
+  /// Safety invariant for Room Mode timeline declutter:
+  /// hides quiet non-error, non-approval `tool_call` noise while NEVER hiding
+  /// failed/error tool cards, permission prompts, or active pending approvals.
+  static bool _shouldDisplayEntryInRoomMode(
+    HubRemoteTranscriptEntry entry, {
+    Set<String> pendingApprovalToolCallIds = const <String>{},
+    Set<String> pendingApprovalNames = const <String>{},
+  }) {
+    if (entry.type != 'tool_call') return true;
+    final normStatus = _normalizeToolStatus(entry.status);
+    if (_isSafetyRelevantToolStatus(normStatus)) {
+      return true;
+    }
+    final tcId = (entry.toolCallId ?? '').trim();
+    if (tcId.isNotEmpty && pendingApprovalToolCallIds.contains(tcId)) {
+      return true;
+    }
+    if (pendingApprovalNames.isNotEmpty &&
+        !_isTerminalCompletedToolStatus(normStatus)) {
+      final kind = (entry.kind ?? '').trim().toLowerCase();
+      final title = (entry.title ?? '').trim().toLowerCase();
+      if ((kind.isNotEmpty && pendingApprovalNames.contains(kind)) ||
+          (title.isNotEmpty && pendingApprovalNames.contains(title))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   static bool _isAssistantSideEntry(HubRemoteTranscriptEntry entry) =>
       entry.type == 'agent_message' ||
       entry.type == 'thought' ||
@@ -13,8 +59,9 @@ extension _ChatScreenTimeline on _ChatScreenState {
       entry.type == 'tool_call';
 
   static List<_TranscriptRow> _buildRows(
-    List<HubRemoteTranscriptEntry> entries,
-  ) {
+    List<HubRemoteTranscriptEntry> entries, {
+    bool isRoomMode = false,
+  }) {
     final rows = <_TranscriptRow>[];
     var inAssistantTurn = false;
     for (final entry in entries) {
@@ -22,7 +69,7 @@ extension _ChatScreenTimeline on _ChatScreenState {
         rows.add(
           _TranscriptRow(
             entry: entry,
-            showSpeakerHeader: !inAssistantTurn,
+            showSpeakerHeader: !isRoomMode && !inAssistantTurn,
           ),
         );
         inAssistantTurn = true;
@@ -35,25 +82,33 @@ extension _ChatScreenTimeline on _ChatScreenState {
   }
 
   static bool _isGroupableIntermediateEntry(
-    HubRemoteTranscriptEntry entry,
-    Set<String> pendingApprovalNames,
-  ) {
+    HubRemoteTranscriptEntry entry, {
+    Set<String> pendingApprovalToolCallIds = const <String>{},
+    Set<String> pendingApprovalNames = const <String>{},
+  }) {
     final isIntermediate = entry.type == 'tool_call' || _isThoughtEntry(entry);
     if (!isIntermediate) return false;
-    final status = (entry.status ?? '').toLowerCase();
+    final normStatus = _normalizeToolStatus(entry.status);
     if (entry.isStreaming ||
-        status == 'in_progress' ||
-        status == 'pending' ||
-        status == 'needs_permission' ||
-        status == 'awaiting_approval') {
+        normStatus == 'inprogress' ||
+        normStatus == 'pending' ||
+        normStatus == 'needspermission' ||
+        normStatus == 'awaitingapproval') {
       return false;
     }
-    if (pendingApprovalNames.isNotEmpty && entry.type == 'tool_call') {
-      final kind = (entry.kind ?? '').trim().toLowerCase();
-      final title = (entry.title ?? '').trim().toLowerCase();
-      if ((kind.isNotEmpty && pendingApprovalNames.contains(kind)) ||
-          (title.isNotEmpty && pendingApprovalNames.contains(title))) {
+    if (entry.type == 'tool_call') {
+      final tcId = (entry.toolCallId ?? '').trim();
+      if (tcId.isNotEmpty && pendingApprovalToolCallIds.contains(tcId)) {
         return false;
+      }
+      if (pendingApprovalNames.isNotEmpty &&
+          !_isTerminalCompletedToolStatus(normStatus)) {
+        final kind = (entry.kind ?? '').trim().toLowerCase();
+        final title = (entry.title ?? '').trim().toLowerCase();
+        if ((kind.isNotEmpty && pendingApprovalNames.contains(kind)) ||
+            (title.isNotEmpty && pendingApprovalNames.contains(title))) {
+          return false;
+        }
       }
     }
     return true;
@@ -62,7 +117,9 @@ extension _ChatScreenTimeline on _ChatScreenState {
   static List<_ChatTimelineItem> _buildTimelineItems({
     required List<_TranscriptRow> mainlineRows,
     required Map<String, List<PdaSideBranch>> groupedBranches,
+    Set<String> pendingApprovalToolCallIds = const <String>{},
     Set<String> pendingApprovalNames = const <String>{},
+    bool isRoomMode = false,
   }) {
     final items = <_ChatTimelineItem>[];
     final anchoredKeys = <String>{};
@@ -74,7 +131,8 @@ extension _ChatScreenTimeline on _ChatScreenState {
           .where((r) => _isThoughtEntry(r.entry))
           .length;
       final toolCount = pendingGroup.length - thoughtCount;
-      if (toolCount >= 2 || pendingGroup.length >= 3 || thoughtCount >= 2) {
+      if (!isRoomMode &&
+          (toolCount >= 2 || pendingGroup.length >= 3 || thoughtCount >= 2)) {
         items.add(
           _ActivityGroupTimelineItem(
             entries: List<HubRemoteTranscriptEntry>.unmodifiable(
@@ -94,10 +152,12 @@ extension _ChatScreenTimeline on _ChatScreenState {
     for (final row in mainlineRows) {
       final anchored = groupedBranches[row.entry.id];
       final hasAnchoredBranches = anchored != null && anchored.isNotEmpty;
-      if (!hasAnchoredBranches &&
+      if (!isRoomMode &&
+          !hasAnchoredBranches &&
           _isGroupableIntermediateEntry(
             row.entry,
-            pendingApprovalNames,
+            pendingApprovalToolCallIds: pendingApprovalToolCallIds,
+            pendingApprovalNames: pendingApprovalNames,
           )) {
         pendingGroup.add(row);
         continue;

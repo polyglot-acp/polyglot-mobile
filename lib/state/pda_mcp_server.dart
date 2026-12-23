@@ -92,6 +92,10 @@ abstract interface class PdaMcpDelegate {
   /// [sessionId] (e.g. after deleting a remote session via MCP).
   Future<void> clearSessionShowChainOfThought(String sessionId);
 
+  /// Removes any persisted per-session Room/Studio UI mode override for
+  /// ([nodeId], [sessionId]) (e.g. after deleting a remote session via MCP).
+  Future<void> clearSessionUiMode(String nodeId, String sessionId);
+
   Future<void> sendLocalPrompt({
     required String sessionId,
     required String prompt,

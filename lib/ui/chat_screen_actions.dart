@@ -379,8 +379,13 @@ extension _ChatScreenActions on _ChatScreenState {
     if (text.isEmpty && prepared.wireAttachments.isEmpty) {
       return;
     }
+    final outboundPrompt = formatPromptWithQuote(text, _quotedSnippet);
+    final consumedQuote = _quotedSnippet != null && outboundPrompt != text;
 
-    final effectiveDispatchMode = (resolved.isActive && isLocal)
+    final isRoomMode =
+        widget.controller.sessionUiMode(widget.nodeId, widget.sessionId) ==
+        PdaSettings.uiModeRoom;
+    final effectiveDispatchMode = (!isRoomMode && resolved.isActive && isLocal)
         ? _dispatchMode
         : 'normal';
     final replyBranchId = _replyBranchId;
@@ -393,19 +398,19 @@ extension _ChatScreenActions on _ChatScreenState {
     _updateState(() => _sending = true);
     try {
       if (replyBranchId != null) {
-        if (text.isEmpty) return;
+        if (outboundPrompt.isEmpty) return;
         await widget.controller.sendBranchPrompt(
           nodeId: widget.nodeId,
           sessionId: widget.sessionId,
           branchId: replyBranchId,
-          prompt: text,
+          prompt: outboundPrompt,
           bypassPermissions: sessionBypassPermissions,
         );
       } else if (armedFanout != null && armedFanout.targets.isNotEmpty) {
         await widget.controller.broadcastBranches(
           nodeId: widget.nodeId,
           sessionId: widget.sessionId,
-          prompt: text,
+          prompt: outboundPrompt,
           targets: armedFanout.targets,
           attachments: prepared.wireAttachments,
           returnPolicy: armedFanout.returnPolicy,
@@ -417,7 +422,7 @@ extension _ChatScreenActions on _ChatScreenState {
         await widget.controller.sendMessage(
           nodeId: widget.nodeId,
           sessionId: widget.sessionId,
-          rawInput: text,
+          rawInput: outboundPrompt,
           attachments: prepared.wireAttachments,
           dispatchMode: effectiveDispatchMode,
         );
@@ -426,6 +431,10 @@ extension _ChatScreenActions on _ChatScreenState {
         _composerController.clear();
         _updateState(() {
           _pendingAttachments.clear();
+          if (consumedQuote) {
+            _quotedSnippet = null;
+          }
+          _markedParagraphKey = null;
           if (_dispatchMode != 'normal') {
             _dispatchMode = 'normal';
           }

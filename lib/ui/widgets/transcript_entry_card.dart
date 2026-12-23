@@ -7,6 +7,8 @@ import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../../state/pda_attachments.dart';
 import 'aerospace_controls.dart';
+import 'assistant_markdown_blocks.dart';
+import 'room_style.dart';
 
 /// Compact collapsible Aerospace timeline grouping consecutive `thought` and
 /// `tool_call` entries into a single quiet bar so tool-heavy turns stay easy to
@@ -222,6 +224,11 @@ final class TranscriptEntryCard extends StatefulWidget {
     this.showSpeakerHeader = true,
     this.fallbackSpeakerLabel,
     this.attachments = const <PdaEntryAttachmentSummary>[],
+    this.isRoomMode = false,
+    this.roomStyle,
+    this.markedParagraphKey,
+    this.onToggleMarkParagraph,
+    this.onQuoteParagraph,
     this.onTapLink,
   });
 
@@ -237,6 +244,21 @@ final class TranscriptEntryCard extends StatefulWidget {
 
   /// Optional attachment summaries attached to a `user_prompt` entry.
   final List<PdaEntryAttachmentSummary> attachments;
+
+  /// Whether Room Mode editorial styling and header declutter are active.
+  final bool isRoomMode;
+
+  /// Resolved editorial style tokens used when [isRoomMode] is true.
+  final RoomStyle? roomStyle;
+
+  /// Currently marked paragraph key across the timeline (`entryId::index`).
+  final String? markedParagraphKey;
+
+  /// Toggles paragraph mark selection for tap-to-quote.
+  final ValueChanged<String?>? onToggleMarkParagraph;
+
+  /// Invoked when the user taps "Quote & ask" on a marked paragraph.
+  final ValueChanged<String>? onQuoteParagraph;
 
   /// Callback invoked when the user taps a Markdown link inside the entry.
   final void Function(String url, String title)? onTapLink;
@@ -313,30 +335,41 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
 
   Widget _buildUserCard(BuildContext context, HubRemoteTranscriptEntry entry) {
     final colors = context.colors;
+    final style = widget.roomStyle ?? RoomStyle.editorialNight;
+    final isRoom = widget.isRoomMode;
     final attachments = widget.attachments;
     final hasText = entry.text.trim().isNotEmpty;
+    final cardRadius = isRoom ? style.bubbleRadius : 14.0;
     return Padding(
       padding: const EdgeInsets.only(top: 12, bottom: 6, left: 32),
       child: Align(
         alignment: Alignment.centerRight,
-        child: Container(
+        child: AnimatedContainer(
+          duration: style.transitionDuration,
+          curve: style.transitionCurve,
           constraints: const BoxConstraints(maxWidth: 640),
-          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
+          padding: EdgeInsets.symmetric(
+            horizontal: isRoom ? 14 : 13,
+            vertical: isRoom ? 10 : 9,
+          ),
           decoration: BoxDecoration(
-            color: colors.bgUserCard,
-            borderRadius: const BorderRadius.only(
-              topLeft: Radius.circular(14),
-              topRight: Radius.circular(5),
-              bottomLeft: Radius.circular(14),
-              bottomRight: Radius.circular(14),
+            color: isRoom ? style.userSlipBg : colors.bgUserCard,
+            borderRadius: BorderRadius.only(
+              topLeft: Radius.circular(cardRadius),
+              topRight: const Radius.circular(5),
+              bottomLeft: Radius.circular(cardRadius),
+              bottomRight: Radius.circular(cardRadius),
             ),
-            border: Border.all(color: colors.borderSubtle),
+            border: Border.all(
+              color: isRoom ? style.hairlineColor : colors.borderSubtle,
+            ),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (entry.senderDeviceName != null &&
+              if (!isRoom &&
+                  entry.senderDeviceName != null &&
                   entry.senderDeviceName!.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 3),
@@ -364,8 +397,8 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
                 SelectableText(
                   entry.text,
                   style: PolyglotTypography.body(
-                    colors.textPrimary,
-                    size: 14,
+                    isRoom ? style.inkPrimary : colors.textPrimary,
+                    size: isRoom ? 14.2 : 14,
                   ).copyWith(height: 1.55),
                 ),
             ],
@@ -456,22 +489,32 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
     HubRemoteTranscriptEntry entry,
   ) {
     final colors = context.colors;
+    final style = widget.roomStyle ?? RoomStyle.editorialNight;
+    final showHeader = widget.showSpeakerHeader && !widget.isRoomMode;
     return Padding(
-      padding: EdgeInsets.only(top: widget.showSpeakerHeader ? 2 : 4, bottom: 8),
+      padding: EdgeInsets.only(top: showHeader ? 2 : 6, bottom: 10),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (widget.showSpeakerHeader) _buildTurnHeader(context, entry),
+          if (showHeader) _buildTurnHeader(context, entry),
           if (entry.text.trim().isNotEmpty)
-            PolyglotSimpleMarkdown(
+            AssistantMarkdownBody(
+              entryId: entry.id,
               data: entry.text,
               isStreaming: entry.isStreaming,
+              isRoomMode: widget.isRoomMode,
+              roomStyle: style,
+              markedParagraphKey: widget.markedParagraphKey,
+              onToggleMarkParagraph: widget.onToggleMarkParagraph,
+              onQuoteParagraph: widget.onQuoteParagraph,
               onTapLink: widget.onTapLink,
             )
           else if (entry.isStreaming)
             Text(
               '…',
-              style: PolyglotTypography.body(colors.textMuted),
+              style: PolyglotTypography.body(
+                widget.isRoomMode ? style.inkMuted : colors.textMuted,
+              ),
             ),
         ],
       ),
@@ -483,13 +526,20 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
     HubRemoteTranscriptEntry entry,
   ) {
     final colors = context.colors;
+    final style = widget.roomStyle ?? RoomStyle.editorialNight;
+    final isRoom = widget.isRoomMode;
     final hasBody = entry.text.trim().isNotEmpty;
+    final dotColor = isRoom
+        ? (entry.isStreaming ? style.accentFocus : style.inkMuted)
+        : (entry.isStreaming ? colors.accentPrimary : colors.accentSecondary);
+    final labelColor = isRoom ? style.inkMuted : colors.textMuted;
     return Padding(
       padding: EdgeInsets.symmetric(vertical: widget.compact ? 2 : 3),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (widget.showSpeakerHeader) _buildTurnHeader(context, entry),
+          if (widget.showSpeakerHeader && !isRoom)
+            _buildTurnHeader(context, entry),
           InkWell(
             borderRadius: BorderRadius.circular(6),
             onTap: hasBody ? () => setState(() => _expanded = !_expanded) : null,
@@ -498,31 +548,19 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(
-                    '✦',
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: entry.isStreaming
-                          ? colors.accentPrimary
-                          : colors.accentSecondary,
-                    ),
+                  StatusDot(
+                    color: dotColor,
+                    size: 5,
+                    pulsing: entry.isStreaming,
                   ),
-                  const SizedBox(width: 6),
+                  const SizedBox(width: 7),
                   Text(
                     entry.isStreaming ? 'Thinking…' : 'Thought',
                     style: PolyglotTypography.uiLabel(
-                      colors.textMuted,
+                      labelColor,
                       size: 12,
                     ),
                   ),
-                  if (entry.isStreaming) ...[
-                    const SizedBox(width: 7),
-                    StatusDot(
-                      color: colors.accentSecondary,
-                      size: 5,
-                      pulsing: true,
-                    ),
-                  ],
                   if (hasBody) ...[
                     const SizedBox(width: 3),
                     Icon(
@@ -530,7 +568,7 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
                           ? Icons.keyboard_arrow_down_rounded
                           : Icons.keyboard_arrow_right_rounded,
                       size: 16,
-                      color: colors.textMuted,
+                      color: labelColor,
                     ),
                   ],
                 ],
@@ -544,7 +582,9 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
               decoration: BoxDecoration(
                 border: Border(
                   left: BorderSide(
-                    color: colors.accentSecondary.withValues(alpha: 0.65),
+                    color: isRoom
+                        ? style.accentFocus.withValues(alpha: 0.5)
+                        : colors.accentSecondary.withValues(alpha: 0.65),
                     width: 2,
                   ),
                 ),
@@ -554,7 +594,7 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
                 isStreaming: entry.isStreaming,
                 onTapLink: widget.onTapLink,
                 baseTextStyle: PolyglotTypography.body(
-                  colors.textSecondary,
+                  isRoom ? style.inkSecondary : colors.textSecondary,
                   size: 12.5,
                 ),
               ),
@@ -587,7 +627,8 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (widget.showSpeakerHeader) _buildTurnHeader(context, entry),
+          if (widget.showSpeakerHeader && !widget.isRoomMode)
+            _buildTurnHeader(context, entry),
           InkWell(
             borderRadius: BorderRadius.circular(7),
             onTap: hasDetails

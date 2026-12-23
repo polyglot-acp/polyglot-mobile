@@ -16,6 +16,7 @@ import 'pda_diagnostics_log.dart';
 import 'pda_keep_alive_coordinator.dart';
 import 'pda_mcp_server.dart';
 import 'pda_relay_host_bridge.dart';
+import 'pda_room_pack_loader.dart';
 import 'pda_self_updater.dart';
 import 'pda_session_mirror.dart';
 import 'pda_settings_store.dart';
@@ -53,6 +54,7 @@ final class PdaController extends ChangeNotifier {
     PdaKeepAliveCoordinator? keepAliveCoordinator,
     PhoneUseService? phoneUseService,
     PdaAttachmentPicker? attachmentPicker,
+    PdaRoomPackLoader? roomPackLoader,
     this.remoteFileUploaderOverride,
     this.remoteFileAborterOverride,
     this.fileBytesReaderOverride,
@@ -126,6 +128,14 @@ final class PdaController extends ChangeNotifier {
       _ownsLocalRuntimeInstaller = true;
     }
     _localRuntimeInstaller.addListener(_notifyRuntimeAndSettingsChanged);
+    _roomPackLoader =
+        roomPackLoader ??
+        PdaRoomPackLoader(
+          runtimeHomeDirProvider: () {
+            final rt = _localAcpd?.runtimeDir.trim() ?? '';
+            return rt.isEmpty ? null : p.join(rt, 'home');
+          },
+        );
     _mirrors = PdaSessionMirrorStore(
       findKnownSessionHeader: (nodeId, sessionId) {
         if (isLocalNode(nodeId)) {
@@ -261,6 +271,7 @@ final class PdaController extends ChangeNotifier {
   late final bool _ownsKeepAlive;
   late final PhoneUseService _phoneUse;
   late final bool _ownsPhoneUse;
+  late final PdaRoomPackLoader _roomPackLoader;
   bool _terminalBusy = false;
   String _terminalBusyLabel = '';
   int _containerInstallCount = 0;
@@ -315,9 +326,36 @@ final class PdaController extends ChangeNotifier {
   String? _actionError;
 
   PdaSettings get settings => _settings;
+  PdaRoomPackData? get roomPack => _roomPackLoader.currentPack;
   bool get showChainOfThought => _settings.showChainOfThought;
   bool showChainOfThoughtForSession(String? sessionId) =>
       _settings.showChainOfThoughtForSession(sessionId);
+
+  /// Resolves the effective per-session UI mode (`'room'` or `'studio'`) for
+  /// `(nodeId, sessionId)`.
+  String sessionUiMode(String nodeId, String sessionId) {
+    final mirrorWorkspace =
+        _mirrors.mirrorFor(nodeId, sessionId)?.header?.workspacePath.trim() ??
+        '';
+    var workspacePath = mirrorWorkspace;
+    if (workspacePath.isEmpty) {
+      final node = nodeById(nodeId);
+      if (node != null) {
+        for (final s in node.sessions) {
+          if (s.id == sessionId) {
+            workspacePath = s.workspacePath.trim();
+            break;
+          }
+        }
+      }
+    }
+    return _settings.resolveSessionUiMode(
+      nodeId: nodeId,
+      sessionId: sessionId,
+      isLocal: isLocalNode(nodeId),
+      workspacePath: workspacePath,
+    );
+  }
   PdaDiagnosticsLog get diagnosticsLog => _diagnosticsLog;
   PdaAttachmentPicker get attachmentPicker => _attachmentPicker;
   PdaKeepAliveCoordinator get keepAlive => _keepAlive;

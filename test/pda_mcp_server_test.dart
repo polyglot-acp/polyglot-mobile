@@ -35,6 +35,7 @@ final class _FakeMcpDelegate implements PdaMcpDelegate {
   bool showChainOfThought = true;
 
   final Map<String, bool> sessionCotOverrides = <String, bool>{};
+  final Set<String> clearedSessionUiModes = <String>{};
 
   @override
   bool showChainOfThoughtForSession(String? sessionId) {
@@ -110,6 +111,11 @@ final class _FakeMcpDelegate implements PdaMcpDelegate {
   @override
   Future<void> clearSessionShowChainOfThought(String sessionId) async {
     sessionCotOverrides.remove(sessionId);
+  }
+
+  @override
+  Future<void> clearSessionUiMode(String nodeId, String sessionId) async {
+    clearedSessionUiModes.add('$nodeId::$sessionId');
   }
 
   @override
@@ -1092,6 +1098,12 @@ void main() {
         expect(
           delegate.sessionCotOverrides.containsKey('sess-remote-del'),
           isFalse,
+        );
+        expect(
+          delegate.clearedSessionUiModes.contains(
+            'node-desktop-1::sess-remote-del',
+          ),
+          isTrue,
         );
       },
     );

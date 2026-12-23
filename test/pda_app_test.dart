@@ -84,6 +84,7 @@ void main() {
               'nodeId': 'node-cloud-1',
               'title': 'Mobile Stage 1 Verification',
               'agentId': 'agy',
+              'workspacePath': '/workspace/polyglot-mobile',
               'status': 'needsPermission',
               'currentModelLabel': 'Gemini Neon',
             },
@@ -256,7 +257,14 @@ void main() {
     'ChatScreen surfaces live run status banner, FIFO prompt queue, and Queue/Steer toggle',
     (tester) async {
       final controller = PdaController(
-        settingsStore: MemoryPdaSettingsStore(),
+        settingsStore: MemoryPdaSettingsStore(
+          PdaSettings(
+            sessionUiModes: <String, String>{
+              PdaSettings.sessionUiModeKey(kLocalPhoneNodeId, 'sess-local-1'):
+                  PdaSettings.uiModeStudio,
+            },
+          ),
+        ),
         autoReconnect: false,
         enableLocalAcpd: false,
       );

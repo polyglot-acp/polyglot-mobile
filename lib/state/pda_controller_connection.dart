@@ -202,10 +202,17 @@ extension PdaControllerConnection on PdaController {
     );
     unawaited(_keepAlive.refreshPlatformStatus());
     unawaited(_phoneUse.refreshStatus());
+    unawaited(reloadRoomPack());
     _initialized = true;
     _notifyNodesChanged(includeSettings: true);
     if (_localAcpd != null) {
-      unawaited(_localAcpd!.init());
+      unawaited(
+        _localAcpd!.init().then((_) {
+          if (!_disposed) {
+            unawaited(reloadRoomPack());
+          }
+        }),
+      );
     }
     if (autoConnect && _settings.isPaired) {
       unawaited(connect());
@@ -341,6 +348,7 @@ extension PdaControllerConnection on PdaController {
     unawaited(_keepAlive.refreshPlatformStatus());
     unawaited(_phoneUse.refreshStatus());
     unawaited(_selfUpdater.ensureLocalVersionLoaded(force: true));
+    unawaited(reloadRoomPack());
     _syncKeepAliveWorkload();
     if (!_settings.isPaired) return;
     if (!_transport.isConnected) {

@@ -531,6 +531,14 @@ void main() {
             ),
           );
 
+          await tester.runAsync(
+            () => controller.setSessionUiMode(
+              kLocalPhoneNodeId,
+              'sess-chat-2b',
+              PdaSettings.uiModeStudio,
+            ),
+          );
+
           await tester.pumpWidget(
             _wrapScreen(
               ChatScreen(

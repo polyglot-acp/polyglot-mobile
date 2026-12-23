@@ -1,0 +1,415 @@
+import 'dart:io' show File;
+
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
+
+import 'room_style.dart';
+
+final RegExp _windowsDrivePathRe = RegExp(r'^[a-zA-Z]:[\\/]');
+final RegExp _windowsFileUriDriveRe = RegExp(r'^/[a-zA-Z]:/');
+final RegExp _trailingTitleRe = RegExp(r'''\s+(?:"[^"]*"|'[^']*')\s*$''');
+
+/// Resolves a Markdown image source into a local filesystem path when it
+/// targets an absolute POSIX path, an absolute Windows path, or a `file://`
+/// URI.
+///
+/// Returns `null` for `http://`, `https://`, `data:`, relative paths, or
+/// malformed URIs. Never throws.
+String? resolveLocalMarkdownImagePath(String rawSource) {
+  var source = rawSource.trim();
+  if (source.isEmpty) return null;
+
+  // Strip optional trailing Markdown title if passed directly (e.g.
+  // `/tmp/photo.png "Caption"`).
+  source = source.replaceFirst(_trailingTitleRe, '').trim();
+
+  // Strip optional surrounding angle brackets (`![alt](</path/with spaces.png>)`).
+  if (source.startsWith('<') && source.endsWith('>') && source.length > 2) {
+    source = source.substring(1, source.length - 1).trim();
+  }
+  if (source.isEmpty) return null;
+
+  final lower = source.toLowerCase();
+  if (lower.startsWith('http://') ||
+      lower.startsWith('https://') ||
+      lower.startsWith('data:')) {
+    return null;
+  }
+
+  if (lower.startsWith('file://')) {
+    try {
+      final uri = Uri.parse(source);
+      if (uri.scheme.toLowerCase() != 'file') return null;
+      final normalizedHost = uri.host.toLowerCase() == 'localhost'
+          ? ''
+          : uri.host;
+      final cleanUri = Uri(
+        scheme: 'file',
+        host: normalizedHost,
+        pathSegments: uri.pathSegments,
+      );
+      final isWinUri = _windowsFileUriDriveRe.hasMatch(cleanUri.path);
+      final decoded = cleanUri.toFilePath(windows: isWinUri);
+      final trimmed = decoded.trim();
+      if (trimmed.isEmpty) return null;
+      return isWinUri ? trimmed.replaceAll('\\', '/') : trimmed;
+    } catch (_) {
+      // Fallback for unencoded spaces or malformed escapes inside file:// paths.
+      var remainder = source.substring('file://'.length);
+      final qIdx = remainder.indexOf('?');
+      final hIdx = remainder.indexOf('#');
+      var cut = remainder.length;
+      if (qIdx >= 0 && qIdx < cut) cut = qIdx;
+      if (hIdx >= 0 && hIdx < cut) cut = hIdx;
+      remainder = remainder.substring(0, cut);
+      if (remainder.toLowerCase().startsWith('localhost/')) {
+        remainder = remainder.substring('localhost'.length);
+      }
+      try {
+        remainder = Uri.decodeFull(remainder);
+      } catch (_) {
+        // Keep raw remainder if percent sequence is malformed.
+      }
+      if (_windowsFileUriDriveRe.hasMatch(remainder)) {
+        return remainder.substring(1);
+      }
+      if (remainder.startsWith('/')) {
+        return remainder;
+      }
+      return null;
+    }
+  }
+
+  if (source.startsWith('/') || _windowsDrivePathRe.hasMatch(source)) {
+    return source;
+  }
+
+  return null;
+}
+
+/// Renders an inline local Markdown image (`![alt](/abs/path.jpg)` or
+/// `![alt](file:///abs/path.jpg)`) with aspect-safe rounded framing, graceful
+/// missing-file fallback, and tap-to-open full-screen lightbox.
+final class InlineLocalImageCard extends StatefulWidget {
+  const InlineLocalImageCard({
+    super.key,
+    required this.localPath,
+    this.alt = '',
+    this.roomStyle,
+    this.isRoomMode = false,
+  });
+
+  final String localPath;
+  final String alt;
+  final RoomStyle? roomStyle;
+  final bool isRoomMode;
+
+  @override
+  State<InlineLocalImageCard> createState() => _InlineLocalImageCardState();
+}
+
+final class _InlineLocalImageCardState extends State<InlineLocalImageCard> {
+  File? _file;
+  bool _exists = false;
+  bool _loadFailed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncFileCache();
+  }
+
+  @override
+  void didUpdateWidget(covariant InlineLocalImageCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.localPath != widget.localPath) {
+      _syncFileCache();
+    }
+  }
+
+  void _syncFileCache() {
+    _loadFailed = false;
+    if (kIsWeb) {
+      _file = null;
+      _exists = false;
+      return;
+    }
+    final nextFile = File(widget.localPath);
+    var exists = false;
+    try {
+      exists = nextFile.existsSync() && nextFile.lengthSync() > 0;
+    } catch (_) {
+      exists = false;
+    }
+    _file = nextFile;
+    _exists = exists;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final style = widget.roomStyle ?? RoomStyle.editorialNight;
+    final cardBg = widget.isRoomMode ? style.cardBg : colors.bgSubtle;
+    final borderColor = widget.isRoomMode
+        ? style.hairlineColor
+        : colors.borderSubtle;
+    final mutedColor = widget.isRoomMode ? style.inkMuted : colors.textMuted;
+    final radius = widget.isRoomMode ? style.cardRadius : 12.0;
+
+    final file = _file;
+    final trimmedAlt = widget.alt.trim();
+    final fallbackLabel = trimmedAlt.isNotEmpty
+        ? trimmedAlt
+        : p.basename(widget.localPath);
+
+    if (file == null || !_exists) {
+      return _buildFallbackCard(
+        cardBg: cardBg,
+        borderColor: borderColor,
+        mutedColor: mutedColor,
+        radius: radius,
+        label: fallbackLabel,
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Semantics(
+            image: true,
+            button: true,
+            label: trimmedAlt.isNotEmpty
+                ? '$trimmedAlt, tap to view full screen'
+                : 'Inline image, tap to view full screen',
+            child: GestureDetector(
+              key: ValueKey<String>('inline-local-image-${widget.localPath}'),
+              onTap: () {
+                if (_loadFailed) return;
+                showInlineImageLightbox(
+                  context,
+                  file: file,
+                  alt: trimmedAlt,
+                );
+              },
+              child: Container(
+                constraints: const BoxConstraints(
+                  maxHeight: 280,
+                  maxWidth: 520,
+                ),
+                decoration: BoxDecoration(
+                  color: cardBg,
+                  borderRadius: BorderRadius.circular(radius),
+                  border: Border.all(color: borderColor),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: Image.file(
+                  file,
+                  fit: BoxFit.contain,
+                  gaplessPlayback: true,
+                  errorBuilder: (_, _, _) {
+                    _loadFailed = true;
+                    return _buildFallbackInner(
+                      mutedColor: mutedColor,
+                      label: fallbackLabel,
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+          if (trimmedAlt.isNotEmpty && trimmedAlt != widget.localPath)
+            Padding(
+              padding: const EdgeInsets.only(top: 4, left: 2),
+              child: Text(
+                trimmedAlt,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: PolyglotTypography.uiLabel(
+                  mutedColor,
+                  size: 11.5,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFallbackCard({
+    required Color cardBg,
+    required Color borderColor,
+    required Color mutedColor,
+    required double radius,
+    required String label,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Container(
+        key: ValueKey<String>('inline-local-image-missing-${widget.localPath}'),
+        decoration: BoxDecoration(
+          color: cardBg,
+          borderRadius: BorderRadius.circular(radius),
+          border: Border.all(color: borderColor),
+        ),
+        child: _buildFallbackInner(mutedColor: mutedColor, label: label),
+      ),
+    );
+  }
+
+  Widget _buildFallbackInner({
+    required Color mutedColor,
+    required String label,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            Icons.broken_image_outlined,
+            size: 17,
+            color: mutedColor,
+          ),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Text(
+              label.isNotEmpty ? label : 'Image unavailable',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: PolyglotTypography.uiLabel(mutedColor, size: 12),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Opens a smooth full-screen dark [InteractiveViewer] lightbox for [file].
+Future<void> showInlineImageLightbox(
+  BuildContext context, {
+  required File file,
+  String alt = '',
+}) {
+  return Navigator.of(context).push<void>(
+    PageRouteBuilder<void>(
+      opaque: false,
+      barrierColor: const Color(0xEE0A0908),
+      transitionDuration: const Duration(milliseconds: 260),
+      reverseTransitionDuration: const Duration(milliseconds: 220),
+      pageBuilder: (_, _, _) => InlineImageLightbox(file: file, alt: alt),
+      transitionsBuilder: (_, animation, _, child) {
+        final curved = CurvedAnimation(
+          parent: animation,
+          curve: Curves.easeOutQuart,
+        );
+        return FadeTransition(opacity: curved, child: child);
+      },
+    ),
+  );
+}
+
+/// Full-screen dark pinch-to-zoom lightbox for inspecting inline local images.
+final class InlineImageLightbox extends StatelessWidget {
+  const InlineImageLightbox({
+    super.key,
+    required this.file,
+    this.alt = '',
+  });
+
+  final File file;
+  final String alt;
+
+  @override
+  Widget build(BuildContext context) {
+    final trimmedAlt = alt.trim();
+    return Scaffold(
+      key: const ValueKey<String>('inline-image-lightbox'),
+      backgroundColor: const Color(0xF50A0908),
+      body: SafeArea(
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onTap: () => Navigator.of(context).maybePop(),
+                child: InteractiveViewer(
+                  minScale: 0.8,
+                  maxScale: 4.5,
+                  child: Center(
+                    child: Image.file(
+                      file,
+                      fit: BoxFit.contain,
+                      errorBuilder: (_, _, _) => const Icon(
+                        Icons.broken_image_outlined,
+                        size: 40,
+                        color: Color(0xFF9E988F),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Positioned(
+              top: 8,
+              right: 8,
+              child: Semantics(
+                button: true,
+                label: 'Close image preview',
+                child: IconButton(
+                  key: const ValueKey<String>('inline-image-lightbox-close'),
+                  tooltip: 'Close',
+                  constraints: const BoxConstraints(
+                    minWidth: 48,
+                    minHeight: 48,
+                  ),
+                  style: IconButton.styleFrom(
+                    backgroundColor: const Color(0x88151412),
+                    foregroundColor: const Color(0xFFE4DFD7),
+                  ),
+                  onPressed: () => Navigator.of(context).maybePop(),
+                  icon: const Icon(Icons.close_rounded, size: 22),
+                ),
+              ),
+            ),
+            if (trimmedAlt.isNotEmpty)
+              Positioned(
+                left: 20,
+                right: 20,
+                bottom: 18,
+                child: IgnorePointer(
+                  child: Center(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xAA151412),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Text(
+                        trimmedAlt,
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: PolyglotTypography.uiLabel(
+                          const Color(0xFFE4DFD7),
+                          size: 12,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}

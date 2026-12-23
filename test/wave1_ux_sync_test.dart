@@ -402,7 +402,14 @@ void main() {
       'CodeQuickBar stays hidden until keyboard opens, and normal working banner is deduplicated',
       (tester) async {
         final controller = PdaController(
-          settingsStore: MemoryPdaSettingsStore(),
+          settingsStore: MemoryPdaSettingsStore(
+            PdaSettings(
+              sessionUiModes: <String, String>{
+                PdaSettings.sessionUiModeKey(kLocalPhoneNodeId, 'sess-chat-1'):
+                    PdaSettings.uiModeStudio,
+              },
+            ),
+          ),
           autoReconnect: false,
           enableLocalAcpd: false,
         );
