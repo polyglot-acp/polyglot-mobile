@@ -112,6 +112,7 @@ final class PdaEntryAttachmentSummary {
       kind == 'audio' ||
       (mimeType?.toLowerCase().startsWith('audio/') ?? false) ||
       _hasAudioExtension(path) ||
+      _hasAudioExtension(relativePath) ||
       _hasAudioExtension(displayName);
 }
 
@@ -240,6 +241,11 @@ final class PdaPendingAttachment {
   /// Serializes this attachment into the canonical Hub / `acpd-core`
   /// `PromptAttachmentInput` wire shape (pure path metadata, zero Base64).
   ///
+  /// `acpd-core`'s Rust `ComposerAttachmentKind` enum only accepts
+  /// `file | folder | image | session | quote`, so local `'audio'` attachments
+  /// map to `'file'` on the wire while keeping their `audio/*` [mimeType] and
+  /// `.m4a`/`.wav` path/displayName for native audio bubble detection.
+  ///
   /// Returns `null` if the attachment is not yet ready or has no target path.
   Map<String, Object?>? toWireJson({required bool isLocal}) {
     if (!isReady) return null;
@@ -248,11 +254,7 @@ final class PdaPendingAttachment {
     final label = sizeLabel;
     return <String, Object?>{
       'id': id,
-      'kind': isImage
-          ? 'image'
-          : isAudio
-          ? 'audio'
-          : 'file',
+      'kind': isImage ? 'image' : 'file',
       'displayName': displayName,
       'path': path,
       'mimeType': mimeType,

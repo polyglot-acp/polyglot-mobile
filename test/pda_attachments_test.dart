@@ -110,6 +110,67 @@ void main() {
       expect(wire.containsKey('bytesBase64'), isFalse);
       expect(wire.containsKey('transferId'), isFalse);
     });
+
+    test(
+      'audio attachment maps wire kind to file for acpd-core and round-trips as isAudio',
+      () {
+        const acpdCoreAllowedKinds = <String>{
+          'file',
+          'folder',
+          'image',
+          'session',
+          'quote',
+        };
+        const voice = PdaPendingAttachment(
+          id: 'voice_112233445566_1734970000000',
+          kind: 'audio',
+          displayName: '112233445566_1734970000000.m4a',
+          mimeType: 'audio/mp4',
+          byteSize: 43200,
+          localPath: '/data/voice/2026-12/112233445566_1734970000000.m4a',
+          remotePath: '/home/dev/.polyglot/staging/112233445566_1734970000000.m4a',
+          durationMs: 9200,
+          voiceId: 'voice_112233445566_1734970000000',
+        );
+
+        expect(voice.isAudio, isTrue);
+
+        final localWire = voice.toWireJson(isLocal: true);
+        expect(localWire, isNotNull);
+        expect(localWire!['kind'], 'file');
+        expect(acpdCoreAllowedKinds, contains(localWire['kind']));
+        expect(localWire['mimeType'], 'audio/mp4');
+        expect(localWire['displayName'], '112233445566_1734970000000.m4a');
+
+        final remoteWire = voice.toWireJson(isLocal: false);
+        expect(remoteWire, isNotNull);
+        expect(remoteWire!['kind'], 'file');
+        expect(acpdCoreAllowedKinds, contains(remoteWire['kind']));
+        expect(remoteWire['path'], voice.remotePath);
+
+        // Simulate acpd-core echoing PromptAttachmentSummary back (kind=file,
+        // without voiceId or mimeType).
+        final echoed = PdaEntryAttachmentSummary.fromJson(
+          const <String, Object?>{
+            'kind': 'file',
+            'displayName': '112233445566_1734970000000.m4a',
+            'path': '/data/voice/2026-12/112233445566_1734970000000.m4a',
+            'sizeLabel': '42.2 KB',
+          },
+        );
+        expect(echoed.kind, 'file');
+        expect(echoed.isAudio, isTrue);
+
+        final echoedWav = PdaEntryAttachmentSummary.fromJson(
+          const <String, Object?>{
+            'kind': 'file',
+            'displayName': 'fallback.wav',
+            'path': '/tmp/fallback.wav',
+          },
+        );
+        expect(echoedWav.isAudio, isTrue);
+      },
+    );
   });
 
   group('PdaSessionMirrorStore entry attachments', () {

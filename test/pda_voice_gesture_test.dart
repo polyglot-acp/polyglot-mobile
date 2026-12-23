@@ -624,10 +624,15 @@ void main() {
             store.findByVoiceId(saved.voiceId)!.storageState,
             VoiceStorageState.hot,
           );
-          expect(
-            sentEnvelopes.any((e) => e.type == HubMessageType.promptSend),
-            isTrue,
+          final promptSend = sentEnvelopes.firstWhere(
+            (e) => e.type == HubMessageType.promptSend,
           );
+          final wireAttachments =
+              (promptSend.payload['attachments'] as List?) ?? const <Object?>[];
+          expect(wireAttachments, hasLength(1));
+          final firstAtt = wireAttachments.first! as Map<Object?, Object?>;
+          expect(firstAtt['kind'], 'file');
+          expect(firstAtt['mimeType'], 'audio/mp4');
 
           // Now verify failed-send rollback (offline remote node throws).
           final orphanFile = File(p.join(tempDir.path, 'orphan_fail.m4a'));
