@@ -105,6 +105,7 @@ extension PdaControllerSessionActions on PdaController {
       unawaited(_settingsStore.save(_settings));
       _notifySettingsChanged();
     }
+    _syncKeepAliveWorkload();
     _notifyNodesChanged();
   }
 }

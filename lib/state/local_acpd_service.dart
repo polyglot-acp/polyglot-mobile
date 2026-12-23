@@ -619,6 +619,9 @@ final class LocalAcpdService {
     if (rawTasks is! List) return false;
     for (final raw in rawTasks) {
       if (raw is! Map) continue;
+      final rawId = (raw['id'] as String?)?.trim() ?? '';
+      final rawTitle = (raw['title'] as String?)?.trim() ?? '';
+      if (rawId.isEmpty && rawTitle.isEmpty) continue;
       final status = (raw['status'] as String?)?.trim().toLowerCase() ?? '';
       if (status.isEmpty || status == 'running') {
         return true;
@@ -628,10 +631,13 @@ final class LocalAcpdService {
   }
 
   void _trackIdleLifecycleFromEnvelope(HubEnvelope env) {
+    final headerRaw = env.payload['header'];
+    final headerMap = headerRaw is Map
+        ? headerRaw.map((k, v) => MapEntry(k.toString(), v))
+        : const <String, Object?>{};
     var sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
-    if (sessionId.isEmpty && env.payload['header'] is Map) {
-      final header = env.payload['header']! as Map;
-      sessionId = (header['id'] as String?)?.trim() ?? '';
+    if (sessionId.isEmpty) {
+      sessionId = (headerMap['id'] as String?)?.trim() ?? '';
     }
     if (sessionId.isEmpty) return;
 
@@ -642,22 +648,56 @@ final class LocalAcpdService {
     }
 
     if (env.type == HubMessageType.sessionSnapshot) {
-      if (env.payload.containsKey('queuedPrompts')) {
-        final rawQueue = env.payload['queuedPrompts'];
-        if (rawQueue is List && rawQueue.isNotEmpty) {
-          _queuedSessionIds.add(sessionId);
-          _cancelIdleTimer(sessionId);
-        } else {
-          _queuedSessionIds.remove(sessionId);
-        }
+      // Authoritative `session.snapshot` omits empty arrays via serde
+      // `skip_serializing_if = "Vec::is_empty"`, so omitted keys MUST clear
+      // previously tracked queued / background-task state.
+      final rawQueue = env.payload['queuedPrompts'];
+      final rawSteer =
+          env.payload['steerBuffer'] ?? env.payload['bufferedPrompts'];
+      final hasQueued =
+          (rawQueue is List && rawQueue.isNotEmpty) ||
+          (rawSteer is List && rawSteer.isNotEmpty);
+      if (hasQueued) {
+        _queuedSessionIds.add(sessionId);
+        _cancelIdleTimer(sessionId);
+      } else {
+        _queuedSessionIds.remove(sessionId);
       }
-      if (env.payload.containsKey('backgroundTasks')) {
-        if (_hasRunningBackgroundTasks(env.payload['backgroundTasks'])) {
-          _backgroundTaskSessionIds.add(sessionId);
-          _cancelIdleTimer(sessionId);
-        } else {
-          _backgroundTaskSessionIds.remove(sessionId);
+
+      if (_hasRunningBackgroundTasks(env.payload['backgroundTasks'])) {
+        _backgroundTaskSessionIds.add(sessionId);
+        _cancelIdleTimer(sessionId);
+      } else {
+        _backgroundTaskSessionIds.remove(sessionId);
+      }
+
+      final headerStatus =
+          (headerMap['status'] as String?)?.trim().toLowerCase() ?? '';
+      final activity =
+          ((headerMap['activityState'] as String?) ??
+                  (env.payload['activityState'] as String?) ??
+                  '')
+              .trim()
+              .toLowerCase();
+      final isRunning =
+          headerStatus == 'running' ||
+          headerStatus == 'connecting' ||
+          headerStatus == 'needs_permission' ||
+          activity == 'thinking' ||
+          activity == 'working' ||
+          activity == 'talking' ||
+          activity == 'connecting';
+      if (isRunning) {
+        _markSessionActive(sessionId);
+      } else {
+        if (headerStatus == 'idle' ||
+            headerStatus == 'error' ||
+            headerStatus == 'cancelled' ||
+            headerStatus == 'canceled' ||
+            (headerStatus.isEmpty && activity == 'idle')) {
+          _busySessionIds.remove(sessionId);
         }
+        _armOneShotIdleDisconnect(sessionId);
       }
       return;
     }

@@ -595,6 +595,89 @@ void main() {
         );
         final badScopeBody = _decodeToolResultJson(badScope.body);
         expect(badScopeBody['ok'], isFalse);
+
+        // Reset global default back to true before fail-closed checks.
+        delegate.showChainOfThought = true;
+        delegate.sessionCotOverrides.clear();
+
+        // Explicit empty/non-string sessionId or id must fail-closed (400).
+        for (final badArgs in <Map<String, Object?>>[
+          <String, Object?>{'sessionId': '', 'visible': false},
+          <String, Object?>{'sessionId': 123, 'visible': false},
+          <String, Object?>{'id': '   ', 'visible': false},
+          <String, Object?>{
+            'sessionId': 'local-s1',
+            'id': 'local-s2',
+            'visible': false,
+          },
+          <String, Object?>{
+            'scope': 'global',
+            'sessionId': 'local-s1',
+            'visible': false,
+          },
+        ]) {
+          final resp = await _postJson(
+            s1Url,
+            authHeader: auth,
+            payload: <String, Object?>{
+              'jsonrpc': '2.0',
+              'id': 46,
+              'method': 'tools/call',
+              'params': <String, Object?>{
+                'name': 'polyglot_set_cot_visibility',
+                'arguments': badArgs,
+              },
+            },
+          );
+          final body = _decodeToolResultJson(resp.body);
+          expect(body['ok'], isFalse, reason: 'Expected rejection for $badArgs');
+        }
+        expect(delegate.showChainOfThought, isTrue);
+        expect(delegate.sessionCotOverrides, isEmpty);
+
+        // Explicit unknown local sessionId returns 404 without writing ghost key.
+        final missingLocal = await _postJson(
+          s1Url,
+          authHeader: auth,
+          payload: <String, Object?>{
+            'jsonrpc': '2.0',
+            'id': 47,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'polyglot_set_cot_visibility',
+              'arguments': <String, Object?>{
+                'sessionId': 'ghost-session-404',
+                'visible': false,
+              },
+            },
+          },
+        );
+        final missingLocalBody = _decodeToolResultJson(missingLocal.body);
+        expect(missingLocalBody['ok'], isFalse);
+        expect(delegate.sessionCotOverrides, isEmpty);
+
+        // Cross-node Relay callerSessionId not owned by this phone must fail-closed
+        // without polluting sessionCotOverrides or silently toggling global.
+        final remoteCallerUrl = Uri.parse(
+          'http://127.0.0.1:${server.port}/mcp/desk-remote-999',
+        );
+        final remoteCallerResp = await _postJson(
+          remoteCallerUrl,
+          authHeader: auth,
+          payload: <String, Object?>{
+            'jsonrpc': '2.0',
+            'id': 48,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'polyglot_set_cot_visibility',
+              'arguments': <String, Object?>{'visible': false},
+            },
+          },
+        );
+        final remoteCallerBody = _decodeToolResultJson(remoteCallerResp.body);
+        expect(remoteCallerBody['ok'], isFalse);
+        expect(delegate.sessionCotOverrides, isEmpty);
+        expect(delegate.showChainOfThought, isTrue);
       },
     );
 

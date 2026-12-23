@@ -333,6 +333,7 @@ void main() {
         expect(content, contains('unregisterEmergencyStopListener'));
         expect(content, contains('override fun cleanUpFlutterEngine'));
         expect(content, contains('override fun onDestroy()'));
+        expect(content, contains('"dev.polyglot.polyglot_mobile/keep_alive"'));
         expect(content, contains('"openAppDetailsSettings"'));
         expect(content, contains('"openDeveloperOptionsSettings"'));
         expect(

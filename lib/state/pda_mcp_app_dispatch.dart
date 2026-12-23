@@ -255,23 +255,51 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
       scope = normalized;
     }
 
-    final explicitSessionId = _extractSessionIdArg(args);
-    final effectiveSessionId = explicitSessionId ??
-        ((callerSessionId != null && callerSessionId.trim().isNotEmpty)
-            ? callerSessionId.trim()
-            : null);
+    String? explicitSessionId;
+    if (args.containsKey('sessionId')) {
+      final raw = args['sessionId'];
+      if (raw is! String || raw.trim().isEmpty) {
+        return PdaMcpToolResult.error(
+          HttpStatus.badRequest,
+          'Argument "sessionId" must be a non-empty string.',
+        );
+      }
+      explicitSessionId = raw.trim();
+    }
+    if (args.containsKey('id')) {
+      final raw = args['id'];
+      if (raw is! String || raw.trim().isEmpty) {
+        return PdaMcpToolResult.error(
+          HttpStatus.badRequest,
+          'Argument "id" must be a non-empty string.',
+        );
+      }
+      final trimmedId = raw.trim();
+      if (explicitSessionId != null && explicitSessionId != trimmedId) {
+        return PdaMcpToolResult.error(
+          HttpStatus.badRequest,
+          'Conflicting "sessionId" and "id" arguments.',
+        );
+      }
+      explicitSessionId ??= trimmedId;
+    }
 
-    if (scope == 'session' && effectiveSessionId == null) {
+    if (scope == 'global' && explicitSessionId != null) {
       return PdaMcpToolResult.error(
         HttpStatus.badRequest,
-        'Argument "sessionId" is required when scope is "session" without a caller session context.',
+        'Cannot specify "sessionId" when scope is "global".',
       );
     }
 
-    final useGlobal = scope == 'global' ||
-        (scope == null && effectiveSessionId == null);
+    final cleanCallerSessionId =
+        (callerSessionId != null && callerSessionId.trim().isNotEmpty)
+        ? callerSessionId.trim()
+        : null;
 
-    if (useGlobal) {
+    if (scope == 'global' ||
+        (scope == null &&
+            explicitSessionId == null &&
+            cleanCallerSessionId == null)) {
       final previous = delegate.showChainOfThought;
       if (rawVisible == null) {
         return PdaMcpToolResult.ok(<String, Object?>{
@@ -296,7 +324,31 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
       });
     }
 
-    final targetSessionId = effectiveSessionId!;
+    final String targetSessionId;
+    if (explicitSessionId != null) {
+      if (!_hasLocalSession(explicitSessionId)) {
+        return PdaMcpToolResult.error(
+          HttpStatus.notFound,
+          'Local session "$explicitSessionId" not found.',
+        );
+      }
+      targetSessionId = explicitSessionId;
+    } else if (cleanCallerSessionId != null) {
+      if (!_hasLocalSession(cleanCallerSessionId)) {
+        return PdaMcpToolResult.error(
+          HttpStatus.badRequest,
+          'Caller session "$cleanCallerSessionId" does not exist on this device. '
+          'Pass a valid local "sessionId" or set scope="global".',
+        );
+      }
+      targetSessionId = cleanCallerSessionId;
+    } else {
+      return PdaMcpToolResult.error(
+        HttpStatus.badRequest,
+        'Argument "sessionId" is required when scope is "session" without a caller session context.',
+      );
+    }
+
     final previous = delegate.showChainOfThoughtForSession(targetSessionId);
     if (rawVisible == null) {
       return PdaMcpToolResult.ok(<String, Object?>{

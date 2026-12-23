@@ -174,11 +174,28 @@ abstract interface class KeepAlivePlatformBridge {
 }
 
 final class MethodChannelKeepAliveBridge implements KeepAlivePlatformBridge {
-  const MethodChannelKeepAliveBridge();
+  MethodChannelKeepAliveBridge({
+    MethodChannel? channel,
+    @visibleForTesting this.forcePlatformEnabled = false,
+  }) : _channel = channel ?? _defaultChannel;
 
-  static const MethodChannel _channel = MethodChannel(
-    'dev.polyglot.polyglot_mobile/browser',
-  );
+  static const String channelName = 'dev.polyglot.polyglot_mobile/keep_alive';
+
+  static const MethodChannel _defaultChannel = MethodChannel(channelName);
+
+  // Per-channel ownership guard so overlapping coordinator lifecycles never
+  // let an older disposed coordinator clear a newer coordinator's callback.
+  static final Map<String, ({Object owner, void Function(int? fgsType) handler})>
+  _activeHandlers =
+      <String, ({Object owner, void Function(int? fgsType) handler})>{};
+
+  final MethodChannel _channel;
+  @visibleForTesting
+  final bool forcePlatformEnabled;
+  final Object _ownerToken = Object();
+
+  bool get _isAndroidSupported =>
+      forcePlatformEnabled || (!kIsWeb && Platform.isAndroid);
 
   @override
   Future<void> startKeepAlive({
@@ -187,7 +204,7 @@ final class MethodChannelKeepAliveBridge implements KeepAlivePlatformBridge {
     required bool wifiLock,
     required bool sticky,
   }) async {
-    if (kIsWeb || !Platform.isAndroid) return;
+    if (!_isAndroidSupported) return;
     await _channel.invokeMethod<bool>('startKeepAlive', <String, Object>{
       'reason': reason,
       'wakeLock': wakeLock,
@@ -198,13 +215,13 @@ final class MethodChannelKeepAliveBridge implements KeepAlivePlatformBridge {
 
   @override
   Future<void> stopKeepAlive() async {
-    if (kIsWeb || !Platform.isAndroid) return;
+    if (!_isAndroidSupported) return;
     await _channel.invokeMethod<bool>('stopKeepAlive');
   }
 
   @override
   Future<PdaKeepAliveStatus> getStatus() async {
-    if (kIsWeb || !Platform.isAndroid) {
+    if (!_isAndroidSupported) {
       return const PdaKeepAliveStatus();
     }
     try {
@@ -229,37 +246,49 @@ final class MethodChannelKeepAliveBridge implements KeepAlivePlatformBridge {
 
   @override
   Future<void> requestIgnoreBatteryOptimizations() async {
-    if (kIsWeb || !Platform.isAndroid) return;
+    if (!_isAndroidSupported) return;
     await _channel.invokeMethod<bool>('requestIgnoreBatteryOptimizations');
   }
 
   @override
   Future<void> openAppDetailsSettings() async {
-    if (kIsWeb || !Platform.isAndroid) return;
+    if (!_isAndroidSupported) return;
     await _channel.invokeMethod<bool>('openAppDetailsSettings');
   }
 
   @override
   Future<void> openDeveloperOptionsSettings() async {
-    if (kIsWeb || !Platform.isAndroid) return;
+    if (!_isAndroidSupported) return;
     await _channel.invokeMethod<bool>('openDeveloperOptionsSettings');
   }
 
   @override
   void setTimeoutHandler(void Function(int? fgsType)? handler) {
-    if (kIsWeb || !Platform.isAndroid) return;
+    if (!_isAndroidSupported) return;
+    final key = _channel.name;
     try {
       if (handler == null) {
-        _channel.setMethodCallHandler(null);
+        final current = _activeHandlers[key];
+        if (current != null && identical(current.owner, _ownerToken)) {
+          _activeHandlers.remove(key);
+          _channel.setMethodCallHandler(null);
+        }
         return;
       }
+      _activeHandlers[key] = (owner: _ownerToken, handler: handler);
       _channel.setMethodCallHandler((call) async {
         if (call.method == 'onKeepAliveTimeout') {
+          final active = _activeHandlers[key];
+          if (active == null) return null;
           final rawArgs = call.arguments;
           final rawType = rawArgs is Map ? rawArgs['fgsType'] : null;
           final fgsType = rawType is num ? rawType.toInt() : null;
-          handler(fgsType);
+          active.handler(fgsType);
+          return null;
         }
+        throw MissingPluginException(
+          'Unhandled method ${call.method} on channel $key',
+        );
       });
     } catch (_) {
       // Ignore when Flutter bindings are not initialized in pure-Dart tests.
@@ -279,7 +308,7 @@ final class PdaKeepAliveCoordinator extends ChangeNotifier {
   PdaKeepAliveCoordinator({
     KeepAlivePlatformBridge? bridge,
     this.idleGraceDuration = kKeepAliveIdleGraceDuration,
-  }) : _bridge = bridge ?? const MethodChannelKeepAliveBridge() {
+  }) : _bridge = bridge ?? MethodChannelKeepAliveBridge() {
     _bridge.setTimeoutHandler((fgsType) => handleNativeTimeout(fgsType: fgsType));
   }
 
@@ -444,6 +473,7 @@ final class PdaKeepAliveCoordinator extends ChangeNotifier {
     }
     _status = native.copyWith(
       activeReason: native.serviceRunning ? (_lastApplied?.reason ?? '') : '',
+      activeFgsType: native.serviceRunning ? native.activeFgsType : '',
     );
     _notify();
   }
@@ -524,6 +554,7 @@ final class PdaKeepAliveCoordinator extends ChangeNotifier {
         if (desired == _lastApplied) continue;
 
         try {
+          var nextFgsType = '';
           if (desired.runService) {
             await _bridge.startKeepAlive(
               reason: desired.reason,
@@ -531,6 +562,12 @@ final class PdaKeepAliveCoordinator extends ChangeNotifier {
               wifiLock: desired.wifiLock,
               sticky: desired.sticky,
             );
+            try {
+              final native = await _bridge.getStatus();
+              nextFgsType = native.activeFgsType;
+            } catch (_) {
+              // Best-effort FGS type readback.
+            }
           } else {
             await _bridge.stopKeepAlive();
           }
@@ -542,6 +579,7 @@ final class PdaKeepAliveCoordinator extends ChangeNotifier {
             wifiLockHeld: desired.wifiLock,
             timedOut: false,
             activeReason: desired.reason,
+            activeFgsType: nextFgsType,
           );
           _notify();
         } catch (err) {

@@ -76,7 +76,9 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
   @override
   Future<void> deleteLocalSession(String sessionId) async {
     await _controller._requireLocalAcpd().deleteSession(sessionId);
+    _controller._mirrors.removeMirror(kLocalPhoneNodeId, sessionId);
     await _controller.clearSessionShowChainOfThought(sessionId);
+    _controller._syncKeepAliveWorkload();
   }
 
   @override

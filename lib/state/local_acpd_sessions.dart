@@ -225,9 +225,7 @@ extension LocalAcpdSessions on LocalAcpdService {
   void disconnectSession(String sessionId, {bool evict = false}) {
     final cleanId = sessionId.trim();
     if (!isAvailable || cleanId.isEmpty) return;
-    _cancelIdleTimer(cleanId);
-    _warmSessionIds.remove(cleanId);
-    _busySessionIds.remove(cleanId);
+    _clearIdleTracking(cleanId);
     sendEnvelope(
       HubEnvelope(
         type: LocalHubMessageType.sessionDisconnect,

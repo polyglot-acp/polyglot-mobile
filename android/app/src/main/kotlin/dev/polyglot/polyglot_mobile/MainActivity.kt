@@ -24,6 +24,7 @@ class MainActivity : FlutterActivity() {
     private var attachmentsChannel: MethodChannel? = null
     private var secretStoreChannel: MethodChannel? = null
     private var browserChannel: MethodChannel? = null
+    private var keepAliveChannel: MethodChannel? = null
     private var phoneUseChannel: MethodChannel? = null
 
     // Held strongly only for the lifetime of this Activity/FlutterEngine;
@@ -79,11 +80,17 @@ class MainActivity : FlutterActivity() {
         )
         browserChannel = activeBrowserChannel
 
+        val activeKeepAliveChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "dev.polyglot.polyglot_mobile/keep_alive",
+        )
+        keepAliveChannel = activeKeepAliveChannel
+
         val timeoutCallback: (Int?) -> Unit = { fgsType ->
             runOnUiThread {
                 if (isDestroyed || isFinishing) return@runOnUiThread
                 try {
-                    browserChannel?.invokeMethod(
+                    keepAliveChannel?.invokeMethod(
                         "onKeepAliveTimeout",
                         mapOf("fgsType" to fgsType),
                     )
@@ -94,38 +101,8 @@ class MainActivity : FlutterActivity() {
         keepAliveTimeoutListener = timeoutCallback
         keepAliveTimeoutToken = LocalKeepAliveService.registerTimeoutListener(timeoutCallback)
 
-        activeBrowserChannel.setMethodCallHandler { call, result ->
+        activeKeepAliveChannel.setMethodCallHandler { call, result ->
             when (call.method) {
-                "openUrl" -> {
-                    val url = call.argument<String>("url")?.trim() ?: ""
-                    if (!url.startsWith("https://") && !url.startsWith("http://")) {
-                        result.error("INVALID_URL", "Only http/https URLs are allowed", null)
-                        return@setMethodCallHandler
-                    }
-                    // Never clobber or downgrade an active coordinator-managed FGS
-                    // (L1/L2/L3), and never spawn an untracked FGS unless explicitly
-                    // requested via keepAlive=true while no service is running.
-                    val requestKeepAlive = call.argument<Boolean>("keepAlive") ?: false
-                    if (requestKeepAlive && !LocalKeepAliveService.serviceRunning) {
-                        try {
-                            LocalKeepAliveService.start(
-                                this,
-                                "Completing browser sign-in for local agent",
-                            )
-                        } catch (_: Exception) {
-                            // Best-effort keep-alive; still launch browser.
-                        }
-                    }
-                    try {
-                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                        startActivity(intent)
-                        result.success(true)
-                    } catch (err: Exception) {
-                        result.error("LAUNCH_FAILED", err.message ?: "Failed to open URL", null)
-                    }
-                }
                 "startKeepAlive" -> {
                     val reason = call.argument<String>("reason")?.trim()
                         ?: "Keeping local agent network active"
@@ -224,6 +201,42 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                     result.success(launched)
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        activeBrowserChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "openUrl" -> {
+                    val url = call.argument<String>("url")?.trim() ?: ""
+                    if (!url.startsWith("https://") && !url.startsWith("http://")) {
+                        result.error("INVALID_URL", "Only http/https URLs are allowed", null)
+                        return@setMethodCallHandler
+                    }
+                    // Never clobber or downgrade an active coordinator-managed FGS
+                    // (L1/L2/L3), and never spawn an untracked FGS unless explicitly
+                    // requested via keepAlive=true while no service is running.
+                    val requestKeepAlive = call.argument<Boolean>("keepAlive") ?: false
+                    if (requestKeepAlive && !LocalKeepAliveService.serviceRunning) {
+                        try {
+                            LocalKeepAliveService.start(
+                                this,
+                                "Completing browser sign-in for local agent",
+                            )
+                        } catch (_: Exception) {
+                            // Best-effort keep-alive; still launch browser.
+                        }
+                    }
+                    try {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                        result.success(true)
+                    } catch (err: Exception) {
+                        result.error("LAUNCH_FAILED", err.message ?: "Failed to open URL", null)
+                    }
                 }
                 "getNativeLibraryDir" -> {
                     result.success(applicationInfo.nativeLibraryDir ?: "")
@@ -549,6 +562,8 @@ class MainActivity : FlutterActivity() {
         secretStoreChannel = null
         browserChannel?.setMethodCallHandler(null)
         browserChannel = null
+        keepAliveChannel?.setMethodCallHandler(null)
+        keepAliveChannel = null
         phoneUseChannel?.setMethodCallHandler(null)
         phoneUseChannel = null
     }

@@ -74,9 +74,10 @@ final class PdaBackgroundTask {
     for (final item in raw) {
       if (item is! Map) continue;
       final map = item.map((k, v) => MapEntry(k.toString(), v));
-      final parsed = PdaBackgroundTask.fromJson(map);
-      if (parsed.id.isEmpty && parsed.title.isEmpty) continue;
-      out.add(parsed);
+      final rawId = (map['id'] as String?)?.trim() ?? '';
+      final rawTitle = (map['title'] as String?)?.trim() ?? '';
+      if (rawId.isEmpty && rawTitle.isEmpty) continue;
+      out.add(PdaBackgroundTask.fromJson(map));
     }
     return List<PdaBackgroundTask>.unmodifiable(out);
   }

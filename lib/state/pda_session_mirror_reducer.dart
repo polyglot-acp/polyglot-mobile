@@ -112,7 +112,9 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
         (env.payload['activityState'] as String?) ??
         (header?.status == 'error' ? 'error' : 'idle');
     final queuedPrompts = PdaSessionMirrorStore._parseQueuedPrompts(env.payload['queuedPrompts']);
-    final steerBuffered = PdaSessionMirrorStore._parseQueuedPrompts(env.payload['bufferedPrompts']);
+    final steerBuffered = PdaSessionMirrorStore._parseQueuedPrompts(
+      env.payload['steerBuffer'] ?? env.payload['bufferedPrompts'],
+    );
     final isQueuePaused = env.payload['isQueuePaused'] == true;
     final queuePauseReason = env.payload['queuePauseReason'] as String?;
     final steerPhase = (env.payload['steerPhase'] as String?) ?? 'idle';
@@ -127,9 +129,12 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
     final parsedSideBranches = env.payload.containsKey('sideBranches')
         ? PdaSideBranch.listFromJson(env.payload['sideBranches'])
         : (_runtimeStates[key]?.sideBranches ?? const <PdaSideBranch>[]);
-    final parsedBackgroundTasks = env.payload.containsKey('backgroundTasks')
-        ? PdaBackgroundTask.listFromJson(env.payload['backgroundTasks'])
-        : (_runtimeStates[key]?.backgroundTasks ?? const <PdaBackgroundTask>[]);
+    // Authoritative `session.snapshot` omits empty `backgroundTasks` arrays
+    // (`#[serde(skip_serializing_if = "Vec::is_empty")]`), so absence MUST
+    // reset to empty rather than retaining stale running tasks.
+    final parsedBackgroundTasks = PdaBackgroundTask.listFromJson(
+      env.payload['backgroundTasks'],
+    );
     final parsedCommands = env.payload.containsKey('availableCommands')
         ? PdaSessionMirrorStore._parseCommands(env.payload['availableCommands'])
         : (providerChanged

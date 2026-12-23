@@ -1,12 +1,14 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_mobile/state/local_acpd_service.dart';
 import 'package:polyglot_mobile/state/pda_controller.dart';
 import 'package:polyglot_mobile/state/pda_keep_alive_coordinator.dart';
+import 'package:polyglot_mobile/state/pda_session_mirror_models.dart';
 import 'package:polyglot_mobile/state/pda_settings_store.dart';
 import 'package:polyglot_mobile/ui/settings/settings_automation_cards.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
@@ -288,6 +290,92 @@ void main() {
       expect(coord.status.serviceRunning, isTrue);
       expect(coord.status.timedOut, isFalse);
     });
+
+    test('reconcile syncs activeFgsType on start and clears it on stop', () async {
+      final bridge = _FakeKeepAliveBridge()
+        ..nativeStatus = const PdaKeepAliveStatus(
+          serviceRunning: true,
+          activeFgsType: 'specialUse',
+        );
+      final coord = PdaKeepAliveCoordinator(
+        bridge: bridge,
+        idleGraceDuration: Duration.zero,
+      );
+      addTearDown(coord.dispose);
+
+      coord.updateWorkload(hasActiveWork: true, activeWorkLabel: 'Build run');
+      await coord.reconcileIdle;
+      expect(coord.status.serviceRunning, isTrue);
+      expect(coord.status.activeFgsType, 'specialUse');
+
+      coord.setTier(PdaSleepTier.l0PowerSaver);
+      await coord.reconcileIdle;
+      expect(coord.status.serviceRunning, isFalse);
+      expect(coord.status.activeFgsType, isEmpty);
+
+      bridge.nativeStatus = const PdaKeepAliveStatus(
+        serviceRunning: true,
+        activeFgsType: 'dataSync',
+      );
+      coord.setTier(PdaSleepTier.l2StandbyNode);
+      await coord.reconcileIdle;
+      expect(coord.status.serviceRunning, isTrue);
+      expect(coord.status.activeFgsType, 'dataSync');
+    });
+
+    testWidgets(
+      'MethodChannelKeepAliveBridge guards overlapping coordinator lifecycles and rejects unknown methods',
+      (tester) async {
+        const testChannel = MethodChannel(
+          'dev.polyglot.polyglot_mobile/keep_alive_test',
+        );
+        final bridge1 = MethodChannelKeepAliveBridge(
+          channel: testChannel,
+          forcePlatformEnabled: true,
+        );
+        final bridge2 = MethodChannelKeepAliveBridge(
+          channel: testChannel,
+          forcePlatformEnabled: true,
+        );
+        final coord1 = PdaKeepAliveCoordinator(
+          bridge: bridge1,
+          idleGraceDuration: Duration.zero,
+        );
+        final coord2 = PdaKeepAliveCoordinator(
+          bridge: bridge2,
+          idleGraceDuration: Duration.zero,
+        );
+        addTearDown(coord2.dispose);
+
+        // Disposing the older coordinator must NOT clear the newer handler.
+        coord1.dispose();
+
+        const codec = StandardMethodCodec();
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        ByteData? timeoutReply;
+        await messenger.handlePlatformMessage(
+          testChannel.name,
+          codec.encodeMethodCall(
+            const MethodCall('onKeepAliveTimeout', <String, Object?>{
+              'fgsType': 1,
+            }),
+          ),
+          (data) => timeoutReply = data,
+        );
+        expect(timeoutReply, isNotNull);
+        expect(coord2.status.timedOut, isTrue);
+
+        // Unknown method calls must fail with MissingPluginException (null reply).
+        ByteData? unknownReply = ByteData(1);
+        await messenger.handlePlatformMessage(
+          testChannel.name,
+          codec.encodeMethodCall(const MethodCall('unknownMethod')),
+          (data) => unknownReply = data,
+        );
+        expect(unknownReply, isNull);
+      },
+    );
   });
 
   group('L1 background task awareness & LocalAcpdService idle guard', () {
@@ -479,6 +567,368 @@ void main() {
           sent.where((e) => e.type == LocalHubMessageType.sessionDisconnect),
           hasLength(1),
         );
+      },
+    );
+
+    testWidgets(
+      'authoritative session.snapshot omitting empty backgroundTasks/steerBuffer clears stale tasks and releases L1',
+      (tester) async {
+        // Malformed empty maps must never produce phantom running tasks.
+        expect(
+          PdaBackgroundTask.listFromJson(<Object?>[
+            <String, Object?>{},
+            <String, Object?>{'id': '  ', 'title': ''},
+          ]),
+          isEmpty,
+        );
+
+        final bridge = _FakeKeepAliveBridge();
+        final coord = PdaKeepAliveCoordinator(
+          bridge: bridge,
+          idleGraceDuration: Duration.zero,
+        );
+        final controller = PdaController(
+          settingsStore: MemoryPdaSettingsStore(),
+          keepAliveCoordinator: coord,
+        );
+        addTearDown(controller.dispose);
+
+        controller.mirrorStore.handleSessionSnapshot(
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'sessionId': 'local-omit-1',
+              'seq': 1,
+              'header': <String, Object?>{
+                'id': 'local-omit-1',
+                'nodeId': kLocalPhoneNodeId,
+                'title': 'Omit Reset',
+                'agentId': 'agy',
+                'status': 'idle',
+              },
+              'steerBuffer': <Object?>[
+                <String, Object?>{'id': 'st-1', 'text': 'redirect'},
+              ],
+              'backgroundTasks': <Object?>[
+                <String, Object?>{
+                  'id': 'bg-1',
+                  'title': 'Timer job',
+                  'kind': 'timer',
+                  'status': 'running',
+                },
+              ],
+              'entries': const <Object?>[],
+            },
+          ),
+        );
+        await tester.pump();
+
+        expect(
+          controller
+              .runtimeStateFor(kLocalPhoneNodeId, 'local-omit-1')
+              .steerBufferedPrompts,
+          hasLength(1),
+        );
+        expect(coord.hasActiveWork, isTrue);
+        expect(coord.status.serviceRunning, isTrue);
+
+        // Authoritative snapshot omits empty `backgroundTasks` & `steerBuffer`
+        // (matching `acpd-core` `#[serde(skip_serializing_if = "Vec::is_empty")]`).
+        controller.mirrorStore.handleSessionSnapshot(
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'sessionId': 'local-omit-1',
+              'seq': 2,
+              'header': <String, Object?>{
+                'id': 'local-omit-1',
+                'nodeId': kLocalPhoneNodeId,
+                'title': 'Omit Reset',
+                'agentId': 'agy',
+                'status': 'idle',
+              },
+              'entries': const <Object?>[],
+            },
+          ),
+        );
+        await tester.pump();
+
+        final rtAfter = controller.runtimeStateFor(
+          kLocalPhoneNodeId,
+          'local-omit-1',
+        );
+        expect(rtAfter.backgroundTasks, isEmpty);
+        expect(rtAfter.steerBufferedPrompts, isEmpty);
+        expect(coord.hasActiveWork, isFalse);
+        expect(bridge.calls.last, 'stop');
+      },
+    );
+
+    test(
+      'LocalAcpdService snapshot omitting backgroundTasks clears tracking and arms idle disconnect, and disconnectSession clears stale tracking',
+      () async {
+        final tmpDir = Directory.systemTemp.createTempSync('polyglot_snap_disc_');
+        addTearDown(() {
+          if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+        });
+        final sent = <HubEnvelope>[];
+        final events = StreamController<Map<String, Object?>>.broadcast();
+        addTearDown(events.close);
+
+        final service = LocalAcpdService(
+          supportDirProvider: () async => tmpDir,
+          nativeLibDirProvider: () async => '',
+          idleDisconnectTimeout: const Duration(milliseconds: 60),
+          testEnvelopeSender: (env) {
+            sent.add(env);
+            if (env.type == HubMessageType.promptSend) {
+              events.add(
+                HubEnvelope(
+                  type: HubMessageType.ack,
+                  nodeId: kLocalPhoneNodeId,
+                  correlationId: env.id,
+                  payload: const <String, Object?>{'ok': true},
+                ).toJson(),
+              );
+            }
+          },
+          testEngineEvents: events.stream,
+          initialLocalNode: const HubNodeInfo(
+            nodeId: kLocalPhoneNodeId,
+            name: kLocalPhoneNodeName,
+            kind: 'local',
+            platform: 'android',
+            online: true,
+          ),
+        );
+        addTearDown(service.dispose);
+
+        // Case A: snapshot with omitted backgroundTasks clears previous task & arms idle timer.
+        await service.sendPrompt(sessionId: 'sess-snap', prompt: 'Start');
+        events.add(
+          HubEnvelope(
+            type: HubMessageType.sessionDelta,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'sessionId': 'sess-snap',
+              'seq': 1,
+              'ops': <Object?>[
+                <String, Object?>{
+                  'op': 'background_tasks_replace',
+                  'tasks': <Object?>[
+                    <String, Object?>{
+                      'id': 'bg-1',
+                      'title': 'Timer',
+                      'status': 'running',
+                    },
+                  ],
+                },
+                <String, Object?>{
+                  'op': 'status_update',
+                  'status': 'idle',
+                },
+              ],
+            },
+          ).toJson(),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 90));
+        expect(
+          sent.where((e) => e.type == LocalHubMessageType.sessionDisconnect),
+          isEmpty,
+        );
+
+        events.add(
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'sessionId': 'sess-snap',
+              'seq': 2,
+              'header': <String, Object?>{
+                'id': 'sess-snap',
+                'status': 'idle',
+              },
+              'entries': const <Object?>[],
+            },
+          ).toJson(),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 110));
+        expect(
+          sent.where(
+            (e) =>
+                e.type == LocalHubMessageType.sessionDisconnect &&
+                e.payload['sessionId'] == 'sess-snap',
+          ),
+          hasLength(1),
+        );
+
+        // Case B: explicit disconnectSession clears stale queued & background task sets.
+        await service.sendPrompt(sessionId: 'sess-disc', prompt: 'Run 1');
+        events.add(
+          HubEnvelope(
+            type: HubMessageType.sessionDelta,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'sessionId': 'sess-disc',
+              'seq': 1,
+              'ops': <Object?>[
+                <String, Object?>{
+                  'op': 'queue_replace',
+                  'queuedPrompts': <Object?>[
+                    <String, Object?>{'id': 'q-1', 'text': 'queued'},
+                  ],
+                },
+                <String, Object?>{
+                  'op': 'background_tasks_replace',
+                  'tasks': <Object?>[
+                    <String, Object?>{
+                      'id': 'bg-2',
+                      'title': 'Daemon',
+                      'status': 'running',
+                    },
+                  ],
+                },
+              ],
+            },
+          ).toJson(),
+        );
+        await Future<void>.delayed(Duration.zero);
+        service.disconnectSession('sess-disc', evict: false);
+
+        final disconnectsBefore = sent
+            .where(
+              (e) =>
+                  e.type == LocalHubMessageType.sessionDisconnect &&
+                  e.payload['sessionId'] == 'sess-disc',
+            )
+            .length;
+        expect(disconnectsBefore, 1);
+
+        // Re-warm same session and settle to idle without re-sending empty queue/task ops.
+        await service.sendPrompt(sessionId: 'sess-disc', prompt: 'Run 2');
+        events.add(
+          HubEnvelope(
+            type: HubMessageType.sessionDelta,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'sessionId': 'sess-disc',
+              'seq': 2,
+              'ops': <Object?>[
+                <String, Object?>{
+                  'op': 'status_update',
+                  'status': 'idle',
+                },
+              ],
+            },
+          ).toJson(),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 110));
+        final disconnectsAfter = sent
+            .where(
+              (e) =>
+                  e.type == LocalHubMessageType.sessionDisconnect &&
+                  e.payload['sessionId'] == 'sess-disc',
+            )
+            .length;
+        expect(disconnectsAfter, 2);
+      },
+    );
+
+    testWidgets(
+      'MCP deleteLocalSession removes mirror, clears CoT override, and releases L1 keep-alive',
+      (tester) async {
+        final tmpDir = Directory.systemTemp.createTempSync('polyglot_mcp_del_');
+        addTearDown(() {
+          if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+        });
+        final events = StreamController<Map<String, Object?>>.broadcast();
+        addTearDown(events.close);
+
+        final localService = LocalAcpdService(
+          supportDirProvider: () async => tmpDir,
+          nativeLibDirProvider: () async => '',
+          testEnvelopeSender: (env) {
+            if (env.type == LocalHubMessageType.sessionDelete) {
+              events.add(
+                HubEnvelope(
+                  type: HubMessageType.ack,
+                  nodeId: kLocalPhoneNodeId,
+                  correlationId: env.id,
+                  payload: const <String, Object?>{'ok': true},
+                ).toJson(),
+              );
+            }
+          },
+          testEngineEvents: events.stream,
+          initialLocalNode: const HubNodeInfo(
+            nodeId: kLocalPhoneNodeId,
+            name: kLocalPhoneNodeName,
+            kind: 'local',
+            platform: 'android',
+            online: true,
+          ),
+        );
+        final bridge = _FakeKeepAliveBridge();
+        final coord = PdaKeepAliveCoordinator(
+          bridge: bridge,
+          idleGraceDuration: Duration.zero,
+        );
+        final store = MemoryPdaSettingsStore();
+        final controller = PdaController(
+          settingsStore: store,
+          localAcpdService: localService,
+          keepAliveCoordinator: coord,
+        );
+        addTearDown(controller.dispose);
+
+        await controller.setSessionShowChainOfThought('sess-mcp-del', false);
+        controller.mirrorStore.handleSessionSnapshot(
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'sessionId': 'sess-mcp-del',
+              'seq': 1,
+              'header': <String, Object?>{
+                'id': 'sess-mcp-del',
+                'nodeId': kLocalPhoneNodeId,
+                'title': 'MCP Delete Target',
+                'agentId': 'agy',
+                'status': 'idle',
+              },
+              'backgroundTasks': <Object?>[
+                <String, Object?>{
+                  'id': 'bg-del-1',
+                  'title': 'Long timer',
+                  'kind': 'timer',
+                  'status': 'running',
+                },
+              ],
+              'entries': const <Object?>[],
+            },
+          ),
+        );
+        await tester.pump();
+        expect(coord.hasActiveWork, isTrue);
+        expect(coord.status.serviceRunning, isTrue);
+
+        await controller.mcpServer.delegate.deleteLocalSession('sess-mcp-del');
+        await tester.pump();
+
+        expect(
+          controller.mirrorFor(kLocalPhoneNodeId, 'sess-mcp-del'),
+          isNull,
+        );
+        expect(
+          store.current.sessionChainOfThoughtOverrides.containsKey(
+            'sess-mcp-del',
+          ),
+          isFalse,
+        );
+        expect(coord.hasActiveWork, isFalse);
+        expect(bridge.calls.last, 'stop');
       },
     );
   });
