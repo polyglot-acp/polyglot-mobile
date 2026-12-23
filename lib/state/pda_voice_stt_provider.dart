@@ -28,7 +28,7 @@ final class VoiceSttEndpointConfig {
     required this.providerId,
     required this.model,
     required this.apiKey,
-    this.language = 'zh',
+    this.language = '',
     this.corpusText = '',
     this.customEndpointUrl = '',
     this.commitTimeout = const Duration(milliseconds: 2500),
@@ -43,6 +43,182 @@ final class VoiceSttEndpointConfig {
   final String customEndpointUrl;
   final Duration commitTimeout;
   final Duration handshakeFallbackTimeout;
+}
+
+/// Collapses runaway autoregressive STT repetition loops (e.g. a phrase
+/// repeated many times consecutively at the tail of a transcript) down to a
+/// single occurrence while preserving normal speech, single-character laughter
+/// (`哈哈哈哈`), short 2-char laughter (`hahahaha`), and 3x emphasis
+/// (`一直一直一直`).
+String sanitizeSttRepetitionCollapse(String text) {
+  if (text.length < 8) return text;
+  final runes = text.runes.toList(growable: false);
+  final n = runes.length;
+  if (n < 8) return text;
+
+  const maxUnitLen = 32;
+  const maxSepGap = 3;
+
+  final out = StringBuffer();
+  var changed = false;
+  var i = 0;
+
+  while (i < n) {
+    if (_isSttSeparator(runes[i])) {
+      out.writeCharCode(runes[i]);
+      i++;
+      continue;
+    }
+
+    var collapsed = false;
+    final maxCandidate = min(maxUnitLen, (n - i) ~/ 2);
+    for (var unitLen = 2; unitLen <= maxCandidate; unitLen++) {
+      final coreEnd = i + unitLen;
+      if (_isSttSeparator(runes[coreEnd - 1])) continue;
+
+      final stats = _inspectSttUnit(runes, i, coreEnd);
+      if (stats.nonSepCount < 2 || stats.distinctNonSepCount < 2) {
+        continue;
+      }
+
+      var repeats = 1;
+      var sawPunctuationSep = false;
+      var lastCompleteEnd = coreEnd;
+      var cursor = coreEnd;
+
+      while (cursor < n) {
+        final sepStart = cursor;
+        var hasPunct = false;
+        while (cursor < n && _isSttSeparator(runes[cursor])) {
+          if (!_isSttWhitespace(runes[cursor])) {
+            hasPunct = true;
+          }
+          cursor++;
+        }
+        if (cursor - sepStart > maxSepGap) break;
+        if (cursor + unitLen > n) break;
+        if (!_runesEqualFoldAscii(runes, i, cursor, unitLen)) break;
+
+        repeats++;
+        if (hasPunct) {
+          sawPunctuationSep = true;
+        }
+        cursor += unitLen;
+        lastCompleteEnd = cursor;
+      }
+
+      final minRepeats =
+          (stats.nonWhitespaceCount <= 2 && !sawPunctuationSep) ? 5 : 4;
+      if (repeats < minRepeats) continue;
+
+      // Collapse the runaway repetition down to one occurrence of the unit.
+      for (var k = i; k < coreEnd; k++) {
+        out.writeCharCode(runes[k]);
+      }
+      changed = true;
+      collapsed = true;
+
+      // Also consume trailing separators and any truncated partial prefix of
+      // the repeating unit at the very end of the transcript.
+      var nextIndex = lastCompleteEnd;
+      var tailStart = lastCompleteEnd;
+      while (tailStart < n && _isSttSeparator(runes[tailStart])) {
+        tailStart++;
+      }
+      if (tailStart == n) {
+        nextIndex = n;
+      } else if (tailStart - lastCompleteEnd <= maxSepGap) {
+        var tailEnd = n;
+        while (tailEnd > tailStart && _isSttSeparator(runes[tailEnd - 1])) {
+          tailEnd--;
+        }
+        final tailLen = tailEnd - tailStart;
+        if (tailLen > 0 &&
+            tailLen < unitLen &&
+            _runesEqualFoldAscii(runes, i, tailStart, tailLen)) {
+          nextIndex = n;
+        }
+      }
+
+      i = nextIndex;
+      break;
+    }
+
+    if (!collapsed) {
+      out.writeCharCode(runes[i]);
+      i++;
+    }
+  }
+
+  return changed ? out.toString() : text;
+}
+
+({int nonWhitespaceCount, int nonSepCount, int distinctNonSepCount})
+_inspectSttUnit(List<int> runes, int start, int end) {
+  var nonWhitespace = 0;
+  var nonSep = 0;
+  var firstNonSep = -1;
+  var distinctCount = 0;
+
+  for (var idx = start; idx < end; idx++) {
+    final cp = runes[idx];
+    if (!_isSttWhitespace(cp)) {
+      nonWhitespace++;
+    }
+    if (!_isSttSeparator(cp)) {
+      nonSep++;
+      final folded = _foldAsciiLower(cp);
+      if (firstNonSep == -1) {
+        firstNonSep = folded;
+        distinctCount = 1;
+      } else if (distinctCount == 1 && folded != firstNonSep) {
+        distinctCount = 2;
+      }
+    }
+  }
+
+  return (
+    nonWhitespaceCount: nonWhitespace,
+    nonSepCount: nonSep,
+    distinctNonSepCount: distinctCount,
+  );
+}
+
+bool _runesEqualFoldAscii(List<int> runes, int a, int b, int len) {
+  for (var k = 0; k < len; k++) {
+    if (_foldAsciiLower(runes[a + k]) != _foldAsciiLower(runes[b + k])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+int _foldAsciiLower(int cp) => (cp >= 0x41 && cp <= 0x5A) ? cp + 0x20 : cp;
+
+bool _isSttWhitespace(int cp) =>
+    cp == 0x20 || cp == 0x09 || cp == 0x0A || cp == 0x0D || cp == 0x3000;
+
+bool _isSttSeparator(int cp) {
+  if (_isSttWhitespace(cp)) return true;
+  return switch (cp) {
+    0x2C || // ,
+    0x2E || // .
+    0x3B || // ;
+    0x3A || // :
+    0x21 || // !
+    0x3F || // ?
+    0x2D || // -
+    0x00B7 || // ·
+    0x2014 || // —
+    0x3001 || // 、
+    0x3002 || // 。
+    0xFF01 || // ！
+    0xFF0C || // ，
+    0xFF1A || // ：
+    0xFF1B || // ；
+    0xFF1F => true, // ？
+    _ => false,
+  };
 }
 
 /// Validates an optional custom STT WebSocket endpoint URL.
@@ -304,7 +480,9 @@ final class _DashScopeQwenRealtimeAdapter implements VoiceSttProtocolAdapter {
           );
         }
       case 'conversation.item.input_audio_transcription.completed':
-        final transcript = ((event['transcript'] as String?) ?? '').trim();
+        final transcript = sanitizeSttRepetitionCollapse(
+          ((event['transcript'] as String?) ?? '').trim(),
+        );
         final resolved = transcript.isNotEmpty
             ? transcript
             : host.currentCombinedText;
@@ -354,9 +532,10 @@ final class _DashScopeQwenRealtimeAdapter implements VoiceSttProtocolAdapter {
     VoiceSttSessionHost host, {
     required bool includeCorpus,
   }) {
+    final cleanLanguage = config.language.trim();
     final cleanCorpus = config.corpusText.trim();
     final transcription = <String, Object?>{
-      'language': config.language,
+      if (cleanLanguage.isNotEmpty) 'language': cleanLanguage,
       if (includeCorpus && cleanCorpus.isNotEmpty)
         'corpus': <String, Object?>{'text': cleanCorpus},
     };
@@ -423,6 +602,7 @@ final class _DashScopeParaformerAdapter implements VoiceSttProtocolAdapter {
   @override
   void onConnected(VoiceSttSessionHost host) {
     _taskId = generateHexTaskId();
+    final cleanLanguage = config.language.trim();
     host.sendText(
       jsonEncode(<String, Object?>{
         'header': <String, Object?>{
@@ -438,7 +618,8 @@ final class _DashScopeParaformerAdapter implements VoiceSttProtocolAdapter {
           'parameters': <String, Object?>{
             'format': 'pcm',
             'sample_rate': 16000,
-            'language_hints': <String>[config.language, 'en'],
+            if (cleanLanguage.isNotEmpty)
+              'language_hints': <String>[cleanLanguage, 'en'],
           },
           'input': const <String, Object?>{},
         },

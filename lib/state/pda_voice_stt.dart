@@ -32,9 +32,9 @@ final class PdaVoiceSttUpdate {
   String get combinedText {
     final c = confirmedText.trim();
     final s = interimStash.trim();
-    if (c.isEmpty) return s;
-    if (s.isEmpty) return c;
-    return '$c$s';
+    if (c.isEmpty) return sanitizeSttRepetitionCollapse(s);
+    if (s.isEmpty) return sanitizeSttRepetitionCollapse(c);
+    return sanitizeSttRepetitionCollapse('$c$s');
   }
 }
 
@@ -76,7 +76,7 @@ final class PdaVoiceSttSession implements VoiceSttSessionHost {
     required this.apiKey,
     this.providerId = kVoiceSttProviderDashScope,
     this.model = kVoiceSttModelQwen3AsrFlash,
-    this.language = 'zh',
+    this.language = '',
     this.corpusText = '',
     this.customEndpointUrl = '',
     this.commitTimeout = const Duration(milliseconds: 2500),
@@ -128,9 +128,9 @@ final class PdaVoiceSttSession implements VoiceSttSessionHost {
   String get currentCombinedText {
     final c = _confirmedText.trim();
     final s = _interimStash.trim();
-    if (c.isEmpty) return s;
-    if (s.isEmpty) return c;
-    return '$c$s';
+    if (c.isEmpty) return sanitizeSttRepetitionCollapse(s);
+    if (s.isEmpty) return sanitizeSttRepetitionCollapse(c);
+    return sanitizeSttRepetitionCollapse('$c$s');
   }
 
   static Future<PdaVoiceWebSocket> _defaultConnect(
@@ -254,7 +254,7 @@ final class PdaVoiceSttSession implements VoiceSttSessionHost {
     }
 
     await close();
-    return finalText.trim();
+    return sanitizeSttRepetitionCollapse(finalText.trim());
   }
 
   /// Immediately aborts and closes the STT session (used on swipe-to-cancel).
@@ -323,8 +323,8 @@ final class PdaVoiceSttSession implements VoiceSttSessionHost {
     bool isFinal = false,
   }) {
     if (_closed) return;
-    _confirmedText = confirmedText;
-    _interimStash = interimStash;
+    _confirmedText = sanitizeSttRepetitionCollapse(confirmedText);
+    _interimStash = sanitizeSttRepetitionCollapse(interimStash);
     _emit(connected: true, isFinal: isFinal);
   }
 
@@ -345,7 +345,7 @@ final class PdaVoiceSttSession implements VoiceSttSessionHost {
   void completeCommit(String transcript) {
     final completer = _commitCompleter;
     if (completer != null && !completer.isCompleted) {
-      completer.complete(transcript.trim());
+      completer.complete(sanitizeSttRepetitionCollapse(transcript.trim()));
     }
   }
 

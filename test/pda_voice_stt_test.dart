@@ -144,7 +144,7 @@ void main() {
         expect(sessionCfg['turn_detection'], isNull);
         final transcription =
             sessionCfg['input_audio_transcription']! as Map<String, Object?>;
-        expect(transcription['language'], 'zh');
+        expect(transcription.containsKey('language'), isFalse);
         expect(
           (transcription['corpus']! as Map<String, Object?>)['text'],
           'polyglot-mobile, MediaCodec, PCM16',
@@ -292,6 +292,10 @@ void main() {
         expect(header['action'], 'run-task');
         final taskId = header['task_id']! as String;
         expect(taskId, matches(RegExp(r'^[0-9a-f]{32}$')));
+        final params =
+            (runTask['payload']! as Map<String, Object?>)['parameters']!
+                as Map<String, Object?>;
+        expect(params.containsKey('language_hints'), isFalse);
 
         // Buffer flushes as raw binary once task-started arrives.
         fakeWs.incoming.add(
@@ -411,5 +415,114 @@ void main() {
       expect(maskVoiceApiKey('12345678'), '••••78');
       expect(maskVoiceApiKey('sk-1234567890abcd'), 'sk-••••abcd');
     });
+
+    test(
+      'includes explicit language in Qwen session.update and Paraformer language_hints',
+      () async {
+        final qwenWs = _FakeVoiceWebSocket();
+        final qwenSession = PdaVoiceSttSession(
+          apiKey: 'sk-example0001',
+          model: kVoiceSttModelQwen3AsrFlash,
+          language: ' ja ',
+          webSocketConnector: (url, {headers}) async => qwenWs,
+        );
+        await qwenSession.start();
+        final qwenSessionCfg =
+            qwenWs.sentJsonMaps.first['session']! as Map<String, Object?>;
+        final qwenTranscription =
+            qwenSessionCfg['input_audio_transcription']! as Map<String, Object?>;
+        expect(qwenTranscription['language'], 'ja');
+        await qwenSession.close();
+
+        final paraWs = _FakeVoiceWebSocket();
+        final paraSession = PdaVoiceSttSession(
+          apiKey: 'sk-example0001',
+          model: kVoiceSttModelParaformerV2,
+          language: ' ja ',
+          webSocketConnector: (url, {headers}) async => paraWs,
+        );
+        await paraSession.start();
+        final paraParams =
+            (paraWs.sentJsonMaps.first['payload']!
+                    as Map<String, Object?>)['parameters']!
+                as Map<String, Object?>;
+        expect(paraParams['language_hints'], const <String>['ja', 'en']);
+        await paraSession.close();
+      },
+    );
+
+    test(
+      'sanitizeSttRepetitionCollapse collapses runaway loops while preserving normal speech, laughter, and 3x emphasis',
+      () async {
+        // Punctuated runaway loop + partial truncated tail.
+        expect(
+          sanitizeSttRepetitionCollapse(
+            '前面正常说了一句，然后给它呀，给它呀，给它呀，给它呀，给它呀，给它',
+          ),
+          '前面正常说了一句，然后给它呀',
+        );
+
+        // Long 150x repetition loop collapses cleanly to one occurrence.
+        final runaway = List<String>.filled(150, '给它呀，').join();
+        expect(sanitizeSttRepetitionCollapse(runaway), '给它呀');
+
+        // Multi-word / multi-language runaway loops collapse cleanly.
+        expect(
+          sanitizeSttRepetitionCollapse(
+            'ありがとう ありがとう ありがとう ありがとう',
+          ),
+          'ありがとう',
+        );
+        expect(
+          sanitizeSttRepetitionCollapse('Yes, yes, yes, yes, next topic'),
+          'Yes, next topic',
+        );
+        expect(
+          sanitizeSttRepetitionCollapse('la la la la la'),
+          'la',
+        );
+
+        // Normal speech, single-char laughter, short 2-char laughter, and 3x emphasis stay intact.
+        expect(
+          sanitizeSttRepetitionCollapse('帮我检查一下 MediaCodec 编码链路'),
+          '帮我检查一下 MediaCodec 编码链路',
+        );
+        expect(sanitizeSttRepetitionCollapse('哈哈哈哈哈哈'), '哈哈哈哈哈哈');
+        expect(sanitizeSttRepetitionCollapse('hahaha'), 'hahaha');
+        expect(sanitizeSttRepetitionCollapse('hahahaha'), 'hahahaha');
+        expect(sanitizeSttRepetitionCollapse('ha ha ha ha'), 'ha ha ha ha');
+        expect(sanitizeSttRepetitionCollapse('一直一直一直'), '一直一直一直');
+        expect(sanitizeSttRepetitionCollapse('一直，一直，一直'), '一直，一直，一直');
+
+        // Also applied automatically on live session updates and completed transcripts.
+        final fakeWs = _FakeVoiceWebSocket();
+        final session = PdaVoiceSttSession(
+          apiKey: 'sk-example0001',
+          commitTimeout: const Duration(milliseconds: 200),
+          webSocketConnector: (url, {headers}) async => fakeWs,
+        );
+        await session.start();
+        fakeWs.incoming.add(
+          jsonEncode(<String, Object?>{
+            'type': 'conversation.item.input_audio_transcription.text',
+            'text': '测试：给它呀，给它呀，给它呀，给它呀，给它呀',
+            'stash': 'abc abc abc abc',
+          }),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        expect(session.confirmedText, '测试：给它呀');
+        expect(session.interimStash, 'abc');
+
+        final finishFuture = session.finishAndGetTranscript();
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        fakeWs.incoming.add(
+          jsonEncode(<String, Object?>{
+            'type': 'conversation.item.input_audio_transcription.completed',
+            'transcript': 'Guten Morgen! 给它呀，给它呀，给它呀，给它呀，给它',
+          }),
+        );
+        expect(await finishFuture, 'Guten Morgen! 给它呀');
+      },
+    );
   });
 }
