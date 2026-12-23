@@ -371,12 +371,11 @@ final class LocalSessionStore {
       providerAffinities: payload.containsKey('providerAffinities')
           ? _copyStringMap(payload['providerAffinities'])
           : (existing?.providerAffinities ?? <String, Object?>{}),
-      sideBranches: payload.containsKey('sideBranches')
-          ? _copyMapList(payload['sideBranches'])
-          : (existing?.sideBranches ?? <Map<String, Object?>>[]),
-      queuedPrompts: payload.containsKey('queuedPrompts')
-          ? _copyMapList(payload['queuedPrompts'])
-          : (existing?.queuedPrompts ?? <Map<String, Object?>>[]),
+      // Authoritative `session.snapshot` omits empty `sideBranches` and
+      // `queuedPrompts` (`#[serde(skip_serializing_if = "Vec::is_empty")]`),
+      // so absence must reset to empty instead of retaining stale records.
+      sideBranches: _copyMapList(payload['sideBranches']),
+      queuedPrompts: _copyMapList(payload['queuedPrompts']),
       isQueuePaused: payload.containsKey('isQueuePaused')
           ? payload['isQueuePaused'] == true
           : (existing?.isQueuePaused ?? false),
@@ -708,8 +707,9 @@ final class LocalSessionStore {
             flushImmediately = true;
           }
         case 'side_branches_replace':
-          if (op['sideBranches'] is List) {
-            rec.sideBranches = _copyMapList(op['sideBranches']);
+          final rawBranches = op['sideBranches'];
+          if (rawBranches == null || rawBranches is List) {
+            rec.sideBranches = _copyMapList(rawBranches);
             changed = true;
             flushImmediately = true;
           }

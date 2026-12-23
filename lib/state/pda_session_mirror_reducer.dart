@@ -126,12 +126,12 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
     final parsedPlan =
         StreamingDeltaCoalescer.parsePlanSteps(env.payload['plan']) ??
         (_runtimeStates[key]?.plan ?? const <Map<String, Object?>>[]);
-    final parsedSideBranches = env.payload.containsKey('sideBranches')
-        ? PdaSideBranch.listFromJson(env.payload['sideBranches'])
-        : (_runtimeStates[key]?.sideBranches ?? const <PdaSideBranch>[]);
-    // Authoritative `session.snapshot` omits empty `backgroundTasks` arrays
-    // (`#[serde(skip_serializing_if = "Vec::is_empty")]`), so absence MUST
-    // reset to empty rather than retaining stale running tasks.
+    // Authoritative `session.snapshot` omits empty `sideBranches` and
+    // `backgroundTasks` arrays (`#[serde(skip_serializing_if = "Vec::is_empty")]`),
+    // so absence MUST reset to empty rather than retaining stale running items.
+    final parsedSideBranches = PdaSideBranch.listFromJson(
+      env.payload['sideBranches'],
+    );
     final parsedBackgroundTasks = PdaBackgroundTask.listFromJson(
       env.payload['backgroundTasks'],
     );

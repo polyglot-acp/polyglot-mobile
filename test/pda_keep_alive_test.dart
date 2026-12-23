@@ -1617,6 +1617,117 @@ void main() {
         );
       },
     );
+
+    test(
+      'authoritative session.snapshot omitting empty sideBranches resets mirror, local store, and releases L1 keep-alive',
+      () async {
+        final tmpDir = Directory.systemTemp.createTempSync('polyglot_sb_omit_');
+        addTearDown(() {
+          if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+        });
+        final events = StreamController<Map<String, Object?>>.broadcast();
+        addTearDown(events.close);
+
+        final localService = LocalAcpdService(
+          supportDirProvider: () async => tmpDir,
+          nativeLibDirProvider: () async => '',
+          testEnvelopeSender: (_) {},
+          testEngineEvents: events.stream,
+          initialLocalNode: const HubNodeInfo(
+            nodeId: kLocalPhoneNodeId,
+            name: kLocalPhoneNodeName,
+            kind: 'local',
+            platform: 'android',
+            online: true,
+          ),
+        );
+        await localService.init();
+
+        final bridge = _FakeKeepAliveBridge();
+        final coord = PdaKeepAliveCoordinator(
+          bridge: bridge,
+          idleGraceDuration: Duration.zero,
+        );
+        final controller = PdaController(
+          settingsStore: MemoryPdaSettingsStore(),
+          localAcpdService: localService,
+          keepAliveCoordinator: coord,
+        );
+        addTearDown(controller.dispose);
+
+        events.add(
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'sessionId': 'local-sb-omit',
+              'seq': 1,
+              'header': <String, Object?>{
+                'id': 'local-sb-omit',
+                'nodeId': kLocalPhoneNodeId,
+                'title': 'Side Branch Omit',
+                'agentId': 'agy',
+                'status': 'idle',
+              },
+              'sideBranches': <Object?>[
+                <String, Object?>{
+                  'branchId': 'br-live-1',
+                  'anchorEntryId': 'u-1',
+                  'agentProfileId': 'codex',
+                  'status': 'active',
+                  'turnStatus': 'running',
+                },
+              ],
+              'entries': const <Object?>[],
+            },
+          ).toJson(),
+        );
+        await Future<void>.delayed(Duration.zero);
+        await coord.reconcileIdle;
+        expect(coord.hasActiveWork, isTrue);
+        expect(coord.status.serviceRunning, isTrue);
+        expect(
+          localService.sessionStore.records['local-sb-omit']?.sideBranches,
+          hasLength(1),
+        );
+
+        // Authoritative resync snapshot omits empty `sideBranches`.
+        events.add(
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'sessionId': 'local-sb-omit',
+              'seq': 2,
+              'header': <String, Object?>{
+                'id': 'local-sb-omit',
+                'nodeId': kLocalPhoneNodeId,
+                'title': 'Side Branch Omit',
+                'agentId': 'agy',
+                'status': 'idle',
+              },
+              'entries': const <Object?>[],
+            },
+          ).toJson(),
+        );
+        await Future<void>.delayed(Duration.zero);
+        await coord.reconcileIdle;
+
+        expect(
+          controller
+              .runtimeStateFor(kLocalPhoneNodeId, 'local-sb-omit')
+              .sideBranches,
+          isEmpty,
+        );
+        expect(
+          localService.sessionStore.records['local-sb-omit']?.sideBranches,
+          isEmpty,
+        );
+        expect(coord.hasActiveWork, isFalse);
+        expect(coord.status.serviceRunning, isFalse);
+        expect(bridge.calls.last, 'stop');
+      },
+    );
   });
 
   group('SettingsKeepAlivePrimaryCard OEM checklist', () {
