@@ -41,9 +41,9 @@ Widget _wrapApp(Widget home, {Brightness brightness = Brightness.dark}) {
 }
 
 void main() {
-  group('Per-session Room / Studio UI mode', () {
+  group('Unified global Room / Studio UI mode', () {
     test(
-      'smart defaults pick studio for remote workspace sessions and room for local or general sessions, with isolated persistence',
+      'defaults to room globally, couples CoT visibility, persists round-trip, and migrates legacy homeMode/sessionUiModes JSON',
       () async {
         final store = MemoryPdaSettingsStore();
         final controller = PdaController(
@@ -54,124 +54,32 @@ void main() {
         addTearDown(controller.dispose);
         await controller.init(autoConnect: false);
 
-        controller.setNodesForTesting(const <HubNodeInfo>[
-          HubNodeInfo(
-            nodeId: kLocalPhoneNodeId,
-            name: 'This Phone',
-            kind: 'local',
-            online: true,
-            sessions: <HubRemoteSession>[
-              HubRemoteSession(
-                id: 'local-code',
-                nodeId: kLocalPhoneNodeId,
-                title: 'Local Workspace',
-                agentId: 'agy',
-                workspacePath: '/data/workspaces/app',
-                status: 'idle',
-              ),
-              HubRemoteSession(
-                id: 'local-chat',
-                nodeId: kLocalPhoneNodeId,
-                title: 'Local Chat',
-                agentId: 'agy',
-                status: 'idle',
-              ),
-            ],
-          ),
-          HubNodeInfo(
-            nodeId: 'remote-dev-1',
-            name: 'Workstation',
-            kind: 'desktop',
-            online: true,
-            sessions: <HubRemoteSession>[
-              HubRemoteSession(
-                id: 'remote-code',
-                nodeId: 'remote-dev-1',
-                title: 'Repo Session',
-                agentId: 'agy',
-                workspacePath: '/home/dev/repo',
-                status: 'idle',
-              ),
-              HubRemoteSession(
-                id: 'remote-general',
-                nodeId: 'remote-dev-1',
-                title: 'General Session',
-                agentId: 'agy',
-                status: 'idle',
-              ),
-            ],
-          ),
-        ]);
+        expect(controller.uiMode, PdaSettings.uiModeRoom);
+        expect(controller.isRoomMode, isTrue);
+        expect(controller.showChainOfThought, isFalse);
 
-        // Unset smart defaults:
-        expect(
-          controller.sessionUiMode('remote-dev-1', 'remote-code'),
-          PdaSettings.uiModeStudio,
-        );
-        expect(
-          controller.sessionUiMode('remote-dev-1', 'remote-general'),
-          PdaSettings.uiModeRoom,
-        );
-        expect(
-          controller.sessionUiMode(kLocalPhoneNodeId, 'local-code'),
-          PdaSettings.uiModeRoom,
-        );
-        expect(
-          controller.sessionUiMode(kLocalPhoneNodeId, 'local-chat'),
-          PdaSettings.uiModeRoom,
-        );
+        // Switching to studio updates global uiMode and couples CoT default on.
+        await controller.setUiMode(PdaSettings.uiModeStudio);
+        expect(controller.uiMode, PdaSettings.uiModeStudio);
+        expect(controller.isStudioMode, isTrue);
+        expect(controller.showChainOfThought, isTrue);
 
-        // Explicit per-session override isolates cleanly without affecting siblings.
-        await controller.setSessionUiMode(
-          kLocalPhoneNodeId,
-          'local-chat',
-          PdaSettings.uiModeStudio,
-        );
-        await controller.setSessionUiMode(
-          'remote-dev-1',
-          'remote-code',
-          PdaSettings.uiModeRoom,
-        );
-        expect(
-          controller.sessionUiMode(kLocalPhoneNodeId, 'local-chat'),
-          PdaSettings.uiModeStudio,
-        );
-        expect(
-          controller.sessionUiMode(kLocalPhoneNodeId, 'local-code'),
-          PdaSettings.uiModeRoom,
-        );
-        expect(
-          controller.sessionUiMode('remote-dev-1', 'remote-code'),
-          PdaSettings.uiModeRoom,
-        );
+        // Persisted JSON round-trip preserves valid uiMode and falls back safely.
+        final restored = PdaSettings.fromJson(store.current.toJson());
+        expect(restored.uiMode, PdaSettings.uiModeStudio);
 
-        // Persisted JSON round-trip preserves valid modes and drops invalid ones.
-        final rawJson = Map<String, Object?>.of(store.current.toJson());
-        final mutatedModes = Map<String, Object?>.from(
-          rawJson['sessionUiModes']! as Map,
-        )..['remote-dev-1::bogus'] = 'invalid-mode';
-        rawJson['sessionUiModes'] = mutatedModes;
+        final invalidMode = PdaSettings.fromJson(const <String, Object?>{
+          'uiMode': 'invalid-mode',
+        });
+        expect(invalidMode.uiMode, PdaSettings.uiModeRoom);
 
-        final restored = PdaSettings.fromJson(rawJson);
-        expect(
-          restored.storedSessionUiMode(kLocalPhoneNodeId, 'local-chat'),
-          PdaSettings.uiModeStudio,
-        );
-        expect(
-          restored.storedSessionUiMode('remote-dev-1', 'remote-code'),
-          PdaSettings.uiModeRoom,
-        );
-        expect(restored.storedSessionUiMode('remote-dev-1', 'bogus'), isNull);
-
-        // Deleting a session cleans up its stored UI mode override.
-        await controller.deleteSession(
-          nodeId: 'remote-dev-1',
-          sessionId: 'remote-code',
-        );
-        expect(
-          store.current.storedSessionUiMode('remote-dev-1', 'remote-code'),
-          isNull,
-        );
+        // Legacy pda_settings.json with homeMode & sessionUiModes migrates cleanly.
+        final migrated = PdaSettings.fromJson(const <String, Object?>{
+          'homeMode': 'studio',
+          'sessionUiModes': <String, Object?>{'local-phone::s1': 'room'},
+        });
+        expect(migrated.uiMode, PdaSettings.uiModeStudio);
+        expect(migrated.showChainOfThought, isTrue);
       },
     );
   });
@@ -1044,11 +952,19 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 350));
 
-        // Room Mode active by default on local session:
+        // Room Mode active by default:
         expect(find.byType(RoomCurtainThread), findsOneWidget);
-        expect(find.byKey(const ValueKey<String>('chat-toggle-cot')), findsOneWidget);
         expect(
-          find.byKey(const ValueKey<String>('chat-ui-mode-toggle')),
+          find.byKey(const ValueKey<String>('room-curtain-thread')),
+          findsOneWidget,
+        );
+        // Studio brain toggle and old top-right mode pill are hidden in Room Mode.
+        expect(
+          find.byKey(const ValueKey<String>('chat-toggle-cot')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('chat-ui-mode-pull-switch')),
           findsOneWidget,
         );
         // Calm placeholder from room_pack.json overlay.
@@ -1059,40 +975,51 @@ void main() {
           findsOneWidget,
         );
         expect(find.text('quiet note'), findsOneWidget);
-        // Developer config pills, speaker headers, and completed quiet tools
-        // (including completed historical tools sharing an approval toolName)
-        // are hidden.
-        expect(find.byKey(const ValueKey<String>('composer-cfg-model')), findsNothing);
+        // Developer config pills, speaker headers, and quiet read-only tools
+        // are hidden in Room Mode.
+        expect(
+          find.byKey(const ValueKey<String>('composer-cfg-model')),
+          findsNothing,
+        );
         expect(find.text('Polyglot PDA'), findsNothing);
         expect(find.text('Gemini Neon'), findsNothing);
         expect(find.text('quiet_read_file'), findsNothing);
-        expect(find.text('completed_history_run'), findsNothing);
         expect(find.byType(ActivityStepGroupCard), findsNothing);
-        // Thought entry starts visible (default CoT on) and toggles cleanly via
-        // RoomCurtainThread.
-        expect(controller.showChainOfThoughtForSession('sess-room-1'), isTrue);
-        expect(find.text('Thought'), findsOneWidget);
-        // SAFETY INVARIANT: pending approvals, toolCallId-matched pending tool,
-        // camelCase needsPermission tool, and failed tool card remain visible!
+        // Room Mode couples CoT off by default; RoomCurtainThread toggles it.
+        expect(controller.showChainOfThoughtForSession('sess-room-1'), isFalse);
+        expect(find.text('Thought'), findsNothing);
+        // SAFETY INVARIANT: pending approvals remain visible and whitelisted
+        // high-impact / approval / failed actions surface via RoomActionStatusPill.
         expect(find.text('Permission Required'), findsOneWidget);
         expect(find.text('Allow once'), findsOneWidget);
+        final actionPill = find.byKey(
+          const ValueKey<String>('room-action-pill-tc-quiet-2'),
+        );
+        expect(actionPill, findsOneWidget);
+        await tester.tap(actionPill);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
         expect(find.text('Opaque runner step'), findsOneWidget);
         expect(find.text('camel_permission_check'), findsOneWidget);
         expect(find.text('deploy_check_failed'), findsOneWidget);
 
-        // Tap RoomCurtainThread -> hides CoT for this session.
-        await tester.tap(find.byKey(const ValueKey<String>('chat-toggle-cot')));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 350));
-        expect(controller.showChainOfThoughtForSession('sess-room-1'), isFalse);
-        expect(find.text('Thought'), findsNothing);
-
-        // Tap RoomCurtainThread again -> reveals CoT for this session.
-        await tester.tap(find.byKey(const ValueKey<String>('chat-toggle-cot')));
+        // Tap RoomCurtainThread -> reveals CoT for this session.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('room-curtain-thread')),
+        );
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 350));
         expect(controller.showChainOfThoughtForSession('sess-room-1'), isTrue);
         expect(find.text('Thought'), findsOneWidget);
+
+        // Tap RoomCurtainThread again -> hides CoT for this session.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('room-curtain-thread')),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(controller.showChainOfThoughtForSession('sess-room-1'), isFalse);
+        expect(find.text('Thought'), findsNothing);
 
         // Live reload on app resume updates RoomStyle strings & whisper without rebuild.
         await tester.runAsync(() async {
@@ -1113,14 +1040,20 @@ void main() {
         expect(find.text('Updated after resume…'), findsOneWidget);
         expect(find.text('refreshed whisper'), findsOneWidget);
 
-        // Toggle to Studio mode -> expands developer chrome with ZERO snackbar toast.
-        await tester.tap(
-          find.byKey(const ValueKey<String>('chat-ui-mode-toggle')),
+        // Pull down AppBar lamp cord -> expands Studio chrome with ZERO snackbar toast.
+        await tester.drag(
+          find.byKey(const ValueKey<String>('chat-ui-mode-pull-switch')),
+          const Offset(0, 140),
         );
         await tester.pump();
-        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pump(const Duration(milliseconds: 450));
 
         expect(find.byType(SnackBar), findsNothing);
+        expect(controller.isStudioMode, isTrue);
+        expect(
+          find.byKey(const ValueKey<String>('chat-toggle-cot')),
+          findsOneWidget,
+        );
         expect(
           find.byKey(const ValueKey<String>('composer-cfg-model')),
           findsOneWidget,
@@ -1128,19 +1061,27 @@ void main() {
         expect(find.byType(ActivityStepGroupCard), findsOneWidget);
         expect(find.text('Polyglot PDA'), findsOneWidget);
 
-        // Return transition Studio -> Room restores calm Room chrome symmetrically with zero toast.
-        await tester.tap(
-          find.byKey(const ValueKey<String>('chat-ui-mode-toggle')),
+        // Pull down AppBar lamp cord again -> returns to calm Room chrome with zero toast.
+        await tester.drag(
+          find.byKey(const ValueKey<String>('chat-ui-mode-pull-switch')),
+          const Offset(0, 140),
         );
         await tester.pump();
-        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pump(const Duration(milliseconds: 450));
 
         expect(find.byType(SnackBar), findsNothing);
+        expect(controller.isRoomMode, isTrue);
         expect(find.byType(RoomCurtainThread), findsOneWidget);
-        expect(find.byKey(const ValueKey<String>('composer-cfg-model')), findsNothing);
+        expect(
+          find.byKey(const ValueKey<String>('composer-cfg-model')),
+          findsNothing,
+        );
         expect(find.byType(ActivityStepGroupCard), findsNothing);
         expect(find.text('Permission Required'), findsOneWidget);
-        expect(find.text('deploy_check_failed'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('room-action-pill-tc-quiet-2')),
+          findsOneWidget,
+        );
       },
     );
 

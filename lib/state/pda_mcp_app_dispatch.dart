@@ -205,6 +205,8 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
         return _sendToLocalSession(args, callerSessionId: callerSessionId);
       case 'polyglot_set_cot_visibility':
         return _setLocalCotVisibility(args, callerSessionId: callerSessionId);
+      case 'polyglot_set_ui_mode':
+        return _setLocalUiMode(args);
       case 'polyglot_update_project':
       case 'polyglot_update_folder':
       case 'polyglot_remove_project':
@@ -373,6 +375,46 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
     });
   }
 
+  Future<PdaMcpToolResult> _setLocalUiMode(Map<String, Object?> args) async {
+    final rawMode = args['mode'];
+    if (rawMode is! String || rawMode.trim().isEmpty) {
+      return PdaMcpToolResult.error(
+        HttpStatus.badRequest,
+        'Argument "mode" is required and must be "room" or "studio".',
+      );
+    }
+    final normalizedMode = rawMode.trim().toLowerCase();
+    if (normalizedMode != 'room' && normalizedMode != 'studio') {
+      return PdaMcpToolResult.error(
+        HttpStatus.badRequest,
+        'Argument "mode" must be "room" or "studio".',
+      );
+    }
+
+    final rawShowCot = args['showCot'];
+    if (rawShowCot != null && rawShowCot is! bool) {
+      return PdaMcpToolResult.error(
+        HttpStatus.badRequest,
+        'Argument "showCot" must be a boolean when provided.',
+      );
+    }
+
+    final rawForce = args['force'];
+    if (rawForce != null && rawForce is! bool) {
+      return PdaMcpToolResult.error(
+        HttpStatus.badRequest,
+        'Argument "force" must be a boolean when provided.',
+      );
+    }
+
+    final payload = await delegate.setUiModeFromMcp(
+      mode: normalizedMode,
+      showCot: rawShowCot as bool?,
+      force: (rawForce as bool?) ?? false,
+    );
+    return PdaMcpToolResult.ok(payload);
+  }
+
   static bool _isSessionScopedTool(String toolName) => const <String>{
     'polyglot_read_session',
     'polyglot_read_session_diffs',
@@ -443,7 +485,6 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
         final targetSid = _extractSessionIdArg(forwardedArgs);
         if (targetSid != null) {
           await delegate.clearSessionShowChainOfThought(targetSid);
-          await delegate.clearSessionUiMode(nodeId, targetSid);
         }
       }
       return result;

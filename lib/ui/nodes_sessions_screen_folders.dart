@@ -514,7 +514,7 @@ extension _NodesSessionsScreenFolders on _NodesSessionsScreenState {
         const SizedBox(width: 8),
         Expanded(
           child: Text(
-            'Ready on this phone. Tap Providers to set up a local assistant or start a new chat.',
+            'Ready on this phone. Configure local assistants in Settings → Runtime & Advanced or start a new chat.',
             style: PolyglotTypography.uiLabel(colors.textSecondary, size: 12.5),
           ),
         ),

@@ -382,9 +382,7 @@ extension _ChatScreenActions on _ChatScreenState {
     final outboundPrompt = formatPromptWithQuote(text, _quotedSnippet);
     final consumedQuote = _quotedSnippet != null && outboundPrompt != text;
 
-    final isRoomMode =
-        widget.controller.sessionUiMode(widget.nodeId, widget.sessionId) ==
-        PdaSettings.uiModeRoom;
+    final isRoomMode = widget.controller.isRoomMode;
     final effectiveDispatchMode = (!isRoomMode && resolved.isActive && isLocal)
         ? _dispatchMode
         : 'normal';

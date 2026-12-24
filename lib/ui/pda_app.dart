@@ -3,8 +3,12 @@ import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../state/pda_controller.dart';
+import '../state/pda_room_pack_loader.dart';
+import '../state/pda_settings_store.dart';
 import 'nodes_sessions_screen.dart';
 import 'pairing_screen.dart';
+import 'widgets/polyglot_surface_theme.dart';
+import 'widgets/room_style.dart';
 
 /// Root Aerospace Flutter application for Polyglot PDA (ADR 0011).
 ///
@@ -26,6 +30,8 @@ final class _PdaAppState extends State<PdaApp> with WidgetsBindingObserver {
   late bool _localOnlyMode;
   late String _themeMode;
   late String _accentId;
+  late String _uiMode;
+  PdaRoomPackData? _roomPack;
   late ThemeData _lightTheme;
   late ThemeData _darkTheme;
 
@@ -85,6 +91,8 @@ final class _PdaAppState extends State<PdaApp> with WidgetsBindingObserver {
   static ThemeData _buildMobileTheme({
     required Brightness brightness,
     required String accentId,
+    required String uiMode,
+    required PdaRoomPackData? roomPack,
   }) {
     final accent = AccentPreset.byId(accentId);
     final colors = brightness == Brightness.dark
@@ -97,9 +105,18 @@ final class _PdaAppState extends State<PdaApp> with WidgetsBindingObserver {
       splashFactory: InkRipple.splashFactory,
       highlightColor: colors.textPrimary.withValues(alpha: highlightAlpha),
     );
+    final surface = PolyglotSurfaceTheme.resolve(
+      isRoomMode: uiMode == PdaSettings.uiModeRoom,
+      roomStyle: RoomStyle.fromPack(roomPack, brightness: brightness),
+      colors: colors,
+    );
+    final mergedExtensions = Map<Object, ThemeExtension<dynamic>>.of(
+      base.extensions,
+    )..[PolyglotSurfaceTheme] = surface;
     final overlay = _overlayStyleFor(brightness);
     final sheetBg = colors.bgElevated;
     return base.copyWith(
+      extensions: mergedExtensions.values,
       appBarTheme: base.appBarTheme.copyWith(systemOverlayStyle: overlay),
       bottomSheetTheme: BottomSheetThemeData(
         backgroundColor: sheetBg,
@@ -121,14 +138,20 @@ final class _PdaAppState extends State<PdaApp> with WidgetsBindingObserver {
     _localOnlyMode = ctrl.localOnlyMode;
     _themeMode = settings.themeMode;
     _accentId = settings.accentId;
+    _uiMode = ctrl.uiMode;
+    _roomPack = ctrl.roomPack;
     if (rebuildThemes) {
       _lightTheme = _buildMobileTheme(
         brightness: Brightness.light,
         accentId: _accentId,
+        uiMode: _uiMode,
+        roomPack: _roomPack,
       );
       _darkTheme = _buildMobileTheme(
         brightness: Brightness.dark,
         accentId: _accentId,
+        uiMode: _uiMode,
+        roomPack: _roomPack,
       );
     }
   }
@@ -136,16 +159,19 @@ final class _PdaAppState extends State<PdaApp> with WidgetsBindingObserver {
   void _onControllerChanged() {
     final ctrl = widget.controller;
     final settings = ctrl.settings;
-    final accentChanged = settings.accentId != _accentId;
+    final themeInputsChanged =
+        settings.accentId != _accentId ||
+        ctrl.uiMode != _uiMode ||
+        ctrl.roomPack != _roomPack;
     final rootChanged =
         ctrl.initialized != _initialized ||
         ctrl.isPaired != _isPaired ||
         ctrl.localOnlyMode != _localOnlyMode ||
         settings.themeMode != _themeMode ||
-        accentChanged;
+        themeInputsChanged;
     if (!rootChanged) return;
     setState(() {
-      _syncFromController(rebuildThemes: accentChanged);
+      _syncFromController(rebuildThemes: themeInputsChanged);
     });
   }
 
@@ -167,11 +193,22 @@ final class _PdaAppState extends State<PdaApp> with WidgetsBindingObserver {
         themeMode: themeMode,
         theme: _lightTheme,
         darkTheme: _darkTheme,
+        themeAnimationDuration: Duration.zero,
         builder: (context, child) {
-          final overlay = _overlayStyleFor(Theme.of(context).brightness);
-          return AnnotatedRegion<SystemUiOverlayStyle>(
-            value: overlay,
-            child: child ?? const SizedBox.shrink(),
+          final disableAnimations = MediaQuery.disableAnimationsOf(context);
+          final theme = Theme.of(context);
+          final overlay = _overlayStyleFor(theme.brightness);
+          return AnimatedTheme(
+            key: const ValueKey<String>('pda-surface-animated-theme'),
+            data: theme,
+            duration: disableAnimations
+                ? Duration.zero
+                : const Duration(milliseconds: 320),
+            curve: Curves.easeOutCubic,
+            child: AnnotatedRegion<SystemUiOverlayStyle>(
+              value: overlay,
+              child: child ?? const SizedBox.shrink(),
+            ),
           );
         },
         home: !_initialized

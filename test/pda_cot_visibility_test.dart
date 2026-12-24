@@ -28,18 +28,23 @@ Widget _wrapApp(Widget home) {
 void main() {
   group('Chain-of-thought visibility toggle (Mobile PDA)', () {
     test(
-      'PdaSettings defaults showChainOfThought=true and round-trips per-session overrides',
+      'PdaSettings couples default showChainOfThought to uiMode and round-trips explicit & per-session overrides',
       () {
-        const defaults = PdaSettings();
-        expect(defaults.showChainOfThought, isTrue);
-        expect(defaults.showChainOfThoughtForSession('sess-a'), isTrue);
+        const roomDefaults = PdaSettings();
+        expect(roomDefaults.uiMode, PdaSettings.uiModeRoom);
+        expect(roomDefaults.showChainOfThought, isFalse);
+        expect(roomDefaults.showChainOfThoughtForSession('sess-a'), isFalse);
 
-        final hiddenGlobal = defaults.copyWith(showChainOfThought: false);
+        const studioDefaults = PdaSettings(uiMode: PdaSettings.uiModeStudio);
+        expect(studioDefaults.showChainOfThought, isTrue);
+        expect(studioDefaults.showChainOfThoughtForSession('sess-a'), isTrue);
+
+        final hiddenGlobal = studioDefaults.copyWith(showChainOfThought: false);
         final restoredGlobal = PdaSettings.fromJson(hiddenGlobal.toJson());
         expect(restoredGlobal.showChainOfThought, isFalse);
         expect(restoredGlobal.showChainOfThoughtForSession('sess-a'), isFalse);
 
-        final perSession = defaults
+        final perSession = studioDefaults
             .withSessionChainOfThought('sess-a', false)
             .withSessionChainOfThought('sess-b', true);
         final restoredPerSession = PdaSettings.fromJson(perSession.toJson());
@@ -67,7 +72,8 @@ void main() {
         expect(cleaned.showChainOfThoughtForSession('sess-a'), isTrue);
 
         final legacy = PdaSettings.fromJson(const <String, Object?>{});
-        expect(legacy.showChainOfThought, isTrue);
+        expect(legacy.uiMode, PdaSettings.uiModeRoom);
+        expect(legacy.showChainOfThought, isFalse);
         expect(legacy.sessionChainOfThoughtOverrides, isEmpty);
       },
     );
@@ -75,9 +81,12 @@ void main() {
     testWidgets(
       'ChatScreen quick toggle isolates current session CoT visibility without mutating global default or sibling sessions',
       (tester) async {
-        final store = MemoryPdaSettingsStore();
+        final store = MemoryPdaSettingsStore(
+          const PdaSettings(uiMode: PdaSettings.uiModeStudio),
+        );
         final controller = PdaController(settingsStore: store);
         addTearDown(controller.dispose);
+        await controller.init(autoConnect: false);
 
         controller.mirrorStore.handleSessionSnapshot(
           HubEnvelope(
@@ -237,6 +246,11 @@ void main() {
 
       await tester.tap(toggle);
       await tester.pumpAndSettle();
+      expect(controller.showChainOfThought, isTrue);
+      expect(store.current.showChainOfThought, isTrue);
+
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
       expect(controller.showChainOfThought, isFalse);
       expect(store.current.showChainOfThought, isFalse);
     });
@@ -247,6 +261,7 @@ void main() {
         final saveGate = Completer<void>();
         final store = _BlockingSaveSettingsStore(
           const PdaSettings(
+            uiMode: PdaSettings.uiModeStudio,
             sessionChainOfThoughtOverrides: <String, bool>{
               'sess-del-cot': false,
               'sess-keep-cot': true,

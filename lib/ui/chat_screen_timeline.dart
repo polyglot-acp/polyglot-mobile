@@ -9,48 +9,26 @@ extension _ChatScreenTimeline on _ChatScreenState {
   static String _normalizeToolStatus(String? raw) =>
       (raw ?? '').trim().toLowerCase().replaceAll(RegExp(r'[\s_-]+'), '');
 
-  static bool _isSafetyRelevantToolStatus(String normalizedStatus) =>
-      normalizedStatus == 'failed' ||
-      normalizedStatus == 'error' ||
-      normalizedStatus == 'needspermission' ||
-      normalizedStatus == 'awaitingapproval' ||
-      normalizedStatus == 'rejected' ||
-      normalizedStatus == 'denied';
-
   static bool _isTerminalCompletedToolStatus(String normalizedStatus) =>
       normalizedStatus == 'completed' ||
       normalizedStatus == 'done' ||
       normalizedStatus == 'succeeded' ||
       normalizedStatus == 'success';
 
-  /// Safety invariant for Room Mode timeline declutter:
-  /// hides quiet non-error, non-approval `tool_call` noise while NEVER hiding
-  /// failed/error tool cards, permission prompts, or active pending approvals.
+  /// Room Mode timeline visibility filter delegated to [RoomActionWhitelist].
+  ///
+  /// Silently hides routine read-only housekeeping while always surfacing
+  /// perceptible high-impact actions (`pu_*`, delegation, file mutations,
+  /// shell execution, web lookups, failures, and pending approvals).
   static bool _shouldDisplayEntryInRoomMode(
     HubRemoteTranscriptEntry entry, {
     Set<String> pendingApprovalToolCallIds = const <String>{},
     Set<String> pendingApprovalNames = const <String>{},
-  }) {
-    if (entry.type != 'tool_call') return true;
-    final normStatus = _normalizeToolStatus(entry.status);
-    if (_isSafetyRelevantToolStatus(normStatus)) {
-      return true;
-    }
-    final tcId = (entry.toolCallId ?? '').trim();
-    if (tcId.isNotEmpty && pendingApprovalToolCallIds.contains(tcId)) {
-      return true;
-    }
-    if (pendingApprovalNames.isNotEmpty &&
-        !_isTerminalCompletedToolStatus(normStatus)) {
-      final kind = (entry.kind ?? '').trim().toLowerCase();
-      final title = (entry.title ?? '').trim().toLowerCase();
-      if ((kind.isNotEmpty && pendingApprovalNames.contains(kind)) ||
-          (title.isNotEmpty && pendingApprovalNames.contains(title))) {
-        return true;
-      }
-    }
-    return false;
-  }
+  }) => RoomActionWhitelist.shouldDisplayInRoomMode(
+    entry,
+    pendingApprovalToolCallIds: pendingApprovalToolCallIds,
+    pendingApprovalNames: pendingApprovalNames,
+  );
 
   static bool _isAssistantSideEntry(HubRemoteTranscriptEntry entry) =>
       entry.type == 'agent_message' ||
@@ -124,6 +102,19 @@ extension _ChatScreenTimeline on _ChatScreenState {
     final items = <_ChatTimelineItem>[];
     final anchoredKeys = <String>{};
     final pendingGroup = <_TranscriptRow>[];
+    final pendingRoomActions = <HubRemoteTranscriptEntry>[];
+
+    void flushRoomActions() {
+      if (pendingRoomActions.isEmpty) return;
+      items.add(
+        _RoomActionGroupTimelineItem(
+          entries: List<HubRemoteTranscriptEntry>.unmodifiable(
+            pendingRoomActions,
+          ),
+        ),
+      );
+      pendingRoomActions.clear();
+    }
 
     void flushGroup() {
       if (pendingGroup.isEmpty) return;
@@ -152,6 +143,13 @@ extension _ChatScreenTimeline on _ChatScreenState {
     for (final row in mainlineRows) {
       final anchored = groupedBranches[row.entry.id];
       final hasAnchoredBranches = anchored != null && anchored.isNotEmpty;
+      if (isRoomMode &&
+          !hasAnchoredBranches &&
+          row.entry.type == 'tool_call') {
+        pendingRoomActions.add(row.entry);
+        continue;
+      }
+      flushRoomActions();
       if (!isRoomMode &&
           !hasAnchoredBranches &&
           _isGroupableIntermediateEntry(
@@ -175,6 +173,7 @@ extension _ChatScreenTimeline on _ChatScreenState {
         anchoredKeys.add(row.entry.id);
       }
     }
+    flushRoomActions();
     flushGroup();
     for (final entry in groupedBranches.entries) {
       if (anchoredKeys.contains(entry.key)) continue;

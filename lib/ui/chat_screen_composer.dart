@@ -38,40 +38,51 @@ extension _ChatScreenComposer on _ChatScreenState {
             hasNodeAgents ||
             (isRunning && isLocal));
 
-    final composerSurface = isRoomMode ? roomStyle.paperBg : colors.bgCanvas;
-    final composerTopBorder = isRoomMode
-        ? roomStyle.hairlineColor
-        : colors.borderSubtle;
-    final inputFill = isRoomMode ? roomStyle.userSlipBg : colors.bgSubtle;
+    final surface = context.surfaceThemeFor(
+      isRoomMode: isRoomMode,
+      roomStyle: roomStyle,
+    );
+    final composerSurface = surface.paperBackground;
+    final composerTopBorder = surface.hairlineBorder;
+    final inputFill = surface.slipSurface;
     final inputBorder = inShellMode
         ? shellAccent.withValues(alpha: 0.85)
         : steerSelected
         ? colors.accentPrimary
         : _composerFocused
-        ? (isRoomMode
-              ? roomStyle.accentWarm.withValues(alpha: 0.65)
-              : colors.accentPrimary.withValues(alpha: 0.75))
-        : (isRoomMode ? roomStyle.hairlineColor : colors.borderSubtle);
-    final inputTextColor = isRoomMode
-        ? roomStyle.inkPrimary
-        : colors.textPrimary;
-    final inputHintColor = isRoomMode ? roomStyle.inkMuted : colors.textMuted;
-    final sendBg = inShellMode
-        ? shellAccent
-        : (isRoomMode ? roomStyle.accentWarm : colors.accentPrimary);
-    final sendFg = inShellMode
-        ? colors.accentOnPrimary
-        : (isRoomMode ? roomStyle.paperBg : colors.accentOnPrimary);
+        ? surface.accent.withValues(alpha: isRoomMode ? 0.65 : 0.75)
+        : surface.hairlineBorder;
+    final inputTextColor = surface.inkPrimary;
+    final inputHintColor = surface.inkMuted;
+    final sendBg = inShellMode ? shellAccent : surface.accent;
+    final sendFg = inShellMode ? colors.accentOnPrimary : surface.onAccent;
 
-    return AnimatedContainer(
-      duration: roomStyle.transitionDuration,
-      curve: roomStyle.transitionCurve,
-      padding: EdgeInsets.fromLTRB(12, isRoomMode ? 6 : 2, 12, 8),
-      decoration: BoxDecoration(
-        color: composerSurface,
-        border: Border(top: BorderSide(color: composerTopBorder)),
-      ),
-      child: Column(
+    final voiceIdle =
+        !_voiceSnapshot.isRecording &&
+        !_voiceSnapshot.isFinalizing &&
+        !_voiceStarting &&
+        !_voicePointerDown;
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    final geometryDuration = disableAnimations
+        ? Duration.zero
+        : roomStyle.transitionDuration;
+
+    return LiquidBubbleTugWrapper(
+      key: const ValueKey<String>('chat-composer-tug-wrapper'),
+      enabled: voiceIdle,
+      canStartDrag: () =>
+          !_voiceSnapshot.isRecording &&
+          !_voiceSnapshot.isFinalizing &&
+          !_voiceStarting &&
+          !_voicePointerDown,
+      onToggleMode: () => unawaited(widget.controller.toggleUiMode()),
+      child: Container(
+        padding: EdgeInsets.fromLTRB(12, isRoomMode ? 6 : 2, 12, 8),
+        decoration: BoxDecoration(
+          color: composerSurface,
+          border: Border(top: BorderSide(color: composerTopBorder)),
+        ),
+        child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -93,11 +104,13 @@ extension _ChatScreenComposer on _ChatScreenState {
             const SizedBox(height: 6),
           ],
           AnimatedSize(
-            duration: roomStyle.transitionDuration,
+            duration: geometryDuration,
             curve: roomStyle.transitionCurve,
             alignment: Alignment.topCenter,
             child: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 220),
+              duration: disableAnimations
+                  ? Duration.zero
+                  : const Duration(milliseconds: 220),
               switchInCurve: roomStyle.transitionCurve,
               switchOutCurve: roomStyle.transitionCurve,
               child: showConfigBar
@@ -117,11 +130,15 @@ extension _ChatScreenComposer on _ChatScreenState {
             ),
           ),
           AnimatedSize(
-            duration: const Duration(milliseconds: 260),
+            duration: disableAnimations
+                ? Duration.zero
+                : const Duration(milliseconds: 260),
             curve: roomStyle.transitionCurve,
             alignment: Alignment.bottomCenter,
             child: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 220),
+              duration: disableAnimations
+                  ? Duration.zero
+                  : const Duration(milliseconds: 220),
               switchInCurve: roomStyle.transitionCurve,
               switchOutCurve: roomStyle.transitionCurve,
               child: _quotedSnippet != null
@@ -156,9 +173,7 @@ extension _ChatScreenComposer on _ChatScreenState {
             ),
             const SizedBox(height: 6),
           ],
-          AnimatedContainer(
-            duration: roomStyle.transitionDuration,
-            curve: roomStyle.transitionCurve,
+          Container(
             padding: const EdgeInsets.fromLTRB(6, 4, 6, 4),
             decoration: BoxDecoration(
               color: inShellMode
@@ -404,6 +419,7 @@ extension _ChatScreenComposer on _ChatScreenState {
           ),
         ],
       ),
+    ),
     );
   }
 
@@ -807,8 +823,10 @@ extension _ChatScreenComposer on _ChatScreenState {
               _voiceStarting) {
             return;
           }
-          _voicePointerDown = true;
-          _voiceHoldOrigin = event.position;
+          _updateState(() {
+            _voicePointerDown = true;
+            _voiceHoldOrigin = event.position;
+          });
           final gestureSeq = ++_voiceGestureSeq;
           unawaited(_startVoiceHoldRecording(gestureSeq));
         },
@@ -819,13 +837,25 @@ extension _ChatScreenComposer on _ChatScreenState {
           _updateVoiceHoldGesture(event.position - origin);
         },
         onPointerUp: (_) {
-          _voicePointerDown = false;
-          _voiceHoldOrigin = null;
+          if (_voicePointerDown) {
+            _updateState(() {
+              _voicePointerDown = false;
+              _voiceHoldOrigin = null;
+            });
+          } else {
+            _voiceHoldOrigin = null;
+          }
           unawaited(_endVoiceHoldGesture());
         },
         onPointerCancel: (_) {
-          _voicePointerDown = false;
-          _voiceHoldOrigin = null;
+          if (_voicePointerDown) {
+            _updateState(() {
+              _voicePointerDown = false;
+              _voiceHoldOrigin = null;
+            });
+          } else {
+            _voiceHoldOrigin = null;
+          }
           unawaited(_abortVoiceHoldGesture());
         },
         child: Tooltip(

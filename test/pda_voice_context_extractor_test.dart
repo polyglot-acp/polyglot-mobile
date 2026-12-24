@@ -105,5 +105,86 @@ void main() {
       expect(sidecar.terms.length, lessThanOrEqualTo(30));
       expect(sidecar.corpusText.length, lessThan(200));
     });
+
+    test(
+      'captures single-capitalized technical proper nouns in English and CJK prose while excluding prose stopwords',
+      () {
+        final sidecar = PdaVoiceContextExtractor.extract(
+          workspacePath: '/home/dev/polyglot-mobile',
+          recentTurnTexts: const <String>[
+            'Hello! Please check Flutter, Ubuntu, Android, Kotlin, and Python on Docker.',
+            'When building Gradle or Rust on Linux and Windows, also test Swift and React.',
+            'Thanks! Just synced GitHub via Tailscale for Polyglot with DashScope, Gemini, Claude, Grok, SQLite, OAuth, PRoot, VSCode, and JUnit.',
+            '我刚在手机上用 Helix 和 Warp 跑完测试，今天和 Michael 吃饭，Sorry 刚才忘了说。',
+            'Actually, Everyone should ask Alice about Authorization: Bearer SuperSecret99887766。',
+            'This That What Please Also Just Maybe Tomorrow are plain prose words.',
+          ],
+        );
+
+        for (final expected in const <String>[
+          'Flutter',
+          'Ubuntu',
+          'Android',
+          'Kotlin',
+          'Python',
+          'Docker',
+          'Gradle',
+          'Rust',
+          'Linux',
+          'Windows',
+          'Swift',
+          'React',
+          'GitHub',
+          'Tailscale',
+          'Polyglot',
+          'DashScope',
+          'Gemini',
+          'Claude',
+          'Grok',
+          'SQLite',
+          'OAuth',
+          'PRoot',
+          'VSCode',
+          'JUnit',
+          'Helix',
+          'Warp',
+        ]) {
+          expect(
+            sidecar.terms,
+            contains(expected),
+            reason: 'Expected technical proper noun "$expected" in extracted terms',
+          );
+        }
+
+        final lowerTerms = sidecar.terms.map((t) => t.toLowerCase()).toSet();
+        for (final stop in const <String>[
+          'the',
+          'this',
+          'that',
+          'when',
+          'what',
+          'hello',
+          'please',
+          'thanks',
+          'sorry',
+          'also',
+          'just',
+          'maybe',
+          'tomorrow',
+          'actually',
+          'everyone',
+          'alice',
+          'michael',
+          'bearer',
+          'supersecret99887766',
+        ]) {
+          expect(
+            lowerTerms,
+            isNot(contains(stop)),
+            reason: 'Stopword "$stop" must not leak into STT corpus',
+          );
+        }
+      },
+    );
   });
 }

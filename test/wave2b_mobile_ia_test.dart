@@ -55,7 +55,7 @@ Future<PdaController> _makeController({
   String themeMode = 'dark',
   String accentId = 'supernova',
   bool paired = true,
-  String homeMode = PdaSettings.uiModeStudio,
+  String uiMode = PdaSettings.uiModeStudio,
 }) async {
   final store = MemoryPdaSettingsStore(
     paired
@@ -65,13 +65,13 @@ Future<PdaController> _makeController({
             deviceName: 'Pixel Test',
             themeMode: themeMode,
             accentId: accentId,
-            homeMode: homeMode,
+            uiMode: uiMode,
           )
         : PdaSettings(
             deviceName: 'Pixel Test',
             themeMode: themeMode,
             accentId: accentId,
-            homeMode: homeMode,
+            uiMode: uiMode,
           ),
   );
   final controller = PdaController(
@@ -534,12 +534,8 @@ void main() {
             ),
           );
 
-          await tester.runAsync(
-            () => controller.setSessionUiMode(
-              kLocalPhoneNodeId,
-              'sess-chat-2b',
-              PdaSettings.uiModeStudio,
-            ),
+          await tester.runAsync<void>(
+            () => controller.setUiMode(PdaSettings.uiModeStudio),
           );
 
           await tester.pumpWidget(

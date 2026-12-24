@@ -10,13 +10,15 @@ import '../../state/pda_controller.dart';
 import '../../state/pda_session_mirror.dart';
 import '../project_folder_groups.dart';
 import 'home_session_widgets.dart';
+import 'liquid_spring_physics.dart';
+import 'polyglot_surface_theme.dart';
 import 'room_style.dart';
 
 /// Editorial "Living Room" Home face for [NodesSessionsScreen].
 ///
 /// Surfaces local and recent conversations with warm paper tones, generous
 /// breathing room, and zero DevOps dashboard clutter, while keeping Studio
-/// mission control one tap away in the top-right toggle pill.
+/// mission control accessible via the top pull-down lamp cord switch.
 final class LivingRoomHome extends StatefulWidget {
   const LivingRoomHome({
     super.key,
@@ -187,82 +189,85 @@ final class _LivingRoomHomeState extends State<LivingRoomHome> {
 
     final remoteExpanded =
         _remoteExpandedOverride ?? (localItems.isEmpty && remoteItems.isNotEmpty);
+    final surface = context.surfaceThemeFor(isRoomMode: true, roomStyle: style);
 
     return Scaffold(
-      backgroundColor: style.paperBg,
-      appBar: AppBar(
-        backgroundColor: style.paperBg,
-        foregroundColor: style.inkPrimary,
-        surfaceTintColor: Colors.transparent,
-        elevation: 0,
-        titleSpacing: 18,
-        title: Semantics(
-          header: true,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                headerTitle,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: PolyglotTypography.displayTitle(style.inkPrimary),
-              ),
-              const SizedBox(height: 2),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  StatusDot(
-                    color: dotColor,
-                    size: 5.5,
-                    pulsing: isConnecting || anyActive,
-                  ),
-                  const SizedBox(width: 6),
-                  Flexible(
-                    child: Text(
-                      subtitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: PolyglotTypography.uiLabel(
-                        style.inkSecondary,
-                        size: 11.5,
+      backgroundColor: surface.paperBackground,
+      appBar: LiquidAppBarPullSwitch(
+        key: const ValueKey<String>('home-room-pull-switch'),
+        isRoomMode: true,
+        idleColor: style.inkMuted,
+        armedColor: colors.accentPrimary,
+        beadHighlightColor: surface.paperBackground,
+        onToggleMode: widget.onToggleStudio,
+        child: AppBar(
+          backgroundColor: surface.paperBackground,
+          foregroundColor: surface.inkPrimary,
+          surfaceTintColor: Colors.transparent,
+          elevation: 0,
+          titleSpacing: 18,
+          title: Semantics(
+            header: true,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  headerTitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: PolyglotTypography.displayTitle(surface.inkPrimary),
+                ),
+                const SizedBox(height: 2),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    StatusDot(
+                      color: dotColor,
+                      size: 5.5,
+                      pulsing: isConnecting || anyActive,
+                    ),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: PolyglotTypography.uiLabel(
+                          surface.inkSecondary,
+                          size: 11.5,
+                        ),
                       ),
                     ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          Semantics(
-            button: true,
-            label: 'Settings',
-            child: IconButton(
-              key: const ValueKey<String>('home-settings-button'),
-              tooltip: 'Settings',
-              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-              icon: Icon(
-                Icons.settings_outlined,
-                size: 20,
-                color: style.inkSecondary,
-              ),
-              onPressed: widget.onOpenSettings,
+                  ],
+                ),
+              ],
             ),
           ),
-          RoomStudioModeToggle(
-            key: const ValueKey<String>('home-ui-mode-toggle'),
-            isRoomMode: true,
-            roomStyle: style,
-            onToggle: widget.onToggleStudio,
-          ),
-          const SizedBox(width: 10),
-        ],
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(1),
-          child: Divider(
-            height: 1,
-            thickness: 1,
-            color: style.hairlineColor,
+          actions: [
+            Semantics(
+              button: true,
+              label: 'Settings',
+              child: IconButton(
+                key: const ValueKey<String>('home-settings-button'),
+                tooltip: 'Settings',
+                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                icon: Icon(
+                  Icons.settings_outlined,
+                  size: 20,
+                  color: surface.inkSecondary,
+                ),
+                onPressed: widget.onOpenSettings,
+              ),
+            ),
+            const SizedBox(width: 6),
+          ],
+          bottom: PreferredSize(
+            preferredSize: const Size.fromHeight(1),
+            child: Divider(
+              height: 1,
+              thickness: 1,
+              color: surface.hairlineBorder,
+            ),
           ),
         ),
       ),

@@ -28,6 +28,9 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
       _controller.showChainOfThoughtForSession(sessionId);
 
   @override
+  String get uiMode => _controller.uiMode;
+
+  @override
   List<HubNodeInfo> get allNodes => _controller.nodes;
 
   @override
@@ -108,8 +111,15 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
       _controller.clearSessionShowChainOfThought(sessionId);
 
   @override
-  Future<void> clearSessionUiMode(String nodeId, String sessionId) =>
-      _controller.clearSessionUiMode(nodeId, sessionId);
+  Future<Map<String, Object?>> setUiModeFromMcp({
+    required String mode,
+    bool? showCot,
+    bool force = false,
+  }) => _controller.setUiModeFromMcp(
+    mode: mode,
+    showCot: showCot,
+    force: force,
+  );
 
   @override
   Future<void> sendLocalPrompt({

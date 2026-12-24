@@ -95,108 +95,28 @@ List<TextSpan> _collectAllTextSpans(WidgetTester tester) {
 }
 
 void main() {
-  group('Deliverable A: Room/Studio default & persistence edge cases', () {
+  group('Deliverable A: Unified global Room/Studio persistence', () {
     test(
-      'local phone sessions always default to room even with non-empty workspacePath',
+      'global uiMode defaults to room regardless of session workspacePath and persists cleanly',
       () async {
         const settings = PdaSettings();
+        expect(settings.uiMode, PdaSettings.uiModeRoom);
+        expect(settings.showChainOfThought, isFalse);
 
-        // Direct nodeId == kLocalPhoneNodeId even if caller passes isLocal=false.
-        expect(
-          settings.resolveSessionUiMode(
-            nodeId: kLocalPhoneNodeId,
-            sessionId: 'sess-local-ws',
-            isLocal: false,
-            workspacePath: '/data/user/0/dev.polyglot.mobile/files/workspaces',
-          ),
-          PdaSettings.uiModeRoom,
-        );
-
-        // Explicit isLocal=true with non-empty workspacePath.
-        expect(
-          settings.resolveSessionUiMode(
-            nodeId: 'custom-local-node',
-            sessionId: 'sess-local-ws-2',
-            isLocal: true,
-            workspacePath: '/storage/emulated/0/workspaces/project',
-          ),
-          PdaSettings.uiModeRoom,
-        );
-
-        // Remote desktop/cloud session with code workspace defaults to studio.
-        expect(
-          settings.resolveSessionUiMode(
-            nodeId: 'node-desktop-1',
-            sessionId: 'sess-remote-code',
-            isLocal: false,
-            workspacePath: '/workspace/polyglot-mobile',
-          ),
-          PdaSettings.uiModeStudio,
-        );
-
-        // Remote session without workspace defaults to room.
-        expect(
-          settings.resolveSessionUiMode(
-            nodeId: 'node-cloud-1',
-            sessionId: 'sess-remote-chat',
-            isLocal: false,
-            workspacePath: '',
-          ),
-          PdaSettings.uiModeRoom,
-        );
-
-        // Controller-level check with local node carrying default workspacePath.
         final controller = await _makeController();
         addTearDown(controller.dispose);
-        controller.setNodesForTesting(const <HubNodeInfo>[
-          HubNodeInfo(
-            nodeId: kLocalPhoneNodeId,
-            name: kLocalPhoneNodeName,
-            kind: 'local',
-            online: true,
-            sessions: <HubRemoteSession>[
-              HubRemoteSession(
-                id: 'sess-local-1',
-                nodeId: kLocalPhoneNodeId,
-                title: 'Daily notes',
-                agentId: 'agy',
-                status: 'idle',
-                workspacePath:
-                    '/data/user/0/dev.polyglot.mobile/files/workspaces',
-              ),
-            ],
-          ),
-          HubNodeInfo(
-            nodeId: 'node-dev-1',
-            name: 'Dev Box',
-            kind: 'desktop',
-            online: true,
-            sessions: <HubRemoteSession>[
-              HubRemoteSession(
-                id: 'sess-remote-1',
-                nodeId: 'node-dev-1',
-                title: 'Refactor router',
-                agentId: 'agy',
-                status: 'idle',
-                workspacePath: '/workspace/demo-app',
-              ),
-            ],
-          ),
-        ]);
+        expect(controller.uiMode, PdaSettings.uiModeRoom);
+        expect(controller.isRoomMode, isTrue);
 
-        expect(
-          controller.sessionUiMode(kLocalPhoneNodeId, 'sess-local-1'),
-          PdaSettings.uiModeRoom,
-        );
-        expect(
-          controller.sessionUiMode('node-dev-1', 'sess-remote-1'),
-          PdaSettings.uiModeStudio,
-        );
+        await controller.setUiMode(PdaSettings.uiModeStudio);
+        expect(controller.uiMode, PdaSettings.uiModeStudio);
+        expect(controller.isStudioMode, isTrue);
+        expect(controller.showChainOfThought, isTrue);
       },
     );
 
     testWidgets(
-      'local session with non-empty workspacePath opens in Room and explicit toggle survives ChatScreen rebuilds',
+      'ChatScreen opens in Room by default and AppBar pull-down toggle survives ChatScreen rebuilds',
       (tester) async {
         final store = MemoryPdaSettingsStore(
           const PdaSettings(
@@ -273,20 +193,15 @@ void main() {
 
         // Starts in Room mode despite non-empty workspacePath.
         expect(find.byType(RoomCurtainThread), findsOneWidget);
-        expect(
-          controller.sessionUiMode(kLocalPhoneNodeId, 'sess-local-persist'),
-          PdaSettings.uiModeRoom,
-        );
+        expect(controller.uiMode, PdaSettings.uiModeRoom);
 
-        // Toggle explicitly to Studio mode.
-        await tester.tap(
-          find.byKey(const ValueKey<String>('chat-ui-mode-toggle')),
+        // Pull down AppBar lamp cord to switch to Studio mode.
+        await tester.drag(
+          find.byKey(const ValueKey<String>('chat-ui-mode-pull-switch')),
+          const Offset(0, 140),
         );
         await tester.pumpAndSettle();
-        expect(
-          controller.sessionUiMode(kLocalPhoneNodeId, 'sess-local-persist'),
-          PdaSettings.uiModeStudio,
-        );
+        expect(controller.uiMode, PdaSettings.uiModeStudio);
         expect(find.byType(RoomCurtainThread), findsNothing);
 
         // Simulate navigating back and re-entering a fresh ChatScreen mount.
@@ -304,44 +219,36 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Explicit Studio override survives navigation/remount.
-        expect(
-          controller.sessionUiMode(kLocalPhoneNodeId, 'sess-local-persist'),
-          PdaSettings.uiModeStudio,
-        );
+        // Global Studio mode survives navigation/remount.
+        expect(controller.uiMode, PdaSettings.uiModeStudio);
         expect(find.byType(RoomCurtainThread), findsNothing);
 
-        // Toggle back to Room mode and verify persistence in settingsStore.
-        await tester.tap(
-          find.byKey(const ValueKey<String>('chat-ui-mode-toggle')),
+        // Pull down AppBar again to return to Room mode and verify persistence.
+        await tester.drag(
+          find.byKey(const ValueKey<String>('chat-ui-mode-pull-switch')),
+          const Offset(0, 140),
         );
         await tester.pumpAndSettle();
         expect(find.byType(RoomCurtainThread), findsOneWidget);
         final saved = await store.load();
-        expect(
-          saved.sessionUiModes[PdaSettings.sessionUiModeKey(
-            kLocalPhoneNodeId,
-            'sess-local-persist',
-          )],
-          PdaSettings.uiModeRoom,
-        );
+        expect(saved.uiMode, PdaSettings.uiModeRoom);
       },
     );
   });
 
   group('Deliverable B: Home Screen Dual-Face (Living Room vs Studio)', () {
-    test('PdaSettings homeMode defaults to room and persists round-trip', () {
+    test('PdaSettings uiMode defaults to room and persists round-trip', () {
       const defaults = PdaSettings();
-      expect(defaults.homeMode, PdaSettings.uiModeRoom);
+      expect(defaults.uiMode, PdaSettings.uiModeRoom);
 
-      final studio = defaults.copyWith(homeMode: PdaSettings.uiModeStudio);
+      final studio = defaults.copyWith(uiMode: PdaSettings.uiModeStudio);
       final parsed = PdaSettings.fromJson(studio.toJson());
-      expect(parsed.homeMode, PdaSettings.uiModeStudio);
+      expect(parsed.uiMode, PdaSettings.uiModeStudio);
 
       final invalid = PdaSettings.fromJson(const <String, Object?>{
-        'homeMode': 'unexpected_value',
+        'uiMode': 'unexpected_value',
       });
-      expect(invalid.homeMode, PdaSettings.uiModeRoom);
+      expect(invalid.uiMode, PdaSettings.uiModeRoom);
     });
 
     testWidgets(
@@ -458,9 +365,10 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Build pipeline'), findsOneWidget);
 
-        // One tap switches to Studio with 100% of mission control intact.
-        await tester.tap(
-          find.byKey(const ValueKey<String>('home-ui-mode-toggle')),
+        // Pull down AppBar lamp cord to switch to Studio with pruned header chrome.
+        await tester.drag(
+          find.byKey(const ValueKey<String>('home-room-pull-switch')),
+          const Offset(0, 140),
         );
         await tester.pumpAndSettle();
 
@@ -470,14 +378,14 @@ void main() {
         );
         expect(find.text('Polyglot PDA'), findsOneWidget);
         expect(find.text(kLocalPhoneNodeName), findsOneWidget);
-        expect(find.text('Providers'), findsOneWidget);
+        expect(find.text('Providers'), findsNothing);
         expect(
           find.byKey(const ValueKey<String>('home-new-chat-fab')),
           findsOneWidget,
         );
 
         final persisted = await store.load();
-        expect(persisted.homeMode, PdaSettings.uiModeStudio);
+        expect(persisted.uiMode, PdaSettings.uiModeStudio);
       },
     );
 

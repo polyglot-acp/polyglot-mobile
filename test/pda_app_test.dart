@@ -38,7 +38,7 @@ void main() {
         token: 'tok_example0001',
         deviceId: 'dev_01',
         deviceName: 'Mobile Lab',
-        homeMode: PdaSettings.uiModeStudio,
+        uiMode: PdaSettings.uiModeStudio,
       ),
     );
     final controller = PdaController(
@@ -65,6 +65,7 @@ void main() {
           token: 'tok_example0001',
           deviceId: 'dev_01',
           deviceName: 'Mobile Lab',
+          uiMode: PdaSettings.uiModeStudio,
         ),
       );
       final controller = PdaController(
@@ -259,12 +260,7 @@ void main() {
     (tester) async {
       final controller = PdaController(
         settingsStore: MemoryPdaSettingsStore(
-          PdaSettings(
-            sessionUiModes: <String, String>{
-              PdaSettings.sessionUiModeKey(kLocalPhoneNodeId, 'sess-local-1'):
-                  PdaSettings.uiModeStudio,
-            },
-          ),
+          const PdaSettings(uiMode: PdaSettings.uiModeStudio),
         ),
         autoReconnect: false,
         enableLocalAcpd: false,

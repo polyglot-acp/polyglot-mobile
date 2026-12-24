@@ -34,8 +34,18 @@ final class _FakeMcpDelegate implements PdaMcpDelegate {
   @override
   bool showChainOfThought = true;
 
+  @override
+  String uiMode = 'room';
+
   final Map<String, bool> sessionCotOverrides = <String, bool>{};
-  final Set<String> clearedSessionUiModes = <String>{};
+  final List<({String mode, bool? showCot, bool force})> uiModeCalls =
+      <({String mode, bool? showCot, bool force})>[];
+  Future<Map<String, Object?>> Function({
+    required String mode,
+    bool? showCot,
+    bool force,
+  })?
+  setUiModeHandler;
 
   @override
   bool showChainOfThoughtForSession(String? sessionId) {
@@ -114,8 +124,23 @@ final class _FakeMcpDelegate implements PdaMcpDelegate {
   }
 
   @override
-  Future<void> clearSessionUiMode(String nodeId, String sessionId) async {
-    clearedSessionUiModes.add('$nodeId::$sessionId');
+  Future<Map<String, Object?>> setUiModeFromMcp({
+    required String mode,
+    bool? showCot,
+    bool force = false,
+  }) async {
+    uiModeCalls.add((mode: mode, showCot: showCot, force: force));
+    if (setUiModeHandler != null) {
+      return setUiModeHandler!(mode: mode, showCot: showCot, force: force);
+    }
+    uiMode = mode;
+    showChainOfThought = showCot ?? (mode == 'studio');
+    return <String, Object?>{
+      'ok': true,
+      'applied': true,
+      'currentMode': uiMode,
+      'showCot': showChainOfThought,
+    };
   }
 
   @override
@@ -1098,12 +1123,6 @@ void main() {
         expect(
           delegate.sessionCotOverrides.containsKey('sess-remote-del'),
           isFalse,
-        );
-        expect(
-          delegate.clearedSessionUiModes.contains(
-            'node-desktop-1::sess-remote-del',
-          ),
-          isTrue,
         );
       },
     );

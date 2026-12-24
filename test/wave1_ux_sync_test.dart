@@ -334,7 +334,7 @@ void main() {
         );
         final controller = PdaController(
           settingsStore: MemoryPdaSettingsStore(
-            const PdaSettings(homeMode: PdaSettings.uiModeStudio),
+            const PdaSettings(uiMode: PdaSettings.uiModeStudio),
           ),
           localAcpdService: localService,
           autoReconnect: false,
@@ -405,12 +405,7 @@ void main() {
       (tester) async {
         final controller = PdaController(
           settingsStore: MemoryPdaSettingsStore(
-            PdaSettings(
-              sessionUiModes: <String, String>{
-                PdaSettings.sessionUiModeKey(kLocalPhoneNodeId, 'sess-chat-1'):
-                    PdaSettings.uiModeStudio,
-              },
-            ),
+            const PdaSettings(uiMode: PdaSettings.uiModeStudio),
           ),
           autoReconnect: false,
           enableLocalAcpd: false,

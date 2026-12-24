@@ -50,6 +50,9 @@ final class _MinimalMcpDelegate implements PdaMcpDelegate {
   bool showChainOfThought = true;
 
   @override
+  String uiMode = 'room';
+
+  @override
   bool showChainOfThoughtForSession(String? sessionId) => showChainOfThought;
 
   @override
@@ -118,7 +121,19 @@ final class _MinimalMcpDelegate implements PdaMcpDelegate {
   Future<void> clearSessionShowChainOfThought(String sessionId) async {}
 
   @override
-  Future<void> clearSessionUiMode(String nodeId, String sessionId) async {}
+  Future<Map<String, Object?>> setUiModeFromMcp({
+    required String mode,
+    bool? showCot,
+    bool force = false,
+  }) async {
+    uiMode = mode;
+    return <String, Object?>{
+      'ok': true,
+      'applied': true,
+      'currentMode': mode,
+      'showCot': showCot ?? (mode == 'studio'),
+    };
+  }
 
   @override
   Future<void> sendLocalPrompt({

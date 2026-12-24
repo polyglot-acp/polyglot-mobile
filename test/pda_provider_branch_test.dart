@@ -421,12 +421,8 @@ void main() {
           },
         });
 
-        await tester.runAsync(
-          () => controller.setSessionUiMode(
-            kLocalPhoneNodeId,
-            created.id,
-            PdaSettings.uiModeStudio,
-          ),
+        await tester.runAsync<void>(
+          () => controller.setUiMode(PdaSettings.uiModeStudio),
         );
 
         await tester.pumpWidget(

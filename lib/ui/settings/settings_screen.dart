@@ -4,22 +4,25 @@ import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../../state/pda_controller.dart';
+import '../../state/pda_settings_store.dart';
 import '../sheets/local_providers_sheet.dart';
+import '../terminal_screen.dart';
 import '../widgets/aerospace_controls.dart';
 import 'auto_compact_section.dart';
 import 'developer_diagnostics_screen.dart';
 import 'settings_sections.dart';
 import 'voice_settings_section.dart';
 
-/// User-first full-screen Settings route (ADR 0012 Wave 2B).
+/// User-first full-screen Settings route (ADR 0012 Wave 2B & Wave 3A).
 ///
 /// Ordered from everyday preferences to advanced tooling:
-/// 1. Appearance (Theme, Accent, Show Reasoning)
+/// 1. Appearance (Interface Mode, Theme, Accent, Show Reasoning)
 /// 2. Connection & Nodes
-/// 3. AI & Automation (Local Providers, Auto-Compact, Background Keep-Alive,
-///    Android Phone Use)
+/// 3. AI & Automation (Auto-Compact, Background Keep-Alive, Android Phone Use,
+///    Voice Input)
 /// 4. About (App version, Check for Updates, Open-source licenses)
-/// 5. Developer & Diagnostics (pushes [DeveloperDiagnosticsScreen])
+/// 5. Runtime & Advanced (Local Providers, Linux Terminal, Developer &
+///    Diagnostics)
 final class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key, required this.controller});
 
@@ -89,6 +92,43 @@ final class _SettingsScreenState extends State<SettingsScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
+                      Text(
+                        'Interface Mode',
+                        style: PolyglotTypography.uiLabel(
+                          c.textSecondary,
+                          size: 12.5,
+                          weight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      AerospaceSegmentedControl<String>(
+                        key: const ValueKey<String>(
+                          'settings-ui-mode-segmented',
+                        ),
+                        selected: ctrl.uiMode,
+                        options: const [
+                          (
+                            value: PdaSettings.uiModeRoom,
+                            label: 'Room',
+                            icon: Icons.book_outlined,
+                          ),
+                          (
+                            value: PdaSettings.uiModeStudio,
+                            label: 'Studio',
+                            icon: Icons.tune_rounded,
+                          ),
+                        ],
+                        onChanged: (mode) => unawaited(ctrl.setUiMode(mode)),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Pull down the top bar or gently tug the idle composer downward to switch modes anytime.',
+                        style: PolyglotTypography.uiLabel(
+                          c.textMuted,
+                          size: 11.5,
+                        ),
+                      ),
+                      const SizedBox(height: 16),
                       Text(
                         'Theme',
                         style: PolyglotTypography.uiLabel(
@@ -166,16 +206,6 @@ final class _SettingsScreenState extends State<SettingsScreen> {
                 const SizedBox(height: 22),
                 const SettingsSectionHeader(title: 'AI & Automation'),
                 const SizedBox(height: 8),
-                SettingsNavigationTileCard(
-                  tileKey: const ValueKey<String>(
-                    'settings-local-providers-row',
-                  ),
-                  icon: Icons.smart_toy_outlined,
-                  title: 'Local Providers',
-                  subtitle: 'Manage on-device AI models, keys, and sign-in',
-                  onTap: () => showLocalProvidersSheet(context, ctrl),
-                ),
-                const SizedBox(height: 10),
                 AutoCompactSection(controller: ctrl),
                 const SizedBox(height: 10),
                 SettingsKeepAlivePrimaryCard(controller: ctrl),
@@ -206,6 +236,37 @@ final class _SettingsScreenState extends State<SettingsScreen> {
                   },
                 ),
                 const SizedBox(height: 22),
+                const SettingsSectionHeader(title: 'Runtime & Advanced'),
+                const SizedBox(height: 8),
+                SettingsNavigationTileCard(
+                  tileKey: const ValueKey<String>(
+                    'settings-local-providers-row',
+                  ),
+                  icon: Icons.smart_toy_outlined,
+                  title: 'Local Providers',
+                  subtitle: 'Manage on-device AI models, keys, and sign-in',
+                  onTap: () => showLocalProvidersSheet(context, ctrl),
+                ),
+                const SizedBox(height: 10),
+                SettingsNavigationTileCard(
+                  tileKey: const ValueKey<String>(
+                    'settings-local-terminal-row',
+                  ),
+                  icon: Icons.terminal_rounded,
+                  title: 'Linux Terminal',
+                  subtitle:
+                      'Embedded Ubuntu container, packages, and local shell',
+                  onTap: () {
+                    unawaited(
+                      Navigator.of(context).push<void>(
+                        MaterialPageRoute<void>(
+                          builder: (_) => TerminalScreen(controller: ctrl),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+                const SizedBox(height: 10),
                 SettingsNavigationTileCard(
                   tileKey: const ValueKey<String>(
                     'settings-developer-diagnostics-row',

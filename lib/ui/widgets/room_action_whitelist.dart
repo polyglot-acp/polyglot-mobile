@@ -1,0 +1,798 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:polyglot_core/polyglot_core.dart';
+import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
+
+import 'aerospace_controls.dart';
+import 'room_style.dart';
+
+/// High-impact action categories surfaced inside Room Mode so users always see
+/// perceptible side effects (screen interactions, file edits, shell commands,
+/// cross-node delegation, web lookups, or pending approvals/failures) instead
+/// of silent mystery delays behind a bare thinking indicator.
+enum RoomActionCategory {
+  approval,
+  error,
+  device,
+  delegation,
+  fileMutation,
+  shell,
+  web,
+}
+
+/// Concise merged summary for a single or concurrent group of Room Mode
+/// whitelisted tool calls.
+@immutable
+final class RoomActionSummary {
+  const RoomActionSummary({
+    required this.category,
+    required this.label,
+    required this.isActive,
+    required this.isError,
+    required this.needsApproval,
+    required this.count,
+  });
+
+  final RoomActionCategory category;
+  final String label;
+  final bool isActive;
+  final bool isError;
+  final bool needsApproval;
+  final int count;
+}
+
+/// Deterministic whitelist classifier and concise copy builder for Room Mode
+/// tool-call visibility.
+final class RoomActionWhitelist {
+  const RoomActionWhitelist._();
+
+  static const Set<String> _silentHousekeepingTools = <String>{
+    'read_file',
+    'view_file',
+    'view_file_outline',
+    'view_code_item',
+    'list_dir',
+    'find_by_name',
+    'grep_search',
+    'glob',
+    'polyglot_list_sessions',
+    'polyglot_read_session',
+    'polyglot_list_nodes',
+    'polyglot_list_projects',
+    'polyglot_list_folders',
+    'polyglot_list_worktrees',
+    'polyglot_search_sessions',
+    'polyglot_read_session_diffs',
+    'polyglot_branch_peek',
+    'polyglot_set_cot_visibility',
+    'polyglot_set_ui_mode',
+    'update_steps',
+    'update_plan',
+    'todo_write',
+  };
+
+  static const Set<String> _deviceTools = <String>{
+    'pu_screenshot',
+    'pu_click',
+    'pu_swipe',
+    'pu_type',
+    'pu_open_app',
+    'pu_batch',
+    'pu_ui_tree',
+    'pu_key',
+    'pu_list_apps',
+  };
+
+  static const Set<String> _deviceObservationTools = <String>{
+    'pu_screenshot',
+    'pu_ui_tree',
+    'pu_list_apps',
+  };
+
+  static const Set<String> _delegationTools = <String>{
+    'polyglot_send_to_session',
+    'polyglot_create_session',
+    'polyglot_branch_fanout',
+    'invoke_subagent',
+    'run_workflow',
+  };
+
+  static const Set<String> _fileMutationTools = <String>{
+    'write_file',
+    'edit_file',
+    'write_to_file',
+    'replace_file_content',
+    'multi_replace_file_content',
+    'delete_file',
+    'apply_patch',
+    'patch_file',
+  };
+
+  static const Set<String> _shellTools = <String>{
+    'run_command',
+    'run_shell',
+    'shell',
+    'execute',
+    'bash',
+    'terminal',
+  };
+
+  static const Set<String> _webTools = <String>{
+    'search_web',
+    'web_search',
+    'read_url_content',
+    'fetch_url',
+    'web_fetch',
+  };
+
+  static final RegExp _leadingToolIdentifierPattern = RegExp(
+    r'^\s*([a-z][a-z0-9_.:-]{0,119}[a-z0-9_-])(?=$|[\s:(])',
+  );
+
+  static String normalizeStatus(String? raw) =>
+      (raw ?? '').trim().toLowerCase().replaceAll(RegExp(r'[\s_-]+'), '');
+
+  static bool isErrorStatus(String normalizedStatus) =>
+      normalizedStatus == 'failed' ||
+      normalizedStatus == 'error' ||
+      normalizedStatus == 'rejected' ||
+      normalizedStatus == 'denied';
+
+  static bool isApprovalStatus(String normalizedStatus) =>
+      normalizedStatus == 'needspermission' ||
+      normalizedStatus == 'awaitingapproval';
+
+  static bool isTerminalCompletedStatus(String normalizedStatus) =>
+      normalizedStatus == 'completed' ||
+      normalizedStatus == 'done' ||
+      normalizedStatus == 'succeeded' ||
+      normalizedStatus == 'success';
+
+  static bool isRunningEntry(HubRemoteTranscriptEntry entry) {
+    final norm = normalizeStatus(entry.status);
+    return entry.isStreaming || norm == 'inprogress' || norm == 'pending';
+  }
+
+  /// Extracts canonical tool identifier candidates from [entry.kind] and the
+  /// leading identifier of [entry.title], unwrapping MCP namespaces such as
+  /// `mcp__phone_use__pu_screenshot` or `polyglot_app:polyglot_send_to_session`
+  /// without scanning arbitrary argument text or file paths.
+  static Set<String> _extractToolIdentifierTokens(
+    HubRemoteTranscriptEntry entry,
+  ) {
+    final tokens = <String>{};
+
+    void addIdentifier(String raw) {
+      final lower = raw.trim().toLowerCase().replaceFirst(RegExp(r':+$'), '');
+      if (lower.isEmpty) return;
+      tokens.add(lower);
+
+      // Unwrap MCP double-underscore prefixes (e.g. `mcp__server__tool_name`).
+      if (lower.contains('__')) {
+        final tail = lower.split('__').last.trim();
+        if (tail.isNotEmpty) {
+          tokens.add(tail);
+        }
+      }
+      // Unwrap colon tool namespaces (e.g. `server:tool`),
+      // excluding filesystem paths like `/home/dev/foo.dart` or `lib/a.dart`.
+      final colonIdx = lower.lastIndexOf(':');
+      if (colonIdx > 0 && colonIdx + 1 < lower.length) {
+        final tail = lower.substring(colonIdx + 1).trim();
+        if (tail.isNotEmpty && !tail.contains('/')) {
+          tokens.add(tail);
+        }
+      }
+    }
+
+    final kind = (entry.kind ?? '').trim();
+    if (kind.isNotEmpty) {
+      addIdentifier(kind);
+    }
+
+    final title = (entry.title ?? '').trim().toLowerCase();
+    if (title.isNotEmpty) {
+      final lead = _leadingToolIdentifierPattern.firstMatch(title)?.group(1);
+      if (lead != null &&
+          lead.isNotEmpty &&
+          !lead.contains('/') &&
+          !lead.contains('\\')) {
+        addIdentifier(lead);
+      }
+    }
+
+    return tokens;
+  }
+
+  /// Classifies a `tool_call` [entry] for Room Mode display.
+  ///
+  /// Returns `null` when [entry] is routine read-only housekeeping that should
+  /// remain silently hidden in Room Mode.
+  static RoomActionCategory? classify(
+    HubRemoteTranscriptEntry entry, {
+    Set<String> pendingApprovalToolCallIds = const <String>{},
+    Set<String> pendingApprovalNames = const <String>{},
+  }) {
+    if (entry.type != 'tool_call') return null;
+
+    final normStatus = normalizeStatus(entry.status);
+    if (isErrorStatus(normStatus)) {
+      return RoomActionCategory.error;
+    }
+    if (isApprovalStatus(normStatus)) {
+      return RoomActionCategory.approval;
+    }
+    final tcId = (entry.toolCallId ?? '').trim();
+    if (tcId.isNotEmpty && pendingApprovalToolCallIds.contains(tcId)) {
+      return RoomActionCategory.approval;
+    }
+
+    final toolTokens = _extractToolIdentifierTokens(entry);
+    final kindLower = (entry.kind ?? '').trim().toLowerCase();
+
+    if (pendingApprovalNames.isNotEmpty &&
+        !isTerminalCompletedStatus(normStatus)) {
+      final titleLower = (entry.title ?? '').trim().toLowerCase();
+      if ((kindLower.isNotEmpty && pendingApprovalNames.contains(kindLower)) ||
+          (titleLower.isNotEmpty &&
+              pendingApprovalNames.contains(titleLower)) ||
+          toolTokens.any(pendingApprovalNames.contains)) {
+        return RoomActionCategory.approval;
+      }
+    }
+
+    // 1. Check explicit silent housekeeping tool identifiers first so a routine
+    //    `read_file lib/state/pu_service.dart` stays hidden.
+    for (final tok in toolTokens) {
+      if (_silentHousekeepingTools.contains(tok)) {
+        return null;
+      }
+    }
+
+    // 2. Check explicit high-impact tool identifiers BEFORE `kind == 'read'`
+    //    because read-only device/web MCP tools (`pu_screenshot`, `pu_ui_tree`,
+    //    `read_url_content`) advertise `readOnlyHint: true` and adapters may
+    //    emit them with `kind: 'read'`. Require `!tok.contains('.')` on the
+    //    `pu_` prefix fallback so bare filenames like `pu_notes.dart` stay hidden.
+    for (final tok in toolTokens) {
+      if (_deviceTools.contains(tok) ||
+          (tok.startsWith('pu_') && !tok.contains('.'))) {
+        return RoomActionCategory.device;
+      }
+      if (_delegationTools.contains(tok)) {
+        return RoomActionCategory.delegation;
+      }
+      if (_fileMutationTools.contains(tok)) {
+        return RoomActionCategory.fileMutation;
+      }
+      if (_webTools.contains(tok)) {
+        return RoomActionCategory.web;
+      }
+      if (_shellTools.contains(tok)) {
+        return RoomActionCategory.shell;
+      }
+    }
+
+    // 3. Generic read/think tool kinds remain silently hidden unless matched
+    //    by an explicit high-impact tool above.
+    if (kindLower == 'read' || kindLower == 'think') {
+      return null;
+    }
+
+    // Semantic ACP `kind` and structural signals.
+    if (kindLower == 'edit' ||
+        kindLower == 'write' ||
+        kindLower == 'delete' ||
+        entry.diffs.isNotEmpty ||
+        entry.diffFiles.isNotEmpty) {
+      return RoomActionCategory.fileMutation;
+    }
+    if (kindLower == 'execute' ||
+        (entry.command != null && entry.command!.trim().isNotEmpty)) {
+      return RoomActionCategory.shell;
+    }
+    if (kindLower == 'search' || kindLower == 'fetch') {
+      return RoomActionCategory.web;
+    }
+
+    return null;
+  }
+
+  /// Convenience predicate for timeline filtering in Room Mode.
+  static bool shouldDisplayInRoomMode(
+    HubRemoteTranscriptEntry entry, {
+    Set<String> pendingApprovalToolCallIds = const <String>{},
+    Set<String> pendingApprovalNames = const <String>{},
+  }) {
+    if (entry.type != 'tool_call') return true;
+    return classify(
+          entry,
+          pendingApprovalToolCallIds: pendingApprovalToolCallIds,
+          pendingApprovalNames: pendingApprovalNames,
+        ) !=
+        null;
+  }
+
+  /// Builds one concise merged status summary for a group of whitelisted Room
+  /// Mode tool calls.
+  static RoomActionSummary summarizeGroup(
+    List<HubRemoteTranscriptEntry> entries, {
+    RoomStyle roomStyle = RoomStyle.editorialNight,
+    Set<String> pendingApprovalToolCallIds = const <String>{},
+    Set<String> pendingApprovalNames = const <String>{},
+  }) {
+    assert(entries.isNotEmpty);
+    final categories = <RoomActionCategory>[];
+    var anyRunning = false;
+    var errorCount = 0;
+    var approvalCount = 0;
+    var allDeviceObservation = true;
+    final touchedFiles = <String>{};
+
+    for (final entry in entries) {
+      final cat =
+          classify(
+            entry,
+            pendingApprovalToolCallIds: pendingApprovalToolCallIds,
+            pendingApprovalNames: pendingApprovalNames,
+          ) ??
+          RoomActionCategory.shell;
+      categories.add(cat);
+      if (isRunningEntry(entry)) anyRunning = true;
+      if (cat == RoomActionCategory.error) errorCount++;
+      if (cat == RoomActionCategory.approval) approvalCount++;
+      if (cat == RoomActionCategory.device) {
+        final tokens = _extractToolIdentifierTokens(entry);
+        final isObs = tokens.any(_deviceObservationTools.contains);
+        if (!isObs) allDeviceObservation = false;
+      }
+      for (final f in entry.diffFiles) {
+        if (f.trim().isNotEmpty) touchedFiles.add(f.trim());
+      }
+      for (final d in entry.diffs) {
+        if (d.path.trim().isNotEmpty) touchedFiles.add(d.path.trim());
+      }
+    }
+
+    final anyError = errorCount > 0;
+    final anyApproval = approvalCount > 0;
+    final primaryCategory = anyApproval
+        ? RoomActionCategory.approval
+        : anyError
+        ? RoomActionCategory.error
+        : _pickDominantCategory(categories);
+
+    final count = entries.length;
+    final fileCount = touchedFiles.isNotEmpty ? touchedFiles.length : count;
+
+    final label = _formatLabel(
+      category: primaryCategory,
+      count: count,
+      fileCount: fileCount,
+      errorCount: errorCount,
+      approvalCount: approvalCount,
+      isActive: anyRunning,
+      allDeviceObservation: allDeviceObservation,
+      hasMixedCategories: categories.toSet().length > 1,
+      roomStyle: roomStyle,
+    );
+
+    return RoomActionSummary(
+      category: primaryCategory,
+      label: label,
+      isActive: anyRunning,
+      isError: anyError,
+      needsApproval: anyApproval,
+      count: count,
+    );
+  }
+
+  static RoomActionCategory _pickDominantCategory(
+    List<RoomActionCategory> categories,
+  ) {
+    const priority = <RoomActionCategory>[
+      RoomActionCategory.device,
+      RoomActionCategory.delegation,
+      RoomActionCategory.fileMutation,
+      RoomActionCategory.shell,
+      RoomActionCategory.web,
+    ];
+    for (final cat in priority) {
+      if (categories.contains(cat)) return cat;
+    }
+    return categories.first;
+  }
+
+  static String _formatLabel({
+    required RoomActionCategory category,
+    required int count,
+    required int fileCount,
+    required int errorCount,
+    required int approvalCount,
+    required bool isActive,
+    required bool allDeviceObservation,
+    required bool hasMixedCategories,
+    required RoomStyle roomStyle,
+  }) {
+    if (category == RoomActionCategory.approval) {
+      return roomStyle.text(
+        'room.action.approval',
+        fallback: approvalCount == 1
+            ? 'Waiting for approval…'
+            : 'Waiting for $approvalCount approvals…',
+      );
+    }
+    if (category == RoomActionCategory.error) {
+      return roomStyle.text(
+        'room.action.error',
+        fallback: errorCount == 1
+            ? 'Action failed'
+            : '$errorCount actions failed',
+      );
+    }
+    if (hasMixedCategories && count > 1) {
+      return isActive
+          ? roomStyle.text(
+              'room.action.mixed_active',
+              fallback: 'Running $count actions…',
+            )
+          : roomStyle.text(
+              'room.action.mixed_done',
+              fallback: 'Completed $count actions',
+            );
+    }
+
+    return switch (category) {
+      RoomActionCategory.device =>
+        allDeviceObservation
+            ? (isActive
+                  ? roomStyle.text(
+                      'room.action.device_view_active',
+                      fallback: 'Viewing screen…',
+                    )
+                  : roomStyle.text(
+                      'room.action.device_view_done',
+                      fallback: count == 1
+                          ? 'Checked screen'
+                          : 'Checked screen ($count steps)',
+                    ))
+            : (isActive
+                  ? roomStyle.text(
+                      'room.action.device_act_active',
+                      fallback: 'Interacting with screen…',
+                    )
+                  : roomStyle.text(
+                      'room.action.device_act_done',
+                      fallback: count == 1
+                          ? 'Updated screen'
+                          : 'Updated screen ($count steps)',
+                    )),
+      RoomActionCategory.delegation =>
+        isActive
+            ? roomStyle.text(
+                'room.action.delegation_active',
+                fallback: count == 1
+                    ? 'Dispatching to workstation…'
+                    : 'Dispatching $count tasks…',
+              )
+            : roomStyle.text(
+                'room.action.delegation_done',
+                fallback: count == 1
+                    ? 'Dispatched to workstation'
+                    : 'Dispatched $count tasks',
+              ),
+      RoomActionCategory.fileMutation =>
+        isActive
+            ? roomStyle.text(
+                'room.action.file_active',
+                fallback: fileCount == 1
+                    ? 'Updating file…'
+                    : 'Updating $fileCount files…',
+              )
+            : roomStyle.text(
+                'room.action.file_done',
+                fallback: fileCount == 1
+                    ? 'Updated file'
+                    : 'Updated $fileCount files',
+              ),
+      RoomActionCategory.shell =>
+        isActive
+            ? roomStyle.text(
+                'room.action.shell_active',
+                fallback: count == 1
+                    ? 'Running command…'
+                    : 'Running $count commands…',
+              )
+            : roomStyle.text(
+                'room.action.shell_done',
+                fallback: count == 1 ? 'Ran command' : 'Ran $count commands',
+              ),
+      RoomActionCategory.web =>
+        isActive
+            ? roomStyle.text(
+                'room.action.web_active',
+                fallback: count == 1
+                    ? 'Searching the web…'
+                    : 'Searching $count web sources…',
+              )
+            : roomStyle.text(
+                'room.action.web_done',
+                fallback: count == 1
+                    ? 'Searched the web'
+                    : 'Searched $count web sources',
+              ),
+      RoomActionCategory.approval || RoomActionCategory.error => '',
+    };
+  }
+}
+
+/// Refined single-line Room Mode status pill for whitelisted high-impact
+/// actions.
+///
+/// Highlights active actions with a warm amber accent, softens cleanly into a
+/// muted footprint once finished, and expands inline on tap to inspect full
+/// tool-call details.
+final class RoomActionStatusPill extends StatefulWidget {
+  const RoomActionStatusPill({
+    super.key,
+    required this.entries,
+    required this.roomStyle,
+    this.pendingApprovalToolCallIds = const <String>{},
+    this.pendingApprovalNames = const <String>{},
+  });
+
+  final List<HubRemoteTranscriptEntry> entries;
+  final RoomStyle roomStyle;
+  final Set<String> pendingApprovalToolCallIds;
+  final Set<String> pendingApprovalNames;
+
+  @override
+  State<RoomActionStatusPill> createState() => _RoomActionStatusPillState();
+}
+
+final class _RoomActionStatusPillState extends State<RoomActionStatusPill> {
+  bool _expanded = false;
+
+  IconData _iconFor(RoomActionCategory category) => switch (category) {
+    RoomActionCategory.device => Icons.smartphone_rounded,
+    RoomActionCategory.delegation => Icons.hub_outlined,
+    RoomActionCategory.fileMutation => Icons.edit_note_rounded,
+    RoomActionCategory.shell => Icons.terminal_rounded,
+    RoomActionCategory.web => Icons.public_rounded,
+    RoomActionCategory.approval => Icons.shield_outlined,
+    RoomActionCategory.error => Icons.error_outline_rounded,
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.entries.isEmpty) return const SizedBox.shrink();
+    final colors = context.colors;
+    final style = widget.roomStyle;
+    final summary = RoomActionWhitelist.summarizeGroup(
+      widget.entries,
+      roomStyle: style,
+      pendingApprovalToolCallIds: widget.pendingApprovalToolCallIds,
+      pendingApprovalNames: widget.pendingApprovalNames,
+    );
+
+    final isPrimaryError = summary.category == RoomActionCategory.error;
+    final isWarmActive = summary.isActive || summary.needsApproval;
+    final accentColor = isPrimaryError
+        ? colors.statusDanger
+        : isWarmActive
+        ? style.accentWarm
+        : style.inkMuted;
+    final pillBg = isPrimaryError
+        ? colors.statusDanger.withValues(alpha: 0.10)
+        : isWarmActive
+        ? style.accentWarm.withValues(alpha: 0.12)
+        : style.cardBg.withValues(alpha: 0.72);
+    final pillBorder = isPrimaryError
+        ? colors.statusDanger.withValues(alpha: 0.40)
+        : isWarmActive
+        ? style.accentWarm.withValues(alpha: 0.36)
+        : style.hairlineColor;
+    final textColor = isPrimaryError
+        ? colors.statusDanger
+        : isWarmActive
+        ? style.inkPrimary
+        : style.inkMuted;
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Semantics(
+            button: true,
+            expanded: _expanded,
+            label: '${summary.label}, tap to inspect details',
+            child: Material(
+              color: Colors.transparent,
+              child: InkWell(
+                key: ValueKey<String>(
+                  'room-action-pill-${widget.entries.first.id}',
+                ),
+                borderRadius: BorderRadius.circular(999),
+                onTap: () => setState(() => _expanded = !_expanded),
+                child: AnimatedContainer(
+                  duration: disableAnimations
+                      ? Duration.zero
+                      : const Duration(milliseconds: 240),
+                  curve: Curves.easeOutCubic,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 11,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: pillBg,
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: pillBorder),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      StatusDot(
+                        color: accentColor,
+                        size: 5.5,
+                        pulsing: isWarmActive,
+                        glow: isWarmActive,
+                      ),
+                      const SizedBox(width: 7),
+                      Icon(
+                        _iconFor(summary.category),
+                        size: 13.5,
+                        color: accentColor,
+                      ),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          summary.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: PolyglotTypography.uiLabel(
+                            textColor,
+                            size: 12,
+                            weight: isWarmActive
+                                ? FontWeight.w500
+                                : FontWeight.w400,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 5),
+                      Icon(
+                        _expanded
+                            ? Icons.keyboard_arrow_down_rounded
+                            : Icons.keyboard_arrow_right_rounded,
+                        size: 15,
+                        color: style.inkMuted,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (_expanded)
+            Container(
+              key: ValueKey<String>(
+                'room-action-details-${widget.entries.first.id}',
+              ),
+              margin: const EdgeInsets.only(top: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+              decoration: BoxDecoration(
+                color: style.cardBg,
+                borderRadius: BorderRadius.circular(11),
+                border: Border.all(color: style.hairlineColor),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (var i = 0; i < widget.entries.length; i++) ...[
+                    if (i > 0)
+                      Divider(
+                        height: 12,
+                        thickness: 1,
+                        color: style.hairlineColor,
+                      ),
+                    _buildDetailRow(context, widget.entries[i], style),
+                  ],
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDetailRow(
+    BuildContext context,
+    HubRemoteTranscriptEntry entry,
+    RoomStyle style,
+  ) {
+    final colors = context.colors;
+    final normStatus = RoomActionWhitelist.normalizeStatus(entry.status);
+    final isErr = RoomActionWhitelist.isErrorStatus(normStatus);
+    final isApproval =
+        RoomActionWhitelist.classify(
+          entry,
+          pendingApprovalToolCallIds: widget.pendingApprovalToolCallIds,
+          pendingApprovalNames: widget.pendingApprovalNames,
+        ) ==
+        RoomActionCategory.approval;
+    final isRun = RoomActionWhitelist.isRunningEntry(entry);
+    final isWarmActive = isRun || isApproval;
+    final title = formatToolStepLabel(entry.title ?? '', kind: entry.kind);
+    final statusColor = isErr
+        ? colors.statusDanger
+        : isWarmActive
+        ? style.accentWarm
+        : style.inkMuted;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          children: [
+            StatusDot(color: statusColor, size: 5, pulsing: isWarmActive),
+            const SizedBox(width: 7),
+            Expanded(
+              child: Text(
+                title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: PolyglotTypography.mono(
+                  isErr ? colors.statusDanger : style.inkPrimary,
+                  size: 11.5,
+                  weight: FontWeight.w500,
+                ),
+              ),
+            ),
+            if ((entry.status ?? '').trim().isNotEmpty) ...[
+              const SizedBox(width: 6),
+              Text(
+                entry.status!.trim(),
+                style: PolyglotTypography.monoBadge(statusColor, size: 9.5),
+              ),
+            ],
+          ],
+        ),
+        if (entry.command != null && entry.command!.trim().isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 5),
+            child: Text(
+              entry.command!.trim(),
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+              style: PolyglotTypography.mono(style.inkSecondary, size: 11),
+            ),
+          ),
+        if (entry.diffFiles.isNotEmpty || entry.diffs.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 5),
+            child: Wrap(
+              spacing: 5,
+              runSpacing: 4,
+              children: [
+                for (final f in <String>{...entry.diffFiles, ...entry.diffs.map((d) => d.path)})
+                  if (f.trim().isNotEmpty) KbdBadge(label: formatCrossPlatformWorkspaceName(f)),
+              ],
+            ),
+          ),
+        if (entry.output != null && entry.output!.trim().isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 5),
+            child: Text(
+              entry.output!.trim(),
+              maxLines: 4,
+              overflow: TextOverflow.ellipsis,
+              style: PolyglotTypography.mono(style.inkMuted, size: 10.5),
+            ),
+          ),
+      ],
+    );
+  }
+}

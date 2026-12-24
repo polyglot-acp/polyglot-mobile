@@ -53,6 +53,7 @@ abstract interface class PdaMcpDelegate {
   String get localWorkspacesDir;
   bool get showChainOfThought;
   bool showChainOfThoughtForSession(String? sessionId);
+  String get uiMode;
   List<HubNodeInfo> get allNodes;
   HubNodeInfo? get localNode;
   Map<String, LocalSessionRecord> get localSessionRecords;
@@ -92,9 +93,13 @@ abstract interface class PdaMcpDelegate {
   /// [sessionId] (e.g. after deleting a remote session via MCP).
   Future<void> clearSessionShowChainOfThought(String sessionId);
 
-  /// Removes any persisted per-session Room/Studio UI mode override for
-  /// ([nodeId], [sessionId]) (e.g. after deleting a remote session via MCP).
-  Future<void> clearSessionUiMode(String nodeId, String sessionId);
+  /// Switches the global Room/Studio UI mode from MCP, respecting recent
+  /// manual user toggles unless [force] is true.
+  Future<Map<String, Object?>> setUiModeFromMcp({
+    required String mode,
+    bool? showCot,
+    bool force = false,
+  });
 
   Future<void> sendLocalPrompt({
     required String sessionId,

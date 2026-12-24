@@ -32,6 +32,12 @@ final class _ActivityGroupTimelineItem extends _ChatTimelineItem {
   final bool showSpeakerHeader;
 }
 
+final class _RoomActionGroupTimelineItem extends _ChatTimelineItem {
+  const _RoomActionGroupTimelineItem({required this.entries});
+
+  final List<HubRemoteTranscriptEntry> entries;
+}
+
 final class _BranchStripTimelineItem extends _ChatTimelineItem {
   const _BranchStripTimelineItem({
     required this.anchorEntryId,

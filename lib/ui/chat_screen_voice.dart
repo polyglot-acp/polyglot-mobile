@@ -325,9 +325,7 @@ extension _ChatScreenVoice on _ChatScreenState {
       widget.sessionId,
     );
     final isLocal = widget.controller.isLocalNode(widget.nodeId);
-    final isRoomMode =
-        widget.controller.sessionUiMode(widget.nodeId, widget.sessionId) ==
-        PdaSettings.uiModeRoom;
+    final isRoomMode = widget.controller.isRoomMode;
     final effectiveDispatchMode = (!isRoomMode && resolved.isActive && isLocal)
         ? _dispatchMode
         : 'normal';

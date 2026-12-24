@@ -11,7 +11,6 @@ import '../state/pda_attachments.dart';
 import '../state/pda_branches.dart';
 import '../state/pda_controller.dart';
 import '../state/pda_session_mirror.dart';
-import '../state/pda_settings_store.dart';
 import '../state/pda_voice_audio_bridge.dart';
 import '../state/pda_voice_models.dart';
 import '../state/pda_voice_stt.dart';
@@ -25,6 +24,9 @@ import 'widgets/code_quick_bar.dart';
 import 'widgets/composer_attachments.dart';
 import 'widgets/composer_intellisense.dart';
 import 'widgets/inline_anchor_branch_strip.dart';
+import 'widgets/liquid_spring_physics.dart';
+import 'widgets/polyglot_surface_theme.dart';
+import 'widgets/room_action_whitelist.dart';
 import 'widgets/room_quote_strip.dart';
 import 'widgets/room_style.dart';
 import 'widgets/transcript_entry_card.dart';
@@ -229,14 +231,14 @@ final class _ChatScreenState extends State<ChatScreen> {
         }
         final showChainOfThought = widget.controller
             .showChainOfThoughtForSession(widget.sessionId);
-        final uiMode = widget.controller.sessionUiMode(
-          widget.nodeId,
-          widget.sessionId,
-        );
-        final isRoomMode = uiMode == PdaSettings.uiModeRoom;
+        final isRoomMode = widget.controller.isRoomMode;
         final roomStyle = RoomStyle.fromPack(
           widget.controller.roomPack,
           brightness: Theme.of(context).brightness,
+        );
+        final surface = context.surfaceThemeFor(
+          isRoomMode: isRoomMode,
+          roomStyle: roomStyle,
         );
         final pendingApprovalToolCallIds = <String>{
           for (final req in pendingApprovals)
@@ -359,10 +361,8 @@ final class _ChatScreenState extends State<ChatScreen> {
             !showCompletionPopover &&
             _composerFocused &&
             MediaQuery.viewInsetsOf(context).bottom > 80;
-        final scaffoldBg = isRoomMode ? roomStyle.paperBg : colors.bgCanvas;
-        final titleColor = isRoomMode
-            ? roomStyle.inkPrimary
-            : colors.textPrimary;
+        final scaffoldBg = surface.paperBackground;
+        final titleColor = surface.inkPrimary;
         final roomDotColor = resolvedStatus.isAttention
             ? statusColor
             : (resolvedStatus.isActive
@@ -371,228 +371,223 @@ final class _ChatScreenState extends State<ChatScreen> {
 
         return Scaffold(
           backgroundColor: scaffoldBg,
-          appBar: AppBar(
-            backgroundColor: scaffoldBg,
-            foregroundColor: titleColor,
-            surfaceTintColor: Colors.transparent,
-            elevation: 0,
-            titleSpacing: 0,
-            title: Semantics(
-              header: true,
-              child: isRoomMode
-                  ? Row(
-                      children: [
-                        StatusDot(
-                          color: roomDotColor,
-                          size: 6,
-                          pulsing:
-                              resolvedStatus.isActive ||
-                              resolvedStatus.isSyncing ||
-                              resolvedStatus.phase == PdaRunPhase.needsApproval,
-                        ),
-                        const SizedBox(width: 9),
-                        Expanded(
-                          child: Text(
+          appBar: LiquidAppBarPullSwitch(
+            key: const ValueKey<String>('chat-ui-mode-pull-switch'),
+            isRoomMode: isRoomMode,
+            idleColor: isRoomMode ? roomStyle.inkMuted : colors.textMuted,
+            armedColor: isRoomMode
+                ? colors.accentPrimary
+                : roomStyle.accentWarm,
+            beadHighlightColor: scaffoldBg,
+            onToggleMode: () => unawaited(widget.controller.toggleUiMode()),
+            child: AppBar(
+              backgroundColor: scaffoldBg,
+              foregroundColor: titleColor,
+              surfaceTintColor: Colors.transparent,
+              elevation: 0,
+              titleSpacing: 0,
+              title: Semantics(
+                header: true,
+                child: isRoomMode
+                    ? Row(
+                        children: [
+                          StatusDot(
+                            color: roomDotColor,
+                            size: 6,
+                            pulsing:
+                                resolvedStatus.isActive ||
+                                resolvedStatus.isSyncing ||
+                                resolvedStatus.phase ==
+                                    PdaRunPhase.needsApproval,
+                          ),
+                          const SizedBox(width: 9),
+                          Expanded(
+                            child: Text(
+                              title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: PolyglotTypography.uiLabel(
+                                titleColor,
+                                size: 15.5,
+                                weight: FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                        ],
+                      )
+                    : Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
                             title,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: PolyglotTypography.uiLabel(
-                              titleColor,
-                              size: 15.5,
-                              weight: FontWeight.w500,
+                              surface.inkPrimary,
+                              size: 15,
+                              weight: FontWeight.w600,
                             ),
                           ),
-                        ),
-                      ],
-                    )
-                  : Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: PolyglotTypography.uiLabel(
-                            colors.textPrimary,
-                            size: 15,
-                            weight: FontWeight.w600,
-                          ),
-                        ),
-                        const SizedBox(height: 1),
-                        Semantics(
-                          liveRegion: true,
-                          child: Row(
-                            children: [
-                              StatusDot(
-                                color: statusColor,
-                                size: 5.5,
-                                pulsing:
-                                    resolvedStatus.isActive ||
-                                    resolvedStatus.isSyncing ||
-                                    resolvedStatus.phase ==
-                                        PdaRunPhase.needsApproval,
-                              ),
-                              const SizedBox(width: 6),
-                              Expanded(
-                                child: Text(
-                                  subtitleParts.isEmpty
-                                      ? resolvedStatus.label
-                                      : subtitleParts.join(' · '),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: PolyglotTypography.monoBadge(
-                                    resolvedStatus.isAttention
-                                        ? statusColor
-                                        : colors.textMuted,
-                                    size: 10.5,
+                          const SizedBox(height: 1),
+                          Semantics(
+                            liveRegion: true,
+                            child: Row(
+                              children: [
+                                StatusDot(
+                                  color: statusColor,
+                                  size: 5.5,
+                                  pulsing:
+                                      resolvedStatus.isActive ||
+                                      resolvedStatus.isSyncing ||
+                                      resolvedStatus.phase ==
+                                          PdaRunPhase.needsApproval,
+                                ),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    subtitleParts.isEmpty
+                                        ? resolvedStatus.label
+                                        : subtitleParts.join(' · '),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: PolyglotTypography.monoBadge(
+                                      resolvedStatus.isAttention
+                                          ? statusColor
+                                          : surface.inkMuted,
+                                      size: 10.5,
+                                    ),
                                   ),
                                 ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
-                        ),
-                      ],
-                    ),
-            ),
-            actions: [
-              if (!isRoomMode) ...[
-                Semantics(
-                  button: true,
-                  toggled: showChainOfThought,
-                  label: showChainOfThought
-                      ? 'Hide chain of thought'
-                      : 'Show chain of thought',
-                  child: IconButton(
-                    key: const ValueKey<String>('chat-toggle-cot'),
-                    tooltip: showChainOfThought
+                        ],
+                      ),
+              ),
+              actions: [
+                if (!isRoomMode) ...[
+                  Semantics(
+                    button: true,
+                    toggled: showChainOfThought,
+                    label: showChainOfThought
                         ? 'Hide chain of thought'
                         : 'Show chain of thought',
-                    constraints: const BoxConstraints(
-                      minWidth: 44,
-                      minHeight: 44,
-                    ),
-                    icon: Icon(
-                      Icons.psychology_outlined,
-                      size: 20,
-                      color: showChainOfThought
-                          ? colors.accentPrimary
-                          : colors.textMuted,
-                    ),
-                    onPressed: () => unawaited(
-                      widget.controller.setSessionShowChainOfThought(
-                        widget.sessionId,
-                        !showChainOfThought,
-                      ),
-                    ),
-                  ),
-                ),
-                Semantics(
-                  button: true,
-                  label: 'Resync session',
-                  child: IconButton(
-                    tooltip: 'Resync session',
-                    constraints: const BoxConstraints(
-                      minWidth: 44,
-                      minHeight: 44,
-                    ),
-                    icon: Icon(
-                      Icons.sync_rounded,
-                      size: 20,
-                      color: colors.textSecondary,
-                    ),
-                    onPressed: () => unawaited(
-                      widget.controller.forceResyncSession(
-                        widget.nodeId,
-                        widget.sessionId,
-                      ),
-                    ),
-                  ),
-                ),
-                Semantics(
-                  button: true,
-                  label: 'Session actions',
-                  child: IconButton(
-                    key: const ValueKey<String>('chat-session-actions-btn'),
-                    tooltip: 'Session actions',
-                    constraints: const BoxConstraints(
-                      minWidth: 44,
-                      minHeight: 44,
-                    ),
-                    icon: Icon(
-                      Icons.more_vert_rounded,
-                      size: 20,
-                      color: colors.textSecondary,
-                    ),
-                    onPressed: () => unawaited(
-                      showChatSessionActionsSheet(
-                        context,
-                        controller: widget.controller,
-                        nodeId: widget.nodeId,
-                        sessionId: widget.sessionId,
-                        title: title,
-                        nodeName: node?.name ?? widget.nodeId,
-                        workspacePath: header?.workspacePath ?? '',
-                        modelLabel: fallbackSpeakerLabel,
-                        entryCount:
-                            header?.entryCount ?? mainlineEntries.length,
-                        statusLabel: resolvedStatus.label,
-                        entries: mainlineEntries,
-                        onCompact: _handleCompact,
-                        onDeleted: () {
-                          if (mounted) {
-                            Navigator.of(context).pop();
-                          }
-                        },
-                        advancedOptions: extraConfigOptions,
-                        onApplyConfigOption: _applyConfigOption,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-              RoomStudioModeToggle(
-                key: const ValueKey<String>('chat-ui-mode-toggle'),
-                isRoomMode: isRoomMode,
-                roomStyle: roomStyle,
-                onToggle: () => unawaited(
-                  widget.controller.setSessionUiMode(
-                    widget.nodeId,
-                    widget.sessionId,
-                    isRoomMode
-                        ? PdaSettings.uiModeStudio
-                        : PdaSettings.uiModeRoom,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-            ],
-            bottom: isRoomMode
-                ? PreferredSize(
-                    preferredSize: const Size.fromHeight(18),
-                    child: RoomCurtainThread(
+                    child: IconButton(
                       key: const ValueKey<String>('chat-toggle-cot'),
-                      roomStyle: roomStyle,
-                      showChainOfThought: showChainOfThought,
-                      onToggle: () => unawaited(
+                      tooltip: showChainOfThought
+                          ? 'Hide chain of thought'
+                          : 'Show chain of thought',
+                      constraints: const BoxConstraints(
+                        minWidth: 44,
+                        minHeight: 44,
+                      ),
+                      icon: Icon(
+                        Icons.psychology_outlined,
+                        size: 20,
+                        color: showChainOfThought
+                            ? colors.accentPrimary
+                            : colors.textMuted,
+                      ),
+                      onPressed: () => unawaited(
                         widget.controller.setSessionShowChainOfThought(
                           widget.sessionId,
                           !showChainOfThought,
                         ),
                       ),
                     ),
-                  )
-                : PreferredSize(
-                    preferredSize: const Size.fromHeight(1),
-                    child: Divider(
-                      height: 1,
-                      thickness: 1,
-                      color: colors.borderSubtle,
+                  ),
+                  Semantics(
+                    button: true,
+                    label: 'Resync session',
+                    child: IconButton(
+                      tooltip: 'Resync session',
+                      constraints: const BoxConstraints(
+                        minWidth: 44,
+                        minHeight: 44,
+                      ),
+                      icon: Icon(
+                        Icons.sync_rounded,
+                        size: 20,
+                        color: colors.textSecondary,
+                      ),
+                      onPressed: () => unawaited(
+                        widget.controller.forceResyncSession(
+                          widget.nodeId,
+                          widget.sessionId,
+                        ),
+                      ),
                     ),
                   ),
+                  Semantics(
+                    button: true,
+                    label: 'Session actions',
+                    child: IconButton(
+                      key: const ValueKey<String>('chat-session-actions-btn'),
+                      tooltip: 'Session actions',
+                      constraints: const BoxConstraints(
+                        minWidth: 44,
+                        minHeight: 44,
+                      ),
+                      icon: Icon(
+                        Icons.more_vert_rounded,
+                        size: 20,
+                        color: colors.textSecondary,
+                      ),
+                      onPressed: () => unawaited(
+                        showChatSessionActionsSheet(
+                          context,
+                          controller: widget.controller,
+                          nodeId: widget.nodeId,
+                          sessionId: widget.sessionId,
+                          title: title,
+                          nodeName: node?.name ?? widget.nodeId,
+                          workspacePath: header?.workspacePath ?? '',
+                          modelLabel: fallbackSpeakerLabel,
+                          entryCount:
+                              header?.entryCount ?? mainlineEntries.length,
+                          statusLabel: resolvedStatus.label,
+                          entries: mainlineEntries,
+                          onCompact: _handleCompact,
+                          onDeleted: () {
+                            if (mounted) {
+                              Navigator.of(context).pop();
+                            }
+                          },
+                          advancedOptions: extraConfigOptions,
+                          onApplyConfigOption: _applyConfigOption,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                ],
+              ],
+              bottom: isRoomMode
+                  ? PreferredSize(
+                      preferredSize: const Size.fromHeight(18),
+                      child: RoomCurtainThread(
+                        key: const ValueKey<String>('room-curtain-thread'),
+                        roomStyle: roomStyle,
+                        showChainOfThought: showChainOfThought,
+                        onToggle: () => unawaited(
+                          widget.controller.setSessionShowChainOfThought(
+                            widget.sessionId,
+                            !showChainOfThought,
+                          ),
+                        ),
+                      ),
+                    )
+                  : PreferredSize(
+                      preferredSize: const Size.fromHeight(1),
+                      child: Divider(
+                        height: 1,
+                        thickness: 1,
+                        color: surface.hairlineBorder,
+                      ),
+                    ),
+            ),
           ),
-          body: AnimatedContainer(
-            duration: roomStyle.transitionDuration,
-            curve: roomStyle.transitionCurve,
+          body: ColoredBox(
             color: scaffoldBg,
             child: SafeArea(
               top: false,
@@ -787,6 +782,20 @@ final class _ChatScreenState extends State<ChatScreen> {
                                       onTapLink: (url, _) =>
                                           unawaited(_openExternalUrl(url)),
                                     ),
+                                  _RoomActionGroupTimelineItem(
+                                    :final entries,
+                                  ) =>
+                                    RoomActionStatusPill(
+                                      key: ValueKey<String>(
+                                        'room-action-group-${entries.first.id}',
+                                      ),
+                                      entries: entries,
+                                      roomStyle: roomStyle,
+                                      pendingApprovalToolCallIds:
+                                          pendingApprovalToolCallIds,
+                                      pendingApprovalNames:
+                                          pendingApprovalNames,
+                                    ),
                                   _BranchStripTimelineItem(
                                     :final anchorEntryId,
                                     :final branches,
@@ -840,17 +849,11 @@ final class _ChatScreenState extends State<ChatScreen> {
                               bottom: 12,
                               child: FloatingActionButton.small(
                                 elevation: 2,
-                                backgroundColor: isRoomMode
-                                    ? roomStyle.cardBg
-                                    : colors.bgElevated,
-                                foregroundColor: isRoomMode
-                                    ? roomStyle.inkPrimary
-                                    : colors.textPrimary,
+                                backgroundColor: surface.cardSurface,
+                                foregroundColor: surface.inkPrimary,
                                 shape: CircleBorder(
                                   side: BorderSide(
-                                    color: isRoomMode
-                                        ? roomStyle.hairlineColor
-                                        : colors.borderStrong,
+                                    color: surface.hairlineBorder,
                                   ),
                                 ),
                                 onPressed: () {

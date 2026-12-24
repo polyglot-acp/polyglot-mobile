@@ -69,6 +69,7 @@ final class PdaController extends ChangeNotifier {
     this.remoteFileAborterOverride,
     this.fileBytesReaderOverride,
     this.voiceSttConnectorOverride,
+    DateTime Function()? clock,
     bool autoReconnect = true,
     bool enableLocalAcpd = true,
     Duration streamingCoalesceWindow = kDefaultStreamingCoalesceWindow,
@@ -76,7 +77,8 @@ final class PdaController extends ChangeNotifier {
        _diagnosticsLog = diagnosticsLog ?? PdaDiagnosticsLog.instance,
        _attachmentPicker = attachmentPicker ?? AndroidPdaAttachmentPicker(),
        _voiceSecretStore = voiceSecretStore ?? KeystorePdaVoiceSecretStore(),
-       _voiceAudioBridge = voiceAudioBridge ?? AndroidPdaVoiceAudioBridge() {
+       _voiceAudioBridge = voiceAudioBridge ?? AndroidPdaVoiceAudioBridge(),
+       _clock = clock ?? DateTime.now {
     if (voiceStore != null) {
       _voiceStore = voiceStore;
       _ownsVoiceStore = false;
@@ -292,6 +294,13 @@ final class PdaController extends ChangeNotifier {
   final PdaAttachmentPicker _attachmentPicker;
   final PdaVoiceSecretStore _voiceSecretStore;
   final PdaVoiceAudioBridge _voiceAudioBridge;
+  final DateTime Function() _clock;
+  DateTime? _manualUiModeAt;
+  String? _lastManualUiMode;
+
+  /// Window during which non-forced `polyglot_set_ui_mode` MCP calls defer to
+  /// a recent manual user mode toggle.
+  static const Duration manualUiModeRespectWindow = Duration(seconds: 120);
   late final PdaVoiceStore _voiceStore;
   late final bool _ownsVoiceStore;
   final ValueNotifier<PdaVoicePlaybackState> _voicePlaybackNotifier =
@@ -324,6 +333,8 @@ final class PdaController extends ChangeNotifier {
 
   @visibleForTesting
   int get keepAliveSyncCountForTesting => _keepAliveSyncCount;
+  @visibleForTesting
+  PdaMcpServer get mcpServerForTesting => _mcpServer;
   StreamSubscription<void>? _localChangeSub;
   StreamSubscription<HubEnvelope>? _localEnvelopeSub;
   late final HubClientTransport _transport;
@@ -370,52 +381,14 @@ final class PdaController extends ChangeNotifier {
 
   PdaSettings get settings => _settings;
   PdaRoomPackData? get roomPack => _roomPackLoader.currentPack;
-  String get homeMode => _settings.homeMode;
+  String get uiMode => _settings.uiMode;
+  bool get isRoomMode => _settings.uiMode == PdaSettings.uiModeRoom;
+  bool get isStudioMode => _settings.uiMode == PdaSettings.uiModeStudio;
+  DateTime? get manualUiModeAt => _manualUiModeAt;
+  String? get lastManualUiMode => _lastManualUiMode;
   bool get showChainOfThought => _settings.showChainOfThought;
   bool showChainOfThoughtForSession(String? sessionId) =>
       _settings.showChainOfThoughtForSession(sessionId);
-
-  /// Resolves the effective per-session UI mode (`'room'` or `'studio'`) for
-  /// `(nodeId, sessionId)`.
-  String sessionUiMode(String nodeId, String sessionId) {
-    final cleanNodeId = nodeId.trim();
-    final cleanSessionId = sessionId.trim();
-    final node = nodeById(cleanNodeId);
-    final selfHubId = _settings.deviceId.trim();
-    final effectiveIsLocal =
-        isLocalNode(cleanNodeId) ||
-        node?.kind.trim().toLowerCase() == 'local' ||
-        (selfHubId.isNotEmpty && cleanNodeId == selfHubId);
-    if (effectiveIsLocal) {
-      return _settings.resolveSessionUiMode(
-        nodeId: cleanNodeId,
-        sessionId: cleanSessionId,
-        isLocal: true,
-      );
-    }
-    final mirrorWorkspace =
-        _mirrors
-            .mirrorFor(cleanNodeId, cleanSessionId)
-            ?.header
-            ?.workspacePath
-            .trim() ??
-        '';
-    var workspacePath = mirrorWorkspace;
-    if (workspacePath.isEmpty && node != null) {
-      for (final s in node.sessions) {
-        if (s.id.trim() == cleanSessionId) {
-          workspacePath = s.workspacePath.trim();
-          break;
-        }
-      }
-    }
-    return _settings.resolveSessionUiMode(
-      nodeId: cleanNodeId,
-      sessionId: cleanSessionId,
-      isLocal: false,
-      workspacePath: workspacePath,
-    );
-  }
   PdaDiagnosticsLog get diagnosticsLog => _diagnosticsLog;
   PdaAttachmentPicker get attachmentPicker => _attachmentPicker;
   PdaVoiceStore get voiceStore => _voiceStore;

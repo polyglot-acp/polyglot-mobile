@@ -734,12 +734,15 @@ void main() {
       findsOneWidget,
     );
 
-    await tester.tap(find.byKey(const ValueKey<String>('home-ui-mode-toggle')));
+    await tester.drag(
+      find.byKey(const ValueKey<String>('home-room-pull-switch')),
+      const Offset(0, 140),
+    );
     await tester.pumpAndSettle();
 
     expect(find.text(kLocalPhoneNodeName), findsOneWidget);
     expect(find.textContaining('Local Mode'), findsOneWidget);
-    expect(find.text('Providers'), findsOneWidget);
+    expect(find.text('Providers'), findsNothing);
 
     controller.dispose();
     harness.dispose();
@@ -753,7 +756,7 @@ void main() {
         serverUrl: 'https://hub.example.com',
         token: 'pgt_example0001',
         deviceName: 'Test Phone',
-        homeMode: PdaSettings.uiModeStudio,
+        uiMode: PdaSettings.uiModeStudio,
       ),
     );
     final controller = PdaController(
@@ -782,10 +785,24 @@ void main() {
     expect(find.text('On this phone · Online'), findsOneWidget);
     expect(find.text('FFI v1'), findsNothing);
     expect(find.textContaining('aarch64'), findsNothing);
-    expect(find.text('Providers'), findsOneWidget);
+    expect(find.text('Providers'), findsNothing);
 
     await tester.tap(find.byTooltip('Settings'));
     await tester.pumpAndSettle();
+
+    await tester.scrollUntilVisible(
+      find.byKey(const ValueKey<String>('settings-local-providers-row')),
+      200,
+      scrollable: find.byType(Scrollable).last,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('settings-local-providers-row')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('settings-local-terminal-row')),
+      findsOneWidget,
+    );
 
     final devRow = find.byKey(
       const ValueKey<String>('settings-developer-diagnostics-row'),

@@ -11,10 +11,11 @@ import 'chat_screen.dart';
 import 'project_folder_groups.dart';
 import 'sheets/local_providers_sheet.dart';
 import 'sheets/settings_sheet.dart';
-import 'terminal_screen.dart';
 import 'widgets/create_session_sheet.dart';
 import 'widgets/home_session_widgets.dart';
+import 'widgets/liquid_spring_physics.dart';
 import 'widgets/living_room_home.dart';
+import 'widgets/polyglot_surface_theme.dart';
 import 'widgets/room_style.dart';
 
 part 'nodes_sessions_screen_folders.dart';
@@ -238,7 +239,7 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
           _controller.roomPack,
           brightness: Theme.of(context).brightness,
         );
-        final isLivingRoom = _controller.homeMode == PdaSettings.uiModeRoom;
+        final isLivingRoom = _controller.isRoomMode;
         final nodes = _controller.nodes;
         final fabTarget = _defaultNewChatNode(nodes);
         final disableAnimations = MediaQuery.disableAnimationsOf(context);
@@ -254,7 +255,7 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
                   controller: _controller,
                   roomStyle: roomStyle,
                   onToggleStudio: () => unawaited(
-                    _controller.setHomeMode(PdaSettings.uiModeStudio),
+                    _controller.setUiMode(PdaSettings.uiModeStudio),
                   ),
                   onOpenSettings: () => _showSettingsSheet(context),
                   onOpenSession: (nodeId, sessionId) =>
@@ -314,93 +315,101 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
               .toList(growable: false)
         : filteredNodeEntries;
     final fabTarget = _defaultNewChatNode(nodes);
+    final surface = context.surfaceThemeFor(
+      isRoomMode: false,
+      roomStyle: roomStyle,
+    );
 
     return Scaffold(
-      backgroundColor: colors.bgCanvas,
-      appBar: AppBar(
-        backgroundColor: colors.bgCanvas,
-        surfaceTintColor: Colors.transparent,
-        elevation: 0,
-        titleSpacing: 16,
-        title: Semantics(
-          header: true,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Polyglot PDA',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: PolyglotTypography.displayTitle(colors.textPrimary),
-              ),
-              const SizedBox(height: 1),
-              Row(
-                children: [
-                  StatusDot(
-                    color: statusColor,
-                    size: 6,
-                    pulsing: state == HubRelayConnectionState.connecting,
-                  ),
-                  const SizedBox(width: 6),
-                  Flexible(
-                    child: Text(
-                      '$statusLabel · ${nodes.length} device${nodes.length == 1 ? '' : 's'}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: PolyglotTypography.monoBadge(
-                        colors.textMuted,
-                        size: 10.5,
+      backgroundColor: surface.paperBackground,
+      appBar: LiquidAppBarPullSwitch(
+        key: const ValueKey<String>('home-studio-pull-switch'),
+        isRoomMode: false,
+        idleColor: colors.textMuted,
+        armedColor: roomStyle.accentWarm,
+        beadHighlightColor: surface.paperBackground,
+        onToggleMode: () => unawaited(_controller.toggleUiMode()),
+        child: AppBar(
+          backgroundColor: surface.paperBackground,
+          surfaceTintColor: Colors.transparent,
+          elevation: 0,
+          titleSpacing: 16,
+          title: Semantics(
+            header: true,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Polyglot PDA',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: PolyglotTypography.displayTitle(surface.inkPrimary),
+                ),
+                const SizedBox(height: 1),
+                Row(
+                  children: [
+                    StatusDot(
+                      color: statusColor,
+                      size: 6,
+                      pulsing: state == HubRelayConnectionState.connecting,
+                    ),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        '$statusLabel · ${nodes.length} device${nodes.length == 1 ? '' : 's'}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: PolyglotTypography.monoBadge(
+                          surface.inkMuted,
+                          size: 10.5,
+                        ),
                       ),
                     ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          Semantics(
-            button: true,
-            label: 'Refresh nodes',
-            child: IconButton(
-              tooltip: 'Refresh nodes',
-              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-              icon: Icon(
-                Icons.refresh_rounded,
-                size: 20,
-                color: colors.textSecondary,
-              ),
-              onPressed: () => unawaited(_controller.refreshNodes()),
+                  ],
+                ),
+              ],
             ),
           ),
-          Semantics(
-            button: true,
-            label: 'Settings',
-            child: IconButton(
-              key: const ValueKey<String>('home-settings-button'),
-              tooltip: 'Settings',
-              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-              icon: Icon(
-                Icons.settings_outlined,
-                size: 20,
-                color: colors.textSecondary,
+          actions: [
+            Semantics(
+              button: true,
+              label: 'Refresh nodes',
+              child: IconButton(
+                tooltip: 'Refresh nodes',
+                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                icon: Icon(
+                  Icons.refresh_rounded,
+                  size: 20,
+                  color: surface.inkSecondary,
+                ),
+                onPressed: () => unawaited(_controller.refreshNodes()),
               ),
-              onPressed: () => _showSettingsSheet(context),
+            ),
+            Semantics(
+              button: true,
+              label: 'Settings',
+              child: IconButton(
+                key: const ValueKey<String>('home-settings-button'),
+                tooltip: 'Settings',
+                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                icon: Icon(
+                  Icons.settings_outlined,
+                  size: 20,
+                  color: surface.inkSecondary,
+                ),
+                onPressed: () => _showSettingsSheet(context),
+              ),
+            ),
+            const SizedBox(width: 6),
+          ],
+          bottom: PreferredSize(
+            preferredSize: const Size.fromHeight(1),
+            child: Divider(
+              height: 1,
+              thickness: 1,
+              color: surface.hairlineBorder,
             ),
           ),
-          RoomStudioModeToggle(
-            key: const ValueKey<String>('home-ui-mode-toggle'),
-            isRoomMode: false,
-            roomStyle: roomStyle,
-            onToggle: () => unawaited(
-              _controller.setHomeMode(PdaSettings.uiModeRoom),
-            ),
-          ),
-          const SizedBox(width: 8),
-        ],
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(1),
-          child: Divider(height: 1, thickness: 1, color: colors.borderSubtle),
         ),
       ),
       floatingActionButton: fabTarget == null
@@ -632,113 +641,6 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
                       highlight: true,
                     ),
                     const SizedBox(width: 8),
-                  ],
-                  if (isLocal) ...[
-                    Semantics(
-                      button: true,
-                      label: 'Linux Terminal',
-                      child: Material(
-                        color: _controller.localLinuxContainerStatus.isReady
-                            ? colors.bgAccentSubtle
-                            : colors.bgSubtle,
-                        borderRadius: BorderRadius.circular(8),
-                        child: Tooltip(
-                          message: 'Linux Terminal',
-                          child: InkWell(
-                            key: const ValueKey<String>(
-                              'local-terminal-button',
-                            ),
-                            borderRadius: BorderRadius.circular(8),
-                            splashColor: colors.accentPrimary.withValues(
-                              alpha: 0.12,
-                            ),
-                            onTap: () => unawaited(
-                              Navigator.of(context).push(
-                                MaterialPageRoute<void>(
-                                  builder: (_) =>
-                                      TerminalScreen(controller: _controller),
-                                ),
-                              ),
-                            ),
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(
-                                minWidth: 44,
-                                minHeight: 36,
-                              ),
-                              child: Container(
-                                alignment: Alignment.center,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 10,
-                                  vertical: 7,
-                                ),
-                                decoration: BoxDecoration(
-                                  borderRadius: BorderRadius.circular(8),
-                                  border: Border.all(
-                                    color: _controller
-                                            .localLinuxContainerStatus
-                                            .isReady
-                                        ? colors.accentPrimary.withValues(
-                                            alpha: 0.5,
-                                          )
-                                        : colors.borderStrong,
-                                  ),
-                                ),
-                                child: Icon(
-                                  Icons.terminal_rounded,
-                                  size: 15,
-                                  color: _controller
-                                          .localLinuxContainerStatus
-                                          .isReady
-                                      ? colors.accentPrimary
-                                      : colors.textSecondary,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Semantics(
-                      button: true,
-                      label: 'Manage Local Providers',
-                      child: Material(
-                        color: colors.bgSubtle,
-                        borderRadius: BorderRadius.circular(8),
-                        child: InkWell(
-                          key: const ValueKey<String>('local-providers-button'),
-                          borderRadius: BorderRadius.circular(8),
-                          splashColor: colors.accentPrimary.withValues(
-                            alpha: 0.12,
-                          ),
-                          onTap: () =>
-                              showLocalProvidersSheet(context, _controller),
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(minHeight: 36),
-                            child: Container(
-                              alignment: Alignment.center,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 7,
-                              ),
-                              decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(color: colors.borderStrong),
-                              ),
-                              child: Text(
-                                'Providers',
-                                style: PolyglotTypography.uiLabel(
-                                  colors.textSecondary,
-                                  size: 11.5,
-                                  weight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
                   ],
                   if (!isLocal || node.agents.isNotEmpty)
                     Semantics(

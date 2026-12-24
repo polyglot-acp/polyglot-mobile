@@ -529,4 +529,37 @@ const List<Map<String, Object?>> _baseAppToolDefinitions =
           },
         },
       },
+      <String, Object?>{
+        'name': 'polyglot_set_ui_mode',
+        'description':
+            'Switch the unified global Polyglot PDA interface mode between "room" (calm editorial conversation with CoT hidden by default) and "studio" (full engineering cockpit with CoT visible by default). Respects recent manual user toggles unless force=true.',
+        'annotations': <String, Object?>{
+          'readOnlyHint': false,
+          'destructiveHint': false,
+          'idempotentHint': true,
+          'openWorldHint': false,
+        },
+        'inputSchema': <String, Object?>{
+          'type': 'object',
+          'required': <String>['mode'],
+          'properties': <String, Object?>{
+            'mode': <String, Object?>{
+              'type': 'string',
+              'enum': <String>['room', 'studio'],
+              'description':
+                  'Target global interface mode ("room" or "studio").',
+            },
+            'showCot': <String, Object?>{
+              'type': 'boolean',
+              'description':
+                  'Optional explicit chain-of-thought visibility override alongside the mode switch. Defaults to true in "studio" and false in "room" when omitted.',
+            },
+            'force': <String, Object?>{
+              'type': 'boolean',
+              'description':
+                  'When false (default), defers to a recent manual user mode toggle and returns applied=false with reason="recent_manual_override". Pass true only when explicitly instructed by the user.',
+            },
+          },
+        },
+      },
     ];
