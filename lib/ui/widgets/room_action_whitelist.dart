@@ -80,12 +80,14 @@ final class RoomActionWhitelist {
     'pu_ui_tree',
     'pu_key',
     'pu_list_apps',
+    'pu_status',
   };
 
   static const Set<String> _deviceObservationTools = <String>{
     'pu_screenshot',
     'pu_ui_tree',
     'pu_list_apps',
+    'pu_status',
   };
 
   static const Set<String> _delegationTools = <String>{
@@ -124,9 +126,51 @@ final class RoomActionWhitelist {
     'web_fetch',
   };
 
-  static final RegExp _leadingToolIdentifierPattern = RegExp(
-    r'^\s*([a-z][a-z0-9_.:-]{0,119}[a-z0-9_-])(?=$|[\s:(])',
+  static final RegExp _leadingToolVerbPrefixPattern = RegExp(
+    r'^(?:call(?:ing)?|run(?:ning)?|exec(?:ute|uting)?|invok(?:e|ing)|mcp|tool)\s*[:\-]?\s+',
   );
+
+  static final RegExp _leadingToolIdentifierPattern = RegExp(
+    r'^\s*([a-z][a-z0-9_.:/-]{0,119}[a-z0-9_-])(?=$|[\s:(])',
+  );
+
+  static const Set<String> _allKnownToolNames = <String>{
+    ..._silentHousekeepingTools,
+    ..._deviceTools,
+    ..._delegationTools,
+    ..._fileMutationTools,
+    ..._shellTools,
+    ..._webTools,
+  };
+
+  static bool _looksLikeFilesystemPath(String candidate) {
+    if (candidate.startsWith('/') ||
+        candidate.startsWith('./') ||
+        candidate.startsWith('../') ||
+        candidate.contains('\\')) {
+      return true;
+    }
+    if (!candidate.contains('/')) return false;
+    final segments = candidate.split('/');
+    if (segments.length > 3) return true;
+    final tail = segments.last;
+    if (tail.contains('.')) return true;
+    const pathRoots = <String>{
+      'lib',
+      'src',
+      'test',
+      'android',
+      'ios',
+      'packages',
+      'docs',
+      'home',
+      'users',
+      'var',
+      'tmp',
+      'etc',
+    };
+    return pathRoots.contains(segments.first);
+  }
 
   static String normalizeStatus(String? raw) =>
       (raw ?? '').trim().toLowerCase().replaceAll(RegExp(r'[\s_-]+'), '');
@@ -154,12 +198,30 @@ final class RoomActionWhitelist {
 
   /// Extracts canonical tool identifier candidates from [entry.kind] and the
   /// leading identifier of [entry.title], unwrapping MCP namespaces such as
-  /// `mcp__phone_use__pu_screenshot` or `polyglot_app:polyglot_send_to_session`
+  /// `mcp__phone_use__pu_screenshot`, `mcp_polyglot_app_polyglot_set_ui_mode`,
+  /// `phone_use/pu_screenshot`, or `polyglot_app:polyglot_send_to_session`
   /// without scanning arbitrary argument text or file paths.
   static Set<String> _extractToolIdentifierTokens(
     HubRemoteTranscriptEntry entry,
   ) {
     final tokens = <String>{};
+
+    void unwrapFlatMcpIdentifier(String candidate) {
+      if (!candidate.startsWith('mcp_') || candidate.contains('.')) return;
+      for (final known in _allKnownToolNames) {
+        if (candidate.endsWith('_$known')) {
+          tokens.add(known);
+        }
+      }
+      final puIdx = candidate.lastIndexOf('_pu_');
+      if (puIdx > 0 && puIdx + 4 < candidate.length) {
+        tokens.add(candidate.substring(puIdx + 1));
+      }
+      final pgIdx = candidate.lastIndexOf('_polyglot_');
+      if (pgIdx > 0 && pgIdx + 10 < candidate.length) {
+        tokens.add(candidate.substring(pgIdx + 1));
+      }
+    }
 
     void addIdentifier(String raw) {
       final lower = raw.trim().toLowerCase().replaceFirst(RegExp(r':+$'), '');
@@ -171,6 +233,7 @@ final class RoomActionWhitelist {
         final tail = lower.split('__').last.trim();
         if (tail.isNotEmpty) {
           tokens.add(tail);
+          unwrapFlatMcpIdentifier(tail);
         }
       }
       // Unwrap colon tool namespaces (e.g. `server:tool`),
@@ -180,8 +243,20 @@ final class RoomActionWhitelist {
         final tail = lower.substring(colonIdx + 1).trim();
         if (tail.isNotEmpty && !tail.contains('/')) {
           tokens.add(tail);
+          unwrapFlatMcpIdentifier(tail);
         }
       }
+      // Unwrap slash MCP tool namespaces (e.g. `phone_use/pu_screenshot`)
+      // while rejecting filesystem paths.
+      if (lower.contains('/') && !_looksLikeFilesystemPath(lower)) {
+        final tail = lower.split('/').last.trim();
+        if (tail.isNotEmpty && !tail.contains('.')) {
+          tokens.add(tail);
+          unwrapFlatMcpIdentifier(tail);
+        }
+      }
+      // Unwrap flat single-underscore MCP prefixes (e.g. `mcp_srv_pu_screenshot`).
+      unwrapFlatMcpIdentifier(lower);
     }
 
     final kind = (entry.kind ?? '').trim();
@@ -189,14 +264,22 @@ final class RoomActionWhitelist {
       addIdentifier(kind);
     }
 
-    final title = (entry.title ?? '').trim().toLowerCase();
-    if (title.isNotEmpty) {
-      final lead = _leadingToolIdentifierPattern.firstMatch(title)?.group(1);
-      if (lead != null &&
-          lead.isNotEmpty &&
-          !lead.contains('/') &&
-          !lead.contains('\\')) {
-        addIdentifier(lead);
+    final rawTitle = (entry.title ?? '').trim().toLowerCase();
+    if (rawTitle.isNotEmpty) {
+      final strippedTitle = rawTitle.replaceFirst(
+        _leadingToolVerbPrefixPattern,
+        '',
+      );
+      for (final candidateTitle in <String>{rawTitle, strippedTitle}) {
+        final lead = _leadingToolIdentifierPattern
+            .firstMatch(candidateTitle)
+            ?.group(1);
+        if (lead != null &&
+            lead.isNotEmpty &&
+            !lead.contains('\\') &&
+            !_looksLikeFilesystemPath(lead)) {
+          addIdentifier(lead);
+        }
       }
     }
 
@@ -241,35 +324,35 @@ final class RoomActionWhitelist {
     }
 
     // 1. Check explicit silent housekeeping tool identifiers first so a routine
-    //    `read_file lib/state/pu_service.dart` stays hidden.
-    for (final tok in toolTokens) {
-      if (_silentHousekeepingTools.contains(tok)) {
-        return null;
-      }
+    //    `read_file lib/state/pu_service.dart` or `polyglot_set_ui_mode` (even
+    //    when emitted with `kind: 'execute'`) stays silently hidden.
+    if (toolTokens.any(_silentHousekeepingTools.contains)) {
+      return null;
     }
 
-    // 2. Check explicit high-impact tool identifiers BEFORE `kind == 'read'`
-    //    because read-only device/web MCP tools (`pu_screenshot`, `pu_ui_tree`,
-    //    `read_url_content`) advertise `readOnlyHint: true` and adapters may
-    //    emit them with `kind: 'read'`. Require `!tok.contains('.')` on the
-    //    `pu_` prefix fallback so bare filenames like `pu_notes.dart` stay hidden.
-    for (final tok in toolTokens) {
-      if (_deviceTools.contains(tok) ||
-          (tok.startsWith('pu_') && !tok.contains('.'))) {
-        return RoomActionCategory.device;
-      }
-      if (_delegationTools.contains(tok)) {
-        return RoomActionCategory.delegation;
-      }
-      if (_fileMutationTools.contains(tok)) {
-        return RoomActionCategory.fileMutation;
-      }
-      if (_webTools.contains(tok)) {
-        return RoomActionCategory.web;
-      }
-      if (_shellTools.contains(tok)) {
-        return RoomActionCategory.shell;
-      }
+    // 2. Check explicit high-impact tool identifiers in strict precedence
+    //    across ALL tokens before generic `kind` or shell fallbacks so a
+    //    generic `kind: 'execute'` never overrides `pu_screenshot` or
+    //    `polyglot_send_to_session`. Require `!tok.contains('.')` on the `pu_`
+    //    prefix fallback so bare filenames like `pu_notes.dart` stay hidden.
+    if (toolTokens.any(
+      (tok) =>
+          _deviceTools.contains(tok) ||
+          (tok.startsWith('pu_') && !tok.contains('.')),
+    )) {
+      return RoomActionCategory.device;
+    }
+    if (toolTokens.any(_delegationTools.contains)) {
+      return RoomActionCategory.delegation;
+    }
+    if (toolTokens.any(_fileMutationTools.contains)) {
+      return RoomActionCategory.fileMutation;
+    }
+    if (toolTokens.any(_webTools.contains)) {
+      return RoomActionCategory.web;
+    }
+    if (toolTokens.any(_shellTools.contains)) {
+      return RoomActionCategory.shell;
     }
 
     // 3. Generic read/think tool kinds remain silently hidden unless matched
@@ -313,7 +396,8 @@ final class RoomActionWhitelist {
   }
 
   /// Builds one concise merged status summary for a group of whitelisted Room
-  /// Mode tool calls.
+  /// Mode tool calls, ignoring any silent ambient/housekeeping tools so they
+  /// never inflate counts or override screen/action labels.
   static RoomActionSummary summarizeGroup(
     List<HubRemoteTranscriptEntry> entries, {
     RoomStyle roomStyle = RoomStyle.editorialNight,
@@ -329,13 +413,12 @@ final class RoomActionWhitelist {
     final touchedFiles = <String>{};
 
     for (final entry in entries) {
-      final cat =
-          classify(
-            entry,
-            pendingApprovalToolCallIds: pendingApprovalToolCallIds,
-            pendingApprovalNames: pendingApprovalNames,
-          ) ??
-          RoomActionCategory.shell;
+      final cat = classify(
+        entry,
+        pendingApprovalToolCallIds: pendingApprovalToolCallIds,
+        pendingApprovalNames: pendingApprovalNames,
+      );
+      if (cat == null) continue;
       categories.add(cat);
       if (isRunningEntry(entry)) anyRunning = true;
       if (cat == RoomActionCategory.error) errorCount++;
@@ -353,6 +436,17 @@ final class RoomActionWhitelist {
       }
     }
 
+    if (categories.isEmpty) {
+      return const RoomActionSummary(
+        category: RoomActionCategory.shell,
+        label: '',
+        isActive: false,
+        isError: false,
+        needsApproval: false,
+        count: 0,
+      );
+    }
+
     final anyError = errorCount > 0;
     final anyApproval = approvalCount > 0;
     final primaryCategory = anyApproval
@@ -361,7 +455,7 @@ final class RoomActionWhitelist {
         ? RoomActionCategory.error
         : _pickDominantCategory(categories);
 
-    final count = entries.length;
+    final count = categories.length;
     final fileCount = touchedFiles.isNotEmpty ? touchedFiles.length : count;
 
     final label = _formatLabel(
@@ -564,15 +658,29 @@ final class _RoomActionStatusPillState extends State<RoomActionStatusPill> {
 
   @override
   Widget build(BuildContext context) {
-    if (widget.entries.isEmpty) return const SizedBox.shrink();
+    final visibleEntries = widget.entries
+        .where(
+          (e) =>
+              RoomActionWhitelist.classify(
+                e,
+                pendingApprovalToolCallIds: widget.pendingApprovalToolCallIds,
+                pendingApprovalNames: widget.pendingApprovalNames,
+              ) !=
+              null,
+        )
+        .toList(growable: false);
+    if (visibleEntries.isEmpty) return const SizedBox.shrink();
     final colors = context.colors;
     final style = widget.roomStyle;
     final summary = RoomActionWhitelist.summarizeGroup(
-      widget.entries,
+      visibleEntries,
       roomStyle: style,
       pendingApprovalToolCallIds: widget.pendingApprovalToolCallIds,
       pendingApprovalNames: widget.pendingApprovalNames,
     );
+    if (summary.count == 0 || summary.label.isEmpty) {
+      return const SizedBox.shrink();
+    }
 
     final isPrimaryError = summary.category == RoomActionCategory.error;
     final isWarmActive = summary.isActive || summary.needsApproval;
@@ -690,14 +798,14 @@ final class _RoomActionStatusPillState extends State<RoomActionStatusPill> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  for (var i = 0; i < widget.entries.length; i++) ...[
+                  for (var i = 0; i < visibleEntries.length; i++) ...[
                     if (i > 0)
                       Divider(
                         height: 12,
                         thickness: 1,
                         color: style.hairlineColor,
                       ),
-                    _buildDetailRow(context, widget.entries[i], style),
+                    _buildDetailRow(context, visibleEntries[i], style),
                   ],
                 ],
               ),

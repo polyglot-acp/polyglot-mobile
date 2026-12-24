@@ -96,6 +96,8 @@ final class LiquidLampCordPainter extends CustomPainter {
     required this.idleColor,
     required this.armedColor,
     required this.beadHighlightColor,
+    this.anchorX,
+    this.anchorY = 0.0,
   });
 
   final double pullDistance;
@@ -103,6 +105,14 @@ final class LiquidLampCordPainter extends CustomPainter {
   final Color idleColor;
   final Color armedColor;
   final Color beadHighlightColor;
+
+  /// Optional horizontal center coordinate for the teardrop neck; defaults to
+  /// `size.width * 0.5` when omitted.
+  final double? anchorX;
+
+  /// Vertical origin coordinate in the overlay canvas where the teardrop neck
+  /// attaches to the header pill or AppBar bottom edge.
+  final double anchorY;
 
   /// Constructs the pinched elastic teardrop [Path] for testing and painting.
   static Path buildTeardropPath({
@@ -158,13 +168,20 @@ final class LiquidLampCordPainter extends CustomPainter {
     final armed = pullDistance >= threshold;
     final colorT = armed ? 1.0 : (t * 0.72).clamp(0.0, 1.0);
     final fillColor = Color.lerp(idleColor, armedColor, colorT) ?? armedColor;
-    final centerX = size.width * 0.5;
-    final effectivePull = pullDistance.clamp(0.0, size.height - 12.0);
+    final pad = math.min(24.0, size.width * 0.5);
+    final centerX = (anchorX ?? size.width * 0.5).clamp(pad, size.width - pad);
+    final maxAvailableHeight = math.max(16.0, size.height - anchorY - 12.0);
+    final effectivePull = pullDistance.clamp(0.0, maxAvailableHeight);
     final path = buildTeardropPath(
       centerX: centerX,
       pullDistance: effectivePull,
       progress: t,
     );
+
+    canvas.save();
+    if (anchorY != 0.0) {
+      canvas.translate(0.0, anchorY);
+    }
 
     // Subtle soft glow behind the teardrop bead when armed.
     final beadRadius = (4.5 + 4.8 * math.min(t, 1.15)).clamp(4.0, 10.5);
@@ -195,6 +212,7 @@ final class LiquidLampCordPainter extends CustomPainter {
       ..style = PaintingStyle.fill
       ..isAntiAlias = true;
     canvas.drawCircle(beadCenter, beadRadius * 0.36, corePaint);
+    canvas.restore();
   }
 
   @override
@@ -203,7 +221,9 @@ final class LiquidLampCordPainter extends CustomPainter {
       oldDelegate.threshold != threshold ||
       oldDelegate.idleColor != idleColor ||
       oldDelegate.armedColor != armedColor ||
-      oldDelegate.beadHighlightColor != beadHighlightColor;
+      oldDelegate.beadHighlightColor != beadHighlightColor ||
+      oldDelegate.anchorX != anchorX ||
+      oldDelegate.anchorY != anchorY;
 }
 
 /// Top AppBar wrapper adding a semi-fluid "pull-down lamp cord" gesture to
@@ -589,6 +609,294 @@ final class _LiquidBubbleTugWrapperState extends State<LiquidBubbleTugWrapper>
               ),
             );
           },
+        ),
+      ),
+    );
+  }
+}
+
+/// Immutable pull-state snapshot published from a decoupled floating header
+/// trigger ([LiquidFloatingPullTrigger]) to a top-level unclipped
+/// [LiquidPullTeardropOverlay] sibling inside a `Stack`.
+@immutable
+final class LiquidPullOverlayState {
+  const LiquidPullOverlayState({
+    this.pullDistance = 0.0,
+    this.threshold = LiquidSpringPhysics.defaultPullThreshold,
+    this.anchorX,
+    this.anchorY = 0.0,
+  });
+
+  static const LiquidPullOverlayState idle = LiquidPullOverlayState();
+
+  final double pullDistance;
+  final double threshold;
+  final double? anchorX;
+  final double anchorY;
+}
+
+/// Lightweight [ValueNotifier] bridging a floating header pull gesture with an
+/// unclipped top-level teardrop `CustomPaint` overlay.
+final class LiquidPullOverlayController
+    extends ValueNotifier<LiquidPullOverlayState> {
+  LiquidPullOverlayController() : super(LiquidPullOverlayState.idle);
+
+  bool _disposed = false;
+
+  void update({
+    required double pullDistance,
+    required double threshold,
+    double? anchorX,
+    double anchorY = 0.0,
+  }) {
+    if (_disposed) return;
+    value = LiquidPullOverlayState(
+      pullDistance: pullDistance,
+      threshold: threshold,
+      anchorX: anchorX,
+      anchorY: anchorY,
+    );
+  }
+
+  void reset() {
+    if (_disposed) return;
+    if (value.pullDistance != 0.0) {
+      value = LiquidPullOverlayState.idle;
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+}
+
+/// Decoupled vertical pull-down trigger for floating top-bar header pills
+/// (such as the Unified Archipelago Home title island).
+///
+/// Unlike [LiquidAppBarPullSwitch], this widget does NOT clip or host the
+/// teardrop painter inside its own subtree; instead it publishes elastic spring
+/// state to [overlayController] so a top-level [LiquidPullTeardropOverlay]
+/// paints the lamp cord completely unclipped over the entire viewport.
+final class LiquidFloatingPullTrigger extends StatefulWidget {
+  const LiquidFloatingPullTrigger({
+    super.key,
+    required this.child,
+    required this.overlayController,
+    required this.stackKey,
+    required this.isRoomMode,
+    required this.onToggleMode,
+    this.threshold = LiquidSpringPhysics.defaultPullThreshold,
+    this.maxPull = 92.0,
+    this.resistance = 68.0,
+  });
+
+  final Widget child;
+  final LiquidPullOverlayController overlayController;
+  final GlobalKey stackKey;
+  final bool isRoomMode;
+  final VoidCallback onToggleMode;
+  final double threshold;
+  final double maxPull;
+  final double resistance;
+
+  @override
+  State<LiquidFloatingPullTrigger> createState() =>
+      _LiquidFloatingPullTriggerState();
+}
+
+final class _LiquidFloatingPullTriggerState
+    extends State<LiquidFloatingPullTrigger>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _springController;
+  final GlobalKey _triggerKey = GlobalKey();
+  double _rawDragY = 0.0;
+  bool _crossedThreshold = false;
+  double? _anchorX;
+  double _anchorY = 0.0;
+
+  @override
+  void initState() {
+    super.initState();
+    _springController = AnimationController.unbounded(vsync: this, value: 0.0)
+      ..addListener(_syncOverlay);
+  }
+
+  @override
+  void didUpdateWidget(covariant LiquidFloatingPullTrigger oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.overlayController, widget.overlayController)) {
+      final previous = oldWidget.overlayController;
+      scheduleMicrotask(previous.reset);
+    }
+  }
+
+  @override
+  void dispose() {
+    _springController.removeListener(_syncOverlay);
+    _springController.dispose();
+    final controller = widget.overlayController;
+    scheduleMicrotask(controller.reset);
+    super.dispose();
+  }
+
+  void _measureAnchor() {
+    final stackBox =
+        widget.stackKey.currentContext?.findRenderObject() as RenderBox?;
+    final triggerBox =
+        _triggerKey.currentContext?.findRenderObject() as RenderBox?;
+    if (stackBox == null ||
+        triggerBox == null ||
+        !stackBox.hasSize ||
+        !triggerBox.hasSize) {
+      return;
+    }
+    final bottomCenter = triggerBox.localToGlobal(
+      Offset(triggerBox.size.width * 0.5, triggerBox.size.height - 1.0),
+      ancestor: stackBox,
+    );
+    _anchorX = bottomCenter.dx;
+    _anchorY = bottomCenter.dy.clamp(0.0, stackBox.size.height);
+  }
+
+  void _syncOverlay() {
+    final pull = _springController.value.clamp(0.0, widget.maxPull + 12.0);
+    if (pull <= 0.5) {
+      widget.overlayController.reset();
+      return;
+    }
+    widget.overlayController.update(
+      pullDistance: pull,
+      threshold: widget.threshold,
+      anchorX: _anchorX,
+      anchorY: _anchorY,
+    );
+  }
+
+  void _onVerticalDragStart(DragStartDetails details) {
+    _springController.stop();
+    _springController.value = 0.0;
+    _rawDragY = 0.0;
+    _crossedThreshold = false;
+    _measureAnchor();
+  }
+
+  void _onVerticalDragUpdate(DragUpdateDetails details) {
+    final nextRaw = (_rawDragY + details.delta.dy).clamp(0.0, 260.0);
+    if (nextRaw == _rawDragY) return;
+    _rawDragY = nextRaw;
+    final displacement = LiquidSpringPhysics.rubberBand(
+      _rawDragY,
+      maxPull: widget.maxPull,
+      resistance: widget.resistance,
+    );
+    _springController.value = displacement;
+
+    final nowCrossed = displacement >= widget.threshold;
+    if (nowCrossed && !_crossedThreshold) {
+      _crossedThreshold = true;
+      unawaited(HapticFeedback.selectionClick());
+    } else if (!nowCrossed && _crossedThreshold) {
+      _crossedThreshold = false;
+    }
+  }
+
+  void _finishDrag({required double velocity, required bool allowTrigger}) {
+    final current = _springController.value;
+    final shouldTrigger =
+        allowTrigger && _rawDragY > 0.0 && current >= widget.threshold;
+    _rawDragY = 0.0;
+    _crossedThreshold = false;
+
+    if (shouldTrigger) {
+      unawaited(HapticFeedback.mediumImpact());
+      widget.onToggleMode();
+    }
+
+    if (current <= 0.01 || MediaQuery.disableAnimationsOf(context)) {
+      _springController.value = 0.0;
+      widget.overlayController.reset();
+      return;
+    }
+
+    final sim = LiquidSpringPhysics.createReboundSimulation(
+      start: current,
+      end: 0.0,
+      velocity: velocity.clamp(-1800.0, 1800.0),
+    );
+    unawaited(_springController.animateWith(sim));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final actionLabel = widget.isRoomMode
+        ? 'Switch to Studio mode'
+        : 'Switch to Room mode';
+
+    return Semantics(
+      customSemanticsActions: <CustomSemanticsAction, VoidCallback>{
+        CustomSemanticsAction(label: actionLabel): widget.onToggleMode,
+      },
+      child: GestureDetector(
+        key: _triggerKey,
+        behavior: HitTestBehavior.translucent,
+        onVerticalDragStart: _onVerticalDragStart,
+        onVerticalDragUpdate: _onVerticalDragUpdate,
+        onVerticalDragEnd: (details) => _finishDrag(
+          velocity: details.primaryVelocity ?? 0.0,
+          allowTrigger: true,
+        ),
+        onVerticalDragCancel: () =>
+            _finishDrag(velocity: 0.0, allowTrigger: false),
+        child: widget.child,
+      ),
+    );
+  }
+}
+
+/// Top-level unclipped `Stack` overlay that paints [LiquidLampCordPainter]
+/// whenever [controller] reports an active pull displacement (`> 0.5dp`).
+final class LiquidPullTeardropOverlay extends StatelessWidget {
+  const LiquidPullTeardropOverlay({
+    super.key,
+    required this.controller,
+    required this.idleColor,
+    required this.armedColor,
+    required this.beadHighlightColor,
+  });
+
+  final LiquidPullOverlayController controller;
+  final Color idleColor;
+  final Color armedColor;
+  final Color beadHighlightColor;
+
+  @override
+  Widget build(BuildContext context) {
+    return Positioned.fill(
+      child: IgnorePointer(
+        child: RepaintBoundary(
+          child: ValueListenableBuilder<LiquidPullOverlayState>(
+            valueListenable: controller,
+            builder: (context, state, _) {
+              if (state.pullDistance <= 0.5) {
+                return const SizedBox.shrink();
+              }
+              return CustomPaint(
+                key: const ValueKey<String>('liquid-lamp-cord-paint'),
+                size: Size.infinite,
+                painter: LiquidLampCordPainter(
+                  pullDistance: state.pullDistance,
+                  threshold: state.threshold,
+                  idleColor: idleColor,
+                  armedColor: armedColor,
+                  beadHighlightColor: beadHighlightColor,
+                  anchorX: state.anchorX,
+                  anchorY: state.anchorY,
+                ),
+              );
+            },
+          ),
         ),
       ),
     );

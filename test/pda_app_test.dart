@@ -50,8 +50,10 @@ void main() {
     await tester.pumpWidget(PdaApp(controller: controller));
     await tester.pumpAndSettle();
 
-    expect(find.text('Polyglot PDA'), findsOneWidget);
-    expect(find.text('No online nodes yet'), findsOneWidget);
+    expect(find.text('Polyglot'), findsOneWidget);
+    expect(find.textContaining('Studio ·'), findsOneWidget);
+    expect(find.text('Offline'), findsOneWidget);
+    expect(find.text('Reconnect'), findsWidgets);
 
     controller.dispose();
   });

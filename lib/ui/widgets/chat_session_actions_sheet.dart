@@ -8,7 +8,7 @@ import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 import '../../state/pda_controller.dart';
 import 'aerospace_controls.dart';
 import 'aerospace_sheet.dart';
-import 'home_session_widgets.dart';
+import 'session_action_dialogs.dart';
 
 /// Formats a session transcript into clean Markdown suitable for clipboard
 /// export and sharing.

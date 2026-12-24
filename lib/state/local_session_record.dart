@@ -28,13 +28,19 @@ final class LocalSessionRecord {
     this.isQueuePaused = false,
     this.queuePauseReason,
     this.usage,
+    String? cachedLatestPreview,
   }) : entries = entries ?? <Map<String, Object?>>[],
        plan = plan ?? <Map<String, Object?>>[],
        configOptions = configOptions ?? <Map<String, Object?>>[],
        availableCommands = availableCommands ?? <Map<String, Object?>>[],
        providerAffinities = providerAffinities ?? <String, Object?>{},
        sideBranches = sideBranches ?? <Map<String, Object?>>[],
-       queuedPrompts = queuedPrompts ?? <Map<String, Object?>>[];
+       queuedPrompts = queuedPrompts ?? <Map<String, Object?>>[],
+       cachedLatestPreview =
+           cachedLatestPreview ??
+           extractLatestSessionPreviewFromMaps(
+             entries ?? const <Map<String, Object?>>[],
+           );
 
   static const int currentSchemaVersion = 1;
 
@@ -59,6 +65,15 @@ final class LocalSessionRecord {
   bool isQueuePaused;
   String? queuePauseReason;
   Map<String, Object?>? usage;
+
+  /// Transient in-memory cache of the latest human-readable message excerpt
+  /// for Home directory previews (zero extra disk reads on startup or build).
+  String? cachedLatestPreview;
+
+  /// Recomputes [cachedLatestPreview] from the in-memory [entries] tail.
+  void refreshLatestPreview() {
+    cachedLatestPreview = extractLatestSessionPreviewFromMaps(entries);
+  }
 
   DateTime sortTimestamp() {
     final raw = updatedAt ?? createdAt;
@@ -228,4 +243,63 @@ Object? deepCopyLocalSessionValue(Object? value) {
     return value.map(deepCopyLocalSessionValue).toList();
   }
   return value;
+}
+
+const Set<String> _kPreviewEntryTypes = <String>{
+  'agent_message',
+  'assistant_message',
+  'assistant',
+  'user_prompt',
+  'user',
+};
+
+final RegExp _kPreviewHtmlTagRe = RegExp(r'<[^>]+>');
+final RegExp _kPreviewMdLinkRe = RegExp(r'\[([^\]]+)\]\([^\)]+\)');
+final RegExp _kPreviewMdDecorationRe = RegExp(r'[*_`~#]+');
+final RegExp _kPreviewWhitespaceRe = RegExp(r'\s+');
+
+/// Converts raw transcript text into a concise, single-paragraph editorial
+/// excerpt suitable for Home previews (stripping voice footers, inline HTML
+/// tags, Markdown syntax noise, and excess whitespace).
+String? sanitizeSessionExcerpt(String? raw, {int maxChars = 140}) {
+  if (raw == null || raw.isEmpty) return null;
+  var text = raw;
+  final voiceIdx = text.lastIndexOf('[Voice message attached:');
+  if (voiceIdx >= 0) {
+    text = text.substring(0, voiceIdx);
+  }
+  text = text
+      .replaceAll(_kPreviewHtmlTagRe, ' ')
+      .replaceAllMapped(_kPreviewMdLinkRe, (m) => m.group(1) ?? '')
+      .replaceAll(_kPreviewMdDecorationRe, '')
+      .replaceAll(RegExp(r'^\s*>\s*', multiLine: true), '')
+      .replaceAll(_kPreviewWhitespaceRe, ' ')
+      .trim();
+  if (text.isEmpty) return null;
+  if (text.length <= maxChars) return text;
+  var cutIndex = maxChars - 1;
+  if (cutIndex > 0 && _isHighSurrogate(text.codeUnitAt(cutIndex - 1))) {
+    cutIndex--;
+  }
+  final cut = text.substring(0, cutIndex).trimRight();
+  return '$cut…';
+}
+
+bool _isHighSurrogate(int codeUnit) => codeUnit >= 0xD800 && codeUnit <= 0xDBFF;
+
+/// Scans an in-memory local session entry list from newest to oldest and
+/// returns the sanitized preview text of the latest user or assistant message.
+String? extractLatestSessionPreviewFromMaps(
+  List<Map<String, Object?>> entries, {
+  int maxChars = 140,
+}) {
+  for (var i = entries.length - 1; i >= 0; i--) {
+    final entry = entries[i];
+    final type = (entry['type'] as String?)?.trim() ?? '';
+    if (!_kPreviewEntryTypes.contains(type)) continue;
+    final rawText = entry['text'] as String?;
+    final excerpt = sanitizeSessionExcerpt(rawText, maxChars: maxChars);
+    if (excerpt != null) return excerpt;
+  }
+  return null;
 }

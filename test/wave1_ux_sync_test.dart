@@ -393,8 +393,8 @@ void main() {
 
         expect(find.text('Live Mirror Title'), findsOneWidget);
         expect(find.text('New Session'), findsNothing);
-        expect(find.text('3'), findsOneWidget);
-        expect(find.text('Running'), findsOneWidget);
+        expect(find.text('Active'), findsOneWidget);
+        expect(find.textContaining('Gemini 4 Pro'), findsOneWidget);
       },
     );
   });

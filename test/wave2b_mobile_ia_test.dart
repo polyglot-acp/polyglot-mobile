@@ -315,16 +315,25 @@ void main() {
           );
           await tester.pumpAndSettle();
 
-          // 1. This Phone (Local) renders above remote Desktop node.
-          final localY = tester.getTopLeft(find.text(kLocalPhoneNodeName)).dy;
-          final remoteY = tester.getTopLeft(find.text('Workstation')).dy;
-          expect(localY, lessThan(remoteY));
+          // 1. This Phone (Local) filter chip precedes remote Desktop node chip.
+          final localX = tester
+              .getTopLeft(find.byKey(const ValueKey<String>('home-filter-local')))
+              .dx;
+          final remoteX = tester
+              .getTopLeft(
+                find.byKey(
+                  const ValueKey<String>('home-filter-node-node-desktop-1'),
+                ),
+              )
+              .dx;
+          expect(localX, lessThan(remoteX));
 
-          // 2. Engineering jargon stripped from Home node headers.
+          // 2. Engineering jargon stripped from Home.
           expect(find.text('FFI v1'), findsNothing);
           expect(find.textContaining('aarch64'), findsNothing);
+          expect(find.text('EmptySandbox'), findsNothing);
 
-          // 3. Settings button uses standard settings_outlined icon & >=48dp target.
+          // 3. Settings orb uses standard settings_outlined icon & >=48dp target.
           final settingsBtn = find.byKey(
             const ValueKey<String>('home-settings-button'),
           );
@@ -339,29 +348,15 @@ void main() {
           expect(settingsSize.width, greaterThanOrEqualTo(48));
           expect(settingsSize.height, greaterThanOrEqualTo(48));
 
-          // 4. New Chat FAB exists with Semantics label.
+          // 4. Floating compose orb replaces bottom-right Material FAB.
+          expect(find.byType(FloatingActionButton), findsNothing);
           expect(
-            find.byKey(const ValueKey<String>('home-new-chat-fab')),
+            find.byKey(const ValueKey<String>('home-new-chat-button')),
             findsOneWidget,
           );
-          expect(find.bySemanticsLabel('New Chat'), findsWidgets);
+          expect(find.bySemanticsLabel('New chat'), findsWidgets);
 
-          // 5. Empty 0-session folder collapsed behind Empty workspace footer.
-          expect(find.text('EmptySandbox'), findsNothing);
-          final emptyFooter = find.byKey(
-            const ValueKey<String>('node-empty-folders-node-desktop-1'),
-          );
-          await tester.scrollUntilVisible(
-            emptyFooter,
-            200,
-            scrollable: find.byType(Scrollable).first,
-          );
-          expect(find.text('Empty workspace (1)'), findsOneWidget);
-          await tester.tap(emptyFooter);
-          await tester.pumpAndSettle();
-          expect(find.text('EmptySandbox'), findsOneWidget);
-
-          // 6. Search bar filters sessions live and clear restores them.
+          // 5. Search island filters sessions live and clear restores them.
           final searchField = find.byKey(
             const ValueKey<String>('home-search-field'),
           );
@@ -376,17 +371,19 @@ void main() {
           await tester.pumpAndSettle();
           expect(find.text('On-Device Notes Draft'), findsOneWidget);
 
-          // 7. Session action menu exposes Rename & Delete and mutates session.
-          final actionBtn = find.byKey(
+          // 6. Long-press session row opens action sheet with Pin, Rename & Delete.
+          final localRow = find.byKey(
             const ValueKey<String>(
-              'session-actions-$kLocalPhoneNodeId-sess-local-1',
+              'home-session-row-$kLocalPhoneNodeId-sess-local-1',
             ),
           );
-          expect(tester.getSize(actionBtn).width, greaterThanOrEqualTo(44));
-          expect(tester.getSize(actionBtn).height, greaterThanOrEqualTo(44));
-          await tester.tap(actionBtn);
+          await tester.longPress(localRow);
           await tester.pumpAndSettle();
 
+          expect(
+            find.byKey(const ValueKey<String>('home-session-action-pin')),
+            findsOneWidget,
+          );
           expect(
             find.byKey(const ValueKey<String>('home-session-action-rename')),
             findsOneWidget,
@@ -412,7 +409,7 @@ void main() {
           expect(find.text('Renamed Local Chat'), findsOneWidget);
 
           // Delete session with confirmation.
-          await tester.tap(actionBtn);
+          await tester.longPress(localRow);
           await tester.pumpAndSettle();
           await tester.tap(
             find.byKey(const ValueKey<String>('home-session-action-delete')),

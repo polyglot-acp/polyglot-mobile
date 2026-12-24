@@ -261,96 +261,97 @@ void main() {
     });
   });
 
-  group('NodesSessionsScreen project folders & pagination', () {
+  group('NodesSessionsScreen unified Archipelago Studio filtering & actions', () {
     testWidgets(
-      'collapses/expands folders and preserves UI state across PdaController rebuilds',
+      'preserves selected Studio node filter across PdaController rebuilds',
       (tester) async {
         final controller = await _createPairedController();
         addTearDown(controller.dispose);
 
-        HubNodeInfo buildNode({required String secondTitle}) => HubNodeInfo(
-          nodeId: 'node-1',
-          name: 'Dev Box',
-          kind: 'desktop',
-          platform: 'windows',
-          projects: const <HubRemoteProject>[
-            HubRemoteProject(
-              id: 'p1',
-              rootPath: r'C:\Users\example\Code\demo-app',
-              displayName: 'demo-app',
-            ),
-          ],
-          sessions: <HubRemoteSession>[
-            const HubRemoteSession(
-              id: 's1',
-              nodeId: 'node-1',
-              title: 'Refactor routing',
-              agentId: 'agy',
-              status: 'idle',
-              projectId: 'p1',
-              workspacePath: r'C:\Users\example\Code\demo-app',
-              entryCount: 4,
-            ),
-            HubRemoteSession(
-              id: 's2',
-              nodeId: 'node-1',
-              title: secondTitle,
-              agentId: 'agy',
-              status: 'idle',
-              workspacePath:
-                  r'C:\Users\example\AppData\Roaming\Polyglot\scratch_workspace',
-              entryCount: 2,
-            ),
-          ],
-        );
+        List<HubNodeInfo> buildNodes({required String secondTitle}) =>
+            <HubNodeInfo>[
+              HubNodeInfo(
+                nodeId: 'node-1',
+                name: 'Dev Box',
+                kind: 'desktop',
+                platform: 'windows',
+                sessions: <HubRemoteSession>[
+                  const HubRemoteSession(
+                    id: 's1',
+                    nodeId: 'node-1',
+                    title: 'Refactor routing',
+                    agentId: 'agy',
+                    status: 'idle',
+                    projectId: 'p1',
+                    workspacePath: r'C:\Users\example\Code\demo-app',
+                    entryCount: 4,
+                  ),
+                ],
+              ),
+              HubNodeInfo(
+                nodeId: 'node-2',
+                name: 'Cloud Sandbox',
+                kind: 'cloud',
+                platform: 'linux',
+                sessions: <HubRemoteSession>[
+                  HubRemoteSession(
+                    id: 's2',
+                    nodeId: 'node-2',
+                    title: secondTitle,
+                    agentId: 'agy',
+                    status: 'idle',
+                    workspacePath: '/workspace/scratch',
+                    entryCount: 2,
+                  ),
+                ],
+              ),
+            ];
 
-        controller.setNodesForTesting(<HubNodeInfo>[
-          buildNode(secondTitle: 'Quick scratch note'),
-        ]);
+        controller.setNodesForTesting(
+          buildNodes(secondTitle: 'Quick scratch note'),
+        );
 
         await tester.pumpWidget(
           _wrapWithAerospaceTheme(NodesSessionsScreen(controller: controller)),
         );
         await tester.pumpAndSettle();
 
-        expect(find.text('demo-app'), findsOneWidget);
-        expect(find.text('General'), findsOneWidget);
         expect(find.text('Refactor routing'), findsOneWidget);
         expect(find.text('Quick scratch note'), findsOneWidget);
 
-        // Collapse demo-app folder.
-        final demoHeader = find.byKey(
-          const ValueKey<String>('folder-header-node-1-proj:p1'),
+        // Select Cloud Sandbox filter chip.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('home-filter-node-node-2')),
         );
-        await tester.tap(demoHeader);
         await tester.pumpAndSettle();
 
         expect(find.text('Refactor routing'), findsNothing);
         expect(find.text('Quick scratch note'), findsOneWidget);
 
         // Simulate heartbeat / inventory notification rebuilding the screen.
-        controller.setNodesForTesting(<HubNodeInfo>[
-          buildNode(secondTitle: 'Quick scratch note (updated)'),
-        ]);
+        controller.setNodesForTesting(
+          buildNodes(secondTitle: 'Quick scratch note (updated)'),
+        );
         await tester.pumpAndSettle();
 
-        // Collapsed state is preserved while General updates live.
+        // Selected node filter persists while live session title updates.
         expect(find.text('Refactor routing'), findsNothing);
         expect(find.text('Quick scratch note (updated)'), findsOneWidget);
 
-        // Expand demo-app back.
-        await tester.tap(demoHeader);
+        // Return to All filter chip.
+        await tester.tap(find.byKey(const ValueKey<String>('home-filter-all')));
         await tester.pumpAndSettle();
         expect(find.text('Refactor routing'), findsOneWidget);
       },
     );
 
     testWidgets(
-      'paginates sessions per folder with Show N more and Show less',
+      'lists all sessions in unified Hero + temporal directory stream without folder box truncation',
       (tester) async {
         final controller = await _createPairedController();
         addTearDown(controller.dispose);
 
+        final now = DateTime.now();
         final manySessions = List<HubRemoteSession>.generate(
           8,
           (i) => HubRemoteSession(
@@ -362,6 +363,7 @@ void main() {
             projectId: 'proj-main',
             workspacePath: '/home/example/acme-app',
             entryCount: i + 1,
+            updatedAt: now.subtract(Duration(minutes: i * 10)),
           ),
         );
 
@@ -370,13 +372,6 @@ void main() {
           name: 'Cloud Sandbox',
           kind: 'cloud',
           platform: 'linux',
-          projects: const <HubRemoteProject>[
-            HubRemoteProject(
-              id: 'proj-main',
-              rootPath: '/home/example/acme-app',
-              displayName: 'acme-app',
-            ),
-          ],
           sessions: manySessions,
         );
         controller.setNodesForTesting(<HubNodeInfo>[node]);
@@ -386,49 +381,15 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Initial cap shows first 5 sessions and hides remaining 3.
-        for (var i = 0; i < 5; i++) {
-          expect(find.text('Task #$i'), findsOneWidget);
-        }
-        expect(find.text('Task #5'), findsNothing);
-        expect(find.text('Show 3 more'), findsOneWidget);
-
-        // Tap Show 3 more -> all 8 sessions become visible + Show less appears.
-        final showMoreFinder = find.byKey(
-          const ValueKey<String>('folder-more-node-cloud-proj:proj-main'),
-        );
-        await tester.ensureVisible(showMoreFinder);
-        await tester.pumpAndSettle();
-        await tester.tap(showMoreFinder);
-        await tester.pumpAndSettle();
-
-        for (var i = 0; i < 8; i++) {
-          expect(find.text('Task #$i'), findsOneWidget);
-        }
-        expect(find.text('Show 3 more'), findsNothing);
-        expect(find.text('Show less'), findsOneWidget);
-
-        // Pagination state persists across controller rebuild notifications.
-        controller.setNodesForTesting(<HubNodeInfo>[node]);
+        expect(find.text('Task #0'), findsOneWidget);
+        await tester.drag(find.byType(ListView), const Offset(0, -350));
         await tester.pumpAndSettle();
         expect(find.text('Task #7'), findsOneWidget);
-
-        // Scroll down so Show less is within the 800x600 test viewport, then tap.
-        final showLessFinder = find.byKey(
-          const ValueKey<String>('folder-less-node-cloud-proj:proj-main'),
-        );
-        await tester.drag(find.byType(ListView), const Offset(0, -300));
-        await tester.pumpAndSettle();
-        await tester.tap(showLessFinder);
-        await tester.pumpAndSettle();
-
-        expect(find.text('Task #5'), findsNothing);
-        expect(find.text('Show 3 more'), findsOneWidget);
       },
     );
 
     testWidgets(
-      'folder + button pre-binds CreateSessionSheet to that project without toggling folder',
+      'floating + compose orb opens CreateSessionSheet bound to selected node',
       (tester) async {
         final controller = await _createPairedController();
         addTearDown(controller.dispose);
@@ -480,20 +441,17 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Tap + on Beta (the second project).
-        final betaAdd = find.byKey(
-          const ValueKey<String>('folder-add-node-1-proj:p-beta'),
+        await tester.tap(
+          find.byKey(const ValueKey<String>('home-new-chat-button')),
         );
-        await tester.tap(betaAdd);
         await tester.pumpAndSettle();
 
         expect(find.text('New Session on Lab Desktop'), findsOneWidget);
-        final workspaceField = tester.widget<DropdownButtonFormField<String>>(
+        expect(
           find.byKey(const ValueKey<String>('create-session-workspace-field')),
+          findsOneWidget,
         );
-        expect(workspaceField.initialValue, 'proj:p-beta');
 
-        // Dismiss sheet and verify Beta folder remained expanded.
         Navigator.of(tester.element(find.text('New Session on Lab Desktop')))
             .pop();
         await tester.pumpAndSettle();

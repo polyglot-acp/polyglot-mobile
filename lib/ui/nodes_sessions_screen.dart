@@ -6,32 +6,33 @@ import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../state/local_acpd_service.dart';
 import '../state/pda_controller.dart';
+import '../state/pda_session_mirror.dart';
 import '../state/pda_settings_store.dart';
 import 'chat_screen.dart';
 import 'project_folder_groups.dart';
 import 'sheets/local_providers_sheet.dart';
 import 'sheets/settings_sheet.dart';
+import 'widgets/aerospace_controls.dart';
+import 'widgets/archipelago_home_widgets.dart';
 import 'widgets/create_session_sheet.dart';
-import 'widgets/home_session_widgets.dart';
+import 'widgets/floating_island.dart';
 import 'widgets/liquid_spring_physics.dart';
-import 'widgets/living_room_home.dart';
 import 'widgets/polyglot_surface_theme.dart';
 import 'widgets/room_style.dart';
+import 'widgets/session_action_dialogs.dart';
 
-part 'nodes_sessions_screen_folders.dart';
-
-/// Main Mission Control screen listing online Cloud Sandbox and Desktop Nodes
-/// with their remote sessions organized into collapsible Aerospace Project
-/// Folders.
+/// Unified Archipelago Home screen merging Room and Studio into ONE `Scaffold`,
+/// ONE `ScrollController`, and ONE canonical session stream (`Room ⊆ Studio`).
 ///
-/// Pagination architecture:
-/// - **Transcript pagination** (`session.entries.page`) is already shared via
-///   `polyglot_core`'s `HubClientTransportRpc.fetchRemoteSessionEntriesPage`,
-///   `PdaController.loadOlderEntries`, and `ChatScreen` (not duplicated here).
-/// - **Session & folder list pagination** is implemented at the UI layer below
-///   (per-folder visible cap + `Show N more` / `Show less`, and per-node folder
-///   cap) over the node inventory delivered by `GET /v1/nodes` and
-///   `node.inventory`.
+/// - **Tier 1 (Micro Chrome Orbs):** Soft top darkroom gradient scrim, floating
+///   title pill with unclipped top-level pull-down lamp cord switch, independent
+///   `[⚙]` Settings and `[+]` Compose orbs (zero overlapping bottom-right FAB),
+///   plus staggered Studio Search & Node Filter Chip islands via [IslandReveal].
+/// - **Tier 2 (Focal Anchor):** Single elevated [ArchipelagoHeroIsland] at the
+///   top of the stream with a `3px` left prism/accent spine and cached excerpt.
+/// - **Tier 3 (Open Darkroom Sky):** Frameless editorial rows grouped under
+///   `Today` / `Yesterday` / `Earlier` temporal chapters with ultra-faint
+///   hairline dividers.
 final class NodesSessionsScreen extends StatefulWidget {
   const NodesSessionsScreen({super.key, required this.controller});
 
@@ -42,22 +43,14 @@ final class NodesSessionsScreen extends StatefulWidget {
 }
 
 final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
-  /// Explicit user expand/collapse overrides keyed by `<nodeId>::<folderId>`.
-  /// Absent keys default to expanded when the folder contains sessions and
-  /// collapsed when the folder is empty.
-  final Map<String, bool> _folderExpandedOverrides = <String, bool>{};
-
-  /// Per-folder visible session caps keyed by `<nodeId>::<folderId>`.
-  final Map<String, int> _folderVisibleLimits = <String, int>{};
-
-  /// Per-node visible project folder caps keyed by `<nodeId>`.
-  final Map<String, int> _nodeVisibleFolderLimits = <String, int>{};
-
-  /// Node IDs whose "Empty workspaces" footer is currently expanded.
-  final Set<String> _expandedEmptyFolderNodes = <String>{};
-
+  final ScrollController _scrollController = ScrollController();
   final TextEditingController _searchController = TextEditingController();
+  final LiquidPullOverlayController _pullOverlayController =
+      LiquidPullOverlayController();
+  final GlobalKey _stackKey = GlobalKey();
+
   String _searchQuery = '';
+  String _selectedNodeFilter = ArchipelagoFilterChipStrip.filterAll;
   late Listenable _homeListenable;
 
   PdaController get _controller => widget.controller;
@@ -84,77 +77,127 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
 
   @override
   void dispose() {
+    _scrollController.dispose();
     _searchController.dispose();
+    _pullOverlayController.dispose();
     super.dispose();
   }
 
-  String _folderStateKey(String nodeId, String folderId) =>
-      '$nodeId::$folderId';
+  static bool _isLocalNode(HubNodeInfo node) =>
+      node.kind.trim().toLowerCase() == 'local' ||
+      node.nodeId.trim() == kLocalPhoneNodeId;
 
-  bool _isFolderExpanded(String nodeId, NodeProjectFolderGroup folder) {
-    if (_searchQuery.trim().isNotEmpty) return true;
-    final key = _folderStateKey(nodeId, folder.id);
-    return _folderExpandedOverrides[key] ?? folder.sessions.isNotEmpty;
-  }
-
-  bool _sessionMatchesQuery(
+  ArchipelagoSessionItem _projectSession(
     HubNodeInfo node,
-    NodeProjectFolderGroup folder,
     HubRemoteSession session,
-    String queryLower,
   ) {
     final mirror = _controller.mirrorFor(node.nodeId, session.id);
-    final title = (mirror?.header?.title ?? session.title).toLowerCase();
-    if (title.contains(queryLower)) return true;
-    if (folder.displayName.toLowerCase().contains(queryLower)) return true;
-    if (session.workspacePath.toLowerCase().contains(queryLower)) return true;
-    if (session.agentId.toLowerCase().contains(queryLower)) return true;
-    final model =
-        (mirror?.header?.currentModelLabel ?? session.currentModelLabel ?? '')
-            .toLowerCase();
-    if (model.contains(queryLower)) return true;
-    final branch = (session.worktreeBranch ?? '').toLowerCase();
-    if (branch.contains(queryLower)) return true;
+    final resolved = _controller.resolveRunStatus(node.nodeId, session.id);
+    final liveHeader = mirror?.header;
+
+    final liveTitle = liveHeader?.title.trim();
+    final title = (liveTitle != null && liveTitle.isNotEmpty)
+        ? liveTitle
+        : (session.title.trim().isEmpty
+              ? 'Untitled conversation'
+              : session.title.trim());
+
+    final liveUpdatedAt = liveHeader?.updatedAt;
+    final updatedAt =
+        (liveUpdatedAt != null &&
+            (session.updatedAt == null ||
+                liveUpdatedAt.isAfter(session.updatedAt!)))
+        ? liveUpdatedAt
+        : session.updatedAt;
+
+    final needsApproval =
+        isSessionNeedsAction(session) ||
+        (mirror != null && mirror.pendingApprovals.isNotEmpty) ||
+        resolved.phase == PdaRunPhase.needsApproval;
+    final isActive =
+        !needsApproval && (isSessionRunning(session) || resolved.isActive);
+    final isError =
+        resolved.phase == PdaRunPhase.error || session.status == 'error';
+
+    final liveModel = liveHeader?.currentModelLabel?.trim();
+    final modelLabel = (liveModel != null && liveModel.isNotEmpty)
+        ? liveModel
+        : (session.currentModelLabel?.trim().isNotEmpty ?? false)
+        ? session.currentModelLabel!.trim()
+        : (session.agentId.trim().isNotEmpty ? session.agentId.trim() : null);
+
+    final rawWorkspace = formatCrossPlatformWorkspaceName(
+      session.workspacePath,
+    );
+    final workspaceLabel =
+        rawWorkspace.isNotEmpty && rawWorkspace != 'Scratch'
+        ? rawWorkspace
+        : null;
+    final branch = session.worktreeBranch?.trim();
+    final branchLabel = (branch != null && branch.isNotEmpty) ? branch : null;
+
+    return ArchipelagoSessionItem(
+      node: node,
+      session: session,
+      title: title,
+      updatedAt: updatedAt,
+      isLocal: _isLocalNode(node),
+      isPinned: session.pinned,
+      isActive: isActive,
+      needsApproval: needsApproval,
+      isError: isError,
+      excerpt: _controller.latestSessionPreview(node.nodeId, session.id),
+      modelLabel: modelLabel,
+      workspaceLabel: workspaceLabel,
+      branchLabel: branchLabel,
+    );
+  }
+
+  static int _compareItems(ArchipelagoSessionItem a, ArchipelagoSessionItem b) {
+    if (a.isPinned != b.isPinned) return a.isPinned ? -1 : 1;
+    final aTime = a.updatedAt?.millisecondsSinceEpoch ?? -1;
+    final bTime = b.updatedAt?.millisecondsSinceEpoch ?? -1;
+    if (aTime != bTime) return bTime.compareTo(aTime);
+    if (a.isLocal != b.isLocal) return a.isLocal ? -1 : 1;
+    return a.title.toLowerCase().compareTo(b.title.toLowerCase());
+  }
+
+  bool _matchesQuery(ArchipelagoSessionItem item, String queryLower) {
+    if (queryLower.isEmpty) return true;
+    if (item.title.toLowerCase().contains(queryLower)) return true;
+    if (item.node.name.toLowerCase().contains(queryLower)) return true;
+    if ((item.excerpt ?? '').toLowerCase().contains(queryLower)) return true;
+    if ((item.modelLabel ?? '').toLowerCase().contains(queryLower)) return true;
+    if ((item.workspaceLabel ?? '').toLowerCase().contains(queryLower)) {
+      return true;
+    }
+    if ((item.branchLabel ?? '').toLowerCase().contains(queryLower)) {
+      return true;
+    }
+    if (item.session.workspacePath.toLowerCase().contains(queryLower)) {
+      return true;
+    }
+    if (item.session.agentId.toLowerCase().contains(queryLower)) return true;
     return false;
   }
 
-  List<NodeProjectFolderGroup> _filterFoldersForQuery(
-    HubNodeInfo node,
-    List<NodeProjectFolderGroup> folders,
-    String queryLower,
-  ) {
-    if (queryLower.isEmpty) return folders;
-    final out = <NodeProjectFolderGroup>[];
-    for (final folder in folders) {
-      final matched = folder.sessions
-          .where((s) => _sessionMatchesQuery(node, folder, s, queryLower))
-          .toList(growable: false);
-      if (matched.isNotEmpty) {
-        out.add(
-          NodeProjectFolderGroup(
-            id: folder.id,
-            displayName: folder.displayName,
-            sessions: matched,
-            project: folder.project,
-            workspacePath: folder.workspacePath,
-            isGeneral: folder.isGeneral,
-            pinned: folder.pinned,
-          ),
-        );
+  HubNodeInfo? _defaultNewChatNode(
+    List<HubNodeInfo> nodes, {
+    required bool isRoomMode,
+  }) {
+    if (!isRoomMode &&
+        _selectedNodeFilter != ArchipelagoFilterChipStrip.filterAll) {
+      for (final node in nodes) {
+        if (node.nodeId == _selectedNodeFilter && node.online) {
+          return node;
+        }
       }
     }
-    return out;
-  }
-
-  HubNodeInfo? _defaultNewChatNode(List<HubNodeInfo> nodes) {
     HubNodeInfo? firstOnline;
     for (final node in nodes) {
       if (!node.online) continue;
       firstOnline ??= node;
-      final isLocal =
-          node.kind.toLowerCase() == 'local' ||
-          node.nodeId == kLocalPhoneNodeId;
-      if (isLocal && node.agents.isNotEmpty) return node;
+      if (_isLocalNode(node) && node.agents.isNotEmpty) return node;
     }
     for (final node in nodes) {
       if (node.online && node.agents.isNotEmpty) return node;
@@ -162,62 +205,59 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
     return firstOnline;
   }
 
-  void _handleNewChatFab(BuildContext context, List<HubNodeInfo> nodes) {
-    final target = _defaultNewChatNode(nodes);
+  void _handleNewChat(
+    BuildContext context,
+    List<HubNodeInfo> nodes, {
+    required bool isRoomMode,
+  }) {
+    final target = _defaultNewChatNode(nodes, isRoomMode: isRoomMode);
     if (target == null) return;
-    final isLocal =
-        target.kind.toLowerCase() == 'local' ||
-        target.nodeId == kLocalPhoneNodeId;
-    if (isLocal && target.agents.isEmpty) {
+    if (_isLocalNode(target) && target.agents.isEmpty) {
       showLocalProvidersSheet(context, _controller);
       return;
     }
     unawaited(_showCreateSessionSheet(context, target));
   }
 
-  void _toggleFolderExpanded(String nodeId, NodeProjectFolderGroup folder) {
-    final key = _folderStateKey(nodeId, folder.id);
-    final currentlyExpanded = _isFolderExpanded(nodeId, folder);
-    setState(() {
-      _folderExpandedOverrides[key] = !currentlyExpanded;
-    });
+  void _openSession(BuildContext context, String nodeId, String sessionId) {
+    _controller.subscribeSession(nodeId, sessionId);
+    unawaited(
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => ChatScreen(
+            controller: _controller,
+            nodeId: nodeId,
+            sessionId: sessionId,
+          ),
+        ),
+      ),
+    );
   }
 
-  int _visibleSessionLimit(String nodeId, String folderId) =>
-      _folderVisibleLimits[_folderStateKey(nodeId, folderId)] ??
-      kDefaultVisibleSessionsPerFolder;
-
-  void _showMoreSessions(String nodeId, String folderId) {
-    final key = _folderStateKey(nodeId, folderId);
-    final current =
-        _folderVisibleLimits[key] ?? kDefaultVisibleSessionsPerFolder;
-    setState(() {
-      _folderVisibleLimits[key] = current + kFolderSessionsPageSize;
-    });
+  Future<void> _showCreateSessionSheet(
+    BuildContext context,
+    HubNodeInfo node,
+  ) async {
+    final created = await showCreateSessionSheet(
+      context,
+      controller: _controller,
+      node: node,
+    );
+    if (created != null && context.mounted) {
+      _openSession(context, node.nodeId, created.id);
+    }
   }
 
-  void _collapseExtraSessions(String nodeId, String folderId) {
-    final key = _folderStateKey(nodeId, folderId);
-    setState(() {
-      _folderVisibleLimits.remove(key);
-    });
-  }
-
-  int _visibleFolderLimit(String nodeId) =>
-      _nodeVisibleFolderLimits[nodeId] ?? kDefaultVisibleFoldersPerNode;
-
-  void _showMoreFolders(String nodeId) {
-    final current =
-        _nodeVisibleFolderLimits[nodeId] ?? kDefaultVisibleFoldersPerNode;
-    setState(() {
-      _nodeVisibleFolderLimits[nodeId] = current + kNodeFoldersPageSize;
-    });
-  }
-
-  void _collapseExtraFolders(String nodeId) {
-    setState(() {
-      _nodeVisibleFolderLimits.remove(nodeId);
-    });
+  void _showSessionActions(BuildContext context, ArchipelagoSessionItem item) {
+    unawaited(
+      showHomeSessionActionsSheet(
+        context,
+        controller: _controller,
+        node: item.node,
+        session: item.session,
+        currentTitle: item.title,
+      ),
+    );
   }
 
   Future<void> _handleRefresh() async {
@@ -235,254 +275,399 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
     return ListenableBuilder(
       listenable: _homeListenable,
       builder: (context, _) {
+        final colors = context.colors;
         final roomStyle = RoomStyle.fromPack(
           _controller.roomPack,
           brightness: Theme.of(context).brightness,
         );
-        final isLivingRoom = _controller.isRoomMode;
+        final isRoomMode = _controller.isRoomMode;
+        final surface = context.surfaceThemeFor(
+          isRoomMode: isRoomMode,
+          roomStyle: roomStyle,
+        );
         final nodes = _controller.nodes;
-        final fabTarget = _defaultNewChatNode(nodes);
-        final disableAnimations = MediaQuery.disableAnimationsOf(context);
-        return AnimatedSwitcher(
-          duration: disableAnimations
-              ? Duration.zero
-              : roomStyle.transitionDuration,
-          switchInCurve: Curves.easeOutQuart,
-          switchOutCurve: Curves.easeOutQuart,
-          child: isLivingRoom
-              ? LivingRoomHome(
-                  key: const ValueKey<String>('home-face-room'),
-                  controller: _controller,
-                  roomStyle: roomStyle,
-                  onToggleStudio: () => unawaited(
-                    _controller.setUiMode(PdaSettings.uiModeStudio),
+        final connState = _controller.connectionState;
+        final isLocalOnly = !_controller.isPaired && _controller.localOnlyMode;
+
+        // Canonical session projection (ONE stream; Room ⊆ Studio).
+        HubNodeInfo? localNode;
+        final canonicalItems = <ArchipelagoSessionItem>[];
+        for (final node in nodes) {
+          if (_isLocalNode(node)) localNode = node;
+          for (final session in node.sessions) {
+            canonicalItems.add(_projectSession(node, session));
+          }
+        }
+        canonicalItems.sort(_compareItems);
+
+        // Validate active Studio filter against current node inventory.
+        final effectiveNodeFilter =
+            (_selectedNodeFilter == ArchipelagoFilterChipStrip.filterAll ||
+                nodes.any((n) => n.nodeId == _selectedNodeFilter))
+            ? _selectedNodeFilter
+            : ArchipelagoFilterChipStrip.filterAll;
+        final queryLower = isRoomMode ? '' : _searchQuery.trim().toLowerCase();
+
+        // Project Room ⊆ Studio cleanly from the exact same canonical list.
+        final visibleItems = isRoomMode
+            ? canonicalItems
+                  .where((item) => item.isLocal || item.isPinned)
+                  .toList(growable: false)
+            : canonicalItems
+                  .where((item) {
+                    if (effectiveNodeFilter !=
+                            ArchipelagoFilterChipStrip.filterAll &&
+                        item.node.nodeId != effectiveNodeFilter) {
+                      return false;
+                    }
+                    return _matchesQuery(item, queryLower);
+                  })
+                  .toList(growable: false);
+
+        final hiddenRemoteCount = isRoomMode
+            ? canonicalItems.length - visibleItems.length
+            : 0;
+
+        final anyActive = canonicalItems.any(
+          (i) => i.isActive || i.needsApproval,
+        );
+        final isConnecting =
+            !isLocalOnly && connState == HubRelayConnectionState.connecting;
+        final isConnectionError =
+            !isLocalOnly && connState == HubRelayConnectionState.error;
+        final isOffline =
+            !isLocalOnly &&
+            nodes.isEmpty &&
+            (connState == HubRelayConnectionState.disconnected ||
+                connState == HubRelayConnectionState.error);
+
+        final statusDotColor = isRoomMode
+            ? (isConnectionError
+                  ? colors.statusDanger
+                  : isConnecting
+                  ? roomStyle.accentWarm
+                  : (isOffline ||
+                        (!isLocalOnly &&
+                            localNode == null &&
+                            connState == HubRelayConnectionState.disconnected))
+                  ? roomStyle.inkMuted
+                  : roomStyle.accentWarm)
+            : (isLocalOnly
+                  ? colors.statusOk
+                  : switch (connState) {
+                      HubRelayConnectionState.connected => colors.statusOk,
+                      HubRelayConnectionState.connecting =>
+                        colors.accentSecondary,
+                      HubRelayConnectionState.error => colors.statusDanger,
+                      HubRelayConnectionState.disconnected => colors.textMuted,
+                    });
+
+        final headerTitle = roomStyle.text('home.title', fallback: 'Polyglot');
+        final roomDefaultSubtitle = isLocalOnly
+            ? 'Ready'
+            : switch (connState) {
+                HubRelayConnectionState.connected =>
+                  nodes.length > 1 ? '${nodes.length} devices' : 'Ready',
+                HubRelayConnectionState.connecting => 'Connecting…',
+                HubRelayConnectionState.error => 'Reconnecting…',
+                HubRelayConnectionState.disconnected =>
+                  localNode != null ? 'Ready on phone' : 'Offline',
+              };
+        final roomHealthy =
+            isLocalOnly ||
+            connState == HubRelayConnectionState.connected ||
+            (localNode != null &&
+                connState == HubRelayConnectionState.disconnected);
+        final studioStatusLabel = isLocalOnly
+            ? 'Local'
+            : switch (connState) {
+                HubRelayConnectionState.connected => 'Connected',
+                HubRelayConnectionState.connecting => 'Connecting…',
+                HubRelayConnectionState.error => 'Reconnecting',
+                HubRelayConnectionState.disconnected => 'Offline',
+              };
+        final subtitle = isRoomMode
+            ? (roomHealthy
+                  ? roomStyle.text(
+                      'home.subtitle',
+                      fallback: roomDefaultSubtitle,
+                    )
+                  : roomDefaultSubtitle)
+            : 'Studio · $studioStatusLabel · ${nodes.length} device${nodes.length == 1 ? '' : 's'}';
+
+        final newTarget = _defaultNewChatNode(nodes, isRoomMode: isRoomMode);
+        final newChatLabel = isRoomMode
+            ? roomStyle.text('home.new_room', fallback: 'New chat')
+            : 'New chat';
+
+        final topInset = MediaQuery.paddingOf(context).top;
+        final bottomInset = MediaQuery.paddingOf(context).bottom;
+        final textScale = MediaQuery.textScalerOf(context).scale(14.0) / 14.0;
+        final extraTextHeight = ((textScale - 1.0).clamp(0.0, 1.5)) * 26.0;
+        final topClearance =
+            topInset + kArchipelagoTopBarHeight + 8 + extraTextHeight;
+
+        return Scaffold(
+          key: const ValueKey<String>('home-archipelago-scaffold'),
+          backgroundColor: surface.paperBackground,
+          body: Stack(
+            key: _stackKey,
+            children: [
+              RefreshIndicator(
+                color: isRoomMode ? roomStyle.accentWarm : colors.accentPrimary,
+                backgroundColor: surface.cardSurface,
+                edgeOffset: topClearance,
+                onRefresh: _handleRefresh,
+                child: ListView(
+                  key: const ValueKey<String>('home-archipelago-list'),
+                  controller: _scrollController,
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  padding: EdgeInsets.fromLTRB(
+                    16,
+                    topClearance,
+                    16,
+                    bottomInset + 36,
                   ),
-                  onOpenSettings: () => _showSettingsSheet(context),
-                  onOpenSession: (nodeId, sessionId) =>
-                      _openSession(context, nodeId, sessionId),
-                  onNewChat: fabTarget == null
-                      ? null
-                      : () => _handleNewChatFab(context, nodes),
-                  onRefresh: _handleRefresh,
-                  onOpenProviders: () =>
-                      showLocalProvidersSheet(context, _controller),
-                )
-              : KeyedSubtree(
-                  key: const ValueKey<String>('home-face-studio'),
-                  child: _buildStudioScaffold(context, roomStyle),
+                  children: [
+                    // Studio staggered floating chrome (Search + Node Filters).
+                    ArchipelagoSearchIsland(
+                      controller: _searchController,
+                      query: _searchQuery,
+                      surface: surface,
+                      onChanged: (value) =>
+                          setState(() => _searchQuery = value),
+                      onClear: () {
+                        _searchController.clear();
+                        setState(() => _searchQuery = '');
+                      },
+                    ).withIslandReveal(
+                      visible: !isRoomMode,
+                      staggerOrder: 0,
+                    ),
+                    ArchipelagoFilterChipStrip(
+                      nodes: nodes,
+                      selectedFilter: effectiveNodeFilter,
+                      surface: surface,
+                      onSelect: (id) =>
+                          setState(() => _selectedNodeFilter = id),
+                    ).withIslandReveal(
+                      visible: !isRoomMode && nodes.isNotEmpty,
+                      staggerOrder: 1,
+                    ),
+                    if (!isRoomMode &&
+                        !isLocalOnly &&
+                        connState != HubRelayConnectionState.connected)
+                      _buildConnectionBanner(context, surface),
+                    if (visibleItems.isEmpty)
+                      _buildEmptyBody(
+                        context,
+                        surface: surface,
+                        roomStyle: roomStyle,
+                        isRoomMode: isRoomMode,
+                        localNode: localNode,
+                        nodes: nodes,
+                        isConnecting: isConnecting && nodes.isEmpty,
+                        isOffline: isOffline,
+                        isConnectionError: isConnectionError,
+                        isSearching: queryLower.isNotEmpty,
+                        hasActiveNodeFilter:
+                            !isRoomMode &&
+                            effectiveNodeFilter !=
+                                ArchipelagoFilterChipStrip.filterAll,
+                        hiddenRemoteCount: hiddenRemoteCount,
+                        hasNewTarget: newTarget != null,
+                      )
+                    else ...[
+                      // Tier 2: Single focal Hero Island at top of stream.
+                      ArchipelagoHeroIsland(
+                        item: visibleItems.first,
+                        surface: surface,
+                        roomStyle: roomStyle,
+                        isRoomMode: isRoomMode,
+                        canManage: _controller.canManageSession(
+                          visibleItems.first.node.nodeId,
+                        ),
+                        onTap: () => _openSession(
+                          context,
+                          visibleItems.first.node.nodeId,
+                          visibleItems.first.session.id,
+                        ),
+                        onLongPress: () =>
+                            _showSessionActions(context, visibleItems.first),
+                      ),
+                      // Tier 3: Open darkroom sky temporal directory below Hero.
+                      ..._buildTemporalDirectory(
+                        context,
+                        items: visibleItems.sublist(1),
+                        surface: surface,
+                        roomStyle: roomStyle,
+                        isRoomMode: isRoomMode,
+                      ),
+                      if (isRoomMode && hiddenRemoteCount > 0)
+                        _buildQuietRemoteCue(
+                          context,
+                          surface: surface,
+                          roomStyle: roomStyle,
+                          count: hiddenRemoteCount,
+                        ),
+                    ],
+                    if (isRoomMode && roomStyle.hasFooterDecoration)
+                      RoomFooterMark(roomStyle: roomStyle),
+                  ],
                 ),
+              ),
+              // Tier 1 decoupled floating top archipelago.
+              Positioned(
+                left: 0,
+                right: 0,
+                top: 0,
+                child: ArchipelagoTopBar(
+                  surface: surface,
+                  roomStyle: roomStyle,
+                  isRoomMode: isRoomMode,
+                  title: headerTitle,
+                  subtitle: subtitle,
+                  statusDotColor: statusDotColor,
+                  statusPulsing: isConnecting || anyActive,
+                  pullOverlayController: _pullOverlayController,
+                  stackKey: _stackKey,
+                  onToggleMode: () => unawaited(_controller.toggleUiMode()),
+                  onOpenSettings: () =>
+                      showPdaSettingsSheet(context, _controller),
+                  onNewChat: newTarget == null
+                      ? null
+                      : () => _handleNewChat(
+                          context,
+                          nodes,
+                          isRoomMode: isRoomMode,
+                        ),
+                  newChatLabel: newChatLabel,
+                ),
+              ),
+              // Unclipped top-level teardrop lamp cord overlay.
+              LiquidPullTeardropOverlay(
+                controller: _pullOverlayController,
+                idleColor: isRoomMode ? roomStyle.inkMuted : colors.textMuted,
+                armedColor: isRoomMode
+                    ? colors.accentPrimary
+                    : roomStyle.accentWarm,
+                beadHighlightColor: surface.paperBackground,
+              ),
+            ],
+          ),
         );
       },
     );
   }
 
-  Widget _buildStudioScaffold(BuildContext context, RoomStyle roomStyle) {
-    final colors = context.colors;
-    final state = _controller.connectionState;
-    final isLocalOnly = !_controller.isPaired && _controller.localOnlyMode;
-    final nodes = _controller.nodes;
-    final statusColor = isLocalOnly
-        ? colors.statusOk
-        : switch (state) {
-            HubRelayConnectionState.connected => colors.statusOk,
-            HubRelayConnectionState.connecting => colors.accentSecondary,
-            HubRelayConnectionState.error => colors.statusDanger,
-            HubRelayConnectionState.disconnected => colors.textMuted,
-          };
-    final statusLabel = isLocalOnly
-        ? 'Local Mode'
-        : switch (state) {
-            HubRelayConnectionState.connected => 'Connected',
-            HubRelayConnectionState.connecting => 'Connecting…',
-            HubRelayConnectionState.error => 'Reconnecting',
-            HubRelayConnectionState.disconnected => 'Offline',
-          };
+  List<Widget> _buildTemporalDirectory(
+    BuildContext context, {
+    required List<ArchipelagoSessionItem> items,
+    required PolyglotSurfaceTheme surface,
+    required RoomStyle roomStyle,
+    required bool isRoomMode,
+  }) {
+    if (items.isEmpty) return const <Widget>[];
+    final now = DateTime.now();
+    final grouped = <ArchipelagoTemporalBucket, List<ArchipelagoSessionItem>>{};
+    for (final item in items) {
+      final bucket = classifyArchipelagoTemporalBucket(
+        item.updatedAt,
+        now: now,
+      );
+      grouped.putIfAbsent(bucket, () => <ArchipelagoSessionItem>[]).add(item);
+    }
 
-    final queryLower = _searchQuery.trim().toLowerCase();
-    final isSearching = queryLower.isNotEmpty;
-    final filteredNodeEntries =
-        <({HubNodeInfo node, List<NodeProjectFolderGroup> folders})>[
-          for (final node in nodes)
-            () {
-              final all = groupNodeSessionsIntoFolders(node);
-              final filtered = _filterFoldersForQuery(node, all, queryLower);
-              return (node: node, folders: filtered);
-            }(),
-        ];
-    final visibleEntries = isSearching
-        ? filteredNodeEntries
-              .where((e) => e.folders.isNotEmpty)
-              .toList(growable: false)
-        : filteredNodeEntries;
-    final fabTarget = _defaultNewChatNode(nodes);
-    final surface = context.surfaceThemeFor(
-      isRoomMode: false,
-      roomStyle: roomStyle,
-    );
+    final widgets = <Widget>[];
+    for (final bucket in ArchipelagoTemporalBucket.values) {
+      final bucketItems = grouped[bucket];
+      if (bucketItems == null || bucketItems.isEmpty) continue;
+      if (widgets.isNotEmpty) {
+        widgets.add(const SizedBox(height: 14));
+      }
+      widgets.add(
+        ArchipelagoTemporalHeader(bucket: bucket, surface: surface),
+      );
+      for (var i = 0; i < bucketItems.length; i++) {
+        final item = bucketItems[i];
+        widgets.add(
+          ArchipelagoDirectoryRow(
+            item: item,
+            surface: surface,
+            roomStyle: roomStyle,
+            isRoomMode: isRoomMode,
+            canManage: _controller.canManageSession(item.node.nodeId),
+            showDivider: i < bucketItems.length - 1,
+            onTap: () => _openSession(context, item.node.nodeId, item.session.id),
+            onLongPress: () => _showSessionActions(context, item),
+          ),
+        );
+      }
+    }
+    return widgets;
+  }
 
-    return Scaffold(
-      backgroundColor: surface.paperBackground,
-      appBar: LiquidAppBarPullSwitch(
-        key: const ValueKey<String>('home-studio-pull-switch'),
-        isRoomMode: false,
-        idleColor: colors.textMuted,
-        armedColor: roomStyle.accentWarm,
-        beadHighlightColor: surface.paperBackground,
-        onToggleMode: () => unawaited(_controller.toggleUiMode()),
-        child: AppBar(
-          backgroundColor: surface.paperBackground,
-          surfaceTintColor: Colors.transparent,
-          elevation: 0,
-          titleSpacing: 16,
-          title: Semantics(
-            header: true,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Polyglot PDA',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: PolyglotTypography.displayTitle(surface.inkPrimary),
+  Widget _buildQuietRemoteCue(
+    BuildContext context, {
+    required PolyglotSurfaceTheme surface,
+    required RoomStyle roomStyle,
+    required int count,
+  }) {
+    final label =
+        '$count remote conversation${count == 1 ? '' : 's'} in Studio';
+    return Padding(
+      padding: const EdgeInsets.only(top: 18),
+      child: Center(
+        child: Semantics(
+          button: true,
+          label: '$label, tap to switch to Studio mode',
+          child: InkWell(
+            key: const ValueKey<String>('home-room-remote-cue'),
+            borderRadius: BorderRadius.circular(999),
+            onTap: () => unawaited(
+              _controller.setUiMode(PdaSettings.uiModeStudio),
+            ),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 44),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 10,
                 ),
-                const SizedBox(height: 1),
-                Row(
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    StatusDot(
-                      color: statusColor,
-                      size: 6,
-                      pulsing: state == HubRelayConnectionState.connecting,
+                    Icon(
+                      Icons.devices_other_rounded,
+                      size: 13.5,
+                      color: surface.inkMuted,
                     ),
                     const SizedBox(width: 6),
-                    Flexible(
-                      child: Text(
-                        '$statusLabel · ${nodes.length} device${nodes.length == 1 ? '' : 's'}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: PolyglotTypography.monoBadge(
-                          surface.inkMuted,
-                          size: 10.5,
-                        ),
+                    Text(
+                      label,
+                      style: PolyglotTypography.uiLabel(
+                        surface.inkMuted,
+                        size: 12,
                       ),
                     ),
                   ],
                 ),
-              ],
-            ),
-          ),
-          actions: [
-            Semantics(
-              button: true,
-              label: 'Refresh nodes',
-              child: IconButton(
-                tooltip: 'Refresh nodes',
-                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-                icon: Icon(
-                  Icons.refresh_rounded,
-                  size: 20,
-                  color: surface.inkSecondary,
-                ),
-                onPressed: () => unawaited(_controller.refreshNodes()),
               ),
-            ),
-            Semantics(
-              button: true,
-              label: 'Settings',
-              child: IconButton(
-                key: const ValueKey<String>('home-settings-button'),
-                tooltip: 'Settings',
-                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-                icon: Icon(
-                  Icons.settings_outlined,
-                  size: 20,
-                  color: surface.inkSecondary,
-                ),
-                onPressed: () => _showSettingsSheet(context),
-              ),
-            ),
-            const SizedBox(width: 6),
-          ],
-          bottom: PreferredSize(
-            preferredSize: const Size.fromHeight(1),
-            child: Divider(
-              height: 1,
-              thickness: 1,
-              color: surface.hairlineBorder,
             ),
           ),
         ),
-      ),
-      floatingActionButton: fabTarget == null
-          ? null
-          : Semantics(
-              button: true,
-              label: 'New Chat',
-              child: FloatingActionButton.extended(
-                key: const ValueKey<String>('home-new-chat-fab'),
-                backgroundColor: colors.accentPrimary,
-                foregroundColor: colors.accentOnPrimary,
-                elevation: 2,
-                onPressed: () => _handleNewChatFab(context, nodes),
-                icon: const Icon(Icons.add_rounded, size: 20),
-                label: const Text('New Chat'),
-              ),
-            ),
-      body: Column(
-        children: [
-          if (!isLocalOnly && state != HubRelayConnectionState.connected)
-            _buildConnectionBanner(context),
-          if (nodes.isNotEmpty || isSearching)
-            HomeSearchBar(
-              controller: _searchController,
-              query: _searchQuery,
-              onChanged: (value) => setState(() => _searchQuery = value),
-              onClear: () {
-                _searchController.clear();
-                setState(() => _searchQuery = '');
-              },
-            ),
-          Expanded(
-            child: RefreshIndicator(
-              color: colors.accentPrimary,
-              backgroundColor: colors.bgElevated,
-              onRefresh: _handleRefresh,
-              child: nodes.isEmpty
-                  ? _buildEmptyState(context)
-                  : visibleEntries.isEmpty
-                  ? _buildNoSearchMatches(context)
-                  : ListView.builder(
-                      physics: const AlwaysScrollableScrollPhysics(),
-                      padding: const EdgeInsets.fromLTRB(14, 10, 14, 88),
-                      itemCount: visibleEntries.length,
-                      itemBuilder: (context, index) => _buildNodeSection(
-                        context,
-                        visibleEntries[index].node,
-                        folders: visibleEntries[index].folders,
-                        isSearching: isSearching,
-                      ),
-                    ),
-            ),
-          ),
-        ],
       ),
     );
   }
 
-  Widget _buildConnectionBanner(BuildContext context) {
+  Widget _buildConnectionBanner(
+    BuildContext context,
+    PolyglotSurfaceTheme surface,
+  ) {
     final colors = context.colors;
     final error = _controller.connectionError;
-    return Container(
-      margin: const EdgeInsets.fromLTRB(14, 10, 14, 4),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-      decoration: BoxDecoration(
-        color: colors.bgElevated,
-        borderRadius: BorderRadius.circular(11),
-        border: Border.all(
-          color: _controller.connectionState == HubRelayConnectionState.error
-              ? colors.statusDanger
-              : colors.borderSubtle,
-        ),
-      ),
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
       child: Row(
         children: [
           Expanded(
@@ -492,7 +677,10 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
                   : 'Waiting for Relay Hub connection…',
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
-              style: PolyglotTypography.uiLabel(colors.textSecondary, size: 12),
+              style: PolyglotTypography.uiLabel(
+                surface.inkSecondary,
+                size: 12,
+              ),
             ),
           ),
           const SizedBox(width: 8),
@@ -508,257 +696,263 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
             ),
           ),
         ],
+      ).asFloatingIsland(
+        borderRadius: BorderRadius.circular(14),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+        elevation: 4.0,
+        backgroundColor: surface.cardSurface,
+        borderColor: _controller.connectionState == HubRelayConnectionState.error
+            ? colors.statusDanger.withValues(alpha: 0.5)
+            : surface.hairlineBorder,
       ),
     );
   }
 
-  Widget _buildEmptyState(BuildContext context) {
-    final colors = context.colors;
-    return ListView(
-      physics: const AlwaysScrollableScrollPhysics(),
-      padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 64),
-      children: [
-        Icon(Icons.hub_outlined, size: 42, color: colors.textMuted),
-        const SizedBox(height: 14),
-        Text(
-          'No online nodes yet',
-          textAlign: TextAlign.center,
-          style: PolyglotTypography.displayTitle(colors.textPrimary),
-        ),
-        const SizedBox(height: 8),
-        Text(
-          'Bring a Cloud Sandbox or Desktop Polyglot Node online on this Relay Hub, then pull down to refresh.',
-          textAlign: TextAlign.center,
-          style: PolyglotTypography.body(colors.textSecondary, size: 14),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildNoSearchMatches(BuildContext context) {
-    final colors = context.colors;
-    return ListView(
-      physics: const AlwaysScrollableScrollPhysics(),
-      padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 56),
-      children: [
-        Icon(Icons.search_off_rounded, size: 40, color: colors.textMuted),
-        const SizedBox(height: 12),
-        Text(
-          'No chats match "${_searchQuery.trim()}"',
-          textAlign: TextAlign.center,
-          style: PolyglotTypography.uiLabel(
-            colors.textPrimary,
-            size: 15,
-            weight: FontWeight.w600,
-          ),
-        ),
-        const SizedBox(height: 12),
-        Center(
-          child: OutlinedButton(
-            onPressed: () {
-              _searchController.clear();
-              setState(() => _searchQuery = '');
-            },
-            child: const Text('Clear search'),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildNodeSection(
-    BuildContext context,
-    HubNodeInfo node, {
-    required List<NodeProjectFolderGroup> folders,
+  Widget _buildEmptyBody(
+    BuildContext context, {
+    required PolyglotSurfaceTheme surface,
+    required RoomStyle roomStyle,
+    required bool isRoomMode,
+    required HubNodeInfo? localNode,
+    required List<HubNodeInfo> nodes,
+    required bool isConnecting,
+    required bool isOffline,
+    required bool isConnectionError,
     required bool isSearching,
+    required bool hasActiveNodeFilter,
+    required int hiddenRemoteCount,
+    required bool hasNewTarget,
   }) {
     final colors = context.colors;
-    final kindLower = node.kind.toLowerCase();
-    final isCloud = kindLower == 'cloud';
-    final isLocal = kindLower == 'local' || node.nodeId == kLocalPhoneNodeId;
-    final nodeSubtitle = isLocal
-        ? (node.online ? 'On this phone · Online' : 'On this phone · Offline')
-        : '${isCloud ? 'Cloud' : 'Desktop'} · ${node.online ? 'Online' : 'Offline'}';
+    final accent = isRoomMode ? roomStyle.accentWarm : colors.accentPrimary;
 
-    final nonEmptyFolders = folders
-        .where((f) => f.sessions.isNotEmpty)
-        .toList(growable: false);
-    final emptyFolders = isSearching
-        ? const <NodeProjectFolderGroup>[]
-        : folders.where((f) => f.sessions.isEmpty).toList(growable: false);
-    final folderLimit = _visibleFolderLimit(node.nodeId);
-    final visibleFolders = (!isSearching && nonEmptyFolders.length > folderLimit)
-        ? nonEmptyFolders.sublist(0, folderLimit)
-        : nonEmptyFolders;
-    final hiddenFoldersCount = nonEmptyFolders.length - visibleFolders.length;
-    final emptyExpanded = _expandedEmptyFolderNodes.contains(node.nodeId);
-
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 18),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Semantics(
-            header: true,
-            label: '${node.name}, $nodeSubtitle',
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(2, 2, 2, 10),
-              child: Row(
-                children: [
-                  StatusDot(
-                    color: node.online ? colors.statusOk : colors.textMuted,
-                    size: 6.5,
-                    glow: node.online,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          node.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: PolyglotTypography.uiLabel(
-                            colors.textPrimary,
-                            size: 13.5,
-                            weight: FontWeight.w600,
-                          ),
-                        ),
-                        Text(
-                          nodeSubtitle,
-                          style: PolyglotTypography.uiLabel(
-                            colors.textMuted,
-                            size: 11,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (node.pendingApprovalCount > 0) ...[
-                    KbdBadge(
-                      label: '${node.pendingApprovalCount} approval',
-                      highlight: true,
-                    ),
-                    const SizedBox(width: 8),
-                  ],
-                  if (!isLocal || node.agents.isNotEmpty)
-                    Semantics(
-                      button: true,
-                      label: 'New session on ${node.name}',
-                      child: Material(
-                        color: colors.bgAccentSubtle,
-                        borderRadius: BorderRadius.circular(8),
-                        child: InkWell(
-                          borderRadius: BorderRadius.circular(8),
-                          splashColor: colors.accentPrimary.withValues(
-                            alpha: 0.14,
-                          ),
-                          highlightColor: colors.accentPrimary.withValues(
-                            alpha: 0.08,
-                          ),
-                          onTap: node.online
-                              ? () => _showCreateSessionSheet(context, node)
-                              : null,
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(minHeight: 36),
-                            child: Container(
-                              alignment: Alignment.center,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 7,
-                              ),
-                              decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(
-                                  color: colors.accentPrimary.withValues(
-                                    alpha: 0.45,
-                                  ),
-                                ),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    Icons.add_rounded,
-                                    size: 14,
-                                    color: colors.accentPrimary,
-                                  ),
-                                  const SizedBox(width: 3),
-                                  Text(
-                                    'New',
-                                    style: PolyglotTypography.uiLabel(
-                                      colors.accentPrimary,
-                                      size: 12,
-                                      weight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
+    if (isSearching) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 48),
+        child: Column(
+          children: [
+            Icon(Icons.search_off_rounded, size: 36, color: surface.inkMuted),
+            const SizedBox(height: 12),
+            Text(
+              'No chats match "${_searchQuery.trim()}"',
+              textAlign: TextAlign.center,
+              style: PolyglotTypography.uiLabel(
+                surface.inkPrimary,
+                size: 15,
+                weight: FontWeight.w600,
               ),
             ),
+            const SizedBox(height: 12),
+            OutlinedButton(
+              onPressed: () {
+                _searchController.clear();
+                setState(() => _searchQuery = '');
+              },
+              child: const Text('Clear search'),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (hasActiveNodeFilter) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 48),
+        child: Column(
+          children: [
+            Text(
+              'No conversations on this device yet',
+              textAlign: TextAlign.center,
+              style: PolyglotTypography.heading(surface.inkPrimary, size: 17),
+            ),
+            const SizedBox(height: 12),
+            OutlinedButton(
+              onPressed: () => setState(
+                () => _selectedNodeFilter = ArchipelagoFilterChipStrip.filterAll,
+              ),
+              child: const Text('Show all devices'),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (isConnecting) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 64),
+        child: Column(
+          children: [
+            SizedBox(
+              width: 22,
+              height: 22,
+              child: CircularProgressIndicator(
+                strokeWidth: 2.0,
+                color: accent,
+              ),
+            ),
+            const SizedBox(height: 16),
+            Text(
+              'Connecting…',
+              textAlign: TextAlign.center,
+              style: PolyglotTypography.heading(surface.inkPrimary, size: 18),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Reaching your devices quietly in the background.',
+              textAlign: TextAlign.center,
+              style: PolyglotTypography.body(
+                surface.inkSecondary,
+                size: 14,
+              ).copyWith(height: 1.55),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (isOffline) {
+      final connErrorText = _controller.connectionError?.trim();
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 60),
+        child: Column(
+          children: [
+            Text(
+              isConnectionError ? 'Reconnecting…' : 'Offline',
+              textAlign: TextAlign.center,
+              style: PolyglotTypography.heading(surface.inkPrimary, size: 19),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              (connErrorText != null && connErrorText.isNotEmpty)
+                  ? connErrorText
+                  : 'Unable to reach your Relay Hub.',
+              textAlign: TextAlign.center,
+              style: PolyglotTypography.body(
+                surface.inkSecondary,
+                size: 14,
+              ).copyWith(height: 1.55),
+            ),
+            const SizedBox(height: 20),
+            OutlinedButton(
+              key: const ValueKey<String>('home-reconnect-button'),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: accent,
+                side: BorderSide(color: accent.withValues(alpha: 0.45)),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 20,
+                  vertical: 11,
+                ),
+              ),
+              onPressed: () => unawaited(_controller.connect()),
+              child: const Text('Reconnect'),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (isRoomMode && hiddenRemoteCount > 0) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 60),
+        child: Column(
+          children: [
+            Text(
+              roomStyle.text('home.empty_title', fallback: 'A quiet room'),
+              textAlign: TextAlign.center,
+              style: PolyglotTypography.heading(surface.inkPrimary, size: 19),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              'Start a local conversation with +, or switch to Studio for $hiddenRemoteCount remote conversation${hiddenRemoteCount == 1 ? '' : 's'}.',
+              textAlign: TextAlign.center,
+              style: PolyglotTypography.body(
+                surface.inkSecondary,
+                size: 14,
+              ).copyWith(height: 1.55),
+            ),
+            const SizedBox(height: 18),
+            OutlinedButton(
+              key: const ValueKey<String>('home-room-open-studio-button'),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: accent,
+                side: BorderSide(color: accent.withValues(alpha: 0.45)),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(999),
+                ),
+              ),
+              onPressed: () => unawaited(
+                _controller.setUiMode(PdaSettings.uiModeStudio),
+              ),
+              child: Text(
+                'Open Studio ($hiddenRemoteCount remote)',
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final needsProvider = localNode != null && localNode.agents.isEmpty;
+    final noOnlineDevices = !needsProvider && !hasNewTarget;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 60),
+      child: Column(
+        children: [
+          if (!isRoomMode && nodes.isEmpty) ...[
+            Icon(Icons.hub_outlined, size: 40, color: surface.inkMuted),
+            const SizedBox(height: 14),
+          ],
+          Text(
+            noOnlineDevices
+                ? (isRoomMode ? 'No online devices yet' : 'No online nodes yet')
+                : roomStyle.text('home.empty_title', fallback: 'A quiet room'),
+            textAlign: TextAlign.center,
+            style: PolyglotTypography.heading(surface.inkPrimary, size: 19),
           ),
-          if (nonEmptyFolders.isEmpty && emptyFolders.isEmpty)
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: colors.bgSubtle,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: colors.borderSubtle),
+          const SizedBox(height: 10),
+          Text(
+            needsProvider
+                ? roomStyle.text(
+                    'home.empty_setup',
+                    fallback:
+                        'Connect a local assistant or switch to Studio to manage devices.',
+                  )
+                : noOnlineDevices
+                ? 'Pull down to refresh or bring a Polyglot node online on your Relay Hub.'
+                : roomStyle.text(
+                    'home.empty_subtitle',
+                    fallback:
+                        'Start a fresh conversation whenever you are ready.',
+                  ),
+            textAlign: TextAlign.center,
+            style: PolyglotTypography.body(
+              surface.inkSecondary,
+              size: 14,
+            ).copyWith(height: 1.55),
+          ),
+          if (needsProvider) ...[
+            const SizedBox(height: 20),
+            OutlinedButton(
+              style: OutlinedButton.styleFrom(
+                foregroundColor: accent,
+                side: BorderSide(color: accent.withValues(alpha: 0.45)),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 18,
+                  vertical: 10,
+                ),
               ),
-              child: isLocal
-                  ? _buildLocalRuntimeStatusRow(context)
-                  : Text(
-                      'No active sessions on this device. Tap + New to start one.',
-                      style: PolyglotTypography.uiLabel(
-                        colors.textMuted,
-                        size: 12.5,
-                      ),
-                    ),
-            )
-          else ...[
-            for (final folder in visibleFolders)
-              _buildProjectFolderCard(context, node, folder),
-            if (!isSearching &&
-                (hiddenFoldersCount > 0 ||
-                    (nonEmptyFolders.length > kDefaultVisibleFoldersPerNode &&
-                        folderLimit > kDefaultVisibleFoldersPerNode)))
-              _buildNodeFoldersPaginationBar(
-                context,
-                nodeId: node.nodeId,
-                hiddenCount: hiddenFoldersCount,
-                canCollapse: folderLimit > kDefaultVisibleFoldersPerNode,
-              ),
-            if (emptyFolders.isNotEmpty) ...[
-              EmptyWorkspacesFooter(
-                nodeId: node.nodeId,
-                count: emptyFolders.length,
-                expanded: emptyExpanded,
-                onToggle: () {
-                  setState(() {
-                    if (emptyExpanded) {
-                      _expandedEmptyFolderNodes.remove(node.nodeId);
-                    } else {
-                      _expandedEmptyFolderNodes.add(node.nodeId);
-                    }
-                  });
-                },
-              ),
-              if (emptyExpanded)
-                for (final folder in emptyFolders)
-                  _buildProjectFolderCard(context, node, folder),
-            ],
+              onPressed: () => showLocalProvidersSheet(context, _controller),
+              child: const Text('Set up assistant'),
+            ),
           ],
         ],
       ),
     );
   }
-
 }

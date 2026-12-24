@@ -1,20 +1,30 @@
+import 'dart:async';
+import 'dart:math' as math;
+
 import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/semantics.dart' show CustomSemanticsAction;
+import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../../state/pda_attachments.dart';
 import '../../state/pda_voice_models.dart';
+import 'aerospace_sheet.dart';
+import 'floating_island.dart';
+import 'polyglot_surface_theme.dart';
 import 'room_style.dart';
 
-/// Native Aerospace voice message bubble rendered inside user transcript cards
-/// (ADR 0013).
+/// Sculptural Tier 2 Voice Note Island (Wave 3B).
 ///
-/// Displays:
-/// - Play / Pause button (single-active-player progress synced via
-///   [playbackListenable])
-/// - 36-bar waveform silhouette (tap to seek when playing/paused)
-/// - Duration, codec/cache badge, and Pin star toggle to exempt from LRU GC
-/// - Optional clean collapsible transcript underneath
+/// Replaces verbose card chrome with a compact matte [FloatingIsland] slip:
+/// - Compact single-row audio bar: tactile `36px` play/pause orb, dynamic
+///   28-bar rounded acoustic waveform with progressive fill & tap-to-seek,
+///   and right-aligned tabular monospace duration.
+/// - Zero stray star icon on the card face; audio pin/unpin lives cleanly in
+///   long-press actions and accessibility custom actions.
+/// - Refined editorial transcript footnote separated by a delicate `5%`
+///   hairline, clamped to 3 lines by default with a smooth bottom fade and
+///   quiet `Expand` cue that animates smoothly on tap.
 final class VoiceMessageBubble extends StatefulWidget {
   const VoiceMessageBubble({
     super.key,
@@ -30,6 +40,9 @@ final class VoiceMessageBubble extends StatefulWidget {
     this.embedded = false,
   });
 
+  /// Number of vertical rounded bars rendered in the sculptural waveform.
+  static const int waveformBarCount = 28;
+
   final PdaEntryAttachmentSummary attachment;
   final PdaVoiceRecord? record;
   final ValueListenable<PdaVoicePlaybackState>? playbackListenable;
@@ -40,23 +53,131 @@ final class VoiceMessageBubble extends StatefulWidget {
   final bool isRoomMode;
   final RoomStyle? roomStyle;
 
-  /// When `true`, renders without its own outer border/background box so a
-  /// parent slip container can wrap multiple items without double-nesting.
+  /// When `true`, omits the outer [FloatingIsland] shell so a parent slip
+  /// container can host multiple items without double-nesting.
   final bool embedded;
+
+  /// Deterministically builds a natural 28-bar acoustic envelope from stored
+  /// peaks (resampled smoothly) or a speech-cadence profile seeded by
+  /// [voiceId] and [durationMs].
+  static List<int> buildDisplayBars({
+    required List<int> sourcePeaks,
+    required String voiceId,
+    required int durationMs,
+    int barCount = waveformBarCount,
+  }) {
+    if (sourcePeaks.isNotEmpty) {
+      if (sourcePeaks.length == barCount) {
+        return List<int>.generate(
+          barCount,
+          (i) => sourcePeaks[i].clamp(8, 100),
+          growable: false,
+        );
+      }
+      return List<int>.generate(barCount, (i) {
+        final t = barCount <= 1
+            ? 0.0
+            : (i / (barCount - 1)) * (sourcePeaks.length - 1);
+        final lo = t.floor().clamp(0, sourcePeaks.length - 1);
+        final hi = t.ceil().clamp(0, sourcePeaks.length - 1);
+        final frac = t - lo;
+        final interpolated = sourcePeaks[lo] * (1.0 - frac) +
+            sourcePeaks[hi] * frac;
+        return interpolated.round().clamp(8, 100);
+      }, growable: false);
+    }
+
+    // Deterministic FNV-1a hash seeded by voiceId + durationMs.
+    var hash = 0x811C9DC5;
+    final seedInput = '$voiceId::$durationMs';
+    for (var i = 0; i < seedInput.length; i++) {
+      hash ^= seedInput.codeUnitAt(i);
+      hash = (hash * 0x01000193) & 0x7FFFFFFF;
+    }
+
+    final phaseA = (hash & 0xFF) / 255.0 * math.pi * 2.0;
+    final phaseB = ((hash >> 8) & 0xFF) / 255.0 * math.pi * 2.0;
+    final phraseCount = 2.0 + (((hash >> 16) & 0x3) * 0.65);
+
+    return List<int>.generate(barCount, (i) {
+      final u = barCount <= 1 ? 0.5 : i / (barCount - 1);
+      // Natural speech onset & tail taper.
+      final edgeEnvelope = math.sin(u * math.pi).clamp(0.28, 1.0);
+      // Multi-harmonic syllabic cadence + deterministic micro-variation.
+      final cadence =
+          0.54 +
+          0.26 * math.sin(u * math.pi * phraseCount + phaseA) +
+          0.20 * math.cos(u * math.pi * (phraseCount * 2.35) + phaseB);
+      hash = ((hash * 1103515245) + 12345) & 0x7FFFFFFF;
+      final jitter = ((hash >> 16) & 0x7F) / 127.0; // 0..1
+      final amplitude = (edgeEnvelope * (0.68 * cadence + 0.32 * jitter))
+          .clamp(0.14, 0.96);
+      return (amplitude * 100).round().clamp(12, 96);
+    }, growable: false);
+  }
 
   @override
   State<VoiceMessageBubble> createState() => _VoiceMessageBubbleState();
 }
 
 final class _VoiceMessageBubbleState extends State<VoiceMessageBubble> {
-  bool _transcriptExpanded = true;
+  bool _transcriptExpanded = false;
+  bool _playOrbPressed = false;
 
-  static List<int> _fallbackWaveform(String seed) {
-    final hash = seed.hashCode.abs();
-    return List<int>.generate(kVoiceWaveformBarCount, (i) {
-      final v = ((hash >> (i % 16)) ^ (i * 29 + 17)) % 76;
-      return (14 + v).clamp(12, 92);
-    }, growable: false);
+  Future<void> _showVoiceActionsSheet(
+    BuildContext context, {
+    required PdaVoiceRecord rec,
+  }) async {
+    final onTogglePin = widget.onTogglePin;
+    if (onTogglePin == null) return;
+    final colors = context.colors;
+    final isPinned = rec.isPinned;
+    unawaited(HapticFeedback.selectionClick());
+
+    await showAerospaceSheet<void>(
+      context: context,
+      maxHeightFactor: null,
+      builder: (sheetCtx) => SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              ListTile(
+                key: ValueKey<String>('voice-action-pin-${rec.voiceId}'),
+                contentPadding: const EdgeInsets.symmetric(horizontal: 6),
+                leading: Icon(
+                  isPinned ? Icons.push_pin_outlined : Icons.push_pin_rounded,
+                  size: 20,
+                  color: colors.accentPrimary,
+                ),
+                title: Text(
+                  isPinned
+                      ? 'Unpin audio from cache'
+                      : 'Pin audio to keep locally',
+                  style: PolyglotTypography.body(colors.textPrimary, size: 14),
+                ),
+                subtitle: Text(
+                  isPinned
+                      ? 'Allow automatic storage cleanup when space is low.'
+                      : 'Exempt this voice note from automatic cache eviction.',
+                  style: PolyglotTypography.uiLabel(
+                    colors.textMuted,
+                    size: 11.5,
+                  ),
+                ),
+                onTap: () {
+                  Navigator.of(sheetCtx).pop();
+                  onTogglePin(rec.voiceId);
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   @override
@@ -74,10 +195,13 @@ final class _VoiceMessageBubbleState extends State<VoiceMessageBubble> {
     final localPath = (rec?.hasLocalAudio ?? false) ? rec!.localPath! : null;
     final canPlay = localPath != null && widget.onTogglePlay != null;
     final durationMs = rec?.durationMs ?? att.durationMs ?? 0;
-    final peaks = (rec != null && rec.waveformPeaks.isNotEmpty)
-        ? rec.waveformPeaks
-        : _fallbackWaveform(voiceId);
+    final bars = VoiceMessageBubble.buildDisplayBars(
+      sourcePeaks: rec?.waveformPeaks ?? const <int>[],
+      voiceId: voiceId,
+      durationMs: durationMs,
+    );
     final isCold = rec?.isCold == true || localPath == null;
+    final canPin = rec != null && !rec.isCold && widget.onTogglePin != null;
     final isPinned = rec?.isPinned == true;
     final transcript =
         (widget.transcriptOverride?.trim().isNotEmpty ?? false)
@@ -92,6 +216,12 @@ final class _VoiceMessageBubbleState extends State<VoiceMessageBubble> {
           (context.isDark
               ? RoomStyle.editorialNight
               : RoomStyle.editorialLight);
+      final surface = context.surfaceThemeFor(
+        isRoomMode: isRoom,
+        roomStyle: style,
+      );
+      final disableAnimations = MediaQuery.disableAnimationsOf(context);
+
       final isPlaying = playback.isPlayingVoice(voiceId);
       final isPaused = playback.isPausedVoice(voiceId);
       final isThisActive = isPlaying || isPaused;
@@ -103,255 +233,202 @@ final class _VoiceMessageBubbleState extends State<VoiceMessageBubble> {
         fallbackDurationMs: effectiveDur,
       );
       final timeLabel = isThisActive
-          ? '${formatVoiceDuration(playback.positionMs)} / ${formatVoiceDuration(effectiveDur)}'
+          ? formatVoiceDuration(playback.positionMs)
           : (effectiveDur > 0
                 ? formatVoiceDuration(effectiveDur)
-                : (att.sizeLabel ?? 'Audio'));
+                : (isCold ? 'Evicted' : (att.sizeLabel ?? '0:00')));
 
       final accent = isRoom ? style.accentWarm : c.accentPrimary;
       final onAccent = isRoom ? style.paperBg : c.accentOnPrimary;
       final primaryInk = isRoom ? style.inkPrimary : c.textPrimary;
+      final secondaryInk = isRoom ? style.inkSecondary : c.textSecondary;
       final mutedInk = isRoom ? style.inkMuted : c.textMuted;
       final inactiveBarColor = isRoom
-          ? style.inkSecondary.withValues(alpha: isCold ? 0.22 : 0.42)
-          : c.textMuted.withValues(alpha: isCold ? 0.25 : 0.48);
-      final dividerColor = isRoom ? style.hairlineColor : c.borderSubtle;
-      final pinActiveColor = isRoom ? style.accentWarm : c.accentSecondary;
+          ? style.inkSecondary.withValues(alpha: isCold ? 0.20 : 0.34)
+          : c.textMuted.withValues(alpha: isCold ? 0.22 : 0.40);
+      final hairlineColor = primaryInk.withValues(alpha: 0.05);
+      final cardBg = isRoom ? style.userSlipBg : surface.cardSurface;
 
       final content = Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          // Compact single-row audio bar: 36px orb + 28-bar waveform + tabular duration.
           Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               Semantics(
                 button: true,
                 label: isPlaying ? 'Pause voice message' : 'Play voice message',
-                child: SizedBox(
-                  width: 40,
-                  height: 40,
-                  child: IconButton(
-                    key: ValueKey<String>('voice-play-$voiceId'),
-                    padding: EdgeInsets.zero,
-                    style: IconButton.styleFrom(
-                      backgroundColor: canPlay
-                          ? accent
-                          : (isRoom
-                                ? style.inkMuted.withValues(alpha: 0.22)
-                                : c.borderStrong.withValues(alpha: 0.35)),
-                      foregroundColor: canPlay ? onAccent : mutedInk,
-                    ),
-                    onPressed: canPlay
-                        ? () => widget.onTogglePlay!(voiceId, localPath)
-                        : null,
-                    icon: Icon(
-                      isPlaying
-                          ? Icons.pause_rounded
-                          : isCold
-                          ? Icons.cloud_off_rounded
-                          : Icons.play_arrow_rounded,
-                      size: 20,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTapDown: canPlay
+                      ? (_) => setState(() => _playOrbPressed = true)
+                      : null,
+                  onTapUp: canPlay
+                      ? (_) => setState(() => _playOrbPressed = false)
+                      : null,
+                  onTapCancel: canPlay
+                      ? () => setState(() => _playOrbPressed = false)
+                      : null,
+                  onTap: canPlay
+                      ? () {
+                          unawaited(HapticFeedback.selectionClick());
+                          widget.onTogglePlay!(voiceId, localPath);
+                        }
+                      : null,
+                  child: AnimatedScale(
+                    scale: (canPlay && _playOrbPressed) ? 0.91 : 1.0,
+                    duration: disableAnimations
+                        ? Duration.zero
+                        : const Duration(milliseconds: 110),
+                    curve: Curves.easeOutCubic,
+                    child: Container(
+                      key: ValueKey<String>('voice-play-$voiceId'),
+                      width: 36,
+                      height: 36,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: canPlay
+                            ? accent
+                            : mutedInk.withValues(alpha: 0.22),
+                      ),
+                      alignment: Alignment.center,
+                      child: Icon(
+                        isPlaying
+                            ? Icons.pause_rounded
+                            : isCold
+                            ? Icons.cloud_off_rounded
+                            : Icons.play_arrow_rounded,
+                        size: 19,
+                        color: canPlay ? onAccent : mutedInk,
+                      ),
                     ),
                   ),
                 ),
               ),
               const SizedBox(width: 10),
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    LayoutBuilder(
-                      builder: (context, constraints) {
-                        return GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onTapDown: (details) {
-                            if (!isThisActive ||
-                                effectiveDur <= 0 ||
-                                widget.onSeek == null ||
-                                constraints.maxWidth <= 0) {
-                              return;
-                            }
-                            final ratio =
-                                (details.localPosition.dx /
-                                        constraints.maxWidth)
-                                    .clamp(0.0, 1.0);
-                            widget.onSeek!(
-                              voiceId,
-                              (effectiveDur * ratio).round(),
-                            );
-                          },
-                          child: SizedBox(
-                            height: 24,
-                            child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.center,
-                              children: [
-                                for (var i = 0; i < peaks.length; i++)
-                                  Expanded(
-                                    child: Padding(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 0.7,
-                                      ),
-                                      child: Container(
-                                        height:
-                                            (3.5 +
-                                                    (peaks[i].clamp(4, 100) /
-                                                            100.0) *
-                                                        18.5)
-                                                .clamp(3.5, 22.0),
-                                        decoration: BoxDecoration(
-                                          color:
-                                              (progress > 0 &&
-                                                  (i / peaks.length) <=
-                                                      progress)
-                                              ? accent
-                                              : inactiveBarColor,
-                                          borderRadius: BorderRadius.circular(
-                                            999,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                              ],
-                            ),
-                          ),
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    return GestureDetector(
+                      key: ValueKey<String>('voice-waveform-$voiceId'),
+                      behavior: HitTestBehavior.opaque,
+                      onTapUp: (details) {
+                        if (isCold ||
+                            effectiveDur <= 0 ||
+                            widget.onSeek == null ||
+                            constraints.maxWidth <= 0) {
+                          return;
+                        }
+                        final ratio =
+                            (details.localPosition.dx / constraints.maxWidth)
+                                .clamp(0.0, 1.0);
+                        widget.onSeek!(
+                          voiceId,
+                          (effectiveDur * ratio).round(),
                         );
                       },
-                    ),
-                    const SizedBox(height: 3),
-                    Row(
-                      children: [
-                        Text(
-                          timeLabel,
-                          style: PolyglotTypography.monoBadge(
-                            isPlaying ? accent : mutedInk,
-                            size: 10,
+                      child: SizedBox(
+                        height: 28,
+                        child: CustomPaint(
+                          size: Size(constraints.maxWidth, 28),
+                          painter: _SculpturalWaveformPainter(
+                            bars: bars,
+                            progress: progress,
+                            activeColor: accent,
+                            inactiveColor: inactiveBarColor,
                           ),
                         ),
-                        const SizedBox(width: 6),
-                        if (isCold)
-                          Text(
-                            'Audio evicted',
-                            style: PolyglotTypography.monoBadge(
-                              mutedInk,
-                              size: 9.5,
-                            ),
-                          )
-                        else if (rec != null && !isRoom)
-                          Text(
-                            rec.codec.toUpperCase(),
-                            style: PolyglotTypography.monoBadge(
-                              mutedInk,
-                              size: 9.5,
-                            ),
-                          ),
-                      ],
-                    ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+              const SizedBox(width: 10),
+              Text(
+                timeLabel,
+                key: ValueKey<String>('voice-duration-$voiceId'),
+                textAlign: TextAlign.right,
+                style: PolyglotTypography.monoBadge(
+                  isPlaying ? accent : mutedInk,
+                  size: 11,
+                  weight: isPlaying ? FontWeight.w600 : FontWeight.w500,
+                ).copyWith(
+                  fontFeatures: const <FontFeature>[
+                    FontFeature.tabularFigures(),
                   ],
                 ),
               ),
-              if (rec != null && !rec.isCold && widget.onTogglePin != null)
-                SizedBox(
-                  width: 34,
-                  height: 34,
-                  child: IconButton(
-                    key: ValueKey<String>('voice-pin-$voiceId'),
-                    tooltip: isPinned
-                        ? 'Unpin audio from cache'
-                        : 'Pin audio to keep locally',
-                    padding: EdgeInsets.zero,
-                    onPressed: () => widget.onTogglePin!(rec.voiceId),
-                    icon: Icon(
-                      isPinned
-                          ? Icons.star_rounded
-                          : Icons.star_outline_rounded,
-                      size: 17,
-                      color: isPinned ? pinActiveColor : mutedInk,
-                    ),
-                  ),
-                ),
             ],
           ),
           if (transcript.isNotEmpty) ...[
+            const SizedBox(height: 9),
+            Container(height: 1, color: hairlineColor),
             const SizedBox(height: 8),
-            Divider(height: 1, color: dividerColor),
-            const SizedBox(height: 6),
-            InkWell(
-              borderRadius: BorderRadius.circular(6),
-              onTap: () =>
+            _VoiceTranscriptFootnote(
+              voiceId: voiceId,
+              transcript: transcript,
+              expanded: _transcriptExpanded,
+              textColor: secondaryInk,
+              cueColor: isRoom ? accent.withValues(alpha: 0.85) : accent,
+              disableAnimations: disableAnimations,
+              onToggle: () =>
                   setState(() => _transcriptExpanded = !_transcriptExpanded),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: Text(
-                      transcript,
-                      maxLines: _transcriptExpanded ? null : 2,
-                      overflow: _transcriptExpanded
-                          ? TextOverflow.visible
-                          : TextOverflow.ellipsis,
-                      style: PolyglotTypography.body(
-                        primaryInk,
-                        size: isRoom ? 13.5 : 13,
-                      ).copyWith(height: isRoom ? 1.48 : 1.4),
-                    ),
-                  ),
-                  const SizedBox(width: 4),
-                  Icon(
-                    _transcriptExpanded
-                        ? Icons.expand_less_rounded
-                        : Icons.expand_more_rounded,
-                    size: 15,
-                    color: mutedInk,
-                  ),
-                ],
-              ),
             ),
           ],
         ],
       );
 
+      final Widget interactive = canPin
+          ? Semantics(
+              customSemanticsActions: <CustomSemanticsAction, VoidCallback>{
+                CustomSemanticsAction(
+                  label: isPinned
+                      ? 'Unpin audio from cache'
+                      : 'Pin audio to keep locally',
+                ): () => widget.onTogglePin!(rec.voiceId),
+              },
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onLongPress: () => unawaited(
+                  _showVoiceActionsSheet(context, rec: rec),
+                ),
+                child: content,
+              ),
+            )
+          : content;
+
       if (widget.embedded) {
         return ConstrainedBox(
           key: ValueKey<String>('voice-bubble-$voiceId'),
-          constraints: const BoxConstraints(minWidth: 220, maxWidth: 320),
-          child: content,
+          constraints: const BoxConstraints(minWidth: 224, maxWidth: 320),
+          child: interactive,
         );
       }
 
-      final boxDecoration = isRoom
-          ? BoxDecoration(
-              color: style.userSlipBg,
-              borderRadius: BorderRadius.only(
-                topLeft: Radius.circular(style.bubbleRadius),
-                topRight: const Radius.circular(5),
-                bottomLeft: Radius.circular(style.bubbleRadius),
-                bottomRight: Radius.circular(style.bubbleRadius),
-              ),
-              border: Border.all(
-                color: isPlaying
-                    ? style.accentWarm.withValues(alpha: 0.55)
-                    : style.inkPrimary.withValues(alpha: 0.08),
-              ),
+      final borderRadius = isRoom
+          ? BorderRadius.only(
+              topLeft: Radius.circular(style.bubbleRadius),
+              topRight: const Radius.circular(6),
+              bottomLeft: Radius.circular(style.bubbleRadius),
+              bottomRight: Radius.circular(style.bubbleRadius),
             )
-          : BoxDecoration(
-              color: c.bgSubtle,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(
-                color: isPlaying
-                    ? c.accentPrimary.withValues(alpha: 0.75)
-                    : c.borderSubtle,
-              ),
-            );
+          : BorderRadius.circular(16);
 
-      return Container(
+      return FloatingIsland(
         key: ValueKey<String>('voice-bubble-$voiceId'),
-        constraints: const BoxConstraints(minWidth: 220, maxWidth: 320),
-        padding: isRoom
-            ? const EdgeInsets.fromLTRB(12, 10, 12, 10)
-            : const EdgeInsets.fromLTRB(8, 8, 8, 8),
-        decoration: boxDecoration,
-        child: content,
+        constraints: const BoxConstraints(minWidth: 224, maxWidth: 320),
+        padding: const EdgeInsets.fromLTRB(12, 10, 13, 10),
+        borderRadius: borderRadius,
+        backgroundColor: cardBg,
+        borderColor: isPlaying
+            ? accent.withValues(alpha: 0.55)
+            : (isRoom
+                  ? style.inkPrimary.withValues(alpha: 0.08)
+                  : surface.hairlineBorder),
+        elevation: 6.0,
+        child: interactive,
       );
     }
 
@@ -362,6 +439,184 @@ final class _VoiceMessageBubbleState extends State<VoiceMessageBubble> {
     return ValueListenableBuilder<PdaVoicePlaybackState>(
       valueListenable: listenable,
       builder: (context, state, _) => buildBody(state),
+    );
+  }
+}
+
+final class _SculpturalWaveformPainter extends CustomPainter {
+  const _SculpturalWaveformPainter({
+    required this.bars,
+    required this.progress,
+    required this.activeColor,
+    required this.inactiveColor,
+  });
+
+  final List<int> bars;
+  final double progress;
+  final Color activeColor;
+  final Color inactiveColor;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (bars.isEmpty || size.isEmpty) return;
+    final count = bars.length;
+    final slotWidth = size.width / count;
+    final barWidth = (slotWidth * 0.56).clamp(2.0, 3.6);
+    final radius = Radius.circular(barWidth * 0.5);
+    final centerY = size.height * 0.5;
+    final maxBarHeight = (size.height - 4.0).clamp(6.0, 24.0);
+
+    final activePaint = Paint()
+      ..color = activeColor
+      ..style = PaintingStyle.fill
+      ..isAntiAlias = true;
+    final inactivePaint = Paint()
+      ..color = inactiveColor
+      ..style = PaintingStyle.fill
+      ..isAntiAlias = true;
+
+    for (var i = 0; i < count; i++) {
+      final norm = bars[i].clamp(8, 100) / 100.0;
+      final h = (4.0 + norm * (maxBarHeight - 4.0)).clamp(4.0, maxBarHeight);
+      final cx = (i + 0.5) * slotWidth;
+      final rect = Rect.fromCenter(
+        center: Offset(cx, centerY),
+        width: barWidth,
+        height: h,
+      );
+      final isLit = progress > 0 && ((i + 0.5) / count) <= progress;
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(rect, radius),
+        isLit ? activePaint : inactivePaint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _SculpturalWaveformPainter oldDelegate) {
+    if (oldDelegate.progress != progress ||
+        oldDelegate.activeColor != activeColor ||
+        oldDelegate.inactiveColor != inactiveColor ||
+        oldDelegate.bars.length != bars.length) {
+      return true;
+    }
+    for (var i = 0; i < bars.length; i++) {
+      if (oldDelegate.bars[i] != bars[i]) return true;
+    }
+    return false;
+  }
+}
+
+final class _VoiceTranscriptFootnote extends StatelessWidget {
+  const _VoiceTranscriptFootnote({
+    required this.voiceId,
+    required this.transcript,
+    required this.expanded,
+    required this.textColor,
+    required this.cueColor,
+    required this.disableAnimations,
+    required this.onToggle,
+  });
+
+  static const int _collapsedMaxLines = 3;
+
+  final String voiceId;
+  final String transcript;
+  final bool expanded;
+  final Color textColor;
+  final Color cueColor;
+  final bool disableAnimations;
+  final VoidCallback onToggle;
+
+  @override
+  Widget build(BuildContext context) {
+    final textStyle = PolyglotTypography.body(
+      textColor,
+      size: 13,
+    ).copyWith(height: 1.55);
+    final textScaler = MediaQuery.textScalerOf(context);
+    final textDirection = Directionality.of(context);
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final maxWidth = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : 280.0;
+        final painter = TextPainter(
+          text: TextSpan(text: transcript, style: textStyle),
+          textDirection: textDirection,
+          textScaler: textScaler,
+          maxLines: _collapsedMaxLines,
+        );
+        final bool overflows;
+        try {
+          painter.layout(maxWidth: maxWidth);
+          overflows = painter.didExceedMaxLines;
+        } finally {
+          painter.dispose();
+        }
+
+        if (!overflows) {
+          return Text(transcript, style: textStyle);
+        }
+
+        final collapsedText = ShaderMask(
+          key: ValueKey<String>('voice-transcript-fade-$voiceId'),
+          blendMode: BlendMode.dstIn,
+          shaderCallback: (bounds) => const LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: <Color>[Colors.white, Colors.white, Colors.transparent],
+            stops: <double>[0.0, 0.56, 1.0],
+          ).createShader(bounds),
+          child: Text(
+            transcript,
+            maxLines: _collapsedMaxLines,
+            overflow: TextOverflow.clip,
+            style: textStyle,
+          ),
+        );
+
+        return Semantics(
+          button: true,
+          expanded: expanded,
+          label: expanded
+              ? 'Collapse voice transcript'
+              : 'Expand voice transcript',
+          child: GestureDetector(
+            key: ValueKey<String>('voice-transcript-toggle-$voiceId'),
+            behavior: HitTestBehavior.opaque,
+            onTap: onToggle,
+            child: AnimatedSize(
+              duration: disableAnimations
+                  ? Duration.zero
+                  : const Duration(milliseconds: 220),
+              curve: Curves.easeOutCubic,
+              alignment: Alignment.topLeft,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (expanded) Text(transcript, style: textStyle) else collapsedText,
+                  const SizedBox(height: 4),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: Text(
+                      expanded ? 'Collapse' : 'Expand',
+                      key: ValueKey<String>('voice-expand-$voiceId'),
+                      style: PolyglotTypography.uiLabel(
+                        cueColor,
+                        size: 11.5,
+                        weight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }

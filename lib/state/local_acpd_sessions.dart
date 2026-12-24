@@ -146,9 +146,38 @@ extension LocalAcpdSessions on LocalAcpdService {
     await _sendCorrelated(env);
     _sessionStore.recordMetadataUpdate(cleanId, title: title, pinned: pinned);
     final cur = _localNode;
-    if (cur != null && title != null && title.trim().isNotEmpty) {
+    final cleanTitle = title?.trim();
+    final hasTitleChange = cleanTitle != null && cleanTitle.isNotEmpty;
+    if (cur != null && (hasTitleChange || pinned != null)) {
       final next = cur.sessions
-          .map((s) => s.id == cleanId ? s.copyWith(title: title.trim()) : s)
+          .map(
+            (s) => s.id == cleanId
+                ? HubRemoteSession(
+                    id: s.id,
+                    nodeId: s.nodeId,
+                    title: hasTitleChange ? cleanTitle : s.title,
+                    agentId: s.agentId,
+                    status: s.status,
+                    workspacePath: s.workspacePath,
+                    projectId: s.projectId,
+                    worktreeBranch: s.worktreeBranch,
+                    hasWorkspace: s.hasWorkspace,
+                    pinned: pinned ?? s.pinned,
+                    isActive: s.isActive,
+                    entryCount: s.entryCount,
+                    queuedPromptCount: s.queuedPromptCount,
+                    hasPendingPermission: s.hasPendingPermission,
+                    hasPendingQuestion: s.hasPendingQuestion,
+                    currentModelId: s.currentModelId,
+                    currentModelLabel: s.currentModelLabel,
+                    currentModeId: s.currentModeId,
+                    currentThoughtLevelLabel: s.currentThoughtLevelLabel,
+                    mainlineEpoch: s.mainlineEpoch,
+                    activeBranchCount: s.activeBranchCount,
+                    updatedAt: s.updatedAt,
+                  )
+                : s,
+          )
           .toList(growable: false);
       _localNode = cur.copyWith(
         sessions: List<HubRemoteSession>.unmodifiable(next),

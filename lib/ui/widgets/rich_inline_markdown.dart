@@ -1,3 +1,6 @@
+import 'dart:math' as math;
+
+import 'package:flutter/gestures.dart' show TapGestureRecognizer;
 import 'package:gpt_markdown/gpt_markdown.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
@@ -587,30 +590,60 @@ final class _RichInlineMarkdownState extends State<RichInlineMarkdown> {
       );
     });
 
-    // Allowlisted translucent Morandi highlighter <mark>.
+    // Allowlisted hand-drawn deterministic-noise chisel-tip highlighter <mark>.
     tags['mark'] = HtmlTag.inline((context, element) {
       final sanitized = parseSanitizedInlineStyle(
         element['style'],
         allowBackgroundColor: true,
       );
+      final children = element.children;
+      final plainText = children
+          .map((s) => s.toPlainText(includePlaceholders: false))
+          .join();
+      if (children.isEmpty || plainText.trim().isEmpty) {
+        return TextSpan(children: children);
+      }
+
       final washBase = sanitized.backgroundColor ?? defaultMarkAccent;
-      final washColor = washBase.withValues(alpha: isDark ? 0.18 : 0.22);
-      final paint = Paint()
-        ..color = washColor
-        ..style = PaintingStyle.fill;
-      return TextSpan(
-        children: element.children
-            .map(
-              (child) => _restyleSpanTree(
-                child,
-                parentBase: element.style,
-                sanitized: sanitized,
-                fallbackFontSize: fallbackFontSize,
-                fallbackColor: fallbackColor,
-                backgroundPaint: paint,
-              ),
-            )
-            .toList(growable: false),
+      final textStyleSanitized = SanitizedInlineStyle(
+        color: sanitized.color,
+        opacity: sanitized.opacity,
+        fontSizeScale: sanitized.fontSizeScale,
+        letterSpacingPx: sanitized.letterSpacingPx,
+      );
+      final markBaseStyle = _applySanitizedStyle(
+        element.style,
+        textStyleSanitized,
+        parentBase: element.style,
+        fallbackFontSize: fallbackFontSize,
+        fallbackColor: fallbackColor,
+      );
+      final styledChildren = textStyleSanitized.isEmpty
+          ? children
+          : children
+                .map(
+                  (child) => _restyleSpanTree(
+                    child,
+                    parentBase: element.style,
+                    sanitized: textStyleSanitized,
+                    fallbackFontSize: fallbackFontSize,
+                    fallbackColor: fallbackColor,
+                  ),
+                )
+                .toList(growable: false);
+
+      return WidgetSpan(
+        alignment: PlaceholderAlignment.baseline,
+        baseline: TextBaseline.alphabetic,
+        child: MediaQuery.withNoTextScaling(
+          child: RichInlineChiselMark(
+            spans: styledChildren,
+            baseStyle: markBaseStyle,
+            markerColor: washBase,
+            seedText: plainText,
+            isDark: isDark,
+          ),
+        ),
       );
     });
 

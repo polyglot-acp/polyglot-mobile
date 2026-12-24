@@ -217,6 +217,32 @@ Future<void> showHomeSessionActionsSheet(
               ),
               const SizedBox(height: 8),
               _SheetActionTile(
+                tileKey: const ValueKey<String>('home-session-action-pin'),
+                icon: session.pinned
+                    ? Icons.push_pin_outlined
+                    : Icons.push_pin_rounded,
+                label: session.pinned ? 'Unpin' : 'Pin',
+                color: c.textPrimary,
+                enabled: canManage,
+                onTap: () async {
+                  Navigator.of(sheetCtx).pop();
+                  try {
+                    await controller.togglePinSession(
+                      nodeId: node.nodeId,
+                      sessionId: session.id,
+                      pinned: !session.pinned,
+                    );
+                  } catch (err) {
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('Pin update failed: $err')),
+                      );
+                    }
+                  }
+                },
+              ),
+              const SizedBox(height: 8),
+              _SheetActionTile(
                 tileKey: const ValueKey<String>('home-session-action-delete'),
                 icon: Icons.delete_outline_rounded,
                 label: 'Delete',

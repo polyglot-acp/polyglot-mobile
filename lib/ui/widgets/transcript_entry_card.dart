@@ -163,12 +163,16 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
         : entry.text;
     final hasText = audioAttachments.isEmpty && displayText.trim().isNotEmpty;
 
-    // Room Mode pure voice message: render one cohesive single-layer carbon
-    // slip without double-nested borders or device-name headers.
-    if (isRoom &&
-        audioAttachments.length == 1 &&
+    // Pure single voice message: render one cohesive Sculptural Voice Note
+    // Island directly without double-nested outer card borders.
+    final hasSenderDeviceHeader =
+        !isRoom &&
+        entry.senderDeviceName != null &&
+        entry.senderDeviceName!.isNotEmpty;
+    if (audioAttachments.length == 1 &&
         nonAudioAttachments.isEmpty &&
-        !hasText) {
+        !hasText &&
+        !hasSenderDeviceHeader) {
       return Padding(
         padding: const EdgeInsets.only(top: 12, bottom: 6, left: 32),
         child: Align(
@@ -183,7 +187,7 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
             transcriptOverride: displayText.trim().isNotEmpty
                 ? displayText
                 : null,
-            isRoomMode: true,
+            isRoomMode: isRoom,
             roomStyle: style,
           ),
         ),
@@ -255,7 +259,7 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
                         : null,
                     isRoomMode: isRoom,
                     roomStyle: style,
-                    embedded: isRoom,
+                    embedded: true,
                   ),
                 ),
               if (nonAudioAttachments.isNotEmpty)

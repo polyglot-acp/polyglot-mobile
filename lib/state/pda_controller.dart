@@ -8,7 +8,7 @@ import 'package:polyglot_core/polyglot_core.dart';
 import 'local_acpd_service.dart';
 import 'local_linux_container.dart';
 import 'local_runtime_installer.dart';
-import 'local_session_store.dart';
+import 'local_session_record.dart';
 import 'pda_attachments.dart';
 import 'pda_branches.dart';
 import 'pda_controller_slices.dart';

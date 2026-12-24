@@ -14,6 +14,7 @@ import 'package:polyglot_mobile/state/pda_settings_store.dart';
 import 'package:polyglot_mobile/state/pda_voice_models.dart';
 import 'package:polyglot_mobile/ui/chat_screen.dart';
 import 'package:polyglot_mobile/ui/nodes_sessions_screen.dart';
+import 'package:polyglot_mobile/ui/widgets/floating_island.dart';
 import 'package:polyglot_mobile/ui/widgets/rich_inline_markdown.dart';
 import 'package:polyglot_mobile/ui/widgets/room_style.dart';
 import 'package:polyglot_mobile/ui/widgets/transcript_entry_card.dart';
@@ -337,50 +338,49 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Living Room face is active by default.
+        // Unified Archipelago Home starts in Room mode by default.
+        expect(controller.isRoomMode, isTrue);
         expect(
-          find.byKey(const ValueKey<String>('home-face-room')),
+          find.byKey(const ValueKey<String>('home-archipelago-scaffold')),
           findsOneWidget,
         );
         expect(find.text('Quiet Desk'), findsOneWidget);
         expect(find.text('Calm evening'), findsOneWidget);
         expect(find.text('Evening journal'), findsOneWidget);
         expect(
-          find.byKey(const ValueKey<String>('living-room-new-button')),
+          find.byKey(const ValueKey<String>('home-new-chat-button')),
           findsOneWidget,
         );
-        expect(find.text('Start'), findsOneWidget);
+        expect(find.byType(FloatingActionButton), findsNothing);
 
-        // Zero DevOps dashboard clutter in Living Room.
+        // Zero DevOps dashboard clutter in Room mode.
         expect(find.text('Providers'), findsNothing);
         expect(find.text('2319'), findsNothing);
         expect(find.text('Gemini Neon'), findsNothing);
         expect(find.text(kLocalPhoneNodeName), findsNothing);
 
-        // Remote sessions tucked behind quiet collapsible section.
+        // Remote sessions hidden from Room list behind quiet Studio cue.
         expect(find.text('Build pipeline'), findsNothing);
-        await tester.tap(
-          find.byKey(const ValueKey<String>('living-room-remote-toggle')),
+        expect(
+          find.byKey(const ValueKey<String>('home-room-remote-cue')),
+          findsOneWidget,
         );
-        await tester.pumpAndSettle();
-        expect(find.text('Build pipeline'), findsOneWidget);
 
-        // Pull down AppBar lamp cord to switch to Studio with pruned header chrome.
+        // Pull down floating title island to switch to Studio.
         await tester.drag(
-          find.byKey(const ValueKey<String>('home-room-pull-switch')),
+          find.byKey(const ValueKey<String>('home-pull-switch')),
           const Offset(0, 140),
         );
         await tester.pumpAndSettle();
 
-        expect(
-          find.byKey(const ValueKey<String>('home-face-studio')),
-          findsOneWidget,
-        );
-        expect(find.text('Polyglot PDA'), findsOneWidget);
-        expect(find.text(kLocalPhoneNodeName), findsOneWidget);
+        expect(controller.isStudioMode, isTrue);
+        expect(find.text('Quiet Desk'), findsOneWidget);
+        expect(find.textContaining('Studio ·'), findsOneWidget);
+        expect(find.text('This Phone'), findsOneWidget);
+        expect(find.text('Build pipeline'), findsOneWidget);
         expect(find.text('Providers'), findsNothing);
         expect(
-          find.byKey(const ValueKey<String>('home-new-chat-fab')),
+          find.byKey(const ValueKey<String>('home-new-chat-button')),
           findsOneWidget,
         );
 
@@ -425,13 +425,13 @@ void main() {
         expect(find.text('Always calm override'), findsNothing);
         expect(find.text('Offline'), findsWidgets);
         expect(
-          find.byKey(const ValueKey<String>('living-room-reconnect-button')),
+          find.byKey(const ValueKey<String>('home-reconnect-button')),
           findsOneWidget,
         );
 
         // With an error local session and a remote session:
         // - Error session exposes visible "Error" label (not color-only).
-        // - Remote toggle header satisfies >=44dp touch target height.
+        // - Quiet remote cue satisfies >=44dp touch target height.
         controller.setNodesForTesting(<HubNodeInfo>[
           HubNodeInfo(
             nodeId: kLocalPhoneNodeId,
@@ -467,22 +467,25 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('Error'), findsOneWidget);
-        final remoteToggleSize = tester.getSize(
-          find.byKey(const ValueKey<String>('living-room-remote-toggle')),
+        final remoteCueSize = tester.getSize(
+          find.byKey(const ValueKey<String>('home-room-remote-cue')),
         );
-        expect(remoteToggleSize.height, greaterThanOrEqualTo(44.0));
+        expect(remoteCueSize.height, greaterThanOrEqualTo(44.0));
 
         // Verify TalkBack/VoiceOver activation actions remain wired alongside
-        // single-read semantics on FAB, remote toggle, and conversation rows.
+        // single-read semantics on compose orb, remote cue, and session rows.
         final semanticsHandle = tester.ensureSemantics();
         try {
-          final fabSem = tester.getSemantics(
-            find.byKey(const ValueKey<String>('living-room-new-button')),
+          final composeSem = tester.getSemantics(
+            find.byKey(const ValueKey<String>('home-new-chat-button')),
           );
-          expect(fabSem.getSemanticsData().hasAction(SemanticsAction.tap), isTrue);
+          expect(
+            composeSem.getSemanticsData().hasAction(SemanticsAction.tap),
+            isTrue,
+          );
 
           final remoteSem = tester.getSemantics(
-            find.byKey(const ValueKey<String>('living-room-remote-toggle')),
+            find.byKey(const ValueKey<String>('home-room-remote-cue')),
           );
           expect(
             remoteSem.getSemanticsData().hasAction(SemanticsAction.tap),
@@ -492,7 +495,7 @@ void main() {
           final rowSem = tester.getSemantics(
             find.byKey(
               const ValueKey<String>(
-                'living-room-row-$kLocalPhoneNodeId-sess-err-1',
+                'home-session-row-$kLocalPhoneNodeId-sess-err-1',
               ),
             ),
           );
@@ -608,45 +611,32 @@ void main() {
           );
           await tester.pumpAndSettle();
 
-          // Single-layer warm voice slip rendered with warm userSlipBg & play orb
-          // (no outer AnimatedContainer double-nesting).
-          expect(find.byType(AnimatedContainer), findsNothing);
+          // Single-layer Sculptural Voice Note Island rendered via FloatingIsland
+          // with warm userSlipBg & 36px play orb (zero outer card double-nesting).
           final slipFinder = find.byKey(
             const ValueKey<String>('voice-bubble-voice-room-1'),
           );
           expect(slipFinder, findsOneWidget);
-          final slipContainer = tester.widget<Container>(slipFinder);
-          final slipDeco = slipContainer.decoration! as BoxDecoration;
-          expect(slipDeco.color, RoomStyle.editorialNight.userSlipBg);
+          final slipIsland = tester.widget<FloatingIsland>(slipFinder);
+          expect(slipIsland.backgroundColor, RoomStyle.editorialNight.userSlipBg);
 
-          final playButton = tester.widget<IconButton>(
+          final playOrb = tester.widget<Container>(
             find.byKey(const ValueKey<String>('voice-play-voice-room-1')),
           );
-          expect(
-            playButton.style?.backgroundColor?.resolve(<WidgetState>{}),
-            RoomStyle.editorialNight.accentWarm,
-          );
-          expect(
-            playButton.style?.foregroundColor?.resolve(<WidgetState>{}),
-            RoomStyle.editorialNight.paperBg,
-          );
+          final orbDeco = playOrb.decoration! as BoxDecoration;
+          expect(orbDeco.color, RoomStyle.editorialNight.accentWarm);
 
-          // No robotic device header or codec spam.
+          // No robotic device header, codec spam, or stray star icon on card face.
           expect(find.text('Polyglot PDA'), findsNothing);
           expect(find.text('AAC'), findsNothing);
+          expect(find.byIcon(Icons.star_outline_rounded), findsNothing);
 
-          // Transcript starts expanded and collapses/re-expands cleanly on tap.
-          final transcriptFinder = find.text(
-            'Good evening, checking in quietly.',
+          // Short transcript renders cleanly in full without overflow expand cue.
+          expect(
+            find.text('Good evening, checking in quietly.'),
+            findsOneWidget,
           );
-          expect(transcriptFinder, findsOneWidget);
-          expect(find.byIcon(Icons.expand_less_rounded), findsOneWidget);
-          await tester.tap(transcriptFinder);
-          await tester.pumpAndSettle();
-          expect(find.byIcon(Icons.expand_more_rounded), findsOneWidget);
-          await tester.tap(transcriptFinder);
-          await tester.pumpAndSettle();
-          expect(find.byIcon(Icons.expand_less_rounded), findsOneWidget);
+          expect(find.text('Expand'), findsNothing);
         },
       );
 
@@ -928,15 +918,15 @@ Normal **bold** and *italic* with `inline_code` and [safe link](https://example.
         expect(warmSpan.style?.letterSpacing, 1.2);
         expect(warmSpan.style?.color?.r, closeTo(0xE8 / 255.0, 0.02));
 
-        // Verify <mark> background paint applied.
-        final morandiSpan = spans.firstWhere(
-          (s) => (s.text ?? '').contains('Morandi wash'),
+        // Verify <mark> renders with hand-drawn ChiselTipHighlightPainter & sanitized color.
+        final markWidgets = tester
+            .widgetList<RichInlineChiselMark>(find.byType(RichInlineChiselMark))
+            .toList(growable: false);
+        expect(markWidgets.length, 2);
+        final morandiMark = markWidgets.firstWhere(
+          (w) => w.seedText.contains('Morandi wash'),
         );
-        expect(morandiSpan.style?.background, isNotNull);
-        expect(
-          morandiSpan.style!.background!.color.r,
-          closeTo(0xA8 / 255.0, 0.02),
-        );
+        expect(morandiMark.markerColor.r, closeTo(0xA8 / 255.0, 0.02));
 
         // Verify <small> reduces font size to ~0.84x.
         final smallSpan = spans.firstWhere(

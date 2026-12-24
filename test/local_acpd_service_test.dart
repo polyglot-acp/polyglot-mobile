@@ -729,19 +729,21 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(controller.localOnlyMode, isTrue);
+    expect(controller.isRoomMode, isTrue);
     expect(
-      find.byKey(const ValueKey<String>('home-face-room')),
+      find.byKey(const ValueKey<String>('home-archipelago-scaffold')),
       findsOneWidget,
     );
 
     await tester.drag(
-      find.byKey(const ValueKey<String>('home-room-pull-switch')),
+      find.byKey(const ValueKey<String>('home-pull-switch')),
       const Offset(0, 140),
     );
     await tester.pumpAndSettle();
 
-    expect(find.text(kLocalPhoneNodeName), findsOneWidget);
-    expect(find.textContaining('Local Mode'), findsOneWidget);
+    expect(controller.isStudioMode, isTrue);
+    expect(find.text('This Phone'), findsOneWidget);
+    expect(find.textContaining('Studio · Local'), findsOneWidget);
     expect(find.text('Providers'), findsNothing);
 
     controller.dispose();
@@ -781,8 +783,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text(kLocalPhoneNodeName), findsOneWidget);
-    expect(find.text('On this phone · Online'), findsOneWidget);
+    expect(find.text('This Phone'), findsOneWidget);
+    expect(find.textContaining('Studio ·'), findsOneWidget);
     expect(find.text('FFI v1'), findsNothing);
     expect(find.textContaining('aarch64'), findsNothing);
     expect(find.text('Providers'), findsNothing);

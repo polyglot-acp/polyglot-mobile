@@ -59,6 +59,11 @@ final class LocalSessionStore {
   Map<String, LocalSessionRecord> get records =>
       Map<String, LocalSessionRecord>.unmodifiable(_records);
 
+  /// $O(1)$ in-memory lookup for a local session's latest human-readable
+  /// message excerpt (never triggers disk I/O).
+  String? latestPreviewFor(String sessionId) =>
+      _records[sessionId.trim()]?.cachedLatestPreview;
+
   /// Configures the backing directory (e.g. `<supportDir>/local_sessions`).
   void configureDirectory(String sessionsDir) {
     _sessionsDir = sessionsDir.trim();
@@ -717,6 +722,7 @@ final class LocalSessionStore {
     }
 
     if (changed) {
+      rec.refreshLatestPreview();
       rec.updatedAt = nowIso;
       _markDirtyAndFlush(sessionId, immediate: flushImmediately);
     }
