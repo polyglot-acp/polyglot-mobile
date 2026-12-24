@@ -5,10 +5,12 @@ import 'pda_branches.dart';
 import 'pda_diagnostics_log.dart';
 import 'pda_session_mirror_models.dart';
 import 'streaming_delta_coalescer.dart';
+import 'transcript_entry_lifecycle.dart';
 
 export 'pda_session_mirror_models.dart';
 export 'streaming_delta_coalescer.dart'
     show PdaMirrorChangeEvent, kDefaultStreamingCoalesceWindow;
+export 'transcript_entry_lifecycle.dart';
 
 part 'pda_session_mirror_reducer.dart';
 
@@ -270,40 +272,55 @@ final class PdaSessionMirrorStore {
     }
 
     final entries = mirror?.entries ?? const <HubRemoteTranscriptEntry>[];
+    HubRemoteTranscriptEntry? activeCompaction;
     HubRemoteTranscriptEntry? activeTool;
     HubRemoteTranscriptEntry? activeShell;
     HubRemoteTranscriptEntry? streamingEntry;
+    HubRemoteTranscriptEntry? otherActiveEntry;
     for (var i = entries.length - 1; i >= 0; i--) {
       final e = entries[i];
-      if (activeTool == null &&
-          e.type == 'tool_call' &&
-          (e.isStreaming ||
-              e.status == 'in_progress' ||
-              e.status == 'pending')) {
+      if (!isActiveMainlineTranscriptEntry(e)) continue;
+      if (activeCompaction == null && isMainlineCompactionEntryActive(e)) {
+        activeCompaction = e;
+      } else if (activeTool == null && e.type == 'tool_call') {
         activeTool = e;
-      } else if (activeShell == null &&
-          (e.type == 'local_shell' || e.type == 'shell_command') &&
-          e.isRunning) {
+      } else if (activeShell == null && isShellTranscriptEntryType(e.type)) {
         activeShell = e;
       } else if (streamingEntry == null && e.isStreaming) {
         streamingEntry = e;
+      } else {
+        otherActiveEntry ??= e;
       }
-      if (activeTool != null && activeShell != null && streamingEntry != null) {
+      if (activeCompaction != null &&
+          activeTool != null &&
+          activeShell != null &&
+          streamingEntry != null) {
         break;
       }
     }
 
     final activity = rt.activityState.toLowerCase();
+    final isCompacting = rt.compactionInProgress || activeCompaction != null;
     final isRunning =
         status == 'running' ||
         activity == 'thinking' ||
         activity == 'working' ||
         activity == 'talking' ||
+        isCompacting ||
         activeTool != null ||
         activeShell != null ||
-        streamingEntry != null;
+        streamingEntry != null ||
+        otherActiveEntry != null;
 
     if (isRunning) {
+      if (isCompacting) {
+        return PdaResolvedRunStatus(
+          phase: PdaRunPhase.working,
+          label: 'Compacting context…',
+          detail: rt.detail,
+          queuedCount: queuedCount,
+        );
+      }
       if (activeTool != null) {
         final toolName = _compactLabel(
           (activeTool.title?.trim().isNotEmpty ?? false)
@@ -600,15 +617,33 @@ final class PdaSessionMirrorStore {
       final incoming = byId[mirror.sessionId];
       if (incoming == null) continue;
       final prev = mirror.header;
+      final prevRt = _runtimeStates[entry.key];
+      final normalizedIncoming = incoming.status.trim().toLowerCase();
+      final isTerminalIncoming = isTerminalSessionStatus(incoming.status);
+      final wasActiveHeader = isActiveSessionStatus(prev?.status);
+      final isErrorIncoming = normalizedIncoming == 'error';
+      final settleAsFailed =
+          isErrorIncoming ||
+          normalizedIncoming == 'cancelled' ||
+          normalizedIncoming == 'canceled';
+      // Only settle on an authoritative active -> terminal transition (or an
+      // explicit error/cancelled header) so routine `idle -> idle`
+      // `node.inventory` broadcasts never clobber idle-initiated compaction or
+      // `!shell` runs.
+      final canSettleFromInventory =
+          settleAsFailed || (isTerminalIncoming && wasActiveHeader);
+      final hasStaleSteer =
+          prevRt != null &&
+          (prevRt.isSteering || prevRt.steerBufferedPrompts.isNotEmpty);
+      final nextActivity = isErrorIncoming ? 'error' : 'idle';
+      final hasStaleActivity =
+          prevRt != null && prevRt.activityState != nextActivity;
       final shouldSettle =
-          (incoming.status == 'idle' || incoming.status == 'error') &&
-          mirror.entries.any(
-            (e) =>
-                e.isStreaming ||
-                (e.type == 'local_shell' && e.isRunning) ||
-                (e.type == 'tool_call' &&
-                    (e.status == 'in_progress' || e.status == 'pending')),
-          );
+          canSettleFromInventory &&
+          (mirror.entries.any(isActiveMainlineTranscriptEntry) ||
+              (prevRt?.compactionInProgress ?? false) ||
+              hasStaleSteer ||
+              hasStaleActivity);
       final headerUnchanged =
           prev != null &&
           prev.title == incoming.title &&
@@ -621,9 +656,11 @@ final class PdaSessionMirrorStore {
       }
       if (shouldSettle) {
         final entries = List<HubRemoteTranscriptEntry>.of(mirror.entries);
-        _PdaSessionMirrorReducer._settleOpenEntries(
+        settleOpenTranscriptEntries(
           entries,
-          failed: incoming.status == 'error',
+          mode: settleAsFailed
+              ? EntrySettleMode.failed
+              : EntrySettleMode.completed,
         );
         _mirrors[entry.key] = mirror.copyWith(
           header: incoming,
@@ -632,13 +669,15 @@ final class PdaSessionMirrorStore {
       } else {
         _mirrors[entry.key] = mirror.copyWith(header: incoming);
       }
-      if (incoming.status == 'idle' || incoming.status == 'error') {
-        final prevRt = _runtimeStates[entry.key];
-        if (prevRt != null &&
-            prevRt.activityState != incoming.status &&
-            prevRt.activityState != 'idle') {
+      if (canSettleFromInventory && prevRt != null) {
+        if (prevRt.activityState != nextActivity ||
+            prevRt.compactionInProgress ||
+            hasStaleSteer) {
           _runtimeStates[entry.key] = prevRt.copyWith(
-            activityState: incoming.status == 'error' ? 'error' : 'idle',
+            activityState: nextActivity,
+            compactionInProgress: false,
+            steerPhase: 'idle',
+            steerBufferedPrompts: const <PdaQueuedPrompt>[],
           );
         }
       }
@@ -675,6 +714,68 @@ final class PdaSessionMirrorStore {
         }
       }
     }
+  }
+
+  /// Client-side Cancel recovery fallback: settles any lingering active mirror
+  /// state (`running` / `connecting` / `needs_permission` / `compaction` /
+  /// `steering`) back to `idle` (`cancelled`) when the backend/network fails
+  /// to deliver a terminal `status_update` within the cancel recovery timeout.
+  void forceSettleCancelled(
+    String nodeId,
+    String sessionId, {
+    String detail = 'Cancelled.',
+    bool clearDetachedTasks = false,
+  }) {
+    final key = mirrorKey(nodeId, sessionId);
+    final mirror = _mirrors[key];
+    final prevRt = _runtimeStates[key];
+    if (mirror == null && prevRt == null) return;
+
+    final entries = mirror != null
+        ? List<HubRemoteTranscriptEntry>.of(mirror.entries)
+        : <HubRemoteTranscriptEntry>[];
+    settleOpenTranscriptEntries(
+      entries,
+      mode: EntrySettleMode.failed,
+      includeSideBranches: clearDetachedTasks,
+      includeDetached: clearDetachedTasks,
+    );
+
+    final prevHeader = mirror?.header;
+    final nextHeader =
+        prevHeader != null && isActiveSessionStatus(prevHeader.status)
+        ? prevHeader.copyWith(status: 'idle', updatedAt: _clock().toUtc())
+        : prevHeader;
+
+    final baseRt = prevRt ?? const PdaSessionRuntimeState();
+    final nextBranches = clearDetachedTasks
+        ? List<PdaSideBranch>.unmodifiable(
+            baseRt.sideBranches
+                .map((b) => b.isRunning ? b.copyWith(turnStatus: 'idle') : b)
+                .toList(growable: false),
+          )
+        : null;
+
+    _runtimeStates[key] = baseRt.copyWith(
+      activityState: 'idle',
+      detail: detail,
+      lastStopReason: 'cancelled',
+      compactionInProgress: false,
+      steerPhase: 'idle',
+      steerBufferedPrompts: const <PdaQueuedPrompt>[],
+      backgroundTasks: clearDetachedTasks
+          ? const <PdaBackgroundTask>[]
+          : null,
+      sideBranches: nextBranches,
+    );
+    if (mirror != null) {
+      _mirrors[key] = mirror.copyWith(
+        header: nextHeader,
+        entries: List<HubRemoteTranscriptEntry>.unmodifiable(entries),
+        pendingApprovals: const <HubRemoteApprovalRequest>[],
+      );
+    }
+    _coalescer.flushStructural(nodeId: nodeId, sessionId: sessionId);
   }
 
   /// Applies an authoritative `session.snapshot` envelope.

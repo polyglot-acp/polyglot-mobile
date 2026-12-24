@@ -87,19 +87,24 @@ extension PdaControllerPrompts on PdaController {
       if (mirror != null) {
         for (var i = mirror.entries.length - 1; i >= 0; i--) {
           final entry = mirror.entries[i];
-          if ((entry.type == 'local_shell' || entry.type == 'shell_command') &&
-              entry.isRunning) {
+          if (!isActiveMainlineTranscriptEntry(entry)) continue;
+          if (isMainlineCompactionEntryActive(entry)) {
+            runningEntryLabel = 'Compacting context…';
+            break;
+          }
+          if (isShellTranscriptEntryType(entry.type)) {
             runningEntryLabel = 'Running shell command';
             break;
           }
-          if (entry.type == 'tool_call' &&
-              (entry.status == 'in_progress' || entry.status == 'pending')) {
+          if (entry.type == 'tool_call') {
             final toolTitle = entry.title?.trim() ?? '';
             runningEntryLabel = toolTitle.isNotEmpty
                 ? 'Running · $toolTitle'
                 : 'Running tool';
             break;
           }
+          runningEntryLabel = 'Working…';
+          break;
         }
       }
 
@@ -294,6 +299,9 @@ extension PdaControllerPrompts on PdaController {
   }) async {
     final trimmed = rawInput.trim();
     if (trimmed.isEmpty && attachments.isEmpty) return;
+    _cancelWatchdogs
+        .remove(PdaSessionMirrorStore.mirrorKey(nodeId, sessionId))
+        ?.cancel();
 
     if (attachments.isEmpty &&
         (trimmed == '/compact' || trimmed.startsWith('/compact '))) {
@@ -403,9 +411,44 @@ extension PdaControllerPrompts on PdaController {
   void cancelTurn(String nodeId, String sessionId) {
     if (isLocalNode(nodeId)) {
       _localAcpd?.cancelTurn(sessionId);
-      return;
+    } else {
+      _transport.cancelRemoteTurn(nodeId: nodeId, sessionId: sessionId);
     }
-    _transport.cancelRemoteTurn(nodeId: nodeId, sessionId: sessionId);
+    _armCancelRecoveryWatchdog(nodeId, sessionId);
+  }
+
+  void _armCancelRecoveryWatchdog(String nodeId, String sessionId) {
+    final key = PdaSessionMirrorStore.mirrorKey(nodeId, sessionId);
+    _cancelWatchdogs.remove(key)?.cancel();
+    if (_disposed) return;
+    _cancelWatchdogs[key] = Timer(cancelRecoveryTimeout, () {
+      _cancelWatchdogs.remove(key);
+      if (_disposed) return;
+      if (!resolveRunStatus(nodeId, sessionId).isActive) return;
+      _diagnosticsLog.warn(
+        'sync',
+        'Cancel recovery watchdog triggered for $nodeId/$sessionId after '
+            '${cancelRecoveryTimeout.inMilliseconds}ms; force-settling active state',
+      );
+      if (isLocalNode(nodeId)) {
+        final local = _localAcpd;
+        if (local != null && local.isAvailable) {
+          local.disconnectSession(sessionId, evict: false);
+        } else {
+          local?.settlePersistedSessionAsInterrupted(sessionId);
+        }
+        _mirrors.forceSettleCancelled(
+          nodeId,
+          sessionId,
+          clearDetachedTasks: true,
+        );
+      } else {
+        _mirrors.forceSettleCancelled(nodeId, sessionId);
+        if (_transport.isConnected) {
+          subscribeSession(nodeId, sessionId, forceFullSnapshot: true);
+        }
+      }
+    });
   }
 
   /// Submits an approval decision, returning an error message if disconnected

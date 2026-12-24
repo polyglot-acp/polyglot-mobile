@@ -16,6 +16,7 @@ import 'local_session_store.dart';
 import 'pda_branches.dart';
 import 'pda_diagnostics_log.dart';
 import 'pda_secret_store.dart';
+import 'transcript_entry_lifecycle.dart';
 
 part 'local_acpd_models.dart';
 part 'local_acpd_providers.dart';
@@ -108,6 +109,9 @@ final class LocalAcpdService {
   final Map<String, Timer> _idleDisconnectTimers = <String, Timer>{};
   final Set<String> _warmSessionIds = <String>{};
   final Set<String> _busySessionIds = <String>{};
+  final Set<String> _compactingSessionIds = <String>{};
+  final Map<String, Set<String>> _activeCompactingEntryIdsBySession =
+      <String, Set<String>>{};
   final Set<String> _queuedSessionIds = <String>{};
   final Set<String> _steerSessionIds = <String>{};
   final Set<String> _sideBranchSessionIds = <String>{};
@@ -583,6 +587,8 @@ final class LocalAcpdService {
     _cancelIdleTimer(sessionId);
     _warmSessionIds.remove(sessionId);
     _busySessionIds.remove(sessionId);
+    _compactingSessionIds.remove(sessionId);
+    _activeCompactingEntryIdsBySession.remove(sessionId);
     _queuedSessionIds.remove(sessionId);
     _steerSessionIds.remove(sessionId);
     _sideBranchSessionIds.remove(sessionId);
@@ -594,6 +600,7 @@ final class LocalAcpdService {
         idleDisconnectTimeout <= Duration.zero ||
         !_warmSessionIds.contains(sessionId) ||
         _busySessionIds.contains(sessionId) ||
+        _compactingSessionIds.contains(sessionId) ||
         _queuedSessionIds.contains(sessionId) ||
         _steerSessionIds.contains(sessionId) ||
         _sideBranchSessionIds.contains(sessionId) ||
@@ -607,6 +614,7 @@ final class LocalAcpdService {
           !isAvailable ||
           !_warmSessionIds.contains(sessionId) ||
           _busySessionIds.contains(sessionId) ||
+          _compactingSessionIds.contains(sessionId) ||
           _queuedSessionIds.contains(sessionId) ||
           _steerSessionIds.contains(sessionId) ||
           _sideBranchSessionIds.contains(sessionId) ||
@@ -680,13 +688,27 @@ final class LocalAcpdService {
         _queuedSessionIds.remove(sessionId);
       }
 
+      final headerStatus =
+          (headerMap['status'] as String?)?.trim().toLowerCase() ?? '';
+      final activity =
+          ((headerMap['activityState'] as String?) ??
+                  (env.payload['activityState'] as String?) ??
+                  '')
+              .trim()
+              .toLowerCase();
+      final isFailedTerminalSnapshot =
+          headerStatus == 'error' ||
+          headerStatus == 'cancelled' ||
+          headerStatus == 'canceled';
+
       final rawSteer =
           env.payload['steerBuffer'] ?? env.payload['bufferedPrompts'];
       final steerPhase =
           (env.payload['steerPhase'] as String?)?.trim().toLowerCase() ?? '';
       final hasSteer =
-          (rawSteer is List && rawSteer.isNotEmpty) ||
-          (steerPhase.isNotEmpty && steerPhase != 'idle');
+          !isFailedTerminalSnapshot &&
+          ((rawSteer is List && rawSteer.isNotEmpty) ||
+              (steerPhase.isNotEmpty && steerPhase != 'idle'));
       if (hasSteer) {
         _steerSessionIds.add(sessionId);
         _cancelIdleTimer(sessionId);
@@ -708,29 +730,38 @@ final class LocalAcpdService {
         _backgroundTaskSessionIds.remove(sessionId);
       }
 
-      final headerStatus =
-          (headerMap['status'] as String?)?.trim().toLowerCase() ?? '';
-      final activity =
-          ((headerMap['activityState'] as String?) ??
-                  (env.payload['activityState'] as String?) ??
-                  '')
-              .trim()
-              .toLowerCase();
+      final activeCompactionEntryIds = _activeMainlineCompactionEntryIds(
+        env.payload['entries'],
+      );
+      if (isFailedTerminalSnapshot || activeCompactionEntryIds.isEmpty) {
+        _activeCompactingEntryIdsBySession.remove(sessionId);
+      } else {
+        _activeCompactingEntryIdsBySession[sessionId] =
+            activeCompactionEntryIds;
+      }
+      final snapshotCompacting =
+          !isFailedTerminalSnapshot &&
+          (isUsageCompactionInProgress(env.payload['usage']) ||
+              activeCompactionEntryIds.isNotEmpty);
+      if (snapshotCompacting) {
+        _warmSessionIds.add(sessionId);
+        _compactingSessionIds.add(sessionId);
+        _cancelIdleTimer(sessionId);
+      } else {
+        _compactingSessionIds.remove(sessionId);
+      }
+
       final isRunning =
-          headerStatus == 'running' ||
-          headerStatus == 'connecting' ||
-          headerStatus == 'needs_permission' ||
-          activity == 'thinking' ||
-          activity == 'working' ||
-          activity == 'talking' ||
-          activity == 'connecting';
+          !isFailedTerminalSnapshot &&
+          (isActiveSessionStatus(headerStatus) ||
+              activity == 'thinking' ||
+              activity == 'working' ||
+              activity == 'talking' ||
+              activity == 'connecting');
       if (isRunning) {
         _markSessionActive(sessionId);
       } else {
-        if (headerStatus == 'idle' ||
-            headerStatus == 'error' ||
-            headerStatus == 'cancelled' ||
-            headerStatus == 'canceled' ||
+        if (isTerminalSessionStatus(headerStatus) ||
             (headerStatus.isEmpty && activity == 'idle')) {
           _busySessionIds.remove(sessionId);
         }
@@ -786,29 +817,104 @@ final class LocalAcpdService {
           _backgroundTaskSessionIds.remove(sessionId);
           _armOneShotIdleDisconnect(sessionId);
         }
+      } else if (op == 'usage_update') {
+        final rawUsage = rawOp['usage'];
+        if (hasUsageCompactionFlag(rawUsage)) {
+          if (isUsageCompactionInProgress(rawUsage)) {
+            _warmSessionIds.add(sessionId);
+            _compactingSessionIds.add(sessionId);
+            _cancelIdleTimer(sessionId);
+          } else {
+            _activeCompactingEntryIdsBySession.remove(sessionId);
+            if (_compactingSessionIds.remove(sessionId)) {
+              _armOneShotIdleDisconnect(sessionId);
+            }
+          }
+        }
+      } else if (op == 'entry_append' || op == 'entry_update') {
+        final rawEntry = rawOp['entry'];
+        if (rawEntry is Map) {
+          final entryMap = rawEntry.map((k, v) => MapEntry(k.toString(), v));
+          if (entryMap['type'] == 'compaction' &&
+              isMainlineRawTranscriptEntry(entryMap)) {
+            final opEntryId = (rawOp['entryId'] as String?)?.trim() ?? '';
+            final rawEntryId = opEntryId.isNotEmpty
+                ? opEntryId
+                : ((entryMap['id'] as String?)?.trim() ?? '');
+            final trackedId = rawEntryId.isNotEmpty
+                ? rawEntryId
+                : '__anon_compaction__';
+            if (isRawTranscriptEntryActive(entryMap)) {
+              (_activeCompactingEntryIdsBySession[sessionId] ??= <String>{})
+                  .add(trackedId);
+              _warmSessionIds.add(sessionId);
+              _compactingSessionIds.add(sessionId);
+              _cancelIdleTimer(sessionId);
+            } else {
+              final tracked = _activeCompactingEntryIdsBySession[sessionId];
+              if (tracked != null) {
+                tracked.remove(trackedId);
+                if (tracked.isEmpty) {
+                  _activeCompactingEntryIdsBySession.remove(sessionId);
+                }
+              }
+              if (_activeCompactingEntryIdsBySession[sessionId]?.isNotEmpty !=
+                  true) {
+                _compactingSessionIds.remove(sessionId);
+                _armOneShotIdleDisconnect(sessionId);
+              }
+            }
+          }
+        }
+      } else if (op == 'entry_finalize') {
+        final entryId = (rawOp['entryId'] as String?)?.trim() ?? '';
+        final tracked = _activeCompactingEntryIdsBySession[sessionId];
+        if (tracked != null && entryId.isNotEmpty && tracked.remove(entryId)) {
+          if (tracked.isEmpty) {
+            _activeCompactingEntryIdsBySession.remove(sessionId);
+            _compactingSessionIds.remove(sessionId);
+            _armOneShotIdleDisconnect(sessionId);
+          }
+        }
       } else if (op == 'status_update') {
         final status = (rawOp['status'] as String?)?.trim().toLowerCase() ?? '';
         final activity =
             (rawOp['activityState'] as String?)?.trim().toLowerCase() ?? '';
-        final isRunning =
-            status == 'running' ||
-            status == 'connecting' ||
-            status == 'needs_permission' ||
-            activity == 'thinking' ||
-            activity == 'working' ||
-            activity == 'talking' ||
-            activity == 'connecting';
-        if (isRunning) {
-          _markSessionActive(sessionId);
-        } else if (status == 'idle' ||
-            status == 'error' ||
-            status == 'cancelled' ||
-            status == 'canceled') {
+        if (isTerminalSessionStatus(status)) {
           _busySessionIds.remove(sessionId);
+          _steerSessionIds.remove(sessionId);
+          _activeCompactingEntryIdsBySession.remove(sessionId);
+          _compactingSessionIds.remove(sessionId);
           _armOneShotIdleDisconnect(sessionId);
+        } else {
+          final isRunning =
+              isActiveSessionStatus(status) ||
+              activity == 'thinking' ||
+              activity == 'working' ||
+              activity == 'talking' ||
+              activity == 'connecting';
+          if (isRunning) {
+            _markSessionActive(sessionId);
+          }
         }
       }
     }
+  }
+
+  static Set<String> _activeMainlineCompactionEntryIds(Object? rawEntries) {
+    final ids = <String>{};
+    if (rawEntries is! List) return ids;
+    for (final raw in rawEntries) {
+      if (raw is! Map) continue;
+      final map = raw.map((k, v) => MapEntry(k.toString(), v));
+      if (map['type'] == 'compaction' &&
+          isMainlineRawTranscriptEntry(map) &&
+          isRawTranscriptEntryActive(map)) {
+        final id = (map['id'] as String?)?.trim() ?? '';
+        ids.add(id.isNotEmpty ? id : '__anon_compaction__');
+      }
+    }
+    return ids;
   }
 
   void dispose() {
@@ -821,6 +927,8 @@ final class LocalAcpdService {
     _idleDisconnectTimers.clear();
     _warmSessionIds.clear();
     _busySessionIds.clear();
+    _compactingSessionIds.clear();
+    _activeCompactingEntryIdsBySession.clear();
     _queuedSessionIds.clear();
     _steerSessionIds.clear();
     _sideBranchSessionIds.clear();
