@@ -249,6 +249,23 @@ extension _ChatScreenVoice on _ChatScreenState {
     }
   }
 
+  void _lockVoiceHandsFree() {
+    if (!_voiceSnapshot.isRecording ||
+        _voiceSnapshot.isLocked ||
+        _voiceSnapshot.isFinalizing) {
+      return;
+    }
+    _voicePointerDown = false;
+    _voiceHoldOrigin = null;
+    _updateState(() {
+      _voiceSnapshot = _voiceSnapshot.copyWith(
+        isLocked: true,
+        inLockZone: false,
+        inCancelZone: false,
+      );
+    });
+  }
+
   Future<void> _cancelVoiceRecording() async {
     _voiceHoldOrigin = null;
     unawaited(HapticFeedback.lightImpact());

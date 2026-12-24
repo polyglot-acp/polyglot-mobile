@@ -80,6 +80,30 @@ final class ArchipelagoSessionItem {
   final String? branchLabel;
 }
 
+/// Formats a concise Studio-mode subtitle for the floating Home title island
+/// so 1080px phone screens never truncate with `"Studio · Connected · 2 de…"`.
+String formatStudioHomeSubtitle({
+  required bool isLocalOnly,
+  required HubRelayConnectionState connectionState,
+  required int deviceCount,
+}) {
+  if (isLocalOnly) {
+    return deviceCount > 1 ? 'Studio · Local · $deviceCount' : 'Studio · Local';
+  }
+  return switch (connectionState) {
+    HubRelayConnectionState.connected =>
+      deviceCount > 0
+          ? 'Studio · $deviceCount device${deviceCount == 1 ? '' : 's'}'
+          : 'Studio · Ready',
+    HubRelayConnectionState.connecting => 'Studio · Connecting…',
+    HubRelayConnectionState.error => 'Studio · Reconnecting',
+    HubRelayConnectionState.disconnected =>
+      deviceCount > 0
+          ? 'Studio · Offline · $deviceCount'
+          : 'Studio · Offline',
+  };
+}
+
 /// Height budget reserved above the first scrollable child for the decoupled
 /// floating top archipelago bar (excluding the device status-bar inset).
 const double kArchipelagoTopBarHeight = 76.0;

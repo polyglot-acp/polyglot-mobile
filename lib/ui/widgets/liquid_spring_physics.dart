@@ -69,17 +69,22 @@ final class LiquidSpringPhysics {
 
   /// Builds a velocity-seeded underdamped [SpringSimulation] returning from
   /// [start] to [end].
+  ///
+  /// Pass a tighter [tolerance] (e.g. `Tolerance(distance: 0.001, velocity: 0.01)`)
+  /// when animating unitless normalized scales or angles instead of pixel
+  /// displacements.
   static SpringSimulation createReboundSimulation({
     required double start,
     double end = 0.0,
     double velocity = 0.0,
     SpringDescription spring = defaultSpring,
+    Tolerance tolerance = const Tolerance(distance: 0.25, velocity: 0.5),
   }) => SpringSimulation(
     spring,
     start,
     end,
     velocity,
-    tolerance: const Tolerance(distance: 0.25, velocity: 0.5),
+    tolerance: tolerance,
   );
 }
 

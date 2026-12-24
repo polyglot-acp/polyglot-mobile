@@ -127,7 +127,7 @@ final class RoomActionWhitelist {
   };
 
   static final RegExp _leadingToolVerbPrefixPattern = RegExp(
-    r'^(?:call(?:ing)?|run(?:ning)?|exec(?:ute|uting)?|invok(?:e|ing)|mcp|tool)\s*[:\-]?\s+',
+    r'^(?:(?:call(?:ing)?|run(?:ning)?|exec(?:ute|uting)?|invok(?:e|ing)|mcp|tool)\s*[:\-]?\s+)+',
   );
 
   static final RegExp _leadingToolIdentifierPattern = RegExp(

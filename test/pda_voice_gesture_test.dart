@@ -232,7 +232,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 50));
         expect(bridge.startRecordingCalls, 1);
         expect(
-          find.byKey(const ValueKey<String>('voice-recorder-overlay')),
+          find.byKey(const ValueKey<String>('morph-dock-recording-panel')),
           findsOneWidget,
         );
 
@@ -247,7 +247,7 @@ void main() {
         expect(bridge.cancelRecordingCalls, 1);
         expect(bridge.stopRecordingCalls, 0);
         expect(
-          find.byKey(const ValueKey<String>('voice-recorder-overlay')),
+          find.byKey(const ValueKey<String>('morph-dock-recording-panel')),
           findsNothing,
         );
       },
@@ -301,7 +301,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(bridge.cancelRecordingCalls, 1);
         expect(
-          find.byKey(const ValueKey<String>('voice-recorder-overlay')),
+          find.byKey(const ValueKey<String>('morph-dock-recording-panel')),
           findsNothing,
         );
       },
@@ -344,7 +344,7 @@ void main() {
 
         expect(bridge.startRecordingCalls, 0);
         expect(
-          find.byKey(const ValueKey<String>('voice-recorder-overlay')),
+          find.byKey(const ValueKey<String>('morph-dock-recording-panel')),
           findsNothing,
         );
       },
@@ -390,7 +390,7 @@ void main() {
         expect(bridge.startRecordingCalls, 1);
         expect(bridge.cancelRecordingCalls, greaterThanOrEqualTo(1));
         expect(
-          find.byKey(const ValueKey<String>('voice-recorder-overlay')),
+          find.byKey(const ValueKey<String>('morph-dock-recording-panel')),
           findsNothing,
         );
       },
@@ -431,7 +431,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 50));
 
         expect(
-          find.byKey(const ValueKey<String>('voice-recorder-overlay')),
+          find.byKey(const ValueKey<String>('morph-dock-recording-panel')),
           findsOneWidget,
         );
         expect(
@@ -448,7 +448,7 @@ void main() {
         expect(fakeWs.closed, isTrue);
         expect(bridge.cancelRecordingCalls, 1);
         expect(
-          find.byKey(const ValueKey<String>('voice-recorder-overlay')),
+          find.byKey(const ValueKey<String>('morph-dock-recording-panel')),
           findsNothing,
         );
       },
@@ -475,7 +475,7 @@ void main() {
 
         expect(bridge.startRecordingCalls, 1);
         expect(
-          find.byKey(const ValueKey<String>('voice-recorder-overlay')),
+          find.byKey(const ValueKey<String>('morph-dock-recording-panel')),
           findsNothing,
         );
         await gesture.up();

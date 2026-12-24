@@ -1,7 +1,7 @@
 part of 'chat_screen.dart';
 
-/// Bottom composer input card, branch/fan-out strips, and configuration
-/// pills for [_ChatScreenState].
+/// Bottom floating Morphing Bubble Dock wiring, branch/fan-out strips, and
+/// Studio configuration pills for [_ChatScreenState] (Wave 3C).
 extension _ChatScreenComposer on _ChatScreenState {
   Widget _buildComposer(
     BuildContext context, {
@@ -15,14 +15,12 @@ extension _ChatScreenComposer on _ChatScreenState {
     required PdaSideBranch? replyBranch,
     required bool isRoomMode,
     required RoomStyle roomStyle,
+    List<Widget> topAccessorySlots = const <Widget>[],
   }) {
     final colors = context.colors;
     final inSideBranch = replyBranch != null;
     final shellMode = inSideBranch ? PdaComposerShellMode.none : _shellMode;
     final inShellMode = shellMode != PdaComposerShellMode.none;
-    final shellAccent = shellMode == PdaComposerShellMode.localOnly
-        ? colors.accentSecondary
-        : colors.accentPrimary;
     final steerSelected =
         !inSideBranch &&
         !inShellMode &&
@@ -34,392 +32,200 @@ extension _ChatScreenComposer on _ChatScreenState {
     final showConfigBar =
         !isRoomMode &&
         !inSideBranch &&
-        (configOptions.isNotEmpty ||
-            hasNodeAgents ||
-            (isRunning && isLocal));
+        (configOptions.isNotEmpty || hasNodeAgents || (isRunning && isLocal));
 
     final surface = context.surfaceThemeFor(
       isRoomMode: isRoomMode,
       roomStyle: roomStyle,
     );
-    final composerSurface = surface.paperBackground;
-    final composerTopBorder = surface.hairlineBorder;
-    final inputFill = surface.slipSurface;
-    final inputBorder = inShellMode
-        ? shellAccent.withValues(alpha: 0.85)
-        : steerSelected
-        ? colors.accentPrimary
-        : _composerFocused
-        ? surface.accent.withValues(alpha: isRoomMode ? 0.65 : 0.75)
-        : surface.hairlineBorder;
-    final inputTextColor = surface.inkPrimary;
-    final inputHintColor = surface.inkMuted;
-    final sendBg = inShellMode ? shellAccent : surface.accent;
-    final sendFg = inShellMode ? colors.accentOnPrimary : surface.onAccent;
-
-    final voiceIdle =
-        !_voiceSnapshot.isRecording &&
-        !_voiceSnapshot.isFinalizing &&
-        !_voiceStarting &&
-        !_voicePointerDown;
     final disableAnimations = MediaQuery.disableAnimationsOf(context);
-    final geometryDuration = disableAnimations
-        ? Duration.zero
-        : roomStyle.transitionDuration;
 
-    return LiquidBubbleTugWrapper(
-      key: const ValueKey<String>('chat-composer-tug-wrapper'),
-      enabled: voiceIdle,
-      canStartDrag: () =>
-          !_voiceSnapshot.isRecording &&
-          !_voiceSnapshot.isFinalizing &&
-          !_voiceStarting &&
-          !_voicePointerDown,
-      onToggleMode: () => unawaited(widget.controller.toggleUiMode()),
-      child: Container(
-        padding: EdgeInsets.fromLTRB(12, isRoomMode ? 6 : 2, 12, 8),
-        decoration: BoxDecoration(
-          color: composerSurface,
-          border: Border(top: BorderSide(color: composerTopBorder)),
+    final hintText = inShellMode
+        ? (shellMode == PdaComposerShellMode.localOnly
+              ? 'Run private shell command…'
+              : 'Run shell command (shared with agent)…')
+        : inSideBranch
+        ? 'Follow up in ${replyBranch.displayLabel}…'
+        : armedFanout != null
+        ? 'Broadcast prompt to ${armedFanout.targets.length} branches…'
+        : _pendingAttachments.isNotEmpty
+        ? 'Add a caption or tap Send…'
+        : steerSelected
+        ? 'Steer active turn immediately…'
+        : isRoomMode
+        ? roomStyle.text(
+            'room.input_placeholder',
+            fallback: 'Write a message…',
+          )
+        : isRunning
+        ? 'Queue follow-up prompt or !cmd…'
+        : 'Ask or type /cmd, @file, !cmd…';
+
+    final accessories = <Widget>[
+      ...topAccessorySlots,
+      if (inSideBranch)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+          child: _buildBranchReplyStrip(colors, replyBranch),
         ),
-        child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (inSideBranch) ...[
-            _buildBranchReplyStrip(colors, replyBranch),
-            const SizedBox(height: 6),
-          ],
-          if (inShellMode) ...[
-            PdaComposerShellPill(
-              mode: shellMode,
-              remoteNodeName: remoteNodeName,
-              onToggleMode: _toggleShellMode,
-              onExit: _exitShellMode,
-            ),
-            const SizedBox(height: 6),
-          ],
-          if (armedFanout != null) ...[
-            _buildArmedFanoutStrip(colors, armedFanout, currentAgentId),
-            const SizedBox(height: 6),
-          ],
-          AnimatedSize(
-            duration: geometryDuration,
-            curve: roomStyle.transitionCurve,
-            alignment: Alignment.topCenter,
-            child: AnimatedSwitcher(
-              duration: disableAnimations
-                  ? Duration.zero
-                  : const Duration(milliseconds: 220),
-              switchInCurve: roomStyle.transitionCurve,
-              switchOutCurve: roomStyle.transitionCurve,
-              child: showConfigBar
-                  ? Padding(
-                      key: const ValueKey<String>('composer-config-bar-wrap'),
-                      padding: const EdgeInsets.only(bottom: 2),
-                      child: _buildComposerConfigBar(
-                        context,
-                        configOptions,
-                        showDispatchToggle: isRunning && isLocal,
-                        currentAgentId: currentAgentId,
-                        currentAgentLabel: currentAgentLabel,
-                        hasNodeAgents: hasNodeAgents,
-                      ),
-                    )
-                  : const SizedBox.shrink(),
-            ),
+      if (inShellMode)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+          child: PdaComposerShellPill(
+            mode: shellMode,
+            remoteNodeName: remoteNodeName,
+            onToggleMode: _toggleShellMode,
+            onExit: _exitShellMode,
           ),
-          AnimatedSize(
-            duration: disableAnimations
-                ? Duration.zero
-                : const Duration(milliseconds: 260),
-            curve: roomStyle.transitionCurve,
-            alignment: Alignment.bottomCenter,
-            child: AnimatedSwitcher(
-              duration: disableAnimations
-                  ? Duration.zero
-                  : const Duration(milliseconds: 220),
-              switchInCurve: roomStyle.transitionCurve,
-              switchOutCurve: roomStyle.transitionCurve,
-              child: _quotedSnippet != null
-                  ? Padding(
-                      key: const ValueKey<String>('room-quote-strip-wrap'),
-                      padding: const EdgeInsets.only(bottom: 6),
-                      child: RoomQuoteStrip(
-                        snippet: _quotedSnippet!,
-                        roomStyle: roomStyle,
-                        isRoomMode: isRoomMode,
-                        onDismiss: () => _updateState(() {
-                          _quotedSnippet = null;
-                        }),
-                      ),
-                    )
-                  : const SizedBox.shrink(),
-            ),
-          ),
-          if (_voiceSnapshot.isRecording)
-            VoiceRecorderOverlay(
-              snapshot: _voiceSnapshot,
-              isRoomMode: isRoomMode,
+        ),
+      if (armedFanout != null)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+          child: _buildArmedFanoutStrip(colors, armedFanout, currentAgentId),
+        ),
+      if (disableAnimations)
+        if (_quotedSnippet != null)
+          Padding(
+            key: const ValueKey<String>('room-quote-strip-wrap'),
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+            child: RoomQuoteStrip(
+              snippet: _quotedSnippet!,
               roomStyle: roomStyle,
-              onCancel: () => unawaited(_cancelVoiceRecording()),
-              onSend: () => unawaited(_finishAndSendVoiceRecording()),
+              isRoomMode: isRoomMode,
+              onDismiss: () => _updateState(() {
+                _quotedSnippet = null;
+              }),
             ),
-          if (_pendingAttachments.isNotEmpty) ...[
-            ComposerAttachmentStrip(
-              attachments: _pendingAttachments,
-              onRemove: _removePendingAttachment,
-              onRetry: isLocal ? null : _retryPendingAttachment,
-            ),
-            const SizedBox(height: 6),
-          ],
-          Container(
-            padding: const EdgeInsets.fromLTRB(6, 4, 6, 4),
-            decoration: BoxDecoration(
-              color: inShellMode
-                  ? Color.alphaBlend(
-                      shellAccent.withValues(alpha: context.isDark ? 0.08 : 0.05),
-                      inputFill,
-                    )
-                  : inputFill,
-              borderRadius: BorderRadius.circular(
-                isRoomMode ? roomStyle.bubbleRadius + 4 : 20,
-              ),
-              border: Border.all(color: inputBorder),
-            ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                if (inShellMode)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(6, 0, 6, 9),
-                    child: Text(
-                      shellMode == PdaComposerShellMode.localOnly
-                          ? '!! \$'
-                          : '! \$',
-                      key: const ValueKey<String>('composer-shell-prefix-badge'),
-                      style: PolyglotTypography.mono(
-                        shellAccent,
-                        size: 13,
-                        weight: FontWeight.w700,
-                      ),
+          )
+        else
+          const SizedBox.shrink()
+      else
+        AnimatedSize(
+          duration: const Duration(milliseconds: 240),
+          curve: roomStyle.transitionCurve,
+          alignment: Alignment.bottomCenter,
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 200),
+            switchInCurve: roomStyle.transitionCurve,
+            switchOutCurve: roomStyle.transitionCurve,
+            child: _quotedSnippet != null
+                ? Padding(
+                    key: const ValueKey<String>('room-quote-strip-wrap'),
+                    padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+                    child: RoomQuoteStrip(
+                      snippet: _quotedSnippet!,
+                      roomStyle: roomStyle,
+                      isRoomMode: isRoomMode,
+                      onDismiss: () => _updateState(() {
+                        _quotedSnippet = null;
+                      }),
                     ),
                   )
-                else if (!inSideBranch)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 2),
-                    child: Semantics(
-                      button: true,
-                      label: 'Attach photos or files',
-                      child: SizedBox(
-                        width: 44,
-                        height: 44,
-                        child: IconButton(
-                          key: const ValueKey<String>('chat-attach-button'),
-                          tooltip: 'Attach photos or files',
-                          padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints(
-                            minWidth: 44,
-                            minHeight: 44,
-                          ),
-                          style: IconButton.styleFrom(
-                            backgroundColor: _pendingAttachments.isNotEmpty
-                                ? (isRoomMode
-                                      ? roomStyle.accentWarm.withValues(
-                                          alpha: 0.14,
-                                        )
-                                      : colors.bgAccentSubtle)
-                                : Colors.transparent,
-                            foregroundColor: _pendingAttachments.isNotEmpty
-                                ? (isRoomMode
-                                      ? roomStyle.accentWarm
-                                      : colors.accentPrimary)
-                                : (isRoomMode
-                                      ? roomStyle.inkSecondary
-                                      : colors.textSecondary),
-                          ),
-                          onPressed: (_pickingAttachment || _sending)
-                              ? null
-                              : () => _handlePickAttachment(isLocal: isLocal),
-                          icon: _pickingAttachment
-                              ? SizedBox(
-                                  width: 15,
-                                  height: 15,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: isRoomMode
-                                        ? roomStyle.accentWarm
-                                        : colors.accentPrimary,
-                                  ),
-                                )
-                              : const Icon(Icons.add_rounded, size: 20),
-                        ),
-                      ),
-                    ),
-                  )
-                else
-                  const SizedBox(width: 8),
-                Expanded(
-                  child: Semantics(
-                    textField: true,
-                    label: 'Message input',
-                    child: TextField(
-                      controller: _composerController,
-                      focusNode: _composerFocusNode,
-                      cursorColor: isRoomMode ? roomStyle.accentWarm : null,
-                      minLines: 1,
-                      maxLines: 5,
-                      textInputAction: TextInputAction.newline,
-                      style:
-                          (inShellMode
-                                  ? PolyglotTypography.mono(
-                                      inputTextColor,
-                                      size: 13.5,
-                                    )
-                                  : PolyglotTypography.body(
-                                      inputTextColor,
-                                      size: 14,
-                                    ))
-                              .copyWith(height: 1.45),
-                      decoration: InputDecoration(
-                        hintText: inShellMode
-                            ? (shellMode == PdaComposerShellMode.localOnly
-                                  ? 'Run private shell command…'
-                                  : 'Run shell command (shared with agent)…')
-                            : inSideBranch
-                            ? 'Follow up in ${replyBranch.displayLabel}…'
-                            : armedFanout != null
-                            ? 'Broadcast prompt to ${armedFanout.targets.length} branches…'
-                            : _pendingAttachments.isNotEmpty
-                            ? 'Add a caption or tap Send…'
-                            : steerSelected
-                            ? 'Steer active turn immediately…'
-                            : isRoomMode
-                            ? roomStyle.text(
-                                'room.input_placeholder',
-                                fallback: 'Write a message…',
-                              )
-                            : isRunning
-                            ? 'Queue follow-up prompt or !cmd…'
-                            : 'Ask or type /cmd, @file, !cmd…',
-                        hintStyle: PolyglotTypography.body(
-                          inputHintColor,
-                          size: 13.5,
-                        ).copyWith(height: 1.45),
-                        isDense: true,
-                        contentPadding: const EdgeInsets.symmetric(
-                          vertical: 11,
-                        ),
-                        border: InputBorder.none,
-                        enabledBorder: InputBorder.none,
-                        focusedBorder: InputBorder.none,
-                      ),
-                    ),
-                  ),
-                ),
-                if (isRunning) ...[
-                  const SizedBox(width: 2),
-                  Semantics(
-                    button: true,
-                    label: 'Stop turn',
-                    child: SizedBox(
-                      width: 44,
-                      height: 44,
-                      child: IconButton(
-                        tooltip: 'Stop turn',
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(
-                          minWidth: 44,
-                          minHeight: 44,
-                        ),
-                        style: IconButton.styleFrom(
-                          backgroundColor: colors.statusDanger.withValues(
-                            alpha: 0.16,
-                          ),
-                          foregroundColor: colors.statusDanger,
-                        ),
-                        onPressed: () {
-                          if (inSideBranch) {
-                            unawaited(_handleCancelBranch(replyBranch));
-                          } else {
-                            widget.controller.cancelTurn(
-                              widget.nodeId,
-                              widget.sessionId,
-                            );
-                          }
-                        },
-                        icon: const Icon(Icons.stop_rounded, size: 18),
-                      ),
-                    ),
-                  ),
-                ],
-                if (!inShellMode && !inSideBranch) ...[
-                  const SizedBox(width: 2),
-                  _buildVoiceMicButton(
-                    colors,
-                    isRoomMode: isRoomMode,
-                    roomStyle: roomStyle,
-                  ),
-                ],
-                const SizedBox(width: 2),
-                Semantics(
-                  button: true,
-                  label: inShellMode
-                      ? 'Run shell command'
-                      : steerSelected
-                      ? 'Steer turn'
-                      : isRunning
-                      ? 'Queue prompt'
-                      : 'Send message',
-                  child: SizedBox(
-                    width: 44,
-                    height: 44,
-                    child: IconButton(
-                      tooltip: inShellMode
-                          ? 'Run shell command'
-                          : steerSelected
-                          ? 'Steer turn'
-                          : isRunning
-                          ? 'Queue prompt'
-                          : 'Send',
-                      padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(
-                        minWidth: 44,
-                        minHeight: 44,
-                      ),
-                      style: IconButton.styleFrom(
-                        backgroundColor: sendBg,
-                        foregroundColor: sendFg,
-                      ),
-                      onPressed: _sending ? null : _handleSend,
-                      icon: _sending
-                          ? SizedBox(
-                              width: 15,
-                              height: 15,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: sendFg,
-                              ),
-                            )
-                          : Icon(
-                              inShellMode
-                                  ? Icons.play_arrow_rounded
-                                  : steerSelected
-                                  ? Icons.bolt_rounded
-                                  : isRunning
-                                  ? Icons.playlist_add_rounded
-                                  : Icons.arrow_upward_rounded,
-                              size: 18,
-                            ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
+                : const SizedBox.shrink(),
           ),
-        ],
+        ),
+      if (_pendingAttachments.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+          child: ComposerAttachmentStrip(
+            attachments: _pendingAttachments,
+            onRemove: _removePendingAttachment,
+            onRetry: isLocal ? null : _retryPendingAttachment,
+          ),
+        ),
+    ];
+
+    return MorphingBubbleDock(
+      surface: surface,
+      roomStyle: roomStyle,
+      isRoomMode: isRoomMode,
+      textController: _composerController,
+      focusNode: _composerFocusNode,
+      isFocused: _composerFocused,
+      isRunning: isRunning,
+      isSending: _sending,
+      isPickingAttachment: _pickingAttachment,
+      hasPendingAttachments: _pendingAttachments.isNotEmpty,
+      inSideBranch: inSideBranch,
+      inShellMode: inShellMode,
+      shellMode: shellMode,
+      steerSelected: steerSelected,
+      hintText: hintText,
+      voiceSnapshot: _voiceSnapshot,
+      isVoiceStarting: _voiceStarting,
+      isVoicePointerDown: _voicePointerDown,
+      isVoiceLiveSttReady: widget.controller.isVoiceLiveSttReady,
+      hasContextStrips: _quotedSnippet != null || armedFanout != null,
+      showStudioConfigBar: showConfigBar,
+      studioConfigBar: _buildComposerConfigBar(
+        context,
+        configOptions,
+        showDispatchToggle: isRunning && isLocal,
+        currentAgentId: currentAgentId,
+        currentAgentLabel: currentAgentLabel,
+        hasNodeAgents: hasNodeAgents,
       ),
-    ),
+      topAccessorySlots: accessories,
+      onHeightChanged: (height) {
+        if (!mounted || (height - _dockHeight).abs() <= 1.0) return;
+        _updateState(() => _dockHeight = height);
+      },
+      onToggleUiMode: () => unawaited(widget.controller.toggleUiMode()),
+      onPickAttachment: () => _handlePickAttachment(isLocal: isLocal),
+      onSend: _handleSend,
+      onStop: () {
+        if (inSideBranch) {
+          unawaited(_handleCancelBranch(replyBranch));
+        } else {
+          widget.controller.cancelTurn(widget.nodeId, widget.sessionId);
+        }
+      },
+      onVoiceCancel: () => unawaited(_cancelVoiceRecording()),
+      onVoiceSend: () => unawaited(_finishAndSendVoiceRecording()),
+      onVoiceLockHandsFree: _lockVoiceHandsFree,
+      onVoicePointerDown: (event) {
+        if (_sending ||
+            _voiceSnapshot.isLocked ||
+            _voiceSnapshot.isRecording ||
+            _voiceSnapshot.isFinalizing ||
+            _voiceStarting) {
+          return;
+        }
+        _updateState(() {
+          _voicePointerDown = true;
+          _voiceHoldOrigin = event.position;
+        });
+        final gestureSeq = ++_voiceGestureSeq;
+        unawaited(_startVoiceHoldRecording(gestureSeq));
+      },
+      onVoicePointerMove: (event) {
+        if (!_voicePointerDown) return;
+        final origin = _voiceHoldOrigin;
+        if (origin == null) return;
+        _updateVoiceHoldGesture(event.position - origin);
+      },
+      onVoicePointerUp: (_) {
+        if (_voicePointerDown) {
+          _updateState(() {
+            _voicePointerDown = false;
+            _voiceHoldOrigin = null;
+          });
+        } else {
+          _voiceHoldOrigin = null;
+        }
+        unawaited(_endVoiceHoldGesture());
+      },
+      onVoicePointerCancel: (_) {
+        if (_voicePointerDown) {
+          _updateState(() {
+            _voicePointerDown = false;
+            _voiceHoldOrigin = null;
+          });
+        } else {
+          _voiceHoldOrigin = null;
+        }
+        unawaited(_abortVoiceHoldGesture());
+      },
     );
   }
 
@@ -597,13 +403,12 @@ extension _ChatScreenComposer on _ChatScreenState {
         child: ConstrainedBox(
           constraints: const BoxConstraints(minHeight: 44),
           child: Center(
-            child: Container(
+            child: FloatingIsland(
+              borderRadius: BorderRadius.circular(999),
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(
-                color: backgroundColor,
-                borderRadius: BorderRadius.circular(999),
-                border: Border.all(color: borderColor),
-              ),
+              elevation: 4.0,
+              backgroundColor: backgroundColor,
+              borderColor: borderColor,
               child: child,
             ),
           ),
@@ -620,7 +425,7 @@ extension _ChatScreenComposer on _ChatScreenState {
     return _buildPillTouchTarget(
       key: const ValueKey<String>('composer-provider-pill'),
       semanticsLabel: 'Switch provider, current $label',
-      backgroundColor: colors.bgSubtle,
+      backgroundColor: colors.bgElevated,
       borderColor: colors.borderSubtle,
       onTap: _switchingProvider
           ? null
@@ -675,7 +480,7 @@ extension _ChatScreenComposer on _ChatScreenState {
     final armed = _armedFanout;
     final isArmed = armed != null && armed.targets.isNotEmpty;
     final fg = isArmed ? colors.accentPrimary : colors.textSecondary;
-    final bg = isArmed ? colors.bgAccentSubtle : colors.bgSubtle;
+    final bg = isArmed ? colors.bgAccentSubtle : colors.bgElevated;
     final border = isArmed
         ? colors.accentPrimary.withValues(alpha: 0.7)
         : colors.borderSubtle;
@@ -708,7 +513,7 @@ extension _ChatScreenComposer on _ChatScreenState {
   Widget _buildDispatchModePill(PolyglotColors colors) {
     final isSteer = _dispatchMode == 'steer';
     final fg = isSteer ? colors.accentPrimary : colors.textSecondary;
-    final bg = isSteer ? colors.bgAccentSubtle : colors.bgSubtle;
+    final bg = isSteer ? colors.bgAccentSubtle : colors.bgElevated;
     final border = isSteer
         ? colors.accentPrimary.withValues(alpha: 0.7)
         : colors.borderSubtle;
@@ -748,11 +553,12 @@ extension _ChatScreenComposer on _ChatScreenState {
     HubRemoteConfigOption opt,
   ) {
     final isBypass =
-        _ChatScreenTimeline._isModeOption(opt) && opt.currentValue == _ChatScreenState._kBypassPermissionsValue;
+        _ChatScreenTimeline._isModeOption(opt) &&
+        opt.currentValue == _ChatScreenState._kBypassPermissionsValue;
     final label = _pillLabelForOption(opt);
     final icon = _pillIconForOption(opt);
     final fg = isBypass ? colors.accentPrimary : colors.textSecondary;
-    final bg = isBypass ? colors.bgAccentSubtle : colors.bgSubtle;
+    final bg = isBypass ? colors.bgAccentSubtle : colors.bgElevated;
     final border = isBypass
         ? colors.accentPrimary.withValues(alpha: 0.65)
         : colors.borderSubtle;
@@ -788,99 +594,6 @@ extension _ChatScreenComposer on _ChatScreenState {
             color: fg.withValues(alpha: 0.78),
           ),
         ],
-      ),
-    );
-  }
-
-  Widget _buildVoiceMicButton(
-    PolyglotColors colors, {
-    required bool isRoomMode,
-    required RoomStyle roomStyle,
-  }) {
-    final active = _voiceSnapshot.isRecording;
-    final inCancel = _voiceSnapshot.inCancelZone;
-    final accent = isRoomMode ? roomStyle.accentWarm : colors.accentPrimary;
-    final onAccent = isRoomMode ? roomStyle.paperBg : colors.accentOnPrimary;
-    final muted = isRoomMode ? roomStyle.inkSecondary : colors.textSecondary;
-    final bg = active
-        ? (inCancel ? colors.statusDanger : accent)
-        : Colors.transparent;
-    final fg = active
-        ? onAccent
-        : (widget.controller.isVoiceLiveSttReady ? accent : muted);
-
-    return Semantics(
-      button: true,
-      label: 'Hold to record voice message',
-      child: Listener(
-        key: const ValueKey<String>('chat-voice-mic-button'),
-        behavior: HitTestBehavior.opaque,
-        onPointerDown: (event) {
-          if (_sending ||
-              _voiceSnapshot.isLocked ||
-              _voiceSnapshot.isRecording ||
-              _voiceSnapshot.isFinalizing ||
-              _voiceStarting) {
-            return;
-          }
-          _updateState(() {
-            _voicePointerDown = true;
-            _voiceHoldOrigin = event.position;
-          });
-          final gestureSeq = ++_voiceGestureSeq;
-          unawaited(_startVoiceHoldRecording(gestureSeq));
-        },
-        onPointerMove: (event) {
-          if (!_voicePointerDown) return;
-          final origin = _voiceHoldOrigin;
-          if (origin == null) return;
-          _updateVoiceHoldGesture(event.position - origin);
-        },
-        onPointerUp: (_) {
-          if (_voicePointerDown) {
-            _updateState(() {
-              _voicePointerDown = false;
-              _voiceHoldOrigin = null;
-            });
-          } else {
-            _voiceHoldOrigin = null;
-          }
-          unawaited(_endVoiceHoldGesture());
-        },
-        onPointerCancel: (_) {
-          if (_voicePointerDown) {
-            _updateState(() {
-              _voicePointerDown = false;
-              _voiceHoldOrigin = null;
-            });
-          } else {
-            _voiceHoldOrigin = null;
-          }
-          unawaited(_abortVoiceHoldGesture());
-        },
-        child: Tooltip(
-          message: 'Hold to talk · Slide up to lock · Slide left to cancel',
-          child: SizedBox(
-            width: 44,
-            height: 44,
-            child: Center(
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 120),
-                width: active ? 40 : 36,
-                height: active ? 40 : 36,
-                decoration: BoxDecoration(
-                  color: bg,
-                  shape: BoxShape.circle,
-                ),
-                child: Icon(
-                  active ? Icons.mic_rounded : Icons.mic_none_rounded,
-                  size: 20,
-                  color: fg,
-                ),
-              ),
-            ),
-          ),
-        ),
       ),
     );
   }

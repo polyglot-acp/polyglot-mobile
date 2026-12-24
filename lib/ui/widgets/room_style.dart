@@ -1,4 +1,8 @@
+import 'dart:async';
+import 'dart:math' as math;
+
 import 'package:flutter/foundation.dart' show listEquals, mapEquals;
+import 'package:flutter/physics.dart' show SpringDescription, SpringSimulation, Tolerance;
 import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
@@ -377,21 +381,214 @@ final class RoomCurtainThread extends StatelessWidget {
 /// Optional editorial footer mark rendered at the bottom of the Room Mode
 /// timeline when a local overlay supplies [RoomStyle.footerStrokes] or
 /// [RoomStyle.ambientWhisper]. Renders nothing by default.
-final class RoomFooterMark extends StatelessWidget {
-  const RoomFooterMark({super.key, required this.roomStyle});
+///
+/// Features subtle, non-mechanical organic micro-motion when strokes are
+/// supplied:
+/// - Rests silently at zero background frame cost most of the time.
+/// - Fires a brief asymmetric spring-damped micro-twitch (`~8°–11°`) on one
+///   half of the vector mark when [activityPulseCount] increments,
+///   [lastEntryId] advances, or the user gently taps the mark.
+/// - Schedules an optional rare deterministic one-shot idle micro-perk every
+///   16–28 seconds (cleanly cancelled on [dispose]).
+/// - Strictly respects [MediaQuery.disableAnimationsOf] (zero motion and zero
+///   timers when reduced motion is enabled).
+final class RoomFooterMark extends StatefulWidget {
+  const RoomFooterMark({
+    super.key,
+    required this.roomStyle,
+    this.activityPulseCount = 0,
+    this.lastEntryId,
+    this.enableIdlePerk = true,
+  });
 
   final RoomStyle roomStyle;
 
+  /// Reactive activity pulse counter (e.g. total visible transcript entries).
+  /// Incrementing triggers a brief asymmetric micro-twitch.
+  final int activityPulseCount;
+
+  /// Optional identifier of the latest timeline entry; advancing to a new
+  /// non-empty ID triggers a brief asymmetric micro-twitch.
+  final String? lastEntryId;
+
+  /// Enables the rare deterministic 16–28s one-shot idle micro-perk when
+  /// animations are permitted.
+  final bool enableIdlePerk;
+
+  @override
+  State<RoomFooterMark> createState() => _RoomFooterMarkState();
+}
+
+final class _RoomFooterMarkState extends State<RoomFooterMark>
+    with SingleTickerProviderStateMixin {
+  static const SpringDescription _kTwitchSpring = SpringDescription(
+    mass: 1.0,
+    stiffness: 460.0,
+    damping: 20.0,
+  );
+  static const Tolerance _kTwitchTolerance = Tolerance(
+    distance: 0.002,
+    velocity: 0.01,
+  );
+  static const List<double> _kPeakVelocityTable = <double>[
+    5.55,
+    5.05,
+    6.15,
+    4.95,
+    5.85,
+  ];
+  static const List<int> _kHalfPattern = <int>[-1, 1, 1, -1, 1, -1, -1];
+
+  late final AnimationController _twitchController;
+  Timer? _idleTimer;
+  bool _disableAnimations = false;
+  int _twitchSeq = 0;
+  int _idleSeq = 0;
+  int _activeHalf = -1; // -1 = left half, +1 = right half
+
+  @visibleForTesting
+  bool get hasPendingIdleTimerForTesting => _idleTimer?.isActive ?? false;
+
+  @visibleForTesting
+  bool get isTwitchAnimatingForTesting => _twitchController.isAnimating;
+
+  @visibleForTesting
+  double get leftAngleRadForTesting =>
+      _activeHalf < 0 ? _twitchController.value : 0.0;
+
+  @visibleForTesting
+  double get rightAngleRadForTesting =>
+      _activeHalf > 0 ? _twitchController.value : 0.0;
+
+  @override
+  void initState() {
+    super.initState();
+    _twitchController = AnimationController.unbounded(vsync: this, value: 0.0);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final disable = MediaQuery.disableAnimationsOf(context);
+    if (disable != _disableAnimations) {
+      _disableAnimations = disable;
+      if (disable) {
+        _cancelIdleTimer();
+        _twitchController.stop();
+        _twitchController.value = 0.0;
+      }
+    }
+    _syncIdleSchedule();
+  }
+
+  @override
+  void didUpdateWidget(covariant RoomFooterMark oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final pulseChanged =
+        widget.activityPulseCount != oldWidget.activityPulseCount &&
+        widget.activityPulseCount > oldWidget.activityPulseCount;
+    final entryChanged =
+        widget.lastEntryId != null &&
+        widget.lastEntryId!.isNotEmpty &&
+        widget.lastEntryId != oldWidget.lastEntryId;
+
+    if (pulseChanged || entryChanged) {
+      _triggerMicroTwitch(scale: 1.0);
+    }
+
+    if (oldWidget.enableIdlePerk != widget.enableIdlePerk ||
+        oldWidget.roomStyle.footerStrokes.isEmpty !=
+            widget.roomStyle.footerStrokes.isEmpty) {
+      _syncIdleSchedule();
+    }
+  }
+
+  @override
+  void dispose() {
+    _cancelIdleTimer();
+    _twitchController.dispose();
+    super.dispose();
+  }
+
+  void _cancelIdleTimer() {
+    _idleTimer?.cancel();
+    _idleTimer = null;
+  }
+
+  bool get _canRunIdlePerk =>
+      !_disableAnimations &&
+      widget.enableIdlePerk &&
+      widget.roomStyle.footerStrokes.isNotEmpty;
+
+  void _syncIdleSchedule() {
+    if (!_canRunIdlePerk) {
+      _cancelIdleTimer();
+      return;
+    }
+    if (_idleTimer == null || !_idleTimer!.isActive) {
+      _scheduleNextIdlePerk();
+    }
+  }
+
+  void _scheduleNextIdlePerk() {
+    _cancelIdleTimer();
+    if (!_canRunIdlePerk) return;
+    final delaySec = 16 + ((_idleSeq * 7 + 3) % 13);
+    _idleSeq++;
+    _idleTimer = Timer(Duration(seconds: delaySec), () {
+      _idleTimer = null;
+      if (!mounted || !_canRunIdlePerk) return;
+      if (!_twitchController.isAnimating) {
+        _triggerMicroTwitch(scale: 0.82, rescheduleIdle: false);
+      }
+      _scheduleNextIdlePerk();
+    });
+  }
+
+  void _triggerMicroTwitch({
+    required double scale,
+    bool rescheduleIdle = true,
+  }) {
+    if (_disableAnimations || widget.roomStyle.footerStrokes.isEmpty) return;
+
+    final seq = _twitchSeq++;
+    final half = _kHalfPattern[seq % _kHalfPattern.length];
+    final baseVelocity = _kPeakVelocityTable[seq % _kPeakVelocityTable.length];
+    final signedVelocity = half * baseVelocity * scale;
+
+    _activeHalf = half;
+    _twitchController.stop();
+    _twitchController.value = 0.0;
+    final sim = SpringSimulation(
+      _kTwitchSpring,
+      0.0,
+      0.0,
+      signedVelocity,
+      tolerance: _kTwitchTolerance,
+    );
+    unawaited(_twitchController.animateWith(sim));
+
+    if (rescheduleIdle) {
+      _scheduleNextIdlePerk();
+    }
+  }
+
+  void _handleTapMark() {
+    if (_disableAnimations || widget.roomStyle.footerStrokes.isEmpty) return;
+    unawaited(HapticFeedback.selectionClick());
+    _triggerMicroTwitch(scale: 1.0);
+  }
+
   @override
   Widget build(BuildContext context) {
-    if (!roomStyle.hasFooterDecoration) {
+    if (!widget.roomStyle.hasFooterDecoration) {
       return const SizedBox.shrink();
     }
-    final whisper = roomStyle.ambientWhisper?.trim();
+    final whisper = widget.roomStyle.ambientWhisper?.trim();
     final disableAnimations = MediaQuery.disableAnimationsOf(context);
     final animDuration = disableAnimations
         ? Duration.zero
-        : roomStyle.transitionDuration;
+        : widget.roomStyle.transitionDuration;
 
     return Padding(
       padding: const EdgeInsets.only(top: 28, bottom: 20),
@@ -406,14 +603,42 @@ final class RoomFooterMark extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (roomStyle.footerStrokes.isNotEmpty)
-              CustomPaint(
-                key: const ValueKey<String>('room-footer-strokes'),
-                size: const Size(46, 16),
-                painter: RoomFooterPainter(roomStyle.footerStrokes),
+            if (widget.roomStyle.footerStrokes.isNotEmpty)
+              GestureDetector(
+                key: const ValueKey<String>('room-footer-mark-tap'),
+                behavior: HitTestBehavior.opaque,
+                onTap: _handleTapMark,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  child: RepaintBoundary(
+                    child: AnimatedBuilder(
+                      animation: _twitchController,
+                      builder: (context, _) {
+                        final angle = disableAnimations
+                            ? 0.0
+                            : _twitchController.value.clamp(-0.24, 0.24);
+                        final leftAngle = _activeHalf < 0 ? angle : 0.0;
+                        final rightAngle = _activeHalf > 0 ? angle : 0.0;
+                        return CustomPaint(
+                          key: const ValueKey<String>('room-footer-strokes'),
+                          size: const Size(46, 16),
+                          painter: RoomFooterPainter(
+                            widget.roomStyle.footerStrokes,
+                            leftAngleRad: leftAngle,
+                            rightAngleRad: rightAngle,
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ),
               ),
             if (whisper != null && whisper.isNotEmpty) ...[
-              if (roomStyle.footerStrokes.isNotEmpty) const SizedBox(height: 8),
+              if (widget.roomStyle.footerStrokes.isNotEmpty)
+                const SizedBox(height: 6),
               AnimatedSwitcher(
                 duration: animDuration,
                 switchInCurve: Curves.easeOutQuart,
@@ -425,7 +650,7 @@ final class RoomFooterMark extends StatelessWidget {
                     key: const ValueKey<String>('room-ambient-whisper'),
                     textAlign: TextAlign.center,
                     style: PolyglotTypography.body(
-                      roomStyle.inkMuted,
+                      widget.roomStyle.inkMuted,
                       size: 11.5,
                     ).copyWith(fontStyle: FontStyle.italic, height: 1.45),
                   ),
@@ -439,13 +664,110 @@ final class RoomFooterMark extends StatelessWidget {
   }
 }
 
+/// Partitioned left/right stroke groups and base pivot coordinates used by
+/// [RoomFooterPainter] for independent asymmetric micro-twitches.
+typedef RoomFooterStrokePartition = ({
+  List<RoomFooterStroke> leftStrokes,
+  List<RoomFooterStroke> rightStrokes,
+  Offset leftPivot,
+  Offset rightPivot,
+});
+
 /// Custom painter drawing optional `46×16` Room Mode footer vector strokes,
 /// supporting both crisp polylines (`smooth == false`) and smooth quadratic
-/// Bezier mid-point splines (`smooth == true`).
+/// Bezier mid-point splines (`smooth == true`), with optional independent
+/// left/right base-pivoted micro-rotation angles.
 final class RoomFooterPainter extends CustomPainter {
-  const RoomFooterPainter(this.strokes);
+  const RoomFooterPainter(
+    this.strokes, {
+    this.leftAngleRad = 0.0,
+    this.rightAngleRad = 0.0,
+  });
 
   final List<RoomFooterStroke> strokes;
+  final double leftAngleRad;
+  final double rightAngleRad;
+
+  /// Splits [strokes] naturally into left and right groups around the
+  /// horizontal center of the strokes' bounding box and computes each group's
+  /// base pivot point.
+  static RoomFooterStrokePartition partitionStrokeGroups(
+    List<RoomFooterStroke> strokes,
+    Size size,
+  ) {
+    final valid = strokes.where((s) => s.points.length >= 2).toList();
+    if (valid.isEmpty) {
+      return (
+        leftStrokes: const <RoomFooterStroke>[],
+        rightStrokes: const <RoomFooterStroke>[],
+        leftPivot: Offset(size.width * 0.25, size.height),
+        rightPivot: Offset(size.width * 0.75, size.height),
+      );
+    }
+
+    var minX = double.infinity;
+    var maxX = double.negativeInfinity;
+    final means = <double>[];
+    for (final stroke in valid) {
+      var sumX = 0.0;
+      for (final pt in stroke.points) {
+        final cx = pt.dx.clamp(0.0, size.width);
+        minX = math.min(minX, cx);
+        maxX = math.max(maxX, cx);
+        sumX += cx;
+      }
+      means.add(sumX / stroke.points.length);
+    }
+
+    final splitX = (maxX - minX) > 1e-3 ? (minX + maxX) * 0.5 : size.width * 0.5;
+    final left = <RoomFooterStroke>[];
+    final right = <RoomFooterStroke>[];
+
+    for (var i = 0; i < valid.length; i++) {
+      if (means[i] < splitX) {
+        left.add(valid[i]);
+      } else {
+        right.add(valid[i]);
+      }
+    }
+
+    // If all strokes landed on one side and there are >= 2 strokes, split by
+    // index so left/right halves can still animate independently.
+    if ((left.isEmpty || right.isEmpty) && valid.length >= 2) {
+      left.clear();
+      right.clear();
+      for (var i = 0; i < valid.length; i++) {
+        if (i.isEven) {
+          left.add(valid[i]);
+        } else {
+          right.add(valid[i]);
+        }
+      }
+    }
+
+    Offset computePivot(List<RoomFooterStroke> group, Offset fallback) {
+      if (group.isEmpty) return fallback;
+      var sumX = 0.0;
+      var count = 0;
+      var maxY = 0.0;
+      for (final stroke in group) {
+        for (final pt in stroke.points) {
+          sumX += pt.dx.clamp(0.0, size.width);
+          maxY = math.max(maxY, pt.dy.clamp(0.0, size.height));
+          count++;
+        }
+      }
+      if (count == 0) return fallback;
+      return Offset(sumX / count, maxY);
+    }
+
+    return (
+      leftStrokes: left,
+      rightStrokes: right,
+      leftPivot: computePivot(left, Offset(size.width * 0.25, size.height)),
+      rightPivot: computePivot(right, Offset(size.width * 0.75, size.height)),
+    );
+  }
 
   /// Builds the [Path] for a single [stroke] within [size].
   static Path buildStrokePath(RoomFooterStroke stroke, Size size) {
@@ -475,9 +797,22 @@ final class RoomFooterPainter extends CustomPainter {
     return path;
   }
 
-  @override
-  void paint(Canvas canvas, Size size) {
-    for (final stroke in strokes) {
+  void _paintGroup(
+    Canvas canvas,
+    Size size,
+    List<RoomFooterStroke> group, {
+    required Offset pivot,
+    required double angleRad,
+  }) {
+    if (group.isEmpty) return;
+    final rotated = angleRad.abs() > 1e-4;
+    if (rotated) {
+      canvas.save();
+      canvas.translate(pivot.dx, pivot.dy);
+      canvas.rotate(angleRad);
+      canvas.translate(-pivot.dx, -pivot.dy);
+    }
+    for (final stroke in group) {
       if (stroke.points.length < 2) continue;
       final paint = Paint()
         ..color = stroke.color
@@ -488,10 +823,51 @@ final class RoomFooterPainter extends CustomPainter {
         ..isAntiAlias = true;
       canvas.drawPath(buildStrokePath(stroke, size), paint);
     }
+    if (rotated) {
+      canvas.restore();
+    }
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (leftAngleRad.abs() <= 1e-4 && rightAngleRad.abs() <= 1e-4) {
+      _paintGroup(
+        canvas,
+        size,
+        strokes,
+        pivot: Offset.zero,
+        angleRad: 0.0,
+      );
+      return;
+    }
+    final partition = partitionStrokeGroups(strokes, size);
+    final singleGroupAngle = leftAngleRad + rightAngleRad;
+    _paintGroup(
+      canvas,
+      size,
+      partition.leftStrokes,
+      pivot: partition.leftPivot,
+      angleRad: partition.rightStrokes.isEmpty
+          ? singleGroupAngle
+          : leftAngleRad,
+    );
+    _paintGroup(
+      canvas,
+      size,
+      partition.rightStrokes,
+      pivot: partition.rightPivot,
+      angleRad: partition.leftStrokes.isEmpty
+          ? singleGroupAngle
+          : rightAngleRad,
+    );
   }
 
   @override
   bool shouldRepaint(covariant RoomFooterPainter oldDelegate) {
+    if (oldDelegate.leftAngleRad != leftAngleRad ||
+        oldDelegate.rightAngleRad != rightAngleRad) {
+      return true;
+    }
     if (oldDelegate.strokes.length != strokes.length) return true;
     for (var i = 0; i < strokes.length; i++) {
       if (oldDelegate.strokes[i] != strokes[i]) return true;

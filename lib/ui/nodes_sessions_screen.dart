@@ -378,14 +378,6 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
             connState == HubRelayConnectionState.connected ||
             (localNode != null &&
                 connState == HubRelayConnectionState.disconnected);
-        final studioStatusLabel = isLocalOnly
-            ? 'Local'
-            : switch (connState) {
-                HubRelayConnectionState.connected => 'Connected',
-                HubRelayConnectionState.connecting => 'Connecting…',
-                HubRelayConnectionState.error => 'Reconnecting',
-                HubRelayConnectionState.disconnected => 'Offline',
-              };
         final subtitle = isRoomMode
             ? (roomHealthy
                   ? roomStyle.text(
@@ -393,7 +385,11 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
                       fallback: roomDefaultSubtitle,
                     )
                   : roomDefaultSubtitle)
-            : 'Studio · $studioStatusLabel · ${nodes.length} device${nodes.length == 1 ? '' : 's'}';
+            : formatStudioHomeSubtitle(
+                isLocalOnly: isLocalOnly,
+                connectionState: connState,
+                deviceCount: nodes.length,
+              );
 
         final newTarget = _defaultNewChatNode(nodes, isRoomMode: isRoomMode);
         final newChatLabel = isRoomMode

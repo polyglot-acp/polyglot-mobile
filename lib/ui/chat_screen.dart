@@ -18,19 +18,21 @@ import 'sheets/branch_fanout_sheet.dart';
 import 'sheets/switch_provider_sheet.dart';
 import 'widgets/aerospace_controls.dart';
 import 'widgets/approval_sheet_card.dart';
+import 'widgets/chat_floating_header.dart';
 import 'widgets/chat_picker_sheets.dart';
 import 'widgets/chat_session_actions_sheet.dart';
 import 'widgets/code_quick_bar.dart';
 import 'widgets/composer_attachments.dart';
 import 'widgets/composer_intellisense.dart';
+import 'widgets/floating_island.dart';
 import 'widgets/inline_anchor_branch_strip.dart';
 import 'widgets/liquid_spring_physics.dart';
+import 'widgets/morphing_bubble_dock.dart';
 import 'widgets/polyglot_surface_theme.dart';
 import 'widgets/room_action_whitelist.dart';
 import 'widgets/room_quote_strip.dart';
 import 'widgets/room_style.dart';
 import 'widgets/transcript_entry_card.dart';
-import 'widgets/voice_recorder_overlay.dart';
 
 part 'chat_screen_models.dart';
 part 'chat_screen_actions.dart';
@@ -59,10 +61,14 @@ final class _ChatScreenState extends State<ChatScreen> {
   final TextEditingController _composerController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
   final FocusNode _composerFocusNode = FocusNode();
+  final GlobalKey _stackKey = GlobalKey();
+  final LiquidPullOverlayController _pullOverlayController =
+      LiquidPullOverlayController();
 
   static const String _kBypassPermissionsValue = 'bypass-permissions';
 
   bool _atBottom = true;
+  double _dockHeight = 96.0;
   bool _sending = false;
   bool _pickingAttachment = false;
   bool _composerFocused = false;
@@ -174,6 +180,7 @@ final class _ChatScreenState extends State<ChatScreen> {
     _composerController.removeListener(_onComposerChanged);
     _composerFocusNode.removeListener(_onFocusChanged);
     _scrollController.removeListener(_onScroll);
+    _pullOverlayController.dispose();
     _scrollController.dispose();
     _composerController.dispose();
     _composerFocusNode.dispose();
@@ -362,567 +369,454 @@ final class _ChatScreenState extends State<ChatScreen> {
             _composerFocused &&
             MediaQuery.viewInsetsOf(context).bottom > 80;
         final scaffoldBg = surface.paperBackground;
-        final titleColor = surface.inkPrimary;
         final roomDotColor = resolvedStatus.isAttention
             ? statusColor
             : (resolvedStatus.isActive
                   ? roomStyle.accentWarm
                   : roomStyle.inkMuted.withValues(alpha: 0.72));
+        final headerSubtitle = subtitleParts.isEmpty
+            ? resolvedStatus.label
+            : subtitleParts.join(' · ');
+        final topClearance = chatFloatingHeaderClearance(
+          context,
+          isRoomMode: isRoomMode,
+        );
+        final bottomClearance = _dockHeight + 12.0;
+        final latestEntryId = mainlineEntries.isEmpty
+            ? null
+            : mainlineEntries.last.id;
+
+        final topAccessorySlots = <Widget>[
+          if (pendingApprovals.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+              child: ApprovalSheetCard(
+                request: pendingApprovals.first,
+                pendingCount: pendingApprovals.length,
+                onDecide: (outcome) {
+                  final err = widget.controller.decideApproval(
+                    request: pendingApprovals.first,
+                    outcome: outcome,
+                  );
+                  if (err != null && mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('Approval failed: $err')),
+                    );
+                  }
+                },
+              ),
+            ),
+          if (pendingApprovals.isEmpty &&
+              _shouldShowLiveStatusBanner(resolvedStatus))
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+              child: _buildLiveStatusBanner(
+                context,
+                resolvedStatus: resolvedStatus,
+                isLocal: isLocal,
+              ),
+            ),
+          if (runtimeState.hasQueuedWork)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+              child: _buildPromptQueueStrip(
+                context,
+                runtimeState: runtimeState,
+                isLocal: isLocal,
+              ),
+            ),
+          if (showCompletionPopover)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+              child: PdaComposerCompletionPopover(
+                kind: _activeTrigger!.kind,
+                query: _activeTrigger!.query,
+                slashItems: slashSuggestions,
+                atItems: atSuggestions,
+                loading: _loadingSuggestions,
+                onSelectSlash: (item) =>
+                    _applyTriggerReplacement(item.insertText),
+                onSelectAt: (item) =>
+                    _applyTriggerReplacement(item.insertText),
+                onDismiss: _dismissPopover,
+              ),
+            ),
+          Padding(
+            padding: const EdgeInsets.only(bottom: 4),
+            child: CodeQuickBar(
+              onInsertToken: _insertToken,
+              onCompact: () => unawaited(_handleCompact()),
+            ),
+          ).withIslandReveal(
+            visible: showQuickBar,
+            slideOffset: const Offset(0, 0.14),
+            alignment: Alignment.bottomCenter,
+          ),
+        ];
 
         return Scaffold(
           backgroundColor: scaffoldBg,
-          appBar: LiquidAppBarPullSwitch(
-            key: const ValueKey<String>('chat-ui-mode-pull-switch'),
-            isRoomMode: isRoomMode,
-            idleColor: isRoomMode ? roomStyle.inkMuted : colors.textMuted,
-            armedColor: isRoomMode
-                ? colors.accentPrimary
-                : roomStyle.accentWarm,
-            beadHighlightColor: scaffoldBg,
-            onToggleMode: () => unawaited(widget.controller.toggleUiMode()),
-            child: AppBar(
-              backgroundColor: scaffoldBg,
-              foregroundColor: titleColor,
-              surfaceTintColor: Colors.transparent,
-              elevation: 0,
-              titleSpacing: 0,
-              title: Semantics(
-                header: true,
-                child: isRoomMode
-                    ? Row(
-                        children: [
-                          StatusDot(
-                            color: roomDotColor,
-                            size: 6,
-                            pulsing:
-                                resolvedStatus.isActive ||
-                                resolvedStatus.isSyncing ||
-                                resolvedStatus.phase ==
-                                    PdaRunPhase.needsApproval,
-                          ),
-                          const SizedBox(width: 9),
-                          Expanded(
-                            child: Text(
-                              title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: PolyglotTypography.uiLabel(
-                                titleColor,
-                                size: 15.5,
-                                weight: FontWeight.w500,
-                              ),
-                            ),
-                          ),
-                        ],
-                      )
-                    : Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: PolyglotTypography.uiLabel(
-                              surface.inkPrimary,
-                              size: 15,
-                              weight: FontWeight.w600,
-                            ),
-                          ),
-                          const SizedBox(height: 1),
-                          Semantics(
-                            liveRegion: true,
-                            child: Row(
-                              children: [
-                                StatusDot(
-                                  color: statusColor,
-                                  size: 5.5,
-                                  pulsing:
-                                      resolvedStatus.isActive ||
-                                      resolvedStatus.isSyncing ||
-                                      resolvedStatus.phase ==
-                                          PdaRunPhase.needsApproval,
-                                ),
-                                const SizedBox(width: 6),
-                                Expanded(
-                                  child: Text(
-                                    subtitleParts.isEmpty
-                                        ? resolvedStatus.label
-                                        : subtitleParts.join(' · '),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: PolyglotTypography.monoBadge(
-                                      resolvedStatus.isAttention
-                                          ? statusColor
-                                          : surface.inkMuted,
-                                      size: 10.5,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-              ),
-              actions: [
-                if (!isRoomMode) ...[
-                  Semantics(
-                    button: true,
-                    toggled: showChainOfThought,
-                    label: showChainOfThought
-                        ? 'Hide chain of thought'
-                        : 'Show chain of thought',
-                    child: IconButton(
-                      key: const ValueKey<String>('chat-toggle-cot'),
-                      tooltip: showChainOfThought
-                          ? 'Hide chain of thought'
-                          : 'Show chain of thought',
-                      constraints: const BoxConstraints(
-                        minWidth: 44,
-                        minHeight: 44,
-                      ),
-                      icon: Icon(
-                        Icons.psychology_outlined,
-                        size: 20,
-                        color: showChainOfThought
-                            ? colors.accentPrimary
-                            : colors.textMuted,
-                      ),
-                      onPressed: () => unawaited(
-                        widget.controller.setSessionShowChainOfThought(
-                          widget.sessionId,
-                          !showChainOfThought,
-                        ),
-                      ),
-                    ),
-                  ),
-                  Semantics(
-                    button: true,
-                    label: 'Resync session',
-                    child: IconButton(
-                      tooltip: 'Resync session',
-                      constraints: const BoxConstraints(
-                        minWidth: 44,
-                        minHeight: 44,
-                      ),
-                      icon: Icon(
-                        Icons.sync_rounded,
-                        size: 20,
-                        color: colors.textSecondary,
-                      ),
-                      onPressed: () => unawaited(
-                        widget.controller.forceResyncSession(
-                          widget.nodeId,
-                          widget.sessionId,
-                        ),
-                      ),
-                    ),
-                  ),
-                  Semantics(
-                    button: true,
-                    label: 'Session actions',
-                    child: IconButton(
-                      key: const ValueKey<String>('chat-session-actions-btn'),
-                      tooltip: 'Session actions',
-                      constraints: const BoxConstraints(
-                        minWidth: 44,
-                        minHeight: 44,
-                      ),
-                      icon: Icon(
-                        Icons.more_vert_rounded,
-                        size: 20,
-                        color: colors.textSecondary,
-                      ),
-                      onPressed: () => unawaited(
-                        showChatSessionActionsSheet(
-                          context,
-                          controller: widget.controller,
-                          nodeId: widget.nodeId,
-                          sessionId: widget.sessionId,
-                          title: title,
-                          nodeName: node?.name ?? widget.nodeId,
-                          workspacePath: header?.workspacePath ?? '',
-                          modelLabel: fallbackSpeakerLabel,
-                          entryCount:
-                              header?.entryCount ?? mainlineEntries.length,
-                          statusLabel: resolvedStatus.label,
-                          entries: mainlineEntries,
-                          onCompact: _handleCompact,
-                          onDeleted: () {
-                            if (mounted) {
-                              Navigator.of(context).pop();
-                            }
-                          },
-                          advancedOptions: extraConfigOptions,
-                          onApplyConfigOption: _applyConfigOption,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 4),
-                ],
-              ],
-              bottom: isRoomMode
-                  ? PreferredSize(
-                      preferredSize: const Size.fromHeight(18),
-                      child: RoomCurtainThread(
-                        key: const ValueKey<String>('room-curtain-thread'),
-                        roomStyle: roomStyle,
-                        showChainOfThought: showChainOfThought,
-                        onToggle: () => unawaited(
-                          widget.controller.setSessionShowChainOfThought(
-                            widget.sessionId,
-                            !showChainOfThought,
-                          ),
-                        ),
-                      ),
-                    )
-                  : PreferredSize(
-                      preferredSize: const Size.fromHeight(1),
-                      child: Divider(
-                        height: 1,
-                        thickness: 1,
-                        color: surface.hairlineBorder,
-                      ),
-                    ),
-            ),
-          ),
           body: ColoredBox(
             color: scaffoldBg,
-            child: SafeArea(
-              top: false,
-              child: Column(
-                children: [
-                  Expanded(
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.translucent,
-                      onTap: () {
-                        FocusScope.of(context).unfocus();
-                        if (_markedParagraphKey != null) {
-                          setState(() => _markedParagraphKey = null);
-                        }
-                      },
-                      child: Stack(
-                        children: [
-                          if (timelineItems.isEmpty)
-                            Center(
-                              child: Padding(
-                                padding: const EdgeInsets.all(24),
-                                child: (mirror == null ||
-                                        (mirror.lastSeq == 0 &&
-                                            (mirror.header?.entryCount ?? 0) >
-                                                0))
-                                    ? Column(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          SizedBox(
-                                            width: 20,
-                                            height: 20,
-                                            child: CircularProgressIndicator(
-                                              strokeWidth: 2,
-                                              color: isRoomMode
-                                                  ? roomStyle.accentWarm
-                                                  : colors.accentPrimary,
-                                            ),
-                                          ),
-                                          const SizedBox(height: 12),
-                                          Text(
-                                            'Loading transcript…',
-                                            style: PolyglotTypography.uiLabel(
-                                              isRoomMode
-                                                  ? roomStyle.inkMuted
-                                                  : colors.textMuted,
-                                              size: 12.5,
-                                            ),
-                                          ),
-                                        ],
-                                      )
-                                    : Column(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Text(
-                                            mirror.isSubscribed
-                                                ? (rawMainlineEntries.isNotEmpty
-                                                      ? roomStyle.text(
-                                                          'room.filtered_empty',
-                                                          fallback:
-                                                              'Background activity hidden.',
-                                                        )
-                                                      : (isRoomMode
-                                                            ? roomStyle.text(
-                                                                'room.empty_prompt',
-                                                                fallback:
-                                                                    'Begin a quiet conversation.',
-                                                              )
-                                                            : 'Choose model, effort, or permissions below and start typing.'))
-                                                : 'Subscribing to remote session…',
-                                            textAlign: TextAlign.center,
-                                            style: PolyglotTypography.body(
-                                              isRoomMode
-                                                  ? roomStyle.inkMuted
-                                                  : colors.textMuted,
-                                              size: 14,
-                                            ),
-                                          ),
-                                          if (showRoomFooter)
-                                            RoomFooterMark(
-                                              roomStyle: roomStyle,
-                                            ),
-                                        ],
-                                      ),
+            child: Stack(
+              key: _stackKey,
+              children: [
+                // Layer 1: Full-bleed scrollable timeline flowing cleanly
+                // beneath the decoupled floating header and floating dock.
+                Positioned.fill(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.translucent,
+                    onTap: () {
+                      FocusScope.of(context).unfocus();
+                      if (_markedParagraphKey != null) {
+                        setState(() => _markedParagraphKey = null);
+                      }
+                    },
+                    child: timelineItems.isEmpty
+                        ? Center(
+                            child: Padding(
+                              padding: EdgeInsets.fromLTRB(
+                                24,
+                                topClearance,
+                                24,
+                                bottomClearance,
                               ),
-                            )
-                          else
-                            ListView.builder(
-                              controller: _scrollController,
-                              reverse: true,
-                              padding: const EdgeInsets.fromLTRB(
-                                14,
-                                10,
-                                14,
-                                14,
-                              ),
-                              itemCount:
-                                  timelineItems.length +
-                                  (hasLoadMore ? 1 : 0) +
-                                  (showRoomFooter ? 1 : 0),
-                              itemBuilder: (context, reverseIndex) {
-                                if (showRoomFooter && reverseIndex == 0) {
-                                  return RoomFooterMark(roomStyle: roomStyle);
-                                }
-                                final adjustedReverse = showRoomFooter
-                                    ? reverseIndex - 1
-                                    : reverseIndex;
-                                if (hasLoadMore &&
-                                    adjustedReverse == timelineItems.length) {
-                                  return _buildLoadEarlierButton(
-                                    context,
-                                    mirror!,
-                                  );
-                                }
-                                final item =
-                                    timelineItems[timelineItems.length -
-                                        1 -
-                                        adjustedReverse];
-                                return switch (item) {
-                                  _EntryTimelineItem(:final row) =>
-                                    TranscriptEntryCard(
-                                      key: ValueKey(row.entry.id),
-                                      entry: row.entry,
-                                      showSpeakerHeader: row.showSpeakerHeader,
-                                      fallbackSpeakerLabel:
-                                          fallbackSpeakerLabel,
-                                      attachments: widget.controller
-                                          .entryAttachments(
-                                            widget.nodeId,
-                                            widget.sessionId,
-                                            row.entry.id,
+                              child: (mirror == null ||
+                                      (mirror.lastSeq == 0 &&
+                                          (mirror.header?.entryCount ?? 0) > 0))
+                                  ? Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        SizedBox(
+                                          width: 20,
+                                          height: 20,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                            color: isRoomMode
+                                                ? roomStyle.accentWarm
+                                                : colors.accentPrimary,
                                           ),
-                                      voiceRecordResolver: (att) => widget
-                                          .controller
-                                          .voiceStore
-                                          .findByAttachment(
-                                            voiceId: att.voiceId,
-                                            path: att.path,
-                                            displayName: att.displayName,
-                                          ),
-                                      voicePlaybackListenable: widget
-                                          .controller
-                                          .voicePlaybackListenable,
-                                      onToggleVoicePlay: (voiceId, path) =>
-                                          unawaited(
-                                            widget.controller
-                                                .toggleVoicePlayback(
-                                                  voiceId: voiceId,
-                                                  localPath: path,
-                                                ),
-                                          ),
-                                      onSeekVoice: (voiceId, posMs) =>
-                                          unawaited(
-                                            widget.controller.seekVoicePlayback(
-                                              voiceId,
-                                              posMs,
-                                            ),
-                                          ),
-                                      onToggleVoicePin: (voiceId) => unawaited(
-                                        widget.controller.toggleVoicePin(
-                                          voiceId,
                                         ),
-                                      ),
-                                      isRoomMode: isRoomMode,
-                                      roomStyle: roomStyle,
-                                      markedParagraphKey: _markedParagraphKey,
-                                      onToggleMarkParagraph: (key) {
-                                        setState(
-                                          () => _markedParagraphKey = key,
-                                        );
-                                      },
-                                      onQuoteParagraph: (snippet) {
-                                        setState(() {
-                                          _quotedSnippet = snippet;
-                                          _markedParagraphKey = null;
-                                        });
-                                        _composerFocusNode.requestFocus();
-                                      },
-                                      onTapLink: (url, _) =>
-                                          unawaited(_openExternalUrl(url)),
-                                    ),
-                                  _ActivityGroupTimelineItem(
-                                    :final entries,
-                                    :final showSpeakerHeader,
-                                  ) =>
-                                    ActivityStepGroupCard(
-                                      key: ValueKey<String>(
-                                        'activity-group-${entries.first.id}',
-                                      ),
-                                      entries: entries,
-                                      showSpeakerHeader: showSpeakerHeader,
-                                      fallbackSpeakerLabel:
-                                          fallbackSpeakerLabel,
-                                      onTapLink: (url, _) =>
-                                          unawaited(_openExternalUrl(url)),
-                                    ),
-                                  _RoomActionGroupTimelineItem(
-                                    :final entries,
-                                  ) =>
-                                    RoomActionStatusPill(
-                                      key: ValueKey<String>(
-                                        'room-action-group-${entries.first.id}',
-                                      ),
-                                      entries: entries,
-                                      roomStyle: roomStyle,
-                                      pendingApprovalToolCallIds:
-                                          pendingApprovalToolCallIds,
-                                      pendingApprovalNames:
-                                          pendingApprovalNames,
-                                    ),
-                                  _BranchStripTimelineItem(
-                                    :final anchorEntryId,
-                                    :final branches,
-                                    :final isOrphan,
-                                  ) =>
-                                    InlineAnchorBranchStrip(
-                                      key: ValueKey<String>(
-                                        'branch-strip-host-${anchorEntryId.isEmpty ? 'orphan' : anchorEntryId}',
-                                      ),
-                                      anchorEntryId: anchorEntryId,
-                                      branches: branches,
-                                      allEntries: allEntries,
-                                      replyTargetBranchId:
-                                          replyBranch?.branchId,
-                                      busy: _branchActionInFlight,
-                                      isOrphan: isOrphan,
-                                      showChainOfThought: showChainOfThought,
-                                      attachmentsForEntry: (entryId) => widget
-                                          .controller
-                                          .entryAttachments(
-                                            widget.nodeId,
-                                            widget.sessionId,
-                                            entryId,
+                                        const SizedBox(height: 12),
+                                        Text(
+                                          'Loading transcript…',
+                                          style: PolyglotTypography.uiLabel(
+                                            isRoomMode
+                                                ? roomStyle.inkMuted
+                                                : colors.textMuted,
+                                            size: 12.5,
                                           ),
-                                      onToggleReplyTarget: (branch) {
-                                        setState(() {
-                                          _replyBranchId = branch?.branchId;
-                                          if (branch != null) {
-                                            _armedFanout = null;
-                                          }
-                                        });
-                                        if (branch != null) {
-                                          _composerFocusNode.requestFocus();
-                                        }
-                                      },
-                                      onLandBranch: (b) =>
-                                          unawaited(_handleLandBranch(b)),
-                                      onPruneBranch: (b) =>
-                                          unawaited(_handlePruneBranch(b)),
-                                      onCancelBranch: (b) =>
-                                          unawaited(_handleCancelBranch(b)),
-                                      onTapLink: (url, _) =>
-                                          unawaited(_openExternalUrl(url)),
+                                        ),
+                                      ],
+                                    )
+                                  : Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(
+                                          mirror.isSubscribed
+                                              ? (rawMainlineEntries.isNotEmpty
+                                                    ? roomStyle.text(
+                                                        'room.filtered_empty',
+                                                        fallback:
+                                                            'Background activity hidden.',
+                                                      )
+                                                    : (isRoomMode
+                                                          ? roomStyle.text(
+                                                              'room.empty_prompt',
+                                                              fallback:
+                                                                  'Begin a quiet conversation.',
+                                                            )
+                                                          : 'Choose model, effort, or permissions below and start typing.'))
+                                              : 'Subscribing to remote session…',
+                                          textAlign: TextAlign.center,
+                                          style: PolyglotTypography.body(
+                                            isRoomMode
+                                                ? roomStyle.inkMuted
+                                                : colors.textMuted,
+                                            size: 14,
+                                          ),
+                                        ),
+                                        if (showRoomFooter)
+                                          RoomFooterMark(
+                                            roomStyle: roomStyle,
+                                            activityPulseCount:
+                                                mainlineEntries.length,
+                                            lastEntryId: latestEntryId,
+                                          ),
+                                      ],
                                     ),
-                                };
-                              },
                             ),
-                          if (!_atBottom && timelineItems.isNotEmpty)
-                            Positioned(
-                              right: 14,
-                              bottom: 12,
-                              child: FloatingActionButton.small(
-                                elevation: 2,
-                                backgroundColor: surface.cardSurface,
-                                foregroundColor: surface.inkPrimary,
-                                shape: CircleBorder(
-                                  side: BorderSide(
-                                    color: surface.hairlineBorder,
+                          )
+                        : ListView.builder(
+                            controller: _scrollController,
+                            reverse: true,
+                            padding: EdgeInsets.fromLTRB(
+                              14,
+                              topClearance,
+                              14,
+                              bottomClearance,
+                            ),
+                            itemCount:
+                                timelineItems.length +
+                                (hasLoadMore ? 1 : 0) +
+                                (showRoomFooter ? 1 : 0),
+                            itemBuilder: (context, reverseIndex) {
+                              if (showRoomFooter && reverseIndex == 0) {
+                                return RoomFooterMark(
+                                  roomStyle: roomStyle,
+                                  activityPulseCount: mainlineEntries.length,
+                                  lastEntryId: latestEntryId,
+                                );
+                              }
+                              final adjustedReverse = showRoomFooter
+                                  ? reverseIndex - 1
+                                  : reverseIndex;
+                              if (hasLoadMore &&
+                                  adjustedReverse == timelineItems.length) {
+                                return _buildLoadEarlierButton(
+                                  context,
+                                  mirror!,
+                                );
+                              }
+                              final item =
+                                  timelineItems[timelineItems.length -
+                                      1 -
+                                      adjustedReverse];
+                              return switch (item) {
+                                _EntryTimelineItem(:final row) =>
+                                  TranscriptEntryCard(
+                                    key: ValueKey(row.entry.id),
+                                    entry: row.entry,
+                                    showSpeakerHeader: row.showSpeakerHeader,
+                                    fallbackSpeakerLabel: fallbackSpeakerLabel,
+                                    attachments: widget.controller
+                                        .entryAttachments(
+                                          widget.nodeId,
+                                          widget.sessionId,
+                                          row.entry.id,
+                                        ),
+                                    voiceRecordResolver: (att) => widget
+                                        .controller
+                                        .voiceStore
+                                        .findByAttachment(
+                                          voiceId: att.voiceId,
+                                          path: att.path,
+                                          displayName: att.displayName,
+                                        ),
+                                    voicePlaybackListenable: widget
+                                        .controller
+                                        .voicePlaybackListenable,
+                                    onToggleVoicePlay: (voiceId, path) =>
+                                        unawaited(
+                                          widget.controller.toggleVoicePlayback(
+                                            voiceId: voiceId,
+                                            localPath: path,
+                                          ),
+                                        ),
+                                    onSeekVoice: (voiceId, posMs) => unawaited(
+                                      widget.controller.seekVoicePlayback(
+                                        voiceId,
+                                        posMs,
+                                      ),
+                                    ),
+                                    onToggleVoicePin: (voiceId) => unawaited(
+                                      widget.controller.toggleVoicePin(voiceId),
+                                    ),
+                                    isRoomMode: isRoomMode,
+                                    roomStyle: roomStyle,
+                                    markedParagraphKey: _markedParagraphKey,
+                                    onToggleMarkParagraph: (key) {
+                                      setState(() => _markedParagraphKey = key);
+                                    },
+                                    onQuoteParagraph: (snippet) {
+                                      setState(() {
+                                        _quotedSnippet = snippet;
+                                        _markedParagraphKey = null;
+                                      });
+                                      _composerFocusNode.requestFocus();
+                                    },
+                                    onTapLink: (url, _) =>
+                                        unawaited(_openExternalUrl(url)),
                                   ),
-                                ),
-                                onPressed: () {
-                                  setState(() => _atBottom = true);
-                                  _scrollToBottom();
-                                },
-                                child: const Icon(
+                                _ActivityGroupTimelineItem(
+                                  :final entries,
+                                  :final showSpeakerHeader,
+                                ) =>
+                                  ActivityStepGroupCard(
+                                    key: ValueKey<String>(
+                                      'activity-group-${entries.first.id}',
+                                    ),
+                                    entries: entries,
+                                    showSpeakerHeader: showSpeakerHeader,
+                                    fallbackSpeakerLabel: fallbackSpeakerLabel,
+                                    onTapLink: (url, _) =>
+                                        unawaited(_openExternalUrl(url)),
+                                  ),
+                                _RoomActionGroupTimelineItem(:final entries) =>
+                                  RoomActionStatusPill(
+                                    key: ValueKey<String>(
+                                      'room-action-group-${entries.first.id}',
+                                    ),
+                                    entries: entries,
+                                    roomStyle: roomStyle,
+                                    pendingApprovalToolCallIds:
+                                        pendingApprovalToolCallIds,
+                                    pendingApprovalNames: pendingApprovalNames,
+                                  ),
+                                _BranchStripTimelineItem(
+                                  :final anchorEntryId,
+                                  :final branches,
+                                  :final isOrphan,
+                                ) =>
+                                  InlineAnchorBranchStrip(
+                                    key: ValueKey<String>(
+                                      'branch-strip-host-${anchorEntryId.isEmpty ? 'orphan' : anchorEntryId}',
+                                    ),
+                                    anchorEntryId: anchorEntryId,
+                                    branches: branches,
+                                    allEntries: allEntries,
+                                    replyTargetBranchId: replyBranch?.branchId,
+                                    busy: _branchActionInFlight,
+                                    isOrphan: isOrphan,
+                                    showChainOfThought: showChainOfThought,
+                                    attachmentsForEntry: (entryId) => widget
+                                        .controller
+                                        .entryAttachments(
+                                          widget.nodeId,
+                                          widget.sessionId,
+                                          entryId,
+                                        ),
+                                    onToggleReplyTarget: (branch) {
+                                      setState(() {
+                                        _replyBranchId = branch?.branchId;
+                                        if (branch != null) {
+                                          _armedFanout = null;
+                                        }
+                                      });
+                                      if (branch != null) {
+                                        _composerFocusNode.requestFocus();
+                                      }
+                                    },
+                                    onLandBranch: (b) =>
+                                        unawaited(_handleLandBranch(b)),
+                                    onPruneBranch: (b) =>
+                                        unawaited(_handlePruneBranch(b)),
+                                    onCancelBranch: (b) =>
+                                        unawaited(_handleCancelBranch(b)),
+                                    onTapLink: (url, _) =>
+                                        unawaited(_openExternalUrl(url)),
+                                  ),
+                              };
+                            },
+                          ),
+                  ),
+                ),
+                // Layer 2: Scroll-to-bottom floating orb hovering above dock.
+                if (!_atBottom && timelineItems.isNotEmpty)
+                  Positioned(
+                    right: 14,
+                    bottom: bottomClearance + 4,
+                    child: Semantics(
+                      button: true,
+                      label: 'Scroll to latest message',
+                      child: FloatingIsland(
+                        borderRadius: BorderRadius.circular(999),
+                        padding: EdgeInsets.zero,
+                        elevation: 8.0,
+                        backgroundColor: surface.cardSurface,
+                        borderColor: surface.hairlineBorder,
+                        child: Material(
+                          color: Colors.transparent,
+                          shape: const CircleBorder(),
+                          child: InkWell(
+                            customBorder: const CircleBorder(),
+                            onTap: () {
+                              setState(() => _atBottom = true);
+                              _scrollToBottom();
+                            },
+                            child: SizedBox(
+                              width: 44,
+                              height: 44,
+                              child: Center(
+                                child: Icon(
                                   Icons.arrow_downward_rounded,
                                   size: 18,
+                                  color: surface.inkPrimary,
                                 ),
                               ),
                             ),
-                        ],
+                          ),
+                        ),
                       ),
                     ),
                   ),
-                  if (pendingApprovals.isNotEmpty)
-                    ApprovalSheetCard(
-                      request: pendingApprovals.first,
-                      pendingCount: pendingApprovals.length,
-                      onDecide: (outcome) {
-                        final err = widget.controller.decideApproval(
-                          request: pendingApprovals.first,
-                          outcome: outcome,
-                        );
-                        if (err != null && mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text('Approval failed: $err')),
-                          );
-                        }
-                      },
+                // Layer 3: Decoupled floating top archipelago header.
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  top: 0,
+                  child: ChatFloatingHeader(
+                    surface: surface,
+                    roomStyle: roomStyle,
+                    isRoomMode: isRoomMode,
+                    title: title,
+                    subtitle: headerSubtitle,
+                    statusDotColor: isRoomMode ? roomDotColor : statusColor,
+                    statusPulsing:
+                        resolvedStatus.isActive ||
+                        resolvedStatus.isSyncing ||
+                        resolvedStatus.phase == PdaRunPhase.needsApproval,
+                    statusAttention: resolvedStatus.isAttention,
+                    showChainOfThought: showChainOfThought,
+                    pullOverlayController: _pullOverlayController,
+                    stackKey: _stackKey,
+                    onBack: () => unawaited(Navigator.of(context).maybePop()),
+                    onToggleMode: () =>
+                        unawaited(widget.controller.toggleUiMode()),
+                    onToggleChainOfThought: () => unawaited(
+                      widget.controller.setSessionShowChainOfThought(
+                        widget.sessionId,
+                        !showChainOfThought,
+                      ),
                     ),
-                  if (pendingApprovals.isEmpty &&
-                      _shouldShowLiveStatusBanner(resolvedStatus))
-                    _buildLiveStatusBanner(
-                      context,
-                      resolvedStatus: resolvedStatus,
-                      isLocal: isLocal,
+                    onResync: () => unawaited(
+                      widget.controller.forceResyncSession(
+                        widget.nodeId,
+                        widget.sessionId,
+                      ),
                     ),
-                  if (runtimeState.hasQueuedWork)
-                    _buildPromptQueueStrip(
-                      context,
-                      runtimeState: runtimeState,
-                      isLocal: isLocal,
+                    onOpenSessionActions: () => unawaited(
+                      showChatSessionActionsSheet(
+                        context,
+                        controller: widget.controller,
+                        nodeId: widget.nodeId,
+                        sessionId: widget.sessionId,
+                        title: title,
+                        nodeName: node?.name ?? widget.nodeId,
+                        workspacePath: header?.workspacePath ?? '',
+                        modelLabel: fallbackSpeakerLabel,
+                        entryCount:
+                            header?.entryCount ?? mainlineEntries.length,
+                        statusLabel: resolvedStatus.label,
+                        entries: mainlineEntries,
+                        onCompact: _handleCompact,
+                        onDeleted: () {
+                          if (mounted) {
+                            Navigator.of(context).pop();
+                          }
+                        },
+                        advancedOptions: extraConfigOptions,
+                        onApplyConfigOption: _applyConfigOption,
+                      ),
                     ),
-                  if (showCompletionPopover)
-                    PdaComposerCompletionPopover(
-                      kind: _activeTrigger!.kind,
-                      query: _activeTrigger!.query,
-                      slashItems: slashSuggestions,
-                      atItems: atSuggestions,
-                      loading: _loadingSuggestions,
-                      onSelectSlash: (item) =>
-                          _applyTriggerReplacement(item.insertText),
-                      onSelectAt: (item) =>
-                          _applyTriggerReplacement(item.insertText),
-                      onDismiss: _dismissPopover,
-                    ),
-                  AnimatedSize(
-                    duration: PolyglotMotion.fast(context),
-                    curve: PolyglotMotion.easeOut,
-                    child: showQuickBar
-                        ? CodeQuickBar(
-                            onInsertToken: _insertToken,
-                            onCompact: () => unawaited(_handleCompact()),
-                          )
-                        : const SizedBox.shrink(),
                   ),
-                  _buildComposer(
+                ),
+                // Layer 4: Single-surface floating Morphing Bubble Dock.
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  child: _buildComposer(
                     context,
                     isRunning: replyBranch != null
                         ? replyBranch.isRunning
@@ -936,9 +830,19 @@ final class _ChatScreenState extends State<ChatScreen> {
                     replyBranch: replyBranch,
                     isRoomMode: isRoomMode,
                     roomStyle: roomStyle,
+                    topAccessorySlots: topAccessorySlots,
                   ),
-                ],
-              ),
+                ),
+                // Layer 5: Unclipped top-level semi-fluid lamp-cord teardrop.
+                LiquidPullTeardropOverlay(
+                  controller: _pullOverlayController,
+                  idleColor: isRoomMode ? roomStyle.inkMuted : colors.textMuted,
+                  armedColor: isRoomMode
+                      ? colors.accentPrimary
+                      : roomStyle.accentWarm,
+                  beadHighlightColor: scaffoldBg,
+                ),
+              ],
             ),
           ),
         );
