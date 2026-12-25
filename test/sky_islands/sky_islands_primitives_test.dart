@@ -526,33 +526,436 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
 
       final flipKey = GlobalKey<SkyIslandFlipTileState>();
+      final leverKey = GlobalKey<SkyIslandEffortLeverState>();
+      final pressKey = GlobalKey<SkyIslandHydraulicPressState>();
+      final tearKey = GlobalKey<SkyIslandTearOffActionState>();
+      final fissionKey = GlobalKey<SkyIslandFissionChoiceState>();
+      final dialKey = GlobalKey<SkyIslandTopArcDialState>();
       var flipped = false;
+      var effort = 0;
+      var model = 'A';
+      var isStudio = false;
+      var pressCommits = 0;
+      var tearCommits = 0;
 
       await tester.pumpWidget(
         _wrapViewport(
           disableAnimations: true,
-          child: Center(
-            child: SizedBox(
-              width: 160.0,
-              child: StatefulBuilder(
-                builder: (context, setState) => SkyIslandFlipTile(
-                  key: flipKey,
-                  label: 'BYPASS',
-                  value: flipped,
-                  onTitle: 'ON',
-                  offTitle: 'OFF',
-                  onChanged: (v) => setState(() => flipped = v),
+          child: StatefulBuilder(
+            builder: (context, setState) => Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SkyIslandTopArcDial(
+                  key: dialKey,
+                  isStudioMode: isStudio,
+                  title: isStudio ? 'STUDIO' : 'ROOM',
+                  onModeChanged: (m) =>
+                      setState(() => isStudio = m == SkyIslandMode.studio),
+                  onOpenSettings: (_) {},
                 ),
-              ),
+                const SizedBox(height: SkyIslandTokens.spaceSm),
+                SkyIslandFissionChoice(
+                  key: fissionKey,
+                  label: 'MODEL',
+                  options: const <String>['A', 'B', 'C'],
+                  selected: model,
+                  onSelected: (v) => setState(() => model = v),
+                ),
+                const SizedBox(height: SkyIslandTokens.spaceSm),
+                Row(
+                  children: [
+                    Expanded(
+                      child: SkyIslandFlipTile(
+                        key: flipKey,
+                        label: 'BYPASS',
+                        value: flipped,
+                        onTitle: 'ON',
+                        offTitle: 'OFF',
+                        onChanged: (v) => setState(() => flipped = v),
+                      ),
+                    ),
+                    const SizedBox(width: SkyIslandTokens.islandGutter),
+                    Expanded(
+                      child: SkyIslandEffortLever(
+                        key: leverKey,
+                        label: 'EFFORT',
+                        tiers: const <String>['LOW', 'HIGH'],
+                        selectedIndex: effort,
+                        onChanged: (i) => setState(() => effort = i),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: SkyIslandTokens.spaceSm),
+                Row(
+                  children: [
+                    Expanded(
+                      child: SkyIslandHydraulicPress(
+                        key: pressKey,
+                        label: 'COMPACT',
+                        idleCaption: 'HOLD',
+                        onCommit: () => pressCommits++,
+                      ),
+                    ),
+                    const SizedBox(width: SkyIslandTokens.islandGutter),
+                    Expanded(
+                      child: SkyIslandTearOffAction(
+                        key: tearKey,
+                        label: 'DELETE',
+                        idleCaption: 'PULL',
+                        onCommit: () => tearCommits++,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ),
           ),
         ),
       );
 
       await tester.tap(find.byKey(const ValueKey<String>('sky-flip-tile')));
+      await tester.tap(find.byKey(const ValueKey<String>('sky-effort-lever')));
+      await tester.tap(find.byKey(const ValueKey<String>('sky-fission-mother-hub')));
       await tester.pump();
       expect(flipped, isTrue);
+      expect(effort, 1);
+      expect(fissionKey.currentState!.isExpandedForTesting, isTrue);
+      await tester.tap(find.byKey(const ValueKey<String>('sky-fission-shard-C')));
+      await tester.pump();
+      expect(model, 'C');
+
+      final tearCenter = tester.getCenter(
+        find.byKey(const ValueKey<String>('sky-tear-off-action')),
+      );
+      final tearDrag = await tester.startGesture(tearCenter);
+      await tearDrag.moveBy(const Offset(0.0, 112.0));
+      await tester.pump();
+      await tearDrag.up();
+      await tester.pump(const Duration(milliseconds: 1500));
+      expect(tearCommits, 1);
+
+      final pressCenter = tester.getCenter(
+        find.byKey(const ValueKey<String>('sky-hydraulic-press')),
+      );
+      final pressHold = await tester.startGesture(pressCenter);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      await pressHold.up();
+      await tester.pump(const Duration(milliseconds: 1500));
+      expect(pressCommits, 1);
+
       expect(flipKey.currentState!.isTickerActiveForTesting, isFalse);
+      expect(leverKey.currentState!.isTickerActiveForTesting, isFalse);
+      expect(fissionKey.currentState!.isTickerActiveForTesting, isFalse);
+      expect(pressKey.currentState!.isTickerActiveForTesting, isFalse);
+      expect(tearKey.currentState!.isTickerActiveForTesting, isFalse);
+      expect(dialKey.currentState!.isTickerActiveForTesting, isFalse);
+    });
+  });
+
+  group('Sky Islands edge-case & lifecycle regressions (R1-R8)', () {
+    testWidgets('effort lever handles 1-tier safely & deduplicates same-frame moves', (
+      tester,
+    ) async {
+      tester.view.physicalSize = _kNarrowViewport;
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      // R1: single-tier build must never throw RangeError.
+      await tester.pumpWidget(
+        _wrapViewport(
+          child: Center(
+            child: SizedBox(
+              width: 160.0,
+              child: SkyIslandEffortLever(
+                label: 'EFFORT',
+                tiers: const <String>['AUTO'],
+                selectedIndex: 0,
+                onChanged: (_) {},
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(tester.takeException(), isNull);
+      expect(find.text('AUTO'), findsOneWidget);
+
+      // R4: multiple pointer moves within one frame emit onChanged once per tier.
+      final key = GlobalKey<SkyIslandEffortLeverState>();
+      final emitted = <int>[];
+      await tester.pumpWidget(
+        _wrapViewport(
+          child: Center(
+            child: SizedBox(
+              width: 160.0,
+              child: SkyIslandEffortLever(
+                key: key,
+                label: 'EFFORT',
+                tiers: const <String>['LOW', 'MED', 'HIGH', 'MAX'],
+                selectedIndex: 0,
+                onChanged: emitted.add,
+              ),
+            ),
+          ),
+        ),
+      );
+
+      final center = tester.getCenter(
+        find.byKey(const ValueKey<String>('sky-effort-lever')),
+      );
+      final gesture = await tester.startGesture(center);
+      await gesture.moveBy(const Offset(46.0, 0.0));
+      await gesture.moveBy(const Offset(4.0, 0.0));
+      await gesture.moveBy(const Offset(4.0, 0.0));
+      await tester.pump();
+      expect(emitted, const <int>[1]);
+      await gesture.cancel();
+      await tester.pumpAndSettle();
+      expect(key.currentState!.hasOverlayForTesting, isFalse);
+    });
+
+    testWidgets('fission N=1 ignores pan & N=5 supports zero-lift press-glide-release + cancel', (
+      tester,
+    ) async {
+      tester.view.physicalSize = _kNarrowViewport;
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      // R5: N=1 must not emit phantom shard or stick _reFusing.
+      var singleSelected = 0;
+      await tester.pumpWidget(
+        _wrapViewport(
+          child: SkyIslandFissionChoice(
+            label: 'MODEL',
+            options: const <String>['Solo'],
+            selected: 'Solo',
+            onSelected: (_) => singleSelected++,
+          ),
+        ),
+      );
+      final soloCenter = tester.getCenter(
+        find.byKey(const ValueKey<String>('sky-fission-mother-hub')),
+      );
+      final soloDrag = await tester.startGesture(soloCenter);
+      await soloDrag.moveBy(const Offset(40.0, 12.0));
+      await tester.pump();
+      await soloDrag.up();
+      await tester.pumpAndSettle();
+      expect(singleSelected, 0);
+
+      // R5: N=5 zero-lift press-glide-cancel does not commit; press-glide-release commits.
+      var selected = 'Alpha';
+      await tester.pumpWidget(
+        _wrapViewport(
+          child: StatefulBuilder(
+            builder: (context, setState) => SkyIslandFissionChoice(
+              label: 'MODEL',
+              options: const <String>['Alpha', 'Beta', 'Gamma', 'Delta', 'Echo'],
+              selected: selected,
+              onSelected: (v) => setState(() => selected = v),
+            ),
+          ),
+        ),
+      );
+
+      final hub = find.byKey(const ValueKey<String>('sky-fission-mother-hub'));
+      final cancelDrag = await tester.startGesture(tester.getCenter(hub));
+      await cancelDrag.moveBy(const Offset(0.0, 20.0));
+      await tester.pumpAndSettle();
+      final deltaCenter = tester.getCenter(
+        find.byKey(const ValueKey<String>('sky-fission-shard-Delta')),
+      );
+      await cancelDrag.moveTo(deltaCenter);
+      await tester.pump();
+      await cancelDrag.cancel();
+      await tester.pumpAndSettle();
+      expect(selected, 'Alpha');
+
+      // Now complete zero-lift commit on Echo.
+      await tester.tap(find.byKey(const ValueKey<String>('sky-fission-shard-Echo')));
+      await tester.pumpAndSettle();
+      expect(selected, 'Echo');
+    });
+
+    testWidgets('top arc dial keeps full overlay width without accessories & resets track on rapid drags', (
+      tester,
+    ) async {
+      tester.view.physicalSize = _kNarrowViewport;
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      var isStudio = false;
+      final modes = <SkyIslandMode>[];
+      await tester.pumpWidget(
+        _wrapViewport(
+          child: StatefulBuilder(
+            builder: (context, setState) => SkyIslandTopArcDial(
+              isStudioMode: isStudio,
+              title: isStudio ? 'STUDIO' : 'ROOM',
+              badgeText: 'EXTREMELY-LONG-BADGE-OVERFLOW-GUARD',
+              onModeChanged: (m) {
+                modes.add(m);
+                setState(() => isStudio = m == SkyIslandMode.studio);
+              },
+              onOpenSettings: (_) {},
+            ),
+          ),
+        ),
+      );
+
+      final hubFinder = find.byKey(const ValueKey<String>('sky-top-arc-dial-hub'));
+      final g1 = await tester.startGesture(tester.getCenter(hubFinder));
+      await g1.moveBy(const Offset(0.0, 22.0), timeStamp: const Duration(milliseconds: 80));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 60));
+      await g1.moveBy(const Offset(0.0, 44.0), timeStamp: const Duration(milliseconds: 180));
+      await tester.pump(const Duration(milliseconds: 40));
+
+      // R6: overlay spans full available header width (~336dp), not 158dp pill width.
+      final overlaySize = tester.getSize(
+        find.byKey(const ValueKey<String>('sky-top-arc-dial-overlay')),
+      );
+      expect(overlaySize.width, greaterThan(300.0));
+
+      await g1.up(timeStamp: const Duration(milliseconds: 220));
+      // R3: start a second drag immediately before collapse spring finishes.
+      await tester.pump(const Duration(milliseconds: 32));
+      final g2 = await tester.startGesture(tester.getCenter(hubFinder));
+      await g2.moveBy(const Offset(0.0, 12.0), timeStamp: const Duration(milliseconds: 300));
+      await tester.pump();
+      await g2.moveBy(const Offset(0.0, 56.0), timeStamp: const Duration(milliseconds: 420));
+      await tester.pump();
+      await g2.up(timeStamp: const Duration(milliseconds: 460));
+      await tester.pumpAndSettle();
+
+      expect(modes, const <SkyIslandMode>[
+        SkyIslandMode.studio,
+        SkyIslandMode.room,
+      ]);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('synchronous unmount inside callbacks never throws post-dispose errors (R2)', (
+      tester,
+    ) async {
+      tester.view.physicalSize = _kNarrowViewport;
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      // Helper to mount a widget that removes itself synchronously on callback.
+      Future<void> verifyUnmount(
+        Widget Function(VoidCallback unmount) builder,
+        Future<void> Function() trigger,
+      ) async {
+        var mountedFlag = true;
+        await tester.pumpWidget(
+          _wrapViewport(
+            child: StatefulBuilder(
+              builder: (context, setState) => mountedFlag
+                  ? Center(
+                      child: SizedBox(
+                        width: 240.0,
+                        child: builder(() => setState(() => mountedFlag = false)),
+                      ),
+                    )
+                  : const SizedBox.shrink(),
+            ),
+          ),
+        );
+        await trigger();
+        await tester.pump(const Duration(milliseconds: 1600));
+        await tester.pumpAndSettle();
+        expect(mountedFlag, isFalse);
+        expect(tester.takeException(), isNull);
+      }
+
+      await verifyUnmount(
+        (unmount) => SkyIslandHydraulicPress(
+          label: 'COMPACT',
+          idleCaption: 'HOLD',
+          onCommit: unmount,
+        ),
+        () async {
+          final g = await tester.startGesture(
+            tester.getCenter(find.byKey(const ValueKey<String>('sky-hydraulic-press'))),
+          );
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 600));
+          await g.up();
+        },
+      );
+
+      await verifyUnmount(
+        (unmount) => SkyIslandTearOffAction(
+          label: 'DELETE',
+          idleCaption: 'PULL',
+          onCommit: unmount,
+        ),
+        () async {
+          final g = await tester.startGesture(
+            tester.getCenter(find.byKey(const ValueKey<String>('sky-tear-off-action'))),
+          );
+          await g.moveBy(const Offset(0.0, 112.0));
+          await tester.pump();
+          await g.up();
+        },
+      );
+
+      await verifyUnmount(
+        (unmount) => SkyIslandTopArcDial(
+          isStudioMode: false,
+          title: 'ROOM',
+          onModeChanged: (_) => unmount(),
+          onOpenSettings: (_) => unmount(),
+        ),
+        () async {
+          await tester.tap(find.byKey(const ValueKey<String>('sky-top-arc-dial-hub')));
+        },
+      );
+
+      await verifyUnmount(
+        (unmount) => SkyIslandFlipTile(
+          label: 'BYPASS',
+          value: false,
+          onTitle: 'ON',
+          offTitle: 'OFF',
+          onChanged: (_) => unmount(),
+        ),
+        () async {
+          await tester.tap(find.byKey(const ValueKey<String>('sky-flip-tile')));
+        },
+      );
+
+      await verifyUnmount(
+        (unmount) => SkyIslandEffortLever(
+          label: 'EFFORT',
+          tiers: const <String>['LOW', 'HIGH'],
+          selectedIndex: 0,
+          onChanged: (_) => unmount(),
+        ),
+        () async {
+          await tester.tap(find.byKey(const ValueKey<String>('sky-effort-lever')));
+        },
+      );
+
+      await verifyUnmount(
+        (unmount) => SkyIslandFissionChoice(
+          label: 'MODEL',
+          options: const <String>['A', 'B'],
+          selected: 'A',
+          onSelected: (_) => unmount(),
+        ),
+        () async {
+          await tester.tap(find.byKey(const ValueKey<String>('sky-fission-mother-hub')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey<String>('sky-fission-shard-B')));
+        },
+      );
     });
   });
 }

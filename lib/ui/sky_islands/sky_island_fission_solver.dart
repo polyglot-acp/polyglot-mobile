@@ -5,16 +5,18 @@ import 'package:material_ui/material_ui.dart';
 
 import 'sky_island_tokens.dart';
 
+const double _kMotherMaxWidth = 196.0;
+const double _kShardHeight = 42.0;
+const double _kShardMinWidth = 74.0;
+const double _kShardMaxWidth = 118.0;
+const double _kGridGap = 8.0;
+
 /// Deterministic crystal cleavage fracture polyline inside the mother island.
 @immutable
 final class SkyCrystalSeam {
-  const SkyCrystalSeam({
-    required this.points,
-    required this.isHorizontal,
-  });
+  const SkyCrystalSeam({required this.points});
 
   final List<Offset> points;
-  final bool isHorizontal;
 }
 
 /// Topological and geometric descriptor for a single fissioned shard.
@@ -22,10 +24,6 @@ final class SkyCrystalSeam {
 final class SkyFissionShardSpec {
   const SkyFissionShardSpec({
     required this.index,
-    required this.row,
-    required this.col,
-    required this.rowCount,
-    required this.colCount,
     required this.originRect,
     required this.targetRect,
     required this.recoilAxis,
@@ -36,10 +34,6 @@ final class SkyFissionShardSpec {
   });
 
   final int index;
-  final int row;
-  final int col;
-  final int rowCount;
-  final int colCount;
   final Rect originRect;
   final Rect targetRect;
   final Offset recoilAxis;
@@ -62,7 +56,6 @@ final class SkyShardTether {
 @immutable
 final class SkyFissionLayout {
   const SkyFissionLayout({
-    required this.count,
     required this.rowCounts,
     required this.motherRect,
     required this.shards,
@@ -71,7 +64,6 @@ final class SkyFissionLayout {
     required this.expandedHeight,
   });
 
-  final int count;
   final List<int> rowCounts;
   final Rect motherRect;
   final List<SkyFissionShardSpec> shards;
@@ -113,6 +105,9 @@ final class SkyFissionShardPose {
 /// for `N = 2..9+`, deterministic fracture polylines, burst recoil arcs, and
 /// gravitational-nucleus collapse.
 abstract final class SkyFissionGeometrySolver {
+  static const double cleavageSplitT = 0.22;
+  static const double motherMaxWidth = _kMotherMaxWidth;
+
   static List<int> computeRowCounts(
     int count, {
     required double availableWidth,
@@ -157,15 +152,13 @@ abstract final class SkyFissionGeometrySolver {
     required double availableWidth,
   }) {
     final n = math.max(SkyIslandTokens.fissionMinOptions, count);
-    final safeWidth = math.max(SkyIslandTokens.fissionShardMinWidth, availableWidth);
+    final safeWidth = math.max(_kShardMinWidth, availableWidth);
     final rowCounts = computeRowCounts(n, availableWidth: safeWidth);
     final rows = rowCounts.length;
-    const shardH = SkyIslandTokens.fissionShardHeight;
-    const gap = SkyIslandTokens.fissionGridGap;
     final expandedHeight =
-        rows * shardH + (rows - 1) * gap + SkyIslandTokens.spaceXxs;
+        rows * _kShardHeight + (rows - 1) * _kGridGap + SkyIslandTokens.spaceXxs;
 
-    final motherW = math.min(safeWidth, SkyIslandTokens.fissionMotherMaxWidth);
+    final motherW = math.min(safeWidth, _kMotherMaxWidth);
     final motherLeft = (safeWidth - motherW) * 0.5;
     final motherRect = Rect.fromLTWH(
       motherLeft,
@@ -188,7 +181,6 @@ abstract final class SkyFissionGeometrySolver {
             Offset(motherRect.right - SkyIslandTokens.spaceXxs, y),
             seed: r * 31 + n,
           ),
-          isHorizontal: true,
         ),
       );
     }
@@ -197,14 +189,14 @@ abstract final class SkyFissionGeometrySolver {
     for (var r = 0; r < rows; r++) {
       rowStartIdx.add(cursor);
       final cols = rowCounts[r];
-      final maxCellForRow = (safeWidth - gap * (cols - 1)) / cols;
-      final cellW = maxCellForRow.clamp(
-        math.min(SkyIslandTokens.fissionShardMinWidth, maxCellForRow),
-        SkyIslandTokens.fissionShardMaxWidth,
-      ).toDouble();
-      final rowTotalW = cols * cellW + (cols - 1) * gap;
+      final maxCellForRow = (safeWidth - _kGridGap * (cols - 1)) / cols;
+      final cellW = maxCellForRow
+          .clamp(math.min(_kShardMinWidth, maxCellForRow), _kShardMaxWidth)
+          .toDouble();
+      final rowTotalW = cols * cellW + (cols - 1) * _kGridGap;
       final rowStartX = (safeWidth - rowTotalW) * 0.5;
-      final targetY = SkyIslandTokens.spaceXxs * 0.5 + r * (shardH + gap);
+      final targetY =
+          SkyIslandTokens.spaceXxs * 0.5 + r * (_kShardHeight + _kGridGap);
 
       final originRowTop = motherRect.top + (r / rows) * motherRect.height;
       final originRowH = motherRect.height / rows;
@@ -219,7 +211,6 @@ abstract final class SkyFissionGeometrySolver {
               Offset(seamX, originRowTop + originRowH - 2.0),
               seed: r * 17 + c * 43 + n,
             ),
-            isHorizontal: false,
           ),
         );
       }
@@ -232,10 +223,10 @@ abstract final class SkyFissionGeometrySolver {
           originRowH,
         );
         final targetRect = Rect.fromLTWH(
-          rowStartX + c * (cellW + gap),
+          rowStartX + c * (cellW + _kGridGap),
           targetY,
           cellW,
-          shardH,
+          _kShardHeight,
         );
         final rawRecoil = targetRect.center - motherRect.center;
         final recoilDist = rawRecoil.distance;
@@ -246,10 +237,6 @@ abstract final class SkyFissionGeometrySolver {
         shards.add(
           SkyFissionShardSpec(
             index: cursor,
-            row: r,
-            col: c,
-            rowCount: rows,
-            colCount: cols,
             originRect: originRect,
             targetRect: targetRect,
             recoilAxis: recoilAxis,
@@ -280,7 +267,6 @@ abstract final class SkyFissionGeometrySolver {
     }
 
     return SkyFissionLayout(
-      count: n,
       rowCounts: rowCounts,
       motherRect: motherRect,
       shards: shards,
@@ -303,10 +289,10 @@ abstract final class SkyFissionGeometrySolver {
     final isNucleus = spec.index == nucleusIndex;
     final isHovered = hoveredIndex == spec.index;
     final isSelected = selectedIndex == spec.index;
-    const splitT = SkyIslandTokens.fissionCleavageSplitT;
 
     if (!reFusing) {
-      final burstT = ((k - splitT) / (1.0 - splitT)).clamp(0.0, 1.0);
+      final burstT = ((k - cleavageSplitT) / (1.0 - cleavageSplitT))
+          .clamp(0.0, 1.0);
       final eased = Curves.easeOutBack.transform(burstT).clamp(0.0, 1.06);
       final rect = Rect.lerp(spec.originRect, spec.targetRect, eased)!;
       final arcLift =
@@ -329,7 +315,7 @@ abstract final class SkyFissionGeometrySolver {
           (1.0 - burstT * 1.15).clamp(0.0, 1.0) * (burstT > 0.01 ? 1.0 : 0.0);
       final restAlpha = hoveredIndex != null && !isHovered
           ? SkyIslandTokens.alphaSecondaryLabel
-          : SkyIslandTokens.alphaFull;
+          : 1.0;
 
       return SkyFissionShardPose(
         rect: liftedRect,
@@ -359,7 +345,7 @@ abstract final class SkyFissionGeometrySolver {
         tiltX: 0.0,
         tiltY: 0.0,
         bankZ: 0.0,
-        opacity: SkyIslandTokens.alphaFull,
+        opacity: 1.0,
         cleaveGlow: math.sin(collapseP * math.pi) * 0.85,
         isNucleus: true,
       );

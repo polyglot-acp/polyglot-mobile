@@ -1,13 +1,19 @@
 import 'dart:async';
-import 'dart:math' as math;
 import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/semantics.dart' show CustomSemanticsAction;
 import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:material_ui/material_ui.dart';
 
+import '../widgets/liquid_spring_physics.dart';
 import 'sky_island_surface.dart';
 import 'sky_island_tokens.dart';
+
+const double _kTearOffDetachSlopPx = 8.0;
+const double _kTearOffAnchoredLag = 0.72;
+const double _kTearOffSnappedFollow = 0.88;
+const double _kFallbackTileWidth = 152.0;
+const double _kImplodeStartRadius = 34.0;
 
 /// **Small-Control-Only Outward Tether Tear-Off** primitive (ADR 0014 §2.6 &
 /// Hard Safety Rule).
@@ -66,9 +72,8 @@ final class SkyIslandTearOffAction extends StatefulWidget {
 
 @visibleForTesting
 final class SkyIslandTearOffActionState extends State<SkyIslandTearOffAction>
-    with TickerProviderStateMixin {
-  late final AnimationController _reboundController;
-  late final AnimationController _implodeController;
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
 
   final GlobalKey _slotKey = GlobalKey();
   OverlayEntry? _overlayEntry;
@@ -94,8 +99,7 @@ final class SkyIslandTearOffActionState extends State<SkyIslandTearOffAction>
   Timer? _secondBoltTimer;
 
   @visibleForTesting
-  bool get isTickerActiveForTesting =>
-      _reboundController.isAnimating || _implodeController.isAnimating;
+  bool get isTickerActiveForTesting => _controller.isAnimating;
 
   @visibleForTesting
   bool get isDetachedForTesting => _detached;
@@ -106,19 +110,15 @@ final class SkyIslandTearOffActionState extends State<SkyIslandTearOffAction>
   @override
   void initState() {
     super.initState();
-    _reboundController = AnimationController(
-      vsync: this,
-      duration: SkyIslandTokens.tearOffReboundDuration,
-    )
-      ..addListener(_onReboundTick)
-      ..addStatusListener(_onReboundStatus);
+    _controller = AnimationController.unbounded(vsync: this, value: 0.0)
+      ..addListener(_onTransitionTick)
+      ..addStatusListener(_onTransitionStatus);
+  }
 
-    _implodeController = AnimationController(
-      vsync: this,
-      duration: SkyIslandTokens.tearOffImplodeDuration,
-    )
-      ..addListener(_onImplodeTick)
-      ..addStatusListener(_onImplodeStatus);
+  @override
+  void deactivate() {
+    _removeOverlay();
+    super.deactivate();
   }
 
   @override
@@ -126,40 +126,62 @@ final class SkyIslandTearOffActionState extends State<SkyIslandTearOffAction>
     _feedbackTimer?.cancel();
     _secondBoltTimer?.cancel();
     _removeOverlay();
-    _reboundController
-      ..removeListener(_onReboundTick)
-      ..removeStatusListener(_onReboundStatus)
-      ..dispose();
-    _implodeController
-      ..removeListener(_onImplodeTick)
-      ..removeStatusListener(_onImplodeStatus)
+    _controller
+      ..removeListener(_onTransitionTick)
+      ..removeStatusListener(_onTransitionStatus)
       ..dispose();
     super.dispose();
   }
 
-  void _onReboundTick() {
-    if (!mounted || !_rebounding) return;
-    final t = Curves.easeOutBack.transform(_reboundController.value);
-    _visualOffset = Offset.lerp(_reboundStartOffset, Offset.zero, t)!;
-    _tension = (1.0 - _reboundController.value).clamp(0.0, 1.0) * 0.6;
-    _markOverlayDirty();
+  void _onTransitionTick() {
+    if (!mounted) return;
+    if (_rebounding) {
+      final t = _controller.value;
+      _visualOffset = Offset.lerp(_reboundStartOffset, Offset.zero, t)!;
+      _tension = (1.0 - t.clamp(0.0, 1.0)) * 0.6;
+      _markOverlayDirty();
+    } else if (_imploding) {
+      _markOverlayDirty();
+    }
   }
 
-  void _onReboundStatus(AnimationStatus status) {
-    if (status == AnimationStatus.completed && _rebounding) {
+  void _onTransitionStatus(AnimationStatus status) {
+    if (status == AnimationStatus.completed && (_rebounding || _imploding)) {
       _resetDetachedState();
     }
   }
 
-  void _onImplodeTick() {
-    if (!mounted || !_imploding) return;
+  void _startRebound() {
+    _rebounding = true;
+    _imploding = false;
+    _reboundStartOffset = _visualOffset;
+    _controller.stop();
+    _controller.value = 0.0;
     _markOverlayDirty();
+    final sim = LiquidSpringPhysics.createReboundSimulation(
+      start: 0.0,
+      end: 1.0,
+      velocity: 0.0,
+      spring: SkyIslandTokens.springHydraulicPress,
+      tolerance: SkyIslandTokens.unitTolerance,
+    );
+    unawaited(_controller.animateWith(sim));
   }
 
-  void _onImplodeStatus(AnimationStatus status) {
-    if (status == AnimationStatus.completed && _imploding) {
-      _resetDetachedState();
-    }
+  void _startImplode() {
+    _imploding = true;
+    _rebounding = false;
+    _implodeOffset = _visualOffset;
+    _controller.stop();
+    _controller.value = 0.0;
+    _markOverlayDirty();
+    unawaited(
+      _controller.animateTo(
+        1.0,
+        duration: SkyIslandTokens.tearOffImplodeDuration,
+        curve: Curves.linear,
+      ),
+    );
   }
 
   void _resetDetachedState() {
@@ -174,6 +196,7 @@ final class SkyIslandTearOffActionState extends State<SkyIslandTearOffAction>
   }
 
   void _showFeedback({required bool committed}) {
+    if (!mounted) return;
     _feedbackTimer?.cancel();
     setState(() {
       _justCommitted = committed;
@@ -196,16 +219,11 @@ final class SkyIslandTearOffActionState extends State<SkyIslandTearOffAction>
   Rect _measureOriginRect() {
     final renderObject = _slotKey.currentContext?.findRenderObject();
     if (renderObject is RenderBox && renderObject.hasSize) {
-      final topLeft = renderObject.localToGlobal(Offset.zero);
-      final clampedSize = Size(
-        math.min(renderObject.size.width, SkyIslandTokens.tearOffMaxControlWidth),
-        math.min(renderObject.size.height, SkyIslandTokens.tearOffMaxControlHeight),
-      );
-      return topLeft & clampedSize;
+      return renderObject.localToGlobal(Offset.zero) & renderObject.size;
     }
     return Rect.fromCenter(
       center: _downGlobal,
-      width: SkyIslandTokens.crownRestWidth,
+      width: _kFallbackTileWidth,
       height: widget.height,
     );
   }
@@ -230,6 +248,7 @@ final class SkyIslandTearOffActionState extends State<SkyIslandTearOffAction>
   void _commitAccessible() {
     unawaited(HapticFeedback.heavyImpact());
     widget.onCommit();
+    if (!mounted) return;
     _showFeedback(committed: true);
   }
 
@@ -240,7 +259,8 @@ final class SkyIslandTearOffActionState extends State<SkyIslandTearOffAction>
       return;
     }
     if (_rebounding) {
-      _reboundController.stop();
+      _rebounding = false;
+      _controller.stop();
       _resetDetachedState();
     }
     _activePointerId = event.pointer;
@@ -262,7 +282,7 @@ final class SkyIslandTearOffActionState extends State<SkyIslandTearOffAction>
     final rawDist = rawDelta.distance;
 
     if (!_detached) {
-      if (rawDist < SkyIslandTokens.tearOffDetachSlopPx) return;
+      if (rawDist < _kTearOffDetachSlopPx) return;
       _detached = true;
       _originRect = _measureOriginRect();
       _insertOverlay();
@@ -295,10 +315,7 @@ final class SkyIslandTearOffActionState extends State<SkyIslandTearOffAction>
     }
 
     _visualOffset =
-        rawDelta *
-        (_snapped
-            ? SkyIslandTokens.tearOffSnappedFollow
-            : SkyIslandTokens.tearOffAnchoredLag);
+        rawDelta * (_snapped ? _kTearOffSnappedFollow : _kTearOffAnchoredLag);
     _markOverlayDirty();
     setState(() {});
   }
@@ -322,24 +339,19 @@ final class SkyIslandTearOffActionState extends State<SkyIslandTearOffAction>
         if (mounted) unawaited(HapticFeedback.mediumImpact());
       });
       widget.onCommit();
+      if (!mounted) return;
       _showFeedback(committed: true);
       if (disableAnimations) {
         _resetDetachedState();
       } else {
-        _imploding = true;
-        _implodeOffset = _visualOffset;
-        _markOverlayDirty();
-        unawaited(_implodeController.forward(from: 0.0));
+        _startImplode();
       }
     } else if (disableAnimations) {
       _resetDetachedState();
     } else {
-      _rebounding = true;
-      _reboundStartOffset = _visualOffset;
-      _markOverlayDirty();
-      unawaited(_reboundController.forward(from: 0.0));
+      _startRebound();
     }
-    setState(() {});
+    if (mounted) setState(() {});
   }
 
   void _onPointerCancel(PointerCancelEvent event) {
@@ -351,13 +363,67 @@ final class SkyIslandTearOffActionState extends State<SkyIslandTearOffAction>
         _resetDetachedState();
       } else {
         _snapped = false;
-        _rebounding = true;
-        _reboundStartOffset = _visualOffset;
-        _markOverlayDirty();
-        unawaited(_reboundController.forward(from: 0.0));
+        _startRebound();
       }
     }
-    setState(() {});
+    if (mounted) setState(() {});
+  }
+
+  Widget _buildTileCard({
+    Key? key,
+    required SkyIslandPalette palette,
+    required Color danger,
+    required Color? baseColor,
+    required SkyIslandAltitude altitude,
+    required double rimStrength,
+    required double rimWidth,
+    required double skylightTint,
+    required double glowStrength,
+    required double opacity,
+    required Color labelColor,
+    required IconData icon,
+    required Color iconColor,
+    required String caption,
+    required Color captionColor,
+    required FontWeight captionWeight,
+    required bool suppressDecoration,
+    double? height,
+  }) {
+    return SkyIslandSurface(
+      key: key,
+      height: height,
+      baseColor: baseColor,
+      accentColor: danger,
+      altitude: altitude,
+      radius: SkyIslandTokens.radiusStandard,
+      rimStrength: rimStrength,
+      rimWidth: rimWidth,
+      skylightTint: skylightTint,
+      glowStrength: glowStrength,
+      opacity: opacity,
+      padding: SkyIslandTokens.standardPadding,
+      child: SkyIslandStandardTileContent(
+        label: widget.label,
+        labelColor: labelColor,
+        suppressDecoration: suppressDecoration,
+        trailing: Icon(
+          icon,
+          size: SkyIslandTokens.iconSizeMd,
+          color: iconColor,
+        ),
+        bottom: Text(
+          caption,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: SkyIslandTokens.monoStyle(
+            captionColor,
+            size: SkyIslandTokens.textLabel,
+            weight: captionWeight,
+            suppressDecoration: suppressDecoration,
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _buildDetachedOverlay(BuildContext context) {
@@ -367,7 +433,7 @@ final class SkyIslandTearOffActionState extends State<SkyIslandTearOffAction>
     final offset = _imploding ? _implodeOffset : _visualOffset;
     final currentCenter = originCenter + offset;
 
-    final implodeT = _imploding ? _implodeController.value.clamp(0.0, 1.0) : 0.0;
+    final implodeT = _imploding ? _controller.value.clamp(0.0, 1.0) : 0.0;
     final implodeCurve = Curves.easeInCubic.transform(implodeT);
     final double cardScale;
     final double cardOpacity;
@@ -420,11 +486,11 @@ final class SkyIslandTearOffActionState extends State<SkyIslandTearOffAction>
                   opacity: cardOpacity,
                   child: Transform.scale(
                     scale: cardScale,
-                    child: SkyIslandSurface(
+                    child: _buildTileCard(
+                      palette: palette,
+                      danger: danger,
                       baseColor: cardBg,
-                      accentColor: danger,
                       altitude: SkyIslandAltitude.orbital,
-                      radius: SkyIslandTokens.radiusStandard,
                       rimStrength: _snapped || _imploding
                           ? SkyIslandTokens.rimStrengthArmed
                           : lerpDouble(
@@ -442,65 +508,28 @@ final class SkyIslandTearOffActionState extends State<SkyIslandTearOffAction>
                           ? SkyIslandTokens.glowStrengthArmed
                           : _tension * SkyIslandTokens.glowStrengthActive,
                       opacity: SkyIslandTokens.surfaceOpacityElevated,
-                      padding: SkyIslandTokens.standardPadding,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Flexible(
-                                child: Text(
-                                  widget.label,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: SkyIslandTokens.monoStyle(
-                                    _snapped ? danger : palette.inkMuted,
-                                    size: SkyIslandTokens.textMicro,
-                                    weight: FontWeight.w600,
-                                    letterSpacing:
-                                        SkyIslandTokens.letterSpacingKicker,
-                                    suppressDecoration: true,
-                                  ),
-                                ),
-                              ),
-                              Icon(
-                                _snapped ? widget.armedIcon : widget.icon,
-                                size: SkyIslandTokens.iconSizeMd,
-                                color: danger.withValues(
-                                  alpha: _snapped
-                                      ? SkyIslandTokens.alphaFull
-                                      : lerpDouble(
-                                          SkyIslandTokens.alphaSecondaryLabel,
-                                          SkyIslandTokens.alphaActiveLabel,
-                                          _tension,
-                                        )!,
-                                ),
-                              ),
-                            ],
-                          ),
-                          Text(
-                            _snapped
-                                ? widget.armedCaption
-                                : widget.pullingCaption,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: SkyIslandTokens.monoStyle(
-                              _snapped
-                                  ? danger
-                                  : palette.inkPrimary.withValues(
-                                      alpha: SkyIslandTokens.alphaActiveLabel,
-                                    ),
-                              size: SkyIslandTokens.textLabel,
-                              weight: _snapped
-                                  ? FontWeight.w700
-                                  : FontWeight.w600,
-                              suppressDecoration: true,
-                            ),
-                          ),
-                        ],
+                      labelColor: _snapped ? danger : palette.inkMuted,
+                      icon: _snapped ? widget.armedIcon : widget.icon,
+                      iconColor: danger.withValues(
+                        alpha: _snapped
+                            ? 1.0
+                            : lerpDouble(
+                                SkyIslandTokens.alphaSecondaryLabel,
+                                SkyIslandTokens.alphaActiveLabel,
+                                _tension,
+                              )!,
                       ),
+                      caption: _snapped
+                          ? widget.armedCaption
+                          : widget.pullingCaption,
+                      captionColor: _snapped
+                          ? danger
+                          : palette.inkPrimary.withValues(
+                              alpha: SkyIslandTokens.alphaActiveLabel,
+                            ),
+                      captionWeight:
+                          _snapped ? FontWeight.w700 : FontWeight.w600,
+                      suppressDecoration: true,
                     ),
                   ),
                 ),
@@ -553,7 +582,7 @@ final class SkyIslandTearOffActionState extends State<SkyIslandTearOffAction>
                   padding: SkyIslandTokens.standardPadding,
                   decoration: BoxDecoration(
                     color: palette.surfaceRecessed.withValues(
-                      alpha: SkyIslandTokens.alphaPocketFill,
+                      alpha: SkyIslandTokens.alphaSecondaryLabel,
                     ),
                     borderRadius: BorderRadius.circular(
                       SkyIslandTokens.radiusPocket,
@@ -587,11 +616,12 @@ final class SkyIslandTearOffActionState extends State<SkyIslandTearOffAction>
                     ),
                   ),
                 )
-              : SkyIslandSurface(
+              : _buildTileCard(
                   key: _slotKey,
                   height: widget.height,
-                  padding: SkyIslandTokens.standardPadding,
-                  accentColor: danger,
+                  palette: palette,
+                  danger: danger,
+                  baseColor: null,
                   altitude: SkyIslandAltitude.anchoredChrome,
                   rimStrength: _justCommitted
                       ? SkyIslandTokens.rimStrengthArmed
@@ -604,55 +634,20 @@ final class SkyIslandTearOffActionState extends State<SkyIslandTearOffAction>
                       ? SkyIslandTokens.glowStrengthActive
                       : SkyIslandTokens.glowStrengthOff,
                   opacity: SkyIslandTokens.surfaceOpacityResting,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Flexible(
-                            child: Text(
-                              widget.label,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: SkyIslandTokens.monoStyle(
-                                palette.inkMuted,
-                                size: SkyIslandTokens.textMicro,
-                                weight: FontWeight.w600,
-                                letterSpacing:
-                                    SkyIslandTokens.letterSpacingKicker,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: SkyIslandTokens.spaceXxs),
-                          Icon(
-                            _justCommitted ? Icons.check_rounded : widget.icon,
-                            size: SkyIslandTokens.iconSizeMd,
-                            color: danger.withValues(
-                              alpha: _justCommitted
-                                  ? SkyIslandTokens.alphaFull
-                                  : SkyIslandTokens.alphaSecondaryLabel,
-                            ),
-                          ),
-                        ],
-                      ),
-                      Text(
-                        statusText,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: SkyIslandTokens.monoStyle(
-                          _justCommitted || _showPullHint
-                              ? danger
-                              : palette.inkPrimary,
-                          size: SkyIslandTokens.textLabel,
-                          weight: _justCommitted
-                              ? FontWeight.w700
-                              : FontWeight.w600,
-                        ),
-                      ),
-                    ],
+                  labelColor: palette.inkMuted,
+                  icon: _justCommitted ? Icons.check_rounded : widget.icon,
+                  iconColor: danger.withValues(
+                    alpha: _justCommitted
+                        ? 1.0
+                        : SkyIslandTokens.alphaSecondaryLabel,
                   ),
+                  caption: statusText,
+                  captionColor: _justCommitted || _showPullHint
+                      ? danger
+                      : palette.inkPrimary,
+                  captionWeight:
+                      _justCommitted ? FontWeight.w700 : FontWeight.w600,
+                  suppressDecoration: false,
                 ),
         ),
       ),
@@ -690,7 +685,7 @@ final class _SkyTearOffTetherPainter extends CustomPainter {
           ..color = danger.withValues(
             alpha: lerpDouble(
               SkyIslandTokens.alphaTetherRest,
-              SkyIslandTokens.alphaTetherPeak,
+              SkyIslandTokens.alphaActiveLabel,
               t,
             )!,
           )
@@ -699,11 +694,11 @@ final class _SkyTearOffTetherPainter extends CustomPainter {
       );
       canvas.drawCircle(
         originCenter,
-        SkyIslandTokens.buoySeparatorSize,
+        SkyIslandTokens.detentDotRadius,
         Paint()
           ..color = danger.withValues(
             alpha: lerpDouble(
-              SkyIslandTokens.alphaHaloShadow,
+              SkyIslandTokens.alphaHairlineStrong,
               SkyIslandTokens.alphaActiveLabel,
               t,
             )!,
@@ -713,13 +708,9 @@ final class _SkyTearOffTetherPainter extends CustomPainter {
 
     if (imploding) {
       final p = Curves.easeOutCubic.transform(implodeProgress.clamp(0.0, 1.0));
-      final radius = lerpDouble(
-        SkyIslandTokens.crownRestHeight,
-        SkyIslandTokens.spaceXxs,
-        p,
-      )!;
+      final radius = lerpDouble(_kImplodeStartRadius, SkyIslandTokens.spaceXxs, p)!;
       final alpha =
-          ((1.0 - p) * SkyIslandTokens.alphaTetherPeak).clamp(0.0, 1.0);
+          ((1.0 - p) * SkyIslandTokens.alphaActiveLabel).clamp(0.0, 1.0);
       canvas.drawCircle(
         islandCenter,
         radius,

@@ -17,6 +17,8 @@ final class SkyArcDialOverlay extends StatelessWidget {
     required this.palette,
   });
 
+  static const double overlayHeight = 196.0;
+
   final SkyArcTrack track;
   final SkyArcSample sample;
   final double unfold;
@@ -94,13 +96,18 @@ final class SkyArcDialOverlay extends StatelessWidget {
     }
 
     const boxW = 78.0;
-    final left = (labelPos.dx - boxW * 0.5).clamp(
-      SkyIslandTokens.spaceXxs,
-      math.max(SkyIslandTokens.spaceXxs, maxWidth - boxW - SkyIslandTokens.spaceXxs),
-    ).toDouble();
+    final left = (labelPos.dx - boxW * 0.5)
+        .clamp(
+          SkyIslandTokens.spaceXxs,
+          math.max(
+            SkyIslandTokens.spaceXxs,
+            maxWidth - boxW - SkyIslandTokens.spaceXxs,
+          ),
+        )
+        .toDouble();
     final top = (labelPos.dy - SkyIslandTokens.spaceSm).clamp(
       SkyIslandTokens.spaceXxs,
-      SkyIslandTokens.arcOverlayHeight - SkyIslandTokens.spaceXl,
+      overlayHeight - SkyIslandTokens.spaceXl,
     );
 
     final originClear = index == 0
@@ -180,7 +187,7 @@ final class _SkyArcRailPainter extends CustomPainter {
         slotRRect,
         Paint()
           ..color = palette.surfaceRecessed.withValues(
-            alpha: SkyIslandTokens.alphaPocketFill * k,
+            alpha: SkyIslandTokens.alphaSecondaryLabel * k,
           ),
       );
       canvas.drawRRect(
@@ -276,7 +283,7 @@ final class _SkyArcRailPainter extends CustomPainter {
             ..color = accent.withValues(
               alpha:
                   (armed
-                      ? SkyIslandTokens.alphaTetherPeak
+                      ? SkyIslandTokens.alphaActiveLabel
                       : SkyIslandTokens.alphaTetherRest) *
                   u,
             ),
@@ -303,7 +310,7 @@ final class _SkyArcRailPainter extends CustomPainter {
             ),
         );
       } else {
-        final r = SkyIslandTokens.buoySeparatorSize;
+        const r = SkyIslandTokens.detentDotRadius;
         canvas.drawCircle(
           center,
           r,

@@ -6,6 +6,28 @@ import 'package:material_ui/material_ui.dart';
 import '../widgets/liquid_spring_physics.dart';
 import 'sky_island_tokens.dart';
 
+// Internal solver tuning constants for the two-stage adaptive arc.
+const double _kArcEngageThreshold = 6.0;
+const double _kArcSettleMaxDist = 18.0;
+const double _kArcStepMin = 48.0;
+const double _kArcStepMax = 60.0;
+const double _kArcRubberMaxPull = 14.0;
+const double _kArcStage1Cam = 0.105;
+const double _kArcStage2Cam = 0.165;
+const double _kArcStage1CommitU = 0.50;
+const double _kArcStage1ReleaseU = 0.42;
+const double _kArcStage2CommitU = 1.68;
+const double _kArcStage2CommitFromZeroU = 1.70;
+const double _kArcStage2ReleaseU = 1.54;
+const double _kArcMaxTiltRad = 0.16;
+const double _kArcMaxBankRad = 0.068;
+const double _kArcStudioMorphW = 162.0;
+const double _kArcStudioMorphH = 36.0;
+const double _kArcRoomMorphW = 158.0;
+const double _kArcRoomMorphH = 38.0;
+const double _kArcSettingsPreviewW = 216.0;
+const double _kArcSettingsPreviewH = 68.0;
+
 /// Top Sky Island mode slots along the two-stage adaptive arc (ADR 0014).
 enum SkyIslandMode {
   room,
@@ -44,12 +66,6 @@ enum SkyIslandMode {
     SkyIslandMode.room => palette.roomAccent,
     SkyIslandMode.studio => palette.studioAccent,
     SkyIslandMode.settings => palette.settingsAccent,
-  };
-
-  Color surfaceIn(SkyIslandPalette palette) => switch (this) {
-    SkyIslandMode.room => palette.surfaceRoom,
-    SkyIslandMode.studio => palette.surfaceStudio,
-    SkyIslandMode.settings => palette.surfaceSettings,
   };
 }
 
@@ -113,8 +129,6 @@ final class SkyArcTrack {
 @immutable
 final class SkyArcSample {
   const SkyArcSample({
-    required this.rawArcS,
-    required this.clampedArcS,
     required this.visualSlot,
     required this.lateralOffset,
     required this.activeDetentIndex,
@@ -123,8 +137,6 @@ final class SkyArcSample {
     required this.track,
   });
 
-  final double rawArcS;
-  final double clampedArcS;
   final double visualSlot;
   final double lateralOffset;
   final int activeDetentIndex;
@@ -218,11 +230,8 @@ abstract final class SkyArcDialSolver {
     if (dist <= 0.5) return previousDir ?? const Offset(0.0, 1.0);
     final rawDir = rawDelta / dist;
     if (previousDir == null) return rawDir;
-    final span =
-        SkyIslandTokens.arcVectorSettleMaxDist -
-        SkyIslandTokens.arcEngageDragThreshold;
-    final t = ((dist - SkyIslandTokens.arcEngageDragThreshold) / span)
-        .clamp(0.0, 1.0);
+    const span = _kArcSettleMaxDist - _kArcEngageThreshold;
+    final t = ((dist - _kArcEngageThreshold) / span).clamp(0.0, 1.0);
     final alpha = lerpDouble(0.28, 0.44, t)!;
     final blended = Offset(
       previousDir.dx * (1.0 - alpha) + rawDir.dx * alpha,
@@ -269,10 +278,7 @@ abstract final class SkyArcDialSolver {
     final rawStep = horizFactor > 0.2
         ? math.min(56.0, (safeHalfReach / math.max(0.55, horizFactor)) * 0.52)
         : 58.0;
-    final stepLength = rawStep.clamp(
-      SkyIslandTokens.arcStepMin,
-      SkyIslandTokens.arcStepMax,
-    );
+    final stepLength = rawStep.clamp(_kArcStepMin, _kArcStepMax);
 
     return SkyArcTrack(
       unitDir: Offset(ux, uy),
@@ -315,13 +321,13 @@ abstract final class SkyArcDialSolver {
     }
 
     final step = track.stepLength;
-    final stage2Mult = SkyIslandTokens.arcStage2ResistanceMultiplier;
+    const stage2Mult = SkyIslandTokens.arcStage2ResistanceMultiplier;
     final maxFingerArc = step * (1.0 + stage2Mult);
     final double clampedArcS;
     if (rawArcS < 0.0) {
       clampedArcS = -LiquidSpringPhysics.rubberBand(
         -rawArcS,
-        maxPull: SkyIslandTokens.clusterVerticalGap,
+        maxPull: _kArcRubberMaxPull,
         resistance: 30.0,
       );
     } else if (rawArcS > maxFingerArc) {
@@ -346,22 +352,21 @@ abstract final class SkyArcDialSolver {
         flickSpeedPxPerSec <= SkyIslandTokens.arcStage2FlickSpeedCapPxPerSec;
     var detent = previousDetentIndex.clamp(0, 2);
     if (detent == 0) {
-      if (allowStage2Entry &&
-          uInRange >= SkyIslandTokens.arcStage2CommitFromZeroU) {
+      if (allowStage2Entry && uInRange >= _kArcStage2CommitFromZeroU) {
         detent = 2;
-      } else if (uInRange >= SkyIslandTokens.arcStage1CommitU) {
+      } else if (uInRange >= _kArcStage1CommitU) {
         detent = 1;
       }
     } else if (detent == 1) {
-      if (allowStage2Entry && uInRange >= SkyIslandTokens.arcStage2CommitU) {
+      if (allowStage2Entry && uInRange >= _kArcStage2CommitU) {
         detent = 2;
-      } else if (uInRange < SkyIslandTokens.arcStage1ReleaseU) {
+      } else if (uInRange < _kArcStage1ReleaseU) {
         detent = 0;
       }
     } else {
-      if (uInRange < SkyIslandTokens.arcStage1ReleaseU) {
+      if (uInRange < _kArcStage1ReleaseU) {
         detent = 0;
-      } else if (uInRange < SkyIslandTokens.arcStage2ReleaseU) {
+      } else if (uInRange < _kArcStage2ReleaseU) {
         detent = 1;
       }
     }
@@ -377,17 +382,13 @@ abstract final class SkyArcDialSolver {
       final nearest = uContinuous.round().clamp(0, 2);
       final delta = (uContinuous - nearest).clamp(-0.5, 0.5);
       final sinWave = math.sin(2.0 * math.pi * delta);
-      final camStrength = uContinuous > 1.0
-          ? SkyIslandTokens.arcStage2CamStrength
-          : SkyIslandTokens.arcStage1CamStrength;
+      final camStrength = uContinuous > 1.0 ? _kArcStage2Cam : _kArcStage1Cam;
       visualSlot = nearest + delta - camStrength * sinWave;
       camStrain = sinWave;
       crestFactor = (1.0 - (delta.abs() - 0.5).abs() * 2.0).clamp(0.0, 1.0);
     }
 
     return SkyArcSample(
-      rawArcS: rawArcS,
-      clampedArcS: clampedArcS,
       visualSlot: visualSlot,
       lateralOffset: lateralOffset,
       activeDetentIndex: detent,
@@ -409,18 +410,20 @@ abstract final class SkyArcDialSolver {
     final slots = track.slots;
 
     final vSlot = sample.visualSlot.clamp(0.0, 2.0);
-    final rawWeights = <SkyIslandMode, double>{
-      SkyIslandMode.studio: 0.0,
-      SkyIslandMode.room: 0.0,
-      SkyIslandMode.settings: 0.0,
-    };
+    var wStudio = 0.0;
+    var wRoom = 0.0;
+    var wSettings = 0.0;
     for (var i = 0; i < slots.length; i++) {
       final w = _smoothStep(1.0 - (vSlot - i).abs());
-      rawWeights[slots[i]] = math.max(rawWeights[slots[i]]!, w);
+      switch (slots[i]) {
+        case SkyIslandMode.studio:
+          wStudio = math.max(wStudio, w);
+        case SkyIslandMode.room:
+          wRoom = math.max(wRoom, w);
+        case SkyIslandMode.settings:
+          wSettings = math.max(wSettings, w);
+      }
     }
-    final wStudio = rawWeights[SkyIslandMode.studio]!;
-    final wRoom = rawWeights[SkyIslandMode.room]!;
-    final wSettings = rawWeights[SkyIslandMode.settings]!;
 
     final settingsGate = _smoothStep(((vSlot - 1.24) / 0.72).clamp(0.0, 1.0));
     final gatedSettingsW = wSettings * settingsGate;
@@ -433,13 +436,13 @@ abstract final class SkyArcDialSolver {
         ? SkyIslandTokens.radiusStudioRest
         : SkyIslandTokens.radiusRoomRest;
     final morphW =
-        wStudioEff * SkyIslandTokens.arcStudioMorphWidth +
-        wRoomEff * SkyIslandTokens.arcRoomMorphWidth +
-        gatedSettingsW * SkyIslandTokens.arcSettingsPreviewWidth;
+        wStudioEff * _kArcStudioMorphW +
+        wRoomEff * _kArcRoomMorphW +
+        gatedSettingsW * _kArcSettingsPreviewW;
     final morphH =
-        wStudioEff * SkyIslandTokens.arcStudioMorphHeight +
-        wRoomEff * SkyIslandTokens.arcRoomMorphHeight +
-        gatedSettingsW * SkyIslandTokens.arcSettingsPreviewHeight;
+        wStudioEff * _kArcStudioMorphH +
+        wRoomEff * _kArcRoomMorphH +
+        gatedSettingsW * _kArcSettingsPreviewH;
     final morphR =
         wStudioEff * SkyIslandTokens.radiusStudioRest +
         wRoomEff * SkyIslandTokens.radiusRoomMorph +
@@ -457,7 +460,7 @@ abstract final class SkyArcDialSolver {
         latSign *
         LiquidSpringPhysics.rubberBand(
           sample.lateralOffset.abs(),
-          maxPull: SkyIslandTokens.clusterVerticalGap,
+          maxPull: _kArcRubberMaxPull,
           resistance: 38.0,
         );
     final normalAtPos = track.normalAt(sample.visualArcS);
@@ -485,28 +488,26 @@ abstract final class SkyArcDialSolver {
     final tiltSuppress = 1.0 - settingsReveal * 0.72;
     final horizRatio = (clampedDx / math.max(1.0, track.stepLength * 1.6))
         .clamp(-1.0, 1.0);
-    final latTiltNorm = (latBow / SkyIslandTokens.clusterVerticalGap)
-        .clamp(-1.0, 1.0);
-    final maxTilt = SkyIslandTokens.arcMaxTiltRad;
+    final latTiltNorm = (latBow / _kArcRubberMaxPull).clamp(-1.0, 1.0);
     final tiltY =
         ((horizRatio * 0.78 + (-normalAtPos.dx * latTiltNorm) * 0.32) *
-                maxTilt *
+                _kArcMaxTiltRad *
                 tiltSuppress *
                 u)
-            .clamp(-maxTilt, maxTilt);
+            .clamp(-_kArcMaxTiltRad, _kArcMaxTiltRad);
     final tiltX =
         ((-(clampedDy / 110.0).clamp(0.0, 1.0) * 0.72 +
                     (normalAtPos.dy * latTiltNorm) * 0.30) *
-                maxTilt *
+                _kArcMaxTiltRad *
                 tiltSuppress *
                 u)
-            .clamp(-maxTilt, maxTilt);
+            .clamp(-_kArcMaxTiltRad, _kArcMaxTiltRad);
 
     final arcSweepAngle =
         (sample.visualArcS / track.radius) * track.unitDir.dx.sign;
     final bankZ = (arcSweepAngle * 0.14 * tiltSuppress * u).clamp(
-      -SkyIslandTokens.arcMaxBankRad,
-      SkyIslandTokens.arcMaxBankRad,
+      -_kArcMaxBankRad,
+      _kArcMaxBankRad,
     );
 
     final baseStudioT = isCurrentlyStudio ? 1.0 : 0.0;

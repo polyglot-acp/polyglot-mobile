@@ -91,11 +91,18 @@ void main() {
 
     test('forbids raw visual/spring/alpha literals outside sky_island_tokens.dart', () {
       final violations = <String>[];
-      final rawAlphaPattern = RegExp(r'\.withValues\(\s*alpha:\s*\d');
-      final rawColorPattern = RegExp(r'\bColor\(\s*0x');
+      // Permit explicit 0.0 / 1.0 endpoints while forbidding intermediate raw
+      // numeric alpha magic literals outside the closed opacity scale.
+      final rawAlphaPattern = RegExp(
+        r'\.withValues\(\s*alpha:\s*(?!0(?:\.0+)?\b|1(?:\.0+)?\b)\d',
+      );
+      final rawLegacyAlphaPattern = RegExp(r'\.(withOpacity|withAlpha)\s*\(');
+      final rawColorPattern = RegExp(r'\b(Color\(\s*0x|Colors\.)');
       final rawSpringPattern = RegExp(r'\bSpringDescription\(');
-      final rawDurationPattern = RegExp(r'\bDuration\(\s*milliseconds:');
-      final rawRadiusPattern = RegExp(r'BorderRadius\.circular\(\s*\d');
+      final rawDurationPattern = RegExp(
+        r'\bDuration\(\s*(seconds|milliseconds|microseconds)\s*:',
+      );
+      final rawRadiusPattern = RegExp(r'(BorderRadius|Radius)\.circular\(\s*\d');
       final adHocFlexPattern = RegExp(r'\bflex:\s*(44|56)\b');
       final spikeRefPattern = RegExp(r'\bspike\b', caseSensitive: false);
       final idleTickerPattern = RegExp(r'(Timer\.periodic\s*\(|\.repeat\s*\()');
@@ -108,8 +115,8 @@ void main() {
         if (raw.contains('\r')) {
           violations.add('$relPath contains CRLF line endings (pure LF required)');
         }
-        if (lines.length > 1000) {
-          violations.add('$relPath has ${lines.length} LOC (ceiling: 1000)');
+        if (lines.length >= 800) {
+          violations.add('$relPath has ${lines.length} LOC (ADR 0012 target: < 800)');
         }
         if (spikeRefPattern.hasMatch(raw)) {
           violations.add('$relPath contains forbidden prototype reference');
@@ -127,16 +134,16 @@ void main() {
           violations.add('$relPath instantiates raw SpringDescription outside tokens');
         }
         if (rawColorPattern.hasMatch(raw)) {
-          violations.add('$relPath embeds raw Color(0x...) literal outside tokens');
+          violations.add('$relPath embeds raw Color literal outside tokens');
         }
-        if (rawAlphaPattern.hasMatch(raw)) {
-          violations.add('$relPath embeds raw numeric alpha literal outside tokens');
+        if (rawAlphaPattern.hasMatch(raw) || rawLegacyAlphaPattern.hasMatch(raw)) {
+          violations.add('$relPath embeds raw numeric/legacy alpha outside tokens');
         }
         if (rawDurationPattern.hasMatch(raw)) {
-          violations.add('$relPath embeds raw Duration(milliseconds:) outside tokens');
+          violations.add('$relPath embeds raw Duration(...) outside tokens');
         }
         if (rawRadiusPattern.hasMatch(raw)) {
-          violations.add('$relPath embeds raw BorderRadius.circular(<num>) outside tokens');
+          violations.add('$relPath embeds raw circular radius literal outside tokens');
         }
       }
 

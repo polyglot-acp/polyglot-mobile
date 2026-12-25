@@ -7,6 +7,9 @@ import 'package:material_ui/material_ui.dart';
 import 'sky_island_surface.dart';
 import 'sky_island_tokens.dart';
 
+const double _kBloomTiltRad = 0.16;
+const double _kBloomPerspective = 0.0018;
+
 /// Descriptor for one island slot inside [SkyIslandSettingsConstellation].
 @immutable
 final class SkyConstellationItem {
@@ -116,10 +119,10 @@ final class _SkyIslandSettingsConstellationState
     final dx = lerpDouble(fromOffset.dx, 0.0, slotT)!;
     final dy = lerpDouble(fromOffset.dy, 0.0, slotT)!;
     final scale = lerpDouble(0.72, 1.0, slotT)!;
-    final tiltX = lerpDouble(-SkyIslandTokens.arcMaxTiltRad, 0.0, slotT)!;
+    final tiltX = lerpDouble(-_kBloomTiltRad, 0.0, slotT)!;
     final opacity = (slotT * 1.35).clamp(0.0, 1.0);
     final matrix = Matrix4.identity()
-      ..setEntry(3, 2, SkyIslandTokens.arcPerspective)
+      ..setEntry(3, 2, _kBloomPerspective)
       ..translateByDouble(dx, dy, 0.0, 1.0)
       ..rotateX(tiltX)
       ..scaleByDouble(scale, scale, 1.0, 1.0);
@@ -146,9 +149,7 @@ final class _SkyIslandSettingsConstellationState
     final isReceding = activeId != null && activeId != id;
     final offset = isReceding ? recoilShift : Offset.zero;
     final scale = isReceding ? SkyIslandTokens.coFieldRecedeScale : 1.0;
-    final opacity = isReceding
-        ? SkyIslandTokens.alphaRecededIsland
-        : SkyIslandTokens.alphaFull;
+    final opacity = isReceding ? SkyIslandTokens.alphaRecededIsland : 1.0;
     final animDuration = disableAnimations
         ? Duration.zero
         : SkyIslandTokens.coFieldDuration;
@@ -193,7 +194,7 @@ final class _SkyIslandSettingsConstellationState
       SkyIslandTokens.crownExpandedWidth,
       t,
     )!;
-    final shift = SkyIslandTokens.coFieldRecoilShiftPx;
+    const shift = SkyIslandTokens.coFieldRecoilShiftPx;
     final buoysReceding = _activeId != null;
 
     return Column(
@@ -262,12 +263,15 @@ final class _SkyIslandSettingsConstellationState
                       if (widget.crownBadge != null &&
                           widget.crownBadge!.isNotEmpty) ...[
                         const SizedBox(width: SkyIslandTokens.spaceXs),
-                        Text(
-                          widget.crownBadge!,
-                          maxLines: 1,
-                          style: SkyIslandTokens.monoStyle(
-                            palette.inkMuted,
-                            size: SkyIslandTokens.textCaption,
+                        Flexible(
+                          child: Text(
+                            widget.crownBadge!,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: SkyIslandTokens.monoStyle(
+                              palette.inkMuted,
+                              size: SkyIslandTokens.textCaption,
+                            ),
                           ),
                         ),
                       ],
@@ -296,7 +300,7 @@ final class _SkyIslandSettingsConstellationState
               id: widget.heroItems[i].id,
               slotT: _stagger(0.04 + i * 0.04, 0.78),
               bloomFrom: Offset(crownDx * 0.5, -SkyIslandTokens.crownRestHeight),
-              recoilShift: Offset(0.0, -shift),
+              recoilShift: const Offset(0.0, -shift),
               disableAnimations: disableAnimations,
               child: widget.heroItems[i].child,
             ),
@@ -326,9 +330,7 @@ final class _SkyIslandSettingsConstellationState
               duration: disableAnimations
                   ? Duration.zero
                   : SkyIslandTokens.coFieldDuration,
-              opacity: buoysReceding
-                  ? SkyIslandTokens.alphaRecededBuoy
-                  : SkyIslandTokens.alphaFull,
+              opacity: buoysReceding ? SkyIslandTokens.alphaTetherRest : 1.0,
               child: Wrap(
                 alignment: WrapAlignment.center,
                 crossAxisAlignment: WrapCrossAlignment.center,

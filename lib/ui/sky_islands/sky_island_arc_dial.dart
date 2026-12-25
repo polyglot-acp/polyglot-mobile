@@ -13,6 +13,10 @@ import 'sky_island_tokens.dart';
 
 export 'sky_island_arc_dial_solver.dart';
 
+const double _kArcEngageDragThreshold = 6.0;
+const double _kArcVectorLockThreshold = 16.0;
+const double _kArcPerspective = 0.0018;
+
 /// Top Adaptive Vector Arc Mode Island (ADR 0014 Section 2.1).
 ///
 /// - Tap opens/toggles `SETTINGS` via [onOpenSettings].
@@ -119,7 +123,9 @@ final class SkyIslandTopArcDialState extends State<SkyIslandTopArcDial>
   }
 
   void _animateUnfoldTo(double target) {
+    if (!mounted) return;
     if (MediaQuery.disableAnimationsOf(context)) {
+      _unfoldController.stop();
       _unfoldController.value = target;
       if (!_dialActive && target <= 0.01) {
         _settledDir = null;
@@ -164,6 +170,7 @@ final class SkyIslandTopArcDialState extends State<SkyIslandTopArcDial>
     _prevMoveTimeStamp = event.timeStamp;
     _smoothedSpeedPxPerSec = 0.0;
     _settledDir = null;
+    _lockedTrack = null;
   }
 
   void _onPointerMove(PointerMoveEvent event) {
@@ -183,7 +190,7 @@ final class SkyIslandTopArcDialState extends State<SkyIslandTopArcDial>
     final stageWidth = MediaQuery.sizeOf(context).width;
 
     if (!_dialActive) {
-      if (dist < SkyIslandTokens.arcEngageDragThreshold) return;
+      if (dist < _kArcEngageDragThreshold) return;
       _dialActive = true;
       _settledDir = SkyArcDialSolver.settleDirection(
         previousDir: _settledDir,
@@ -194,7 +201,7 @@ final class SkyIslandTopArcDialState extends State<SkyIslandTopArcDial>
         currentMode: _currentMode,
         stageWidth: stageWidth,
       );
-      if (dist >= SkyIslandTokens.arcVectorLockThreshold) {
+      if (dist >= _kArcVectorLockThreshold) {
         _lockedTrack = track;
       }
       _sample = SkyArcDialSolver.evaluate(
@@ -206,7 +213,7 @@ final class SkyIslandTopArcDialState extends State<SkyIslandTopArcDial>
       _animateUnfoldTo(1.0);
       unawaited(HapticFeedback.selectionClick());
       _publishPreview();
-      setState(() {});
+      if (mounted) setState(() {});
       return;
     }
 
@@ -221,7 +228,7 @@ final class SkyIslandTopArcDialState extends State<SkyIslandTopArcDial>
         currentMode: _currentMode,
         stageWidth: stageWidth,
       );
-      if (dist >= SkyIslandTokens.arcVectorLockThreshold) {
+      if (dist >= _kArcVectorLockThreshold) {
         _lockedTrack = track;
       }
     }
@@ -243,7 +250,7 @@ final class SkyIslandTopArcDialState extends State<SkyIslandTopArcDial>
     }
     _sample = next;
     _publishPreview();
-    setState(() {});
+    if (mounted) setState(() {});
   }
 
   void _onPointerUp(PointerUpEvent event) {
@@ -260,11 +267,12 @@ final class SkyIslandTopArcDialState extends State<SkyIslandTopArcDial>
     final committedDetent = sample?.activeDetentIndex ?? 0;
     final committedMode = sample?.activeMode;
     _dialActive = false;
+    _lockedTrack = null;
 
     if (committedDetent == 0 || committedMode == null) {
       _animateUnfoldTo(0.0);
       _publishPreview();
-      setState(() {});
+      if (mounted) setState(() {});
       return;
     }
 
@@ -281,16 +289,16 @@ final class SkyIslandTopArcDialState extends State<SkyIslandTopArcDial>
           : Offset.zero;
       _unfoldController.value = 0.0;
       _settledDir = null;
-      _lockedTrack = null;
       _sample = null;
       _publishPreview();
       widget.onOpenSettings(originOffset);
-      setState(() {});
+      if (mounted) setState(() {});
       return;
     }
 
     unawaited(HapticFeedback.mediumImpact());
     widget.onModeChanged(committedMode);
+    if (!mounted) return;
     _animateUnfoldTo(0.0);
     setState(() {});
   }
@@ -298,11 +306,12 @@ final class SkyIslandTopArcDialState extends State<SkyIslandTopArcDial>
   void _onPointerCancel(PointerCancelEvent event) {
     if (event.pointer != _activePointerId) return;
     _activePointerId = null;
+    _lockedTrack = null;
     if (!_dialActive) return;
     _dialActive = false;
     _animateUnfoldTo(0.0);
     _publishPreview();
-    setState(() {});
+    if (mounted) setState(() {});
   }
 
   @override
@@ -368,7 +377,7 @@ final class SkyIslandTopArcDialState extends State<SkyIslandTopArcDial>
         : widget.title;
 
     final matrix = Matrix4.identity()
-      ..setEntry(3, 2, SkyIslandTokens.arcPerspective)
+      ..setEntry(3, 2, _kArcPerspective)
       ..translateByDouble(liveTranslate.dx, liveTranslate.dy, 0.0, 1.0)
       ..rotateZ(liveBankZ)
       ..rotateX(liveTiltX)
@@ -389,192 +398,211 @@ final class SkyIslandTopArcDialState extends State<SkyIslandTopArcDial>
         const CustomSemanticsAction(label: 'Open Settings'): () =>
             widget.onOpenSettings(Offset.zero),
       },
-      child: Stack(
-        clipBehavior: Clip.none,
-        alignment: Alignment.topCenter,
-        children: [
-          if (isMorphing)
-            Positioned(
-              left: 0.0,
-              right: 0.0,
-              top: 0.0,
-              height: SkyIslandTokens.arcOverlayHeight,
-              child: IgnorePointer(
-                child: SkyArcDialOverlay(
-                  track: sample.track,
-                  sample: sample,
-                  unfold: unfold,
-                  restRadius: restRadius,
-                  palette: palette,
-                ),
-              ),
-            ),
-          if (widget.leadingAccessory != null ||
-              widget.trailingAccessory != null)
-            SizedBox(
-              height: SkyIslandTokens.crownRestHeight,
-              child: Row(
-                children: [
-                  if (widget.leadingAccessory != null)
-                    IgnorePointer(
-                      ignoring: sideOpacity < 0.2,
-                      child: Opacity(
-                        opacity: sideOpacity,
-                        child: widget.leadingAccessory,
-                      ),
-                    ),
-                  const Spacer(),
-                  if (widget.trailingAccessory != null)
-                    IgnorePointer(
-                      ignoring: sideOpacity < 0.2,
-                      child: Opacity(
-                        opacity: sideOpacity,
-                        child: widget.trailingAccessory,
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          Listener(
-            key: const ValueKey<String>('sky-top-arc-dial-hub'),
-            behavior: HitTestBehavior.opaque,
-            onPointerDown: _onPointerDown,
-            onPointerMove: _onPointerMove,
-            onPointerUp: _onPointerUp,
-            onPointerCancel: _onPointerCancel,
-            child: Transform(
-              alignment: Alignment.center,
-              transform: matrix,
-              child: SkyIslandSurface(
-                width: liveW,
-                height: liveH,
-                radius: liveR,
-                baseColor: bodySurface,
-                accentColor: activeAccent,
-                altitude: _dialActive
-                    ? SkyIslandAltitude.ephemeralFocus
-                    : SkyIslandAltitude.anchoredChrome,
-                rimStrength: _dialActive
-                    ? lerpDouble(
-                        SkyIslandTokens.rimStrengthHero,
-                        SkyIslandTokens.rimStrengthArmed,
-                        morphIntensity,
-                      )!
-                    : SkyIslandTokens.rimStrengthResting,
-                rimWidth: _dialActive
-                    ? SkyIslandTokens.rimWidthActive
-                    : SkyIslandTokens.rimWidthDefault,
-                skylightTint: _dialActive
-                    ? SkyIslandTokens.skylightTintActive
-                    : SkyIslandTokens.skylightTintHero,
-                glowStrength: _dialActive
-                    ? morphIntensity * SkyIslandTokens.glowStrengthActive
-                    : SkyIslandTokens.glowStrengthOff,
-                opacity: SkyIslandTokens.surfaceOpacityHero,
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: SkyIslandTokens.spaceMd,
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final anchorWidth = constraints.maxWidth.isFinite
+              ? constraints.maxWidth
+              : stageWidth;
+          return Stack(
+            clipBehavior: Clip.none,
+            alignment: Alignment.topCenter,
+            children: [
+              // Always maintain full header width so SkyArcDialOverlay never
+              // collapses onto the active hub pill when accessories are null.
+              SizedBox(
+                width: anchorWidth,
+                height: SkyIslandTokens.crownRestHeight,
+                child: (widget.leadingAccessory != null ||
+                        widget.trailingAccessory != null)
+                    ? Row(
                         children: [
-                          AnimatedContainer(
-                            duration: disableAnimations
-                                ? Duration.zero
-                                : SkyIslandTokens.chromeMorphDuration,
-                            width: SkyIslandTokens.statusDotMd,
-                            height: SkyIslandTokens.statusDotMd,
-                            decoration: BoxDecoration(
-                              color: activeAccent,
-                              borderRadius: BorderRadius.circular(
-                                isStudioShape
-                                    ? SkyIslandTokens.radiusMicroDot
-                                    : SkyIslandTokens.statusDotMd * 0.5,
+                          if (widget.leadingAccessory != null)
+                            IgnorePointer(
+                              ignoring: sideOpacity < 0.2,
+                              child: Opacity(
+                                opacity: sideOpacity,
+                                child: widget.leadingAccessory,
                               ),
                             ),
-                          ),
-                          const SizedBox(width: SkyIslandTokens.spaceXs),
-                          Flexible(
-                            child: Text(
-                              hubLabel,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: SkyIslandTokens.monoStyle(
-                                _dialActive ? activeAccent : palette.inkPrimary,
-                                size: SkyIslandTokens.textLabel,
-                                weight: FontWeight.w600,
-                                letterSpacing:
-                                    SkyIslandTokens.letterSpacingKicker,
+                          const Spacer(),
+                          if (widget.trailingAccessory != null)
+                            IgnorePointer(
+                              ignoring: sideOpacity < 0.2,
+                              child: Opacity(
+                                opacity: sideOpacity,
+                                child: widget.trailingAccessory,
                               ),
                             ),
-                          ),
-                          if (!_dialActive &&
-                              widget.badgeText != null &&
-                              widget.badgeText!.isNotEmpty) ...[
-                            const SizedBox(width: SkyIslandTokens.spaceXs),
-                            Container(
-                              width: SkyIslandTokens.strokeStandard,
-                              height: SkyIslandTokens.textLabel,
-                              color: palette.hairline,
-                            ),
-                            const SizedBox(width: SkyIslandTokens.spaceXs),
-                            Text(
-                              widget.badgeText!,
-                              maxLines: 1,
-                              style: SkyIslandTokens.monoStyle(
-                                palette.inkMuted,
-                                size: SkyIslandTokens.textCaption,
-                              ),
-                            ),
-                          ],
                         ],
-                      ),
+                      )
+                    : null,
+              ),
+              if (isMorphing)
+                Positioned(
+                  left: 0.0,
+                  right: 0.0,
+                  top: 0.0,
+                  height: SkyArcDialOverlay.overlayHeight,
+                  child: IgnorePointer(
+                    child: SkyArcDialOverlay(
+                      track: sample.track,
+                      sample: sample,
+                      unfold: unfold,
+                      restRadius: restRadius,
+                      palette: palette,
                     ),
-                    if (settingsReveal > 0.28 &&
-                        liveH >= SkyIslandTokens.heroCollapsedHeight &&
-                        widget.settingsPreviewSummary != null)
-                      Opacity(
-                        opacity: ((settingsReveal - 0.28) / 0.72)
-                            .clamp(0.0, 1.0),
-                        child: Padding(
-                          padding: const EdgeInsets.fromLTRB(
-                            SkyIslandTokens.spaceMd,
-                            SkyIslandTokens.spaceXs,
-                            SkyIslandTokens.spaceMd,
-                            0.0,
+                  ),
+                ),
+              Listener(
+                key: const ValueKey<String>('sky-top-arc-dial-hub'),
+                behavior: HitTestBehavior.opaque,
+                onPointerDown: _onPointerDown,
+                onPointerMove: _onPointerMove,
+                onPointerUp: _onPointerUp,
+                onPointerCancel: _onPointerCancel,
+                child: Transform(
+                  alignment: Alignment.center,
+                  transform: matrix,
+                  child: SkyIslandSurface(
+                    width: liveW,
+                    height: liveH,
+                    radius: liveR,
+                    baseColor: bodySurface,
+                    accentColor: activeAccent,
+                    altitude: _dialActive
+                        ? SkyIslandAltitude.ephemeralFocus
+                        : SkyIslandAltitude.anchoredChrome,
+                    rimStrength: _dialActive
+                        ? lerpDouble(
+                            SkyIslandTokens.rimStrengthHero,
+                            SkyIslandTokens.rimStrengthArmed,
+                            morphIntensity,
+                          )!
+                        : SkyIslandTokens.rimStrengthResting,
+                    rimWidth: _dialActive
+                        ? SkyIslandTokens.rimWidthActive
+                        : SkyIslandTokens.rimWidthDefault,
+                    skylightTint: _dialActive
+                        ? SkyIslandTokens.skylightTintActive
+                        : SkyIslandTokens.skylightTintHero,
+                    glowStrength: _dialActive
+                        ? morphIntensity * SkyIslandTokens.glowStrengthActive
+                        : SkyIslandTokens.glowStrengthOff,
+                    opacity: SkyIslandTokens.surfaceOpacityHero,
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: SkyIslandTokens.spaceMd,
                           ),
-                          child: Column(
+                          child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Container(
-                                height: SkyIslandTokens.bevelCrestWidth,
-                                color: palette.settingsAccent.withValues(
-                                  alpha: SkyIslandTokens.alphaHairlineDefault,
+                              AnimatedContainer(
+                                duration: disableAnimations
+                                    ? Duration.zero
+                                    : SkyIslandTokens.chromeMorphDuration,
+                                width: SkyIslandTokens.statusDotMd,
+                                height: SkyIslandTokens.statusDotMd,
+                                decoration: BoxDecoration(
+                                  color: activeAccent,
+                                  borderRadius: BorderRadius.circular(
+                                    isStudioShape
+                                        ? SkyIslandTokens.radiusMicroDot
+                                        : SkyIslandTokens.statusDotMd * 0.5,
+                                  ),
                                 ),
                               ),
-                              const SizedBox(height: SkyIslandTokens.spaceXxs),
-                              Text(
-                                widget.settingsPreviewSummary!,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: SkyIslandTokens.monoStyle(
-                                  palette.inkSecondary,
-                                  size: SkyIslandTokens.textMicro,
+                              const SizedBox(width: SkyIslandTokens.spaceXs),
+                              Flexible(
+                                child: Text(
+                                  hubLabel,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: SkyIslandTokens.monoStyle(
+                                    _dialActive
+                                        ? activeAccent
+                                        : palette.inkPrimary,
+                                    size: SkyIslandTokens.textLabel,
+                                    weight: FontWeight.w600,
+                                    letterSpacing:
+                                        SkyIslandTokens.letterSpacingKicker,
+                                  ),
                                 ),
                               ),
+                              if (!_dialActive &&
+                                  widget.badgeText != null &&
+                                  widget.badgeText!.isNotEmpty) ...[
+                                const SizedBox(width: SkyIslandTokens.spaceXs),
+                                Container(
+                                  width: SkyIslandTokens.strokeStandard,
+                                  height: SkyIslandTokens.dividerHeightSm,
+                                  color: palette.hairline,
+                                ),
+                                const SizedBox(width: SkyIslandTokens.spaceXs),
+                                Flexible(
+                                  child: Text(
+                                    widget.badgeText!,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: SkyIslandTokens.monoStyle(
+                                      palette.inkMuted,
+                                      size: SkyIslandTokens.textCaption,
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ],
                           ),
                         ),
-                      ),
-                  ],
+                        if (settingsReveal > 0.28 &&
+                            liveH >= SkyIslandTokens.heroCollapsedHeight &&
+                            widget.settingsPreviewSummary != null)
+                          Opacity(
+                            opacity: ((settingsReveal - 0.28) / 0.72)
+                                .clamp(0.0, 1.0),
+                            child: Padding(
+                              padding: const EdgeInsets.fromLTRB(
+                                SkyIslandTokens.spaceMd,
+                                SkyIslandTokens.spaceXs,
+                                SkyIslandTokens.spaceMd,
+                                0.0,
+                              ),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Container(
+                                    height: SkyIslandTokens.dividerThickness,
+                                    color: palette.settingsAccent.withValues(
+                                      alpha:
+                                          SkyIslandTokens.alphaHairlineDefault,
+                                    ),
+                                  ),
+                                  const SizedBox(
+                                    height: SkyIslandTokens.spaceXxs,
+                                  ),
+                                  Text(
+                                    widget.settingsPreviewSummary!,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: SkyIslandTokens.monoStyle(
+                                      palette.inkSecondary,
+                                      size: SkyIslandTokens.textMicro,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
                 ),
               ),
-            ),
-          ),
-        ],
+            ],
+          );
+        },
       ),
     );
   }

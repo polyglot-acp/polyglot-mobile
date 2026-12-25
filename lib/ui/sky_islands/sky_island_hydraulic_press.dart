@@ -8,6 +8,9 @@ import 'package:material_ui/material_ui.dart';
 import 'sky_island_surface.dart';
 import 'sky_island_tokens.dart';
 
+const double _kHydraulicCompressScale = 0.93;
+const double _kHydraulicSnapScale = 0.90;
+
 /// Inward `560ms` **Hydraulic Press** primitive (ADR 0014 Section 2.5).
 ///
 /// Built for high-cost confirmations (`COMPACT`, `Branch Land`):
@@ -143,6 +146,7 @@ final class SkyIslandHydraulicPressState extends State<SkyIslandHydraulicPress>
       if (mounted) unawaited(HapticFeedback.mediumImpact());
     });
     widget.onCommit();
+    if (!mounted) return;
     _showTemporaryFeedback(committed: true);
     _chargeController.value = 0.0;
     if (!MediaQuery.disableAnimationsOf(context)) {
@@ -151,6 +155,7 @@ final class SkyIslandHydraulicPressState extends State<SkyIslandHydraulicPress>
   }
 
   void _showTemporaryFeedback({required bool committed}) {
+    if (!mounted) return;
     _feedbackTimer?.cancel();
     setState(() {
       _justCommitted = committed;
@@ -205,6 +210,7 @@ final class SkyIslandHydraulicPressState extends State<SkyIslandHydraulicPress>
   void _abortPress({required bool showHint}) {
     _activePointerId = null;
     _hapticStage = 0;
+    if (!mounted) return;
     if (MediaQuery.disableAnimationsOf(context)) {
       _chargeController.value = 0.0;
     } else {
@@ -235,8 +241,8 @@ final class SkyIslandHydraulicPressState extends State<SkyIslandHydraulicPress>
         closure = 1.0;
         sealFlash = 1.0 - (burst / 0.28) * 0.25;
         scale = lerpDouble(
-          SkyIslandTokens.hydraulicCompressScale,
-          SkyIslandTokens.hydraulicSnapScale,
+          _kHydraulicCompressScale,
+          _kHydraulicSnapScale,
           Curves.easeOutQuad.transform(burst / 0.28),
         )!;
       } else {
@@ -244,7 +250,7 @@ final class SkyIslandHydraulicPressState extends State<SkyIslandHydraulicPress>
         closure = 1.0 - Curves.easeOutCubic.transform(openT);
         sealFlash = (1.0 - openT * 2.2).clamp(0.0, 1.0);
         scale = lerpDouble(
-          SkyIslandTokens.hydraulicSnapScale,
+          _kHydraulicSnapScale,
           1.0,
           Curves.easeOutBack.transform(openT),
         )!;
@@ -254,7 +260,7 @@ final class SkyIslandHydraulicPressState extends State<SkyIslandHydraulicPress>
       sealFlash = 0.0;
       scale = disableAnimations
           ? 1.0
-          : lerpDouble(1.0, SkyIslandTokens.hydraulicCompressScale, closure)!;
+          : lerpDouble(1.0, _kHydraulicCompressScale, closure)!;
     }
 
     final activeHighlight = _justCommitted ? palette.confirmAccent : accent;
@@ -272,7 +278,8 @@ final class SkyIslandHydraulicPressState extends State<SkyIslandHydraulicPress>
     return Semantics(
       button: true,
       label: widget.label,
-      hint: 'Hold for ${widget.holdDuration.inMilliseconds} milliseconds to confirm',
+      hint:
+          'Hold for ${widget.holdDuration.inMilliseconds} milliseconds to confirm',
       onLongPress: _commitNow,
       child: Listener(
         key: const ValueKey<String>('sky-hydraulic-press'),
@@ -316,57 +323,36 @@ final class SkyIslandHydraulicPressState extends State<SkyIslandHydraulicPress>
               highlight: palette.crestHighlight,
             ),
             padding: SkyIslandTokens.standardPadding,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Flexible(
-                      child: Text(
-                        widget.label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: SkyIslandTokens.monoStyle(
-                          palette.inkMuted,
-                          size: SkyIslandTokens.textMicro,
-                          weight: FontWeight.w600,
-                          letterSpacing: SkyIslandTokens.letterSpacingKicker,
-                        ),
+            child: SkyIslandStandardTileContent(
+              label: widget.label,
+              labelColor: palette.inkMuted,
+              trailing: Icon(
+                _justCommitted ? Icons.check_rounded : widget.icon,
+                size: SkyIslandTokens.iconSizeMd,
+                color: _justCommitted
+                    ? palette.confirmAccent
+                    : accent.withValues(
+                        alpha: lerpDouble(
+                          SkyIslandTokens.alphaSecondaryLabel,
+                          1.0,
+                          closure,
+                        )!,
                       ),
-                    ),
-                    const SizedBox(width: SkyIslandTokens.spaceXxs),
-                    Icon(
-                      _justCommitted ? Icons.check_rounded : widget.icon,
-                      size: SkyIslandTokens.iconSizeMd,
-                      color: _justCommitted
-                          ? palette.confirmAccent
-                          : accent.withValues(
-                              alpha: lerpDouble(
-                                SkyIslandTokens.alphaSecondaryLabel,
-                                SkyIslandTokens.alphaFull,
-                                closure,
-                              )!,
-                            ),
-                    ),
-                  ],
+              ),
+              bottom: Text(
+                statusText,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: SkyIslandTokens.monoStyle(
+                  _justCommitted
+                      ? palette.confirmAccent
+                      : (p > 0.04 || _showHoldHint)
+                          ? accent
+                          : palette.inkPrimary,
+                  size: SkyIslandTokens.textLabel,
+                  weight: _justCommitted ? FontWeight.w700 : FontWeight.w600,
                 ),
-                Text(
-                  statusText,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: SkyIslandTokens.monoStyle(
-                    _justCommitted
-                        ? palette.confirmAccent
-                        : (p > 0.04 || _showHoldHint)
-                            ? accent
-                            : palette.inkPrimary,
-                    size: SkyIslandTokens.textLabel,
-                    weight: _justCommitted ? FontWeight.w700 : FontWeight.w600,
-                  ),
-                ),
-              ],
+              ),
             ),
           ),
         ),
@@ -406,8 +392,8 @@ final class _SkyHydraulicShutterPainter extends CustomPainter {
     final halfH = size.height * 0.5;
     final leafH = halfH * c;
     final leafAlpha = lerpDouble(
-      SkyIslandTokens.alphaShutterMin,
-      SkyIslandTokens.alphaShutterMax,
+      SkyIslandTokens.alphaWhisper,
+      SkyIslandTokens.alphaHairlineDefault,
       c,
     )!;
     final leafPaint = Paint()..color = shutterColor.withValues(alpha: leafAlpha);
@@ -442,10 +428,9 @@ final class _SkyHydraulicShutterPainter extends CustomPainter {
         Offset(0.0, halfH),
         Offset(size.width, halfH),
         Paint()
-          ..color = Color.lerp(shutterColor, highlight, 0.45)!
-              .withValues(
-                alpha: (strength * SkyIslandTokens.alphaSeamPeak).clamp(0.0, 1.0),
-              )
+          ..color = Color.lerp(shutterColor, highlight, 0.45)!.withValues(
+            alpha: (strength * SkyIslandTokens.alphaActiveLabel).clamp(0.0, 1.0),
+          )
           ..strokeWidth = SkyIslandTokens.strokeActive,
       );
     }

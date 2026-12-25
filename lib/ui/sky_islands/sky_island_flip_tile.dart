@@ -10,6 +10,12 @@ import '../widgets/liquid_spring_physics.dart';
 import 'sky_island_surface.dart';
 import 'sky_island_tokens.dart';
 
+const double _kFlipAxisLockPx = 6.0;
+const double _kFlipHorizSpanPx = 86.0;
+const double _kFlipVertSpanPx = 70.0;
+const double _kFlipCommitVelocityPxPerSec = 220.0;
+const double _kFlipPerspective = 0.0022;
+
 /// Reusable **4-Way 180-Degree 3D Flip Tile** (ADR 0014 Section 2.4).
 ///
 /// Used for high-salience boolean controls (`BYPASS PERMISSIONS`,
@@ -80,17 +86,18 @@ final class SkyIslandFlipTileState extends State<SkyIslandFlipTile>
   @override
   void didUpdateWidget(covariant SkyIslandFlipTile oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!_dragging &&
-        _pendingTargetValue == null &&
-        oldWidget.value != widget.value) {
-      _baseFaceValue = oldWidget.value;
-      _verticalAxis = false;
-      _pendingTargetValue = widget.value;
-      _animateAngleTo(
-        widget.value ? -math.pi : math.pi,
-        velocity: widget.value ? -3.0 : 3.0,
-        commitTarget: widget.value,
-      );
+    if (!_dragging && oldWidget.value != widget.value) {
+      if (_pendingTargetValue == null) {
+        _baseFaceValue = oldWidget.value;
+        _verticalAxis = false;
+        _animateAngleTo(
+          widget.value ? -math.pi : math.pi,
+          velocity: widget.value ? -3.0 : 3.0,
+          commitTarget: widget.value,
+        );
+      } else if (widget.value != _pendingTargetValue) {
+        _pendingTargetValue = widget.value;
+      }
     }
   }
 
@@ -112,12 +119,13 @@ final class SkyIslandFlipTileState extends State<SkyIslandFlipTile>
     required double velocity,
     required bool? commitTarget,
   }) {
-    if (!mounted || MediaQuery.disableAnimationsOf(context)) {
+    if (!mounted) return;
+    if (MediaQuery.disableAnimationsOf(context)) {
       _angleController.stop();
-      _baseFaceValue = commitTarget ?? widget.value;
+      _baseFaceValue = widget.value;
       _pendingTargetValue = null;
       _angleController.value = 0.0;
-      if (mounted) setState(() {});
+      setState(() {});
       return;
     }
     _pendingTargetValue = commitTarget;
@@ -132,7 +140,7 @@ final class SkyIslandFlipTileState extends State<SkyIslandFlipTile>
       _angleController.animateWith(sim).whenComplete(() {
         if (!mounted) return;
         if (!_dragging) {
-          _baseFaceValue = commitTarget ?? widget.value;
+          _baseFaceValue = widget.value;
           _pendingTargetValue = null;
           _angleController.value = 0.0;
           setState(() {});
@@ -148,6 +156,7 @@ final class SkyIslandFlipTileState extends State<SkyIslandFlipTile>
     _axisLocked = false;
     unawaited(HapticFeedback.mediumImpact());
     widget.onChanged(next);
+    if (!mounted) return;
     _animateAngleTo(
       next ? -math.pi : math.pi,
       velocity: next ? -3.4 : 3.4,
@@ -163,12 +172,10 @@ final class SkyIslandFlipTileState extends State<SkyIslandFlipTile>
     }
     _angleController.stop();
     if (_pendingTargetValue != null) {
-      _baseFaceValue = _pendingTargetValue!;
       _pendingTargetValue = null;
       _angleController.value = 0.0;
-    } else {
-      _baseFaceValue = widget.value;
     }
+    _baseFaceValue = widget.value;
     _activePointerId = event.pointer;
     _downGlobalPos = event.position;
     _maxDrift = 0.0;
@@ -188,17 +195,17 @@ final class SkyIslandFlipTileState extends State<SkyIslandFlipTile>
     if (dist > _maxDrift) _maxDrift = dist;
 
     if (!_axisLocked) {
-      if (dist < SkyIslandTokens.flipAxisLockPx) return;
+      if (dist < _kFlipAxisLockPx) return;
       _axisLocked = true;
       _verticalAxis = delta.dy.abs() > delta.dx.abs();
     }
 
     final double nextAngle;
     if (_verticalAxis) {
-      nextAngle = (-delta.dy / SkyIslandTokens.flipVertSpanPx * math.pi)
+      nextAngle = (-delta.dy / _kFlipVertSpanPx * math.pi)
           .clamp(-math.pi, math.pi);
     } else {
-      nextAngle = (delta.dx / SkyIslandTokens.flipHorizSpanPx * math.pi)
+      nextAngle = (delta.dx / _kFlipHorizSpanPx * math.pi)
           .clamp(-math.pi, math.pi);
     }
 
@@ -216,7 +223,7 @@ final class SkyIslandFlipTileState extends State<SkyIslandFlipTile>
     _activePointerId = null;
     _dragging = false;
 
-    if (!_axisLocked && _maxDrift < SkyIslandTokens.flipAxisLockPx) {
+    if (!_axisLocked && _maxDrift < _kFlipAxisLockPx) {
       _velocityTracker = null;
       _flipByTap();
       return;
@@ -226,17 +233,16 @@ final class SkyIslandFlipTileState extends State<SkyIslandFlipTile>
     final v = _velocityTracker?.getVelocity().pixelsPerSecond ?? Offset.zero;
     _velocityTracker = null;
     final axisSpeed = _verticalAxis ? -v.dy : v.dx;
-    final span = _verticalAxis
-        ? SkyIslandTokens.flipVertSpanPx
-        : SkyIslandTokens.flipHorizSpanPx;
+    final span = _verticalAxis ? _kFlipVertSpanPx : _kFlipHorizSpanPx;
 
     final bool shouldCommitFlip;
     final double targetAngle;
     if (angle.abs() >= math.pi * 0.5) {
       shouldCommitFlip = true;
       targetAngle = angle >= 0.0 ? math.pi : -math.pi;
-    } else if (axisSpeed.abs() > SkyIslandTokens.flipCommitVelocityPxPerSec &&
-        angle.abs() > 0.14) {
+    } else if (axisSpeed.abs() > _kFlipCommitVelocityPxPerSec &&
+        angle.abs() > 0.14 &&
+        angle * axisSpeed > 0.0) {
       shouldCommitFlip = true;
       targetAngle = axisSpeed >= 0.0 ? math.pi : -math.pi;
     } else {
@@ -250,6 +256,7 @@ final class SkyIslandFlipTileState extends State<SkyIslandFlipTile>
         unawaited(HapticFeedback.mediumImpact());
       }
       widget.onChanged(nextValue);
+      if (!mounted) return;
     }
     final angularVel = (axisSpeed / span * math.pi).clamp(-9.0, 9.0);
     _animateAngleTo(
@@ -276,15 +283,18 @@ final class SkyIslandFlipTileState extends State<SkyIslandFlipTile>
         ? 0.0
         : _angleController.value.clamp(-math.pi, math.pi);
     final flippedPastMid = angle.abs() >= math.pi * 0.5;
-    final showingOn = flippedPastMid ? !_baseFaceValue : _baseFaceValue;
+    final idleFace =
+        (!_dragging && !_angleController.isAnimating && _pendingTargetValue == null)
+            ? widget.value
+            : _baseFaceValue;
+    final showingOn = flippedPastMid ? !idleFace : idleFace;
     final edgeFlash = math.sin(angle.abs()).clamp(0.0, 1.0);
 
     final frontSurface =
         Color.lerp(palette.surfaceBase, accent, 0.14) ?? palette.surfaceBase;
     final backSurface = palette.surfaceBackFace;
 
-    final matrix = Matrix4.identity()
-      ..setEntry(3, 2, SkyIslandTokens.flipPerspective);
+    final matrix = Matrix4.identity()..setEntry(3, 2, _kFlipPerspective);
     if (_verticalAxis) {
       matrix.rotateX(angle);
     } else {
@@ -304,7 +314,8 @@ final class SkyIslandFlipTileState extends State<SkyIslandFlipTile>
     return Semantics(
       button: true,
       toggled: widget.value,
-      label: '${widget.label}: ${widget.value ? widget.onTitle : widget.offTitle}',
+      label:
+          '${widget.label}: ${widget.value ? widget.onTitle : widget.offTitle}',
       onTap: _flipByTap,
       child: Listener(
         key: const ValueKey<String>('sky-flip-tile'),
@@ -358,65 +369,44 @@ final class SkyIslandFlipTileState extends State<SkyIslandFlipTile>
               opacity: showingOn
                   ? SkyIslandTokens.surfaceOpacityResting
                   : SkyIslandTokens.surfaceOpacityElevated,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Flexible(
-                        child: Text(
-                          widget.label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: SkyIslandTokens.monoStyle(
-                            showingOn ? accent : palette.inkMuted,
-                            size: SkyIslandTokens.textMicro,
-                            weight: FontWeight.w600,
-                            letterSpacing: SkyIslandTokens.letterSpacingKicker,
-                          ),
+              child: SkyIslandStandardTileContent(
+                label: widget.label,
+                labelColor: showingOn ? accent : palette.inkMuted,
+                trailing: Icon(
+                  showingOn ? widget.onIcon : widget.offIcon,
+                  size: SkyIslandTokens.iconSizeMd,
+                  color: showingOn
+                      ? accent
+                      : palette.inkMuted.withValues(
+                          alpha: SkyIslandTokens.alphaSecondaryLabel,
                         ),
-                      ),
-                      const SizedBox(width: SkyIslandTokens.spaceXxs),
-                      Icon(
-                        showingOn ? widget.onIcon : widget.offIcon,
-                        size: SkyIslandTokens.iconSizeMd,
-                        color: showingOn
-                            ? accent
-                            : palette.inkMuted.withValues(
-                                alpha: SkyIslandTokens.alphaSecondaryLabel,
-                              ),
-                      ),
-                    ],
-                  ),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Flexible(
-                        child: Text(
-                          showingOn ? widget.onTitle : widget.offTitle,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: SkyIslandTokens.monoStyle(
-                            showingOn ? palette.inkPrimary : palette.inkMuted,
-                            size: SkyIslandTokens.textLabel,
-                            weight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                      Text(
-                        '✥',
+                ),
+                bottom: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        showingOn ? widget.onTitle : widget.offTitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: SkyIslandTokens.monoStyle(
-                          (showingOn ? accent : palette.inkMuted).withValues(
-                            alpha: SkyIslandTokens.alphaSecondaryLabel,
-                          ),
+                          showingOn ? palette.inkPrimary : palette.inkMuted,
                           size: SkyIslandTokens.textLabel,
+                          weight: FontWeight.w700,
                         ),
                       ),
-                    ],
-                  ),
-                ],
+                    ),
+                    Text(
+                      '✥',
+                      style: SkyIslandTokens.monoStyle(
+                        (showingOn ? accent : palette.inkMuted).withValues(
+                          alpha: SkyIslandTokens.alphaSecondaryLabel,
+                        ),
+                        size: SkyIslandTokens.textLabel,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),

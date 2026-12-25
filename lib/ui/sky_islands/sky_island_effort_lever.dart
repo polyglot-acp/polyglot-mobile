@@ -12,6 +12,10 @@ import 'sky_island_tokens.dart';
 
 export 'sky_island_effort_lever_solver.dart';
 
+const double _kLeverLockDistPx = 10.0;
+const double _kLeverCamWeight = 0.14;
+const double _kLeverPerspective = 0.0020;
+
 @immutable
 final class _SkyThumbArcOverlayState {
   const _SkyThumbArcOverlayState({
@@ -70,6 +74,7 @@ final class SkyIslandEffortLeverState extends State<SkyIslandEffortLever>
   bool _dragging = false;
   int? _activePointerId;
   int _dragStartIdx = 0;
+  int _activeSelectedIdx = 0;
   Offset _dragOriginGlobal = Offset.zero;
   Offset _downGlobal = Offset.zero;
   double _maxDrift = 0.0;
@@ -97,7 +102,8 @@ final class SkyIslandEffortLeverState extends State<SkyIslandEffortLever>
   @override
   void initState() {
     super.initState();
-    _liveU = _clampedSelectedIndex.toDouble();
+    _activeSelectedIdx = _clampedSelectedIndex;
+    _liveU = _activeSelectedIdx.toDouble();
     _settleController = AnimationController.unbounded(vsync: this, value: _liveU)
       ..addListener(_onSettleTick);
   }
@@ -105,9 +111,19 @@ final class SkyIslandEffortLeverState extends State<SkyIslandEffortLever>
   @override
   void didUpdateWidget(covariant SkyIslandEffortLever oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!_dragging && oldWidget.selectedIndex != widget.selectedIndex) {
-      _animateTo(_clampedSelectedIndex.toDouble());
+    if (!_dragging) {
+      final clamped = _clampedSelectedIndex;
+      if (clamped != _activeSelectedIdx) {
+        _activeSelectedIdx = clamped;
+        _animateTo(clamped.toDouble());
+      }
     }
+  }
+
+  @override
+  void deactivate() {
+    _removeOverlay();
+    super.deactivate();
   }
 
   @override
@@ -124,22 +140,20 @@ final class SkyIslandEffortLeverState extends State<SkyIslandEffortLever>
     if (!_dragging && mounted) {
       setState(() {
         _liveU = _settleController.value;
-        _tiltX *= 0.84;
-        _tiltY *= 0.84;
-        _crestFactor *= 0.82;
       });
     }
   }
 
   void _animateTo(double target) {
-    if (!mounted || MediaQuery.disableAnimationsOf(context)) {
+    if (!mounted) return;
+    if (MediaQuery.disableAnimationsOf(context)) {
       _settleController.stop();
       _settleController.value = target;
       _liveU = target;
       _tiltX = 0.0;
       _tiltY = 0.0;
       _crestFactor = 0.0;
-      if (mounted) setState(() {});
+      setState(() {});
       return;
     }
     final sim = LiquidSpringPhysics.createReboundSimulation(
@@ -177,7 +191,7 @@ final class SkyIslandEffortLeverState extends State<SkyIslandEffortLever>
     _overlayNotifier.value = _SkyThumbArcOverlayState(
       track: track,
       tiers: widget.tiers,
-      selectedIndex: _clampedSelectedIndex,
+      selectedIndex: _activeSelectedIdx,
       continuousU: _liveU,
       accent: accent,
       palette: palette,
@@ -193,7 +207,8 @@ final class SkyIslandEffortLeverState extends State<SkyIslandEffortLever>
     _settleController.stop();
     _activePointerId = event.pointer;
     _dragging = true;
-    _dragStartIdx = _clampedSelectedIndex;
+    _activeSelectedIdx = _clampedSelectedIndex;
+    _dragStartIdx = _activeSelectedIdx;
     _downGlobal = event.position;
     _maxDrift = 0.0;
     _dirLocked = false;
@@ -207,17 +222,17 @@ final class SkyIslandEffortLeverState extends State<SkyIslandEffortLever>
 
   void _onPointerMove(PointerMoveEvent event) {
     if (event.pointer != _activePointerId || widget.tiers.length < 2) return;
-    final maxIdx = math.max(1, widget.tiers.length - 1);
+    final lastIdx = widget.tiers.length - 1;
     final totalDelta = event.position - _downGlobal;
     final dist = totalDelta.distance;
     if (dist > _maxDrift) _maxDrift = dist;
 
     if (!_dirLocked) {
-      if (dist < SkyIslandTokens.leverLockDistPx) return;
+      if (dist < _kLeverLockDistPx) return;
       _dirLocked = true;
       final rawDir = totalDelta / dist;
       _fallbackDir = rawDir;
-      _fallbackSign = _dragStartIdx >= maxIdx
+      _fallbackSign = _dragStartIdx >= lastIdx
           ? -1.0
           : (_dragStartIdx <= 0 ? 1.0 : (rawDir.dx < -0.35 ? -1.0 : 1.0));
 
@@ -245,23 +260,25 @@ final class SkyIslandEffortLeverState extends State<SkyIslandEffortLever>
       final proj =
           totalDelta.dx * _fallbackDir.dx + totalDelta.dy * _fallbackDir.dy;
       rawU = (_dragStartIdx +
-              (proj / SkyIslandTokens.leverMinStepPx) * _fallbackSign)
-          .clamp(0.0, maxIdx.toDouble());
+              (proj / SkyThumbArcSolver.minStepPx) * _fallbackSign)
+          .clamp(0.0, lastIdx.toDouble());
       activeDir = _fallbackDir;
     }
 
-    final nearest = rawU.round().clamp(0, maxIdx);
+    final nearest = rawU.round().clamp(0, lastIdx);
     final delta = (rawU - nearest).clamp(-0.5, 0.5);
     final cam = math.sin(2.0 * math.pi * delta);
-    final warpedU = nearest + delta - SkyIslandTokens.leverCamWeight * cam;
+    final warpedU = nearest + delta - _kLeverCamWeight * cam;
 
-    if (nearest != _clampedSelectedIndex) {
-      if (nearest == maxIdx) {
+    if (nearest != _activeSelectedIdx) {
+      _activeSelectedIdx = nearest;
+      if (nearest == lastIdx) {
         unawaited(HapticFeedback.mediumImpact());
       } else {
         unawaited(HapticFeedback.selectionClick());
       }
       widget.onChanged(nearest);
+      if (!mounted) return;
     }
 
     final palette = SkyIslandPalette.of(context);
@@ -277,7 +294,7 @@ final class SkyIslandEffortLeverState extends State<SkyIslandEffortLever>
 
   void _onPointerUp(PointerUpEvent event) {
     if (event.pointer != _activePointerId) return;
-    final wasTap = !_dirLocked && _maxDrift < SkyIslandTokens.leverLockDistPx;
+    final wasTap = !_dirLocked && _maxDrift < _kLeverLockDistPx;
     _finishDrag();
     if (wasTap) {
       _stepCyclic();
@@ -298,18 +315,20 @@ final class SkyIslandEffortLeverState extends State<SkyIslandEffortLever>
     _tiltY = 0.0;
     _crestFactor = 0.0;
     _removeOverlay();
-    _animateTo(_clampedSelectedIndex.toDouble());
+    _animateTo(_activeSelectedIdx.toDouble());
   }
 
   void _stepCyclic() {
-    if (widget.tiers.isEmpty) return;
-    final next = (_clampedSelectedIndex + 1) % widget.tiers.length;
+    if (widget.tiers.length < 2) return;
+    final next = (_activeSelectedIdx + 1) % widget.tiers.length;
+    _activeSelectedIdx = next;
     if (next == widget.tiers.length - 1) {
       unawaited(HapticFeedback.mediumImpact());
     } else {
       unawaited(HapticFeedback.selectionClick());
     }
     widget.onChanged(next);
+    if (!mounted) return;
     _animateTo(next.toDouble());
   }
 
@@ -318,9 +337,11 @@ final class SkyIslandEffortLeverState extends State<SkyIslandEffortLever>
     if (widget.tiers.isEmpty) return const SizedBox.shrink();
     final palette = SkyIslandPalette.of(context);
     final accent = widget.accentColor ?? palette.studioAccent;
-    final selectedIdx = _clampedSelectedIndex;
-    final maxIdx = math.max(1, widget.tiers.length - 1);
-    final progress = (_liveU / maxIdx).clamp(0.0, 1.0);
+    final lastIdx = widget.tiers.length - 1;
+    final selectedIdx =
+        (_dragging ? _activeSelectedIdx : _clampedSelectedIndex)
+            .clamp(0, lastIdx);
+    final progress = lastIdx == 0 ? 1.0 : (_liveU / lastIdx).clamp(0.0, 1.0);
     final activeTier = widget.tiers[selectedIdx];
     final disableAnimations = MediaQuery.disableAnimationsOf(context);
 
@@ -334,13 +355,13 @@ final class SkyIslandEffortLeverState extends State<SkyIslandEffortLever>
     final nudge = _dirLocked ? activeDir * nudgeScalar : Offset.zero;
 
     final matrix = Matrix4.identity()
-      ..setEntry(3, 2, SkyIslandTokens.leverPerspective)
+      ..setEntry(3, 2, _kLeverPerspective)
       ..translateByDouble(nudge.dx, nudge.dy, 0.0, 1.0)
       ..rotateX(disableAnimations ? 0.0 : _tiltX)
       ..rotateY(disableAnimations ? 0.0 : _tiltY)
       ..scaleByDouble(scaleX, scaleY, 1.0, 1.0);
 
-    final nextTier = selectedIdx < maxIdx
+    final nextTier = selectedIdx < lastIdx
         ? '${widget.tiers[selectedIdx + 1]} (${selectedIdx + 2}/${widget.tiers.length})'
         : null;
     final prevTier = selectedIdx > 0
@@ -353,7 +374,7 @@ final class SkyIslandEffortLeverState extends State<SkyIslandEffortLever>
       value: '$activeTier (${selectedIdx + 1}/${widget.tiers.length})',
       increasedValue: nextTier,
       decreasedValue: prevTier,
-      onIncrease: selectedIdx < maxIdx
+      onIncrease: selectedIdx < lastIdx
           ? () => widget.onChanged(selectedIdx + 1)
           : null,
       onDecrease: selectedIdx > 0
@@ -393,75 +414,54 @@ final class SkyIslandEffortLeverState extends State<SkyIslandEffortLever>
                 ? SkyIslandTokens.glowStrengthActive
                 : SkyIslandTokens.glowStrengthOff,
             opacity: SkyIslandTokens.surfaceOpacityResting,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Flexible(
-                      child: Text(
-                        widget.label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: SkyIslandTokens.monoStyle(
-                          palette.inkMuted,
-                          size: SkyIslandTokens.textMicro,
-                          weight: FontWeight.w600,
-                          letterSpacing: SkyIslandTokens.letterSpacingKicker,
-                        ),
+            child: SkyIslandStandardTileContent(
+              label: widget.label,
+              labelColor: palette.inkMuted,
+              trailing: Text(
+                '${selectedIdx + 1}/${widget.tiers.length}',
+                style: SkyIslandTokens.monoStyle(
+                  palette.inkMuted.withValues(
+                    alpha: SkyIslandTokens.alphaSecondaryLabel,
+                  ),
+                  size: SkyIslandTokens.textMicro,
+                ),
+              ),
+              bottom: Row(
+                children: [
+                  Container(
+                    width: SkyIslandTokens.statusDotMd,
+                    height: SkyIslandTokens.statusDotMd,
+                    decoration: BoxDecoration(
+                      color: accent.withValues(
+                        alpha: lerpDouble(
+                          SkyIslandTokens.alphaDimmedLabel,
+                          1.0,
+                          progress,
+                        )!,
                       ),
+                      shape: BoxShape.circle,
                     ),
-                    const SizedBox(width: SkyIslandTokens.spaceXxs),
-                    Text(
-                      '${selectedIdx + 1}/${widget.tiers.length}',
+                  ),
+                  const SizedBox(width: SkyIslandTokens.spaceSm),
+                  Expanded(
+                    child: Text(
+                      activeTier,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: SkyIslandTokens.monoStyle(
-                        palette.inkMuted.withValues(
-                          alpha: SkyIslandTokens.alphaSecondaryLabel,
-                        ),
-                        size: SkyIslandTokens.textMicro,
+                        Color.lerp(
+                          palette.inkPrimary,
+                          accent,
+                          0.35 + progress * 0.65,
+                        )!,
+                        size: SkyIslandTokens.textEmphasis,
+                        weight: FontWeight.w700,
+                        letterSpacing: SkyIslandTokens.letterSpacingKicker,
                       ),
                     ),
-                  ],
-                ),
-                Row(
-                  children: [
-                    Container(
-                      width: SkyIslandTokens.statusDotMd,
-                      height: SkyIslandTokens.statusDotMd,
-                      decoration: BoxDecoration(
-                        color: accent.withValues(
-                          alpha: lerpDouble(
-                            SkyIslandTokens.alphaDimmedLabel,
-                            SkyIslandTokens.alphaFull,
-                            progress,
-                          )!,
-                        ),
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                    const SizedBox(width: SkyIslandTokens.spaceSm),
-                    Expanded(
-                      child: Text(
-                        activeTier,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: SkyIslandTokens.monoStyle(
-                          Color.lerp(
-                            palette.inkPrimary,
-                            accent,
-                            0.35 + progress * 0.65,
-                          )!,
-                          size: SkyIslandTokens.textEmphasis,
-                          weight: FontWeight.w700,
-                          letterSpacing: SkyIslandTokens.letterSpacingKicker,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -513,14 +513,24 @@ final class _SkyThumbArcOverlay extends StatelessWidget {
     final pt =
         state.track.pointForIndex(index.toDouble()) +
         state.track.normal * SkyIslandTokens.spaceLg;
-    final left = (pt.dx - labelW * 0.5).clamp(
-      SkyIslandTokens.spaceSm,
-      math.max(SkyIslandTokens.spaceSm, screen.width - labelW - SkyIslandTokens.spaceSm),
-    ).toDouble();
-    final top = (pt.dy - labelH * 0.5).clamp(
-      SkyIslandTokens.spaceMd,
-      math.max(SkyIslandTokens.spaceMd, screen.height - labelH - SkyIslandTokens.spaceMd),
-    ).toDouble();
+    final left = (pt.dx - labelW * 0.5)
+        .clamp(
+          SkyIslandTokens.spaceSm,
+          math.max(
+            SkyIslandTokens.spaceSm,
+            screen.width - labelW - SkyIslandTokens.spaceSm,
+          ),
+        )
+        .toDouble();
+    final top = (pt.dy - labelH * 0.5)
+        .clamp(
+          SkyIslandTokens.spaceMd,
+          math.max(
+            SkyIslandTokens.spaceMd,
+            screen.height - labelH - SkyIslandTokens.spaceMd,
+          ),
+        )
+        .toDouble();
     final active = index == state.selectedIndex;
 
     return Positioned(
@@ -553,7 +563,7 @@ final class _SkyThumbArcOverlay extends StatelessWidget {
                       Shadow(
                         color: state.palette.shadowColor.withValues(
                           alpha: active
-                              ? SkyIslandTokens.alphaTetherPeak
+                              ? SkyIslandTokens.alphaActiveLabel
                               : SkyIslandTokens.alphaSecondaryLabel,
                         ),
                         blurRadius: SkyIslandTokens.spaceXs,
@@ -611,7 +621,7 @@ final class _SkyThumbArcLinePainter extends CustomPainter {
       Paint()
         ..color = palette.shadowColor.withValues(
           alpha: palette.isDark
-              ? SkyIslandTokens.alphaHaloShadow
+              ? SkyIslandTokens.alphaDimmedLabel
               : SkyIslandTokens.alphaHairlineSubtle,
         )
         ..style = PaintingStyle.stroke
@@ -632,7 +642,7 @@ final class _SkyThumbArcLinePainter extends CustomPainter {
       activePath,
       Paint()
         ..color = state.accent.withValues(
-          alpha: SkyIslandTokens.alphaTetherPeak,
+          alpha: SkyIslandTokens.alphaActiveLabel,
         )
         ..style = PaintingStyle.stroke
         ..strokeWidth = SkyIslandTokens.strokeActive
@@ -646,8 +656,8 @@ final class _SkyThumbArcLinePainter extends CustomPainter {
       canvas.drawCircle(
         p,
         isSelected
-            ? SkyIslandTokens.buoySeparatorSize
-            : SkyIslandTokens.radiusMicroDot,
+            ? SkyIslandTokens.detentDotRadius
+            : SkyIslandTokens.detentMicroRadius,
         Paint()
           ..color = (passed ? state.accent : palette.inkMuted).withValues(
             alpha: isSelected

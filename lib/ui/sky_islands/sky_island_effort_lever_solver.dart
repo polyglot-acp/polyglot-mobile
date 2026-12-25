@@ -4,6 +4,12 @@ import 'package:material_ui/material_ui.dart';
 
 import 'sky_island_tokens.dart';
 
+const double _kLeverPreferredStepPx = 46.0;
+const double _kLeverMaxSagittaPx = 15.0;
+const double _kLeverSafeMarginX = 34.0;
+const double _kLeverSafeMarginTop = 54.0;
+const double _kLeverSafeMarginBottom = 50.0;
+
 /// Solved gentle thumb-sweep curved arc for an ordered `N`-tier lever
 /// (ADR 0014 Section 2.3).
 @immutable
@@ -49,11 +55,13 @@ final class SkyThumbArcTrack {
 
 /// Pure geometric feasibility & omnidirectional thumb-arc solver.
 ///
-/// Enforces minimum inter-tier spacing (`SkyIslandTokens.leverMinStepPx`). When
-/// the user's initial drag points into a viewport wall, scans outward in `15°`
-/// increments to redirect cleanly into open space; returns `null` if no
-/// direction fits so the lever falls back gracefully to inline stepping.
+/// Enforces minimum inter-tier spacing (`minStepPx`). When the user's initial
+/// drag points into a viewport wall, scans outward in `15°` increments to
+/// redirect cleanly into open space; returns `null` if no direction fits so
+/// the lever falls back gracefully to inline stepping.
 abstract final class SkyThumbArcSolver {
+  static const double minStepPx = 38.0;
+
   static Offset _chooseOutwardNormal(Offset dir, Offset origin, Size screen) {
     final n1 = Offset(-dir.dy, dir.dx);
     final n2 = -n1;
@@ -84,8 +92,8 @@ abstract final class SkyThumbArcSolver {
   }) {
     final maxIdx = math.max(1, tierCount - 1);
     final tStart = dragStartIdx / maxIdx;
-    final sagitta = math.min(SkyIslandTokens.leverMaxSagittaPx, maxIdx * 4.5);
-    var best = SkyIslandTokens.leverPreferredStepPx;
+    final sagitta = math.min(_kLeverMaxSagittaPx, maxIdx * 4.5);
+    var best = _kLeverPreferredStepPx;
 
     for (var i = 0; i < tierCount; i++) {
       final k = (i - dragStartIdx) * stepSign;
@@ -94,37 +102,40 @@ abstract final class SkyThumbArcSolver {
       final bowShift = normal * (sagitta * bow + SkyIslandTokens.spaceLg);
       final base = origin + bowShift;
 
-      if (base.dx < SkyIslandTokens.leverSafeMarginX ||
-          base.dx > screen.width - SkyIslandTokens.leverSafeMarginX ||
-          base.dy < SkyIslandTokens.leverSafeMarginTop ||
-          base.dy > screen.height - SkyIslandTokens.leverSafeMarginBottom) {
-        if (k.abs() < 1e-3) return 0.0;
+      final outX =
+          base.dx < _kLeverSafeMarginX ||
+          base.dx > screen.width - _kLeverSafeMarginX;
+      final outY =
+          base.dy < _kLeverSafeMarginTop ||
+          base.dy > screen.height - _kLeverSafeMarginBottom;
+
+      if (k.abs() < 1e-3) {
+        if (outX || outY) return 0.0;
+        continue;
       }
 
-      if (k.abs() < 1e-3) continue;
       final vx = dir.dx * k;
       final vy = dir.dy * k;
       if (vx > 0.04) {
         best = math.min(
           best,
-          (screen.width - SkyIslandTokens.leverSafeMarginX - base.dx) / vx,
+          (screen.width - _kLeverSafeMarginX - base.dx) / vx,
         );
       } else if (vx < -0.04) {
-        best = math.min(
-          best,
-          (base.dx - SkyIslandTokens.leverSafeMarginX) / (-vx),
-        );
+        best = math.min(best, (base.dx - _kLeverSafeMarginX) / (-vx));
+      } else if (outX) {
+        return 0.0;
       }
+
       if (vy > 0.04) {
         best = math.min(
           best,
-          (screen.height - SkyIslandTokens.leverSafeMarginBottom - base.dy) / vy,
+          (screen.height - _kLeverSafeMarginBottom - base.dy) / vy,
         );
       } else if (vy < -0.04) {
-        best = math.min(
-          best,
-          (base.dy - SkyIslandTokens.leverSafeMarginTop) / (-vy),
-        );
+        best = math.min(best, (base.dy - _kLeverSafeMarginTop) / (-vy));
+      } else if (outY) {
+        return 0.0;
       }
     }
     return best;
@@ -142,7 +153,7 @@ abstract final class SkyThumbArcSolver {
     final baseDir = normLen > 1e-4 ? rawDir / normLen : const Offset(1.0, 0.0);
     final baseAngle = math.atan2(baseDir.dy, baseDir.dx);
     final maxIdx = tierCount - 1;
-    final sagitta = math.min(SkyIslandTokens.leverMaxSagittaPx, maxIdx * 4.5);
+    final sagitta = math.min(_kLeverMaxSagittaPx, maxIdx * 4.5);
 
     const maxSteps = 12;
     for (var s = 0; s <= maxSteps; s++) {
@@ -171,15 +182,12 @@ abstract final class SkyThumbArcSolver {
             tierCount: tierCount,
             screen: screenSize,
           );
-          if (step >= SkyIslandTokens.leverMinStepPx) {
+          if (step >= minStepPx) {
             return SkyThumbArcTrack(
               originGlobal: originGlobal,
               dir: candDir,
               normal: normal,
-              stepPx: step.clamp(
-                SkyIslandTokens.leverMinStepPx,
-                SkyIslandTokens.leverPreferredStepPx,
-              ),
+              stepPx: step.clamp(minStepPx, _kLeverPreferredStepPx),
               stepSign: sign,
               dragStartIdx: dragStartIdx,
               tierCount: tierCount,

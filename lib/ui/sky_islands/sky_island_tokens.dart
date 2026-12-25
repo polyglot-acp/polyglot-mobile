@@ -87,7 +87,6 @@ final class SkyIslandPalette {
     required this.dangerAccent,
     required this.crestHighlight,
     required this.shadowColor,
-    required this.scrimColor,
   });
 
   /// Smoked-obsidian darkroom palette for dark mode.
@@ -110,7 +109,6 @@ final class SkyIslandPalette {
     dangerAccent: Color(0xFFE06464),
     crestHighlight: Color(0xFFFFFFFF),
     shadowColor: Color(0xFF000000),
-    scrimColor: Color(0xFF000000),
   );
 
   /// Warm mineral frosted palette for light mode with crisp ink contrast.
@@ -133,7 +131,6 @@ final class SkyIslandPalette {
     dangerAccent: Color(0xFFC23B3B),
     crestHighlight: Color(0xFFFFFFFF),
     shadowColor: Color(0xFF1A1612),
-    scrimColor: Color(0xFF1A1612),
   );
 
   /// Resolves the palette from [context], harmonizing with
@@ -162,7 +159,6 @@ final class SkyIslandPalette {
       dangerAccent: base.dangerAccent,
       crestHighlight: base.crestHighlight,
       shadowColor: base.shadowColor,
-      scrimColor: base.scrimColor,
     );
   }
 
@@ -184,7 +180,6 @@ final class SkyIslandPalette {
   final Color dangerAccent;
   final Color crestHighlight;
   final Color shadowColor;
-  final Color scrimColor;
 
   bool get isDark => brightness == Brightness.dark;
 }
@@ -192,8 +187,9 @@ final class SkyIslandPalette {
 /// Closed Visual, Geometry, Typography & Motion Token contract for Sky Islands
 /// (ADR 0014 / TD-009).
 ///
-/// All widgets under `lib/ui/sky_islands/` MUST consume tokens from this file
-/// rather than embedding raw spring, radius, alpha, or color magic literals.
+/// All widgets under `lib/ui/sky_islands/` MUST consume visual, spring, alpha,
+/// radius, and duration tokens from this file rather than embedding raw design
+/// literals.
 abstract final class SkyIslandTokens {
   // ---------------------------------------------------------------------------
   // 1. Canonical Size Classes & Spacing Rhythm
@@ -222,7 +218,7 @@ abstract final class SkyIslandTokens {
   /// Resting collapsed height of a [SkyIslandSizeClass.hero] fission hub.
   static const double heroCollapsedHeight = 48.0;
 
-  /// Resting top crown island width and height.
+  /// Resting top crown island dimensions.
   static const double crownRestWidth = 152.0;
   static const double crownRestHeight = 34.0;
   static const double crownExpandedWidth = 224.0;
@@ -276,7 +272,7 @@ abstract final class SkyIslandTokens {
       (outerRadius - padding).clamp(minInnerRadius, outerRadius);
 
   // ---------------------------------------------------------------------------
-  // 3. Closed Typography Scale Steps
+  // 3. Closed Typography Scale Steps & Micro Geometry
   // ---------------------------------------------------------------------------
 
   static const double textMicro = 8.6;
@@ -296,6 +292,10 @@ abstract final class SkyIslandTokens {
   static const double statusDotSm = 4.5;
   static const double statusDotMd = 6.0;
   static const double buoySeparatorSize = 2.5;
+  static const double detentDotRadius = 2.5;
+  static const double detentMicroRadius = 1.5;
+  static const double dividerThickness = 0.85;
+  static const double dividerHeightSm = 10.5;
 
   static TextStyle monoStyle(
     Color color, {
@@ -314,7 +314,7 @@ abstract final class SkyIslandTokens {
   }
 
   // ---------------------------------------------------------------------------
-  // 4. Closed Surface, Bevel & Hairline Alpha Table
+  // 4. Closed Surface, Bevel & 9-Step Semantic Opacity Scale
   // ---------------------------------------------------------------------------
 
   static const double surfaceOpacityResting = 0.89;
@@ -346,35 +346,17 @@ abstract final class SkyIslandTokens {
   static const double glowStrengthActive = 0.45;
   static const double glowStrengthArmed = 0.80;
 
-  static const double alphaZero = 0.0;
+  // Closed 9-step semantic opacity scale (preserving dark/light low-alpha clarity).
+  static const double alphaWhisper = 0.10;
   static const double alphaHairlineSubtle = 0.14;
-  static const double alphaHairlineDefault = 0.28;
-  static const double alphaHairlineStrong = 0.48;
-  static const double alphaCrestMin = 0.16;
-  static const double alphaCrestMax = 0.54;
-  static const double alphaRimTopMin = 0.20;
-  static const double alphaRimTopMax = 0.82;
-  static const double alphaRimMidMin = 0.10;
-  static const double alphaRimMidMax = 0.52;
-  static const double alphaRimBottomDark = 0.52;
-  static const double alphaRimBottomLight = 0.16;
-  static const double alphaUndersideLipDark = 0.42;
-  static const double alphaUndersideLipLight = 0.12;
-  static const double alphaGlowCap = 0.24;
-  static const double alphaPocketFill = 0.72;
-  static const double alphaBackdropDim = 0.07;
+  static const double alphaLightTint = 0.18;
+  static const double alphaHairlineDefault = 0.26;
+  static const double alphaTetherRest = 0.34;
+  static const double alphaDimmedLabel = 0.44;
+  static const double alphaHairlineStrong = 0.52;
   static const double alphaRecededIsland = 0.62;
-  static const double alphaRecededBuoy = 0.35;
-  static const double alphaDimmedLabel = 0.42;
   static const double alphaSecondaryLabel = 0.72;
-  static const double alphaActiveLabel = 0.92;
-  static const double alphaHaloShadow = 0.45;
-  static const double alphaTetherRest = 0.32;
-  static const double alphaTetherPeak = 0.86;
-  static const double alphaShutterMin = 0.08;
-  static const double alphaShutterMax = 0.24;
-  static const double alphaSeamPeak = 0.85;
-  static const double alphaFull = 1.0;
+  static const double alphaActiveLabel = 0.88;
 
   static const double strokeHairline = 0.85;
   static const double strokeStandard = 1.0;
@@ -389,7 +371,7 @@ abstract final class SkyIslandTokens {
   }) {
     final lightScale = brightness == Brightness.light ? 0.32 : 1.0;
     return switch (altitude) {
-      SkyIslandAltitude.canvas => SkyIslandElevationSpec(
+      SkyIslandAltitude.canvas => const SkyIslandElevationSpec(
         farOffsetY: 0.0,
         farBlur: 0.0,
         farSpread: 0.0,
@@ -452,8 +434,8 @@ abstract final class SkyIslandTokens {
     damping: 34.0,
   );
 
-  /// Preset 3: Elastic hydraulic rebound (inward hydraulic press & outward
-  /// tear-off spring-back).
+  /// Preset 3: Elastic hydraulic rebound (outward tear-off spring-back &
+  /// hydraulic press release settle).
   static const SpringDescription springHydraulicPress = SpringDescription(
     mass: 1.0,
     stiffness: 360.0,
@@ -468,10 +450,6 @@ abstract final class SkyIslandTokens {
     distance: 0.006,
     velocity: 0.02,
   );
-  static const Tolerance pixelTolerance = Tolerance(
-    distance: 0.25,
-    velocity: 0.5,
-  );
 
   /// Exact `560ms` inward hydraulic press hold threshold (ADR 0014 / TD-009).
   static const Duration hydraulicHoldDuration = Duration(milliseconds: 560);
@@ -480,8 +458,6 @@ abstract final class SkyIslandTokens {
 
   static const Duration fissionExpandDuration = Duration(milliseconds: 400);
   static const Duration fissionFuseDuration = Duration(milliseconds: 340);
-
-  static const Duration tearOffReboundDuration = Duration(milliseconds: 240);
   static const Duration tearOffImplodeDuration = Duration(milliseconds: 240);
 
   static const Duration coFieldDuration = Duration(milliseconds: 190);
@@ -491,7 +467,7 @@ abstract final class SkyIslandTokens {
   static const Duration doubleBeatHapticDelay = Duration(milliseconds: 75);
 
   // ---------------------------------------------------------------------------
-  // 6. Closed Spatial Physics & Gesture Threshold Constants
+  // 6. ADR-Mandated Spatial Physics & Safety Contract Constants
   // ---------------------------------------------------------------------------
 
   /// Canvas Altitude-0 recession scale when an Altitude-2 overlay opens.
@@ -501,79 +477,23 @@ abstract final class SkyIslandTokens {
   static const double coFieldRecedeScale = 0.965;
   static const double coFieldRecoilShiftPx = 3.5;
 
-  // Top Adaptive Vector Arc Dial (Two-Stage Detent)
-  static const double arcEngageDragThreshold = 6.0;
-  static const double arcVectorLockThreshold = 16.0;
-  static const double arcVectorSettleMaxDist = 18.0;
-  static const double arcStage1CamStrength = 0.105;
-  static const double arcStage2CamStrength = 0.165;
+  /// Top Adaptive Vector Arc Stage-2 safety gate (`1.85x` resistance + `880px/s`
+  /// ballistic flick cap).
   static const double arcStage2ResistanceMultiplier = 1.85;
   static const double arcStage2FlickSpeedCapPxPerSec = 880.0;
-  static const double arcStage1CommitU = 0.50;
-  static const double arcStage1ReleaseU = 0.42;
-  static const double arcStage2CommitU = 1.68;
-  static const double arcStage2CommitFromZeroU = 1.70;
-  static const double arcStage2ReleaseU = 1.54;
-  static const double arcStepMin = 48.0;
-  static const double arcStepMax = 60.0;
-  static const double arcOverlayHeight = 196.0;
-  static const double arcPerspective = 0.0018;
-  static const double arcMaxTiltRad = 0.16;
-  static const double arcMaxBankRad = 0.068;
-  static const double arcStudioMorphWidth = 162.0;
-  static const double arcStudioMorphHeight = 36.0;
-  static const double arcRoomMorphWidth = 158.0;
-  static const double arcRoomMorphHeight = 38.0;
-  static const double arcSettingsPreviewWidth = 216.0;
-  static const double arcSettingsPreviewHeight = 68.0;
 
-  // Parametric N-Shard Crystal Fission
+  /// Parametric `N`-shard fission topology bounds (`<= 3` per row on `360dp`).
   static const int fissionMinOptions = 2;
   static const int fissionMaxPerRowWide = 3;
   static const int fissionMaxPerRowNarrow = 2;
   static const double fissionWideBreakpoint = 300.0;
-  static const double fissionMotherMaxWidth = 196.0;
-  static const double fissionShardHeight = 42.0;
-  static const double fissionShardMinWidth = 74.0;
-  static const double fissionShardMaxWidth = 118.0;
-  static const double fissionGridGap = 8.0;
-  static const double fissionCleavageSplitT = 0.22;
-  static const double fissionHoverInflate = 8.0;
-  static const double fissionPerspective = 0.0020;
 
-  // Omnidirectional Thumb-Arc Mechanical Effort Lever
-  static const double leverLockDistPx = 10.0;
-  static const double leverMinStepPx = 38.0;
-  static const double leverPreferredStepPx = 46.0;
-  static const double leverMaxSagittaPx = 15.0;
-  static const double leverSafeMarginX = 34.0;
-  static const double leverSafeMarginTop = 54.0;
-  static const double leverSafeMarginBottom = 50.0;
-  static const double leverCamWeight = 0.14;
-  static const double leverPerspective = 0.0020;
-
-  // 4-Way 180-Degree 3D Flip Tile
-  static const double flipAxisLockPx = 6.0;
-  static const double flipHorizSpanPx = 86.0;
-  static const double flipVertSpanPx = 70.0;
-  static const double flipCommitVelocityPxPerSec = 220.0;
-  static const double flipPerspective = 0.0022;
-
-  // 560ms Hydraulic Press
+  /// Inward `560ms` hydraulic press drift abort radius (`24dp`).
   static const double hydraulicMaxDriftPx = 24.0;
-  static const double hydraulicCompressScale = 0.93;
-  static const double hydraulicSnapScale = 0.90;
 
-  // Small-Control-Only Outward Tether Tear-Off (ADR 0014 Hard Safety Rule)
-  static const double tearOffDetachSlopPx = 8.0;
+  /// Small-control-only outward tether tear-off hysteresis & hard size guard.
   static const double tearOffSnapDistancePx = 96.0;
   static const double tearOffReattachDistancePx = 70.0;
-  static const double tearOffAnchoredLag = 0.72;
-  static const double tearOffSnappedFollow = 0.88;
-
-  /// Hard upper bound enforcing that outward tear-off is ONLY ever bound to
-  /// compact, intentionally targeted small controls (never large scrollable
-  /// cards or branch bodies).
   static const double tearOffMaxControlHeight = 88.0;
   static const double tearOffMaxControlWidth = 220.0;
 
