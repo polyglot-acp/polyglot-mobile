@@ -4,106 +4,53 @@ part of 'pda_mcp_server.dart';
 /// lower-bound enforcement, and dispatch helpers for [PdaMcpServer].
 extension _PdaMcpReasoningEffort on PdaMcpServer {
   static const Set<String> _disablingExactTokens = <String>{
-    'none',
-    'off',
-    'disabled',
-    'disable',
-    'zero',
-    'false',
-    'no',
-    '0',
-    '0k',
-    'no_thinking',
-    'no-thinking',
-    'nothinking',
-    'thinking_off',
-    'thinking-off',
-    'reasoning_off',
-    'reasoning-off',
-    'unreasoned',
+    'none', 'off', 'disabled', 'disable', 'zero', 'false', 'no', '0', '0k',
+    'nothink', 'no_think', 'no-think', 'nothinking', 'no_thinking',
+    'no-thinking', 'thinking_off', 'thinking-off', 'reasoning_off',
+    'reasoning-off', 'unreasoned',
   };
 
-  static const Set<String> _disablingTerminalTokens = <String>{
-    'none',
-    'off',
-    'disabled',
-    'disable',
-    'zero',
+  static const Set<String> _disablingWords = <String>{
+    'none', 'off', 'disabled', 'disable', 'zero',
   };
 
-  static const Set<String> _disablingNoTargets = <String>{
-    'thinking',
-    'thought',
-    'thoughts',
-    'reasoning',
-    'effort',
-    'budget',
+  static const Set<String> _domainTerms = <String>{
+    'thinking', 'think', 'thought', 'thoughts', 'reasoning', 'reason',
+    'effort', 'budget', 'level', 'mode', 'tier', 'cot',
   };
 
-  static final RegExp _zeroBudgetTokenPattern = RegExp(
+  static final RegExp _zeroBudgetToken = RegExp(
     r'^0+(?:\.0+)?(?:k|t|tok|tokens?)?$',
   );
-
-  static final RegExp _tokenSeparatorPattern = RegExp(r'[\s_\-:=/()]+');
-
-  static final RegExp _effortPrefixPattern = RegExp(
-    r'^(?:thinking|thought|reasoning|effort)[_\-\s:]+',
+  static final RegExp _parenthesizedDisabling = RegExp(
+    r'\(\s*(?:0+(?:\.0+)?(?:k|\s*tokens?)?|off|none|disabled)\s*\)$',
+  );
+  static final RegExp _tokenSeparator = RegExp(r'[\s_\-:=/()·•,]+');
+  static final RegExp _effortPrefix = RegExp(
+    r'^(?:(?:thinking|thought|reasoning|effort)[_\-\s:]+)+',
   );
 
   static const Map<String, List<String>> _canonicalTierAliases =
       <String, List<String>>{
         'low': <String>[
-          'low',
-          'minimal',
-          'min',
-          'light',
-          'lite',
-          'fast',
-          'quick',
-          'brief',
+          'low', 'minimal', 'min', 'light', 'lite', 'fast', 'quick', 'brief',
           'concise',
         ],
         'medium': <String>[
-          'medium',
-          'med',
-          'mid',
-          'moderate',
-          'balanced',
-          'normal',
-          'standard',
+          'medium', 'med', 'mid', 'moderate', 'balanced', 'normal', 'standard',
           'default',
         ],
         'high': <String>['high', 'deep', 'heavy', 'thorough', 'extended'],
         'xhigh': <String>[
-          'xhigh',
-          'x_high',
-          'x-high',
-          'extra_high',
-          'extra-high',
-          'extrahigh',
-          'extra high',
-          'very_high',
-          'very-high',
-          'veryhigh',
-          'very high',
-          'max',
-          'maximum',
-          'highest',
-          'ultra',
-          'ultrathink',
+          'xhigh', 'x_high', 'x-high', 'extra_high', 'extra-high', 'extrahigh',
+          'extra high', 'very_high', 'very-high', 'veryhigh', 'very high',
+          'max', 'maximum', 'highest', 'ultra', 'ultrathink',
         ],
       };
 
-  static bool _isReasoningOptionCategory(String cat) =>
-      cat == 'thought_level' ||
-      cat == 'reasoning_effort' ||
-      cat == 'reasoning';
-
-  static bool _isNonReasoningCategory(String cat) =>
-      cat == 'model' || cat == 'mode';
-
-  /// Finds the primary reasoning / thought-level [HubRemoteConfigOption]
-  /// advertised for a session, preferring explicit `category == 'thought_level'`.
+  /// Finds the primary reasoning / thought-level [HubRemoteConfigOption],
+  /// preferring `category == 'thought_level'`, then reasoning categories, then
+  /// reasoning/thought/think/effort option IDs.
   static HubRemoteConfigOption? findReasoningEffortOption(
     List<HubRemoteConfigOption> options,
   ) {
@@ -114,17 +61,16 @@ extension _PdaMcpReasoningEffort on PdaMcpServer {
     }
     for (final opt in options) {
       final cat = opt.category?.trim().toLowerCase() ?? '';
-      if (_isReasoningOptionCategory(cat)) {
-        return opt;
-      }
+      if (cat == 'reasoning_effort' || cat == 'reasoning') return opt;
     }
     for (final opt in options) {
       final cat = opt.category?.trim().toLowerCase() ?? '';
-      if (_isNonReasoningCategory(cat)) continue;
+      if (cat == 'model' || cat == 'mode') continue;
       final id = opt.id.trim().toLowerCase();
       if (id == 'thought_level' ||
           id == 'reasoning_effort' ||
           id.contains('thought') ||
+          id.contains('think') ||
           id.contains('reason') ||
           id.contains('effort')) {
         return opt;
@@ -133,132 +79,200 @@ extension _PdaMcpReasoningEffort on PdaMcpServer {
     return null;
   }
 
-  /// Returns `true` when [rawValue] (or an option's [label]) represents a
-  /// disabling / zero-reasoning value (`none`, `off`, `disabled`, `0`, or
-  /// budget `0`) rejected by the safe lower bound.
-  static bool isDisablingReasoningEffort(String rawValue, {String? label}) {
-    if (_looksDisablingText(rawValue)) return true;
-    if (label != null && label.trim().isNotEmpty) {
-      if (_looksDisablingText(label, checkLeadingToken: true)) return true;
-    }
-    return false;
-  }
+  /// Returns `true` when [rawValue] (or display [label]) represents a
+  /// disabling / zero-reasoning value rejected by the safe lower bound.
+  static bool isDisablingReasoningEffort(String rawValue, {String? label}) =>
+      _looksDisablingText(rawValue, isLabel: false) ||
+      (label != null &&
+          label.trim().isNotEmpty &&
+          _looksDisablingText(label, isLabel: true));
 
-  static bool _looksDisablingText(
-    String input, {
-    bool checkLeadingToken = false,
-  }) {
+  static bool _looksDisablingText(String input, {required bool isLabel}) {
     final normalized = input.trim().toLowerCase();
     if (normalized.isEmpty) return false;
     if (_disablingExactTokens.contains(normalized)) return true;
 
     final parsedNum = num.tryParse(normalized);
     if (parsedNum != null && parsedNum == 0) return true;
-    if (_zeroBudgetTokenPattern.hasMatch(normalized)) return true;
+    if (_zeroBudgetToken.hasMatch(normalized)) return true;
+    if (_parenthesizedDisabling.hasMatch(normalized)) return true;
 
     final parts = normalized
-        .split(_tokenSeparatorPattern)
+        .split(_tokenSeparator)
         .where((part) => part.isNotEmpty)
         .toList(growable: false);
     if (parts.isEmpty) return false;
 
-    if (checkLeadingToken && _disablingTerminalTokens.contains(parts.first)) {
-      return true;
-    }
-    if (parts.length >= 2) {
-      final last = parts.last;
-      if (_disablingTerminalTokens.contains(last) ||
-          _zeroBudgetTokenPattern.hasMatch(last)) {
+    if (isLabel && _disablingWords.contains(parts.first)) return true;
+    if (!isLabel && _zeroBudgetToken.hasMatch(parts.last)) return true;
+
+    for (var i = 0; i < parts.length - 1; i++) {
+      final a = parts[i];
+      final b = parts[i + 1];
+      final aZero = _zeroBudgetToken.hasMatch(a);
+      final bZero = _zeroBudgetToken.hasMatch(b);
+      if (_domainTerms.contains(a) && (_disablingWords.contains(b) || bZero)) {
         return true;
       }
-      if (parts.first == 'no' && _disablingNoTargets.contains(parts[1])) {
+      if ((_disablingWords.contains(a) || aZero) && _domainTerms.contains(b)) {
         return true;
       }
-      if (_zeroBudgetTokenPattern.hasMatch(parts.first) &&
-          (parts[1] == 'token' || parts[1] == 'tokens' || parts[1] == 'k')) {
-        return true;
-      }
-      for (var i = 0; i < parts.length - 1; i++) {
-        if (parts[i] == 'budget' &&
-            _zeroBudgetTokenPattern.hasMatch(parts[i + 1])) {
-          return true;
-        }
-        if (_zeroBudgetTokenPattern.hasMatch(parts[i]) &&
-            (parts[i + 1] == 'token' || parts[i + 1] == 'tokens')) {
-          return true;
-        }
-      }
+      if (a == 'no' && _domainTerms.contains(b)) return true;
+      if (aZero && (b == 'token' || b == 'tokens' || b == 'k')) return true;
     }
     return false;
   }
 
-  static String _normalizeToken(String raw) {
-    final stripped = raw
-        .trim()
-        .toLowerCase()
-        .replaceFirst(_effortPrefixPattern, '');
-    return stripped.replaceAll(RegExp(r'[\s\-]+'), '_');
-  }
+  static String _normalizeToken(String raw) => raw
+      .trim()
+      .toLowerCase()
+      .replaceFirst(_effortPrefix, '')
+      .replaceAll(RegExp(r'[\s\-]+'), '_');
 
-  static String? _canonicalTierFor(String raw) {
-    final normalized = _normalizeToken(raw);
-    if (_canonicalTierAliases.containsKey(normalized)) {
-      return normalized;
+  static HubRemoteConfigChoice? _findExactChoice(
+    List<HubRemoteConfigChoice> choices,
+    String requestedEffort,
+  ) {
+    for (final c in choices) {
+      if (c.value == requestedEffort) return c;
+    }
+    final lower = requestedEffort.toLowerCase();
+    for (final c in choices) {
+      if (c.value.trim().toLowerCase() == lower) return c;
+    }
+    for (final c in choices) {
+      if (c.name.trim().toLowerCase() == lower) return c;
     }
     return null;
   }
 
   static HubRemoteConfigChoice? _matchCanonicalChoice(
     List<HubRemoteConfigChoice> allowedChoices,
-    String canonicalTier,
+    String rawEffort,
   ) {
+    final canonicalTier = _normalizeToken(rawEffort);
     final aliases = _canonicalTierAliases[canonicalTier];
     if (aliases == null || allowedChoices.isEmpty) return null;
 
-    // 1. Prefer exact normalized value match against ordered tier aliases.
     for (final alias in aliases) {
       final normAlias = _normalizeToken(alias);
-      for (final choice in allowedChoices) {
-        if (_normalizeToken(choice.value) == normAlias) {
-          return choice;
-        }
+      for (final c in allowedChoices) {
+        if (_normalizeToken(c.value) == normAlias) return c;
+      }
+    }
+    for (final alias in aliases) {
+      final normAlias = _normalizeToken(alias);
+      for (final c in allowedChoices) {
+        if (_normalizeToken(c.name) == normAlias) return c;
       }
     }
 
-    // 2. Fall back to normalized choice display name match.
-    for (final alias in aliases) {
-      final normAlias = _normalizeToken(alias);
-      for (final choice in allowedChoices) {
-        if (_normalizeToken(choice.name) == normAlias) {
-          return choice;
-        }
-      }
-    }
-
-    // 3. Support purely numeric positive token budgets (e.g. 2048/8192/24576).
+    // Support positive numeric token budgets (even alongside `auto` / `-1`).
     final numeric = <({HubRemoteConfigChoice choice, num budget})>[];
-    for (final choice in allowedChoices) {
-      final budget = num.tryParse(choice.value.trim());
-      if (budget == null || budget <= 0) {
-        numeric.clear();
-        break;
+    for (final c in allowedChoices) {
+      final budget = num.tryParse(c.value.trim());
+      if (budget != null && budget > 0) {
+        numeric.add((choice: c, budget: budget));
       }
-      numeric.add((choice: choice, budget: budget));
     }
-    if (numeric.isNotEmpty) {
-      numeric.sort((a, b) => a.budget.compareTo(b.budget));
-      final len = numeric.length;
-      final index = switch (canonicalTier) {
-        'low' => 0,
-        'medium' => len ~/ 2,
-        'high' => len >= 4 ? len - 2 : len - 1,
-        'xhigh' => len - 1,
-        _ => 0,
-      };
-      return numeric[index].choice;
+    if (numeric.isEmpty) return null;
+    numeric.sort((a, b) => a.budget.compareTo(b.budget));
+    final len = numeric.length;
+    final index = switch (canonicalTier) {
+      'low' => 0,
+      'medium' => (len - 1) ~/ 2,
+      'high' => len >= 4 ? len - 2 : len - 1,
+      'xhigh' => len - 1,
+      _ => 0,
+    };
+    return numeric[index].choice;
+  }
+
+  static PdaMcpToolResult _effortError({
+    required int statusCode,
+    required String reason,
+    required String nodeId,
+    required String sessionId,
+    required String error,
+    String? optionId,
+    String? current,
+    List<String>? available,
+  }) => PdaMcpToolResult(
+    statusCode: statusCode,
+    body: <String, Object?>{
+      'ok': false,
+      'reason': reason,
+      'nodeId': nodeId,
+      'sessionId': sessionId,
+      'optionId': ?optionId,
+      'current': ?current,
+      'available': ?available,
+      'error': error,
+    },
+  );
+
+  ({String? sessionId, PdaMcpToolResult? error}) _resolveReasoningTargetSession(
+    Map<String, Object?> args, {
+    required String nodeId,
+    required String? callerSessionId,
+    required bool isRemoteFallback,
+  }) {
+    final parsed = _PdaMcpAppDispatch._parseExplicitSessionIdArgs(args);
+    if (parsed.error != null) return parsed;
+    final explicitSessionId = parsed.sessionId;
+    final cleanCaller =
+        (callerSessionId != null && callerSessionId.trim().isNotEmpty)
+        ? callerSessionId.trim()
+        : null;
+
+    if (isRemoteFallback) {
+      if (explicitSessionId != null) {
+        return (sessionId: explicitSessionId, error: null);
+      }
+      if (cleanCaller != null && _hasSessionOnNode(nodeId, cleanCaller)) {
+        return (sessionId: cleanCaller, error: null);
+      }
+      return (
+        sessionId: null,
+        error: PdaMcpToolResult.error(
+          HttpStatus.badRequest,
+          'Argument "sessionId" is required when targeting remote node "$nodeId".',
+        ),
+      );
     }
 
-    return null;
+    if (explicitSessionId != null) {
+      if (!_hasLocalSession(explicitSessionId)) {
+        return (
+          sessionId: null,
+          error: PdaMcpToolResult.error(
+            HttpStatus.notFound,
+            'Local session "$explicitSessionId" not found.',
+          ),
+        );
+      }
+      return (sessionId: explicitSessionId, error: null);
+    }
+    if (cleanCaller != null) {
+      if (!_hasLocalSession(cleanCaller)) {
+        return (
+          sessionId: null,
+          error: PdaMcpToolResult.error(
+            HttpStatus.badRequest,
+            'Caller session "$cleanCaller" does not exist on this device. '
+            'Pass a valid local "sessionId".',
+          ),
+        );
+      }
+      return (sessionId: cleanCaller, error: null);
+    }
+    return (
+      sessionId: null,
+      error: PdaMcpToolResult.error(
+        HttpStatus.badRequest,
+        'Argument "sessionId" is required when invoked without a caller session context.',
+      ),
+    );
   }
 
   Future<PdaMcpToolResult> _handleReasoningEffort(
@@ -267,95 +281,29 @@ extension _PdaMcpReasoningEffort on PdaMcpServer {
     String? callerSessionId,
     bool isRemoteFallback = false,
   }) async {
-    String? explicitSessionId;
-    if (args.containsKey('sessionId')) {
-      final raw = args['sessionId'];
-      if (raw is! String || raw.trim().isEmpty) {
-        return PdaMcpToolResult.error(
-          HttpStatus.badRequest,
-          'Argument "sessionId" must be a non-empty string.',
-        );
-      }
-      explicitSessionId = raw.trim();
-    }
-    if (args.containsKey('id')) {
-      final raw = args['id'];
-      if (raw is! String || raw.trim().isEmpty) {
-        return PdaMcpToolResult.error(
-          HttpStatus.badRequest,
-          'Argument "id" must be a non-empty string.',
-        );
-      }
-      final trimmedId = raw.trim();
-      if (explicitSessionId != null && explicitSessionId != trimmedId) {
-        return PdaMcpToolResult.error(
-          HttpStatus.badRequest,
-          'Conflicting "sessionId" and "id" arguments.',
-        );
-      }
-      explicitSessionId ??= trimmedId;
-    }
-
-    final cleanCallerSessionId =
-        (callerSessionId != null && callerSessionId.trim().isNotEmpty)
-        ? callerSessionId.trim()
-        : null;
-
-    final String targetSessionId;
-    if (isRemoteFallback) {
-      if (explicitSessionId != null) {
-        targetSessionId = explicitSessionId;
-      } else if (cleanCallerSessionId != null &&
-          _hasSessionOnNode(nodeId, cleanCallerSessionId)) {
-        targetSessionId = cleanCallerSessionId;
-      } else {
-        return PdaMcpToolResult.error(
-          HttpStatus.badRequest,
-          'Argument "sessionId" is required when targeting remote node "$nodeId".',
-        );
-      }
-    } else {
-      if (explicitSessionId != null) {
-        if (!_hasLocalSession(explicitSessionId)) {
-          return PdaMcpToolResult.error(
-            HttpStatus.notFound,
-            'Local session "$explicitSessionId" not found.',
-          );
-        }
-        targetSessionId = explicitSessionId;
-      } else if (cleanCallerSessionId != null) {
-        if (!_hasLocalSession(cleanCallerSessionId)) {
-          return PdaMcpToolResult.error(
-            HttpStatus.badRequest,
-            'Caller session "$cleanCallerSessionId" does not exist on this device. '
-            'Pass a valid local "sessionId".',
-          );
-        }
-        targetSessionId = cleanCallerSessionId;
-      } else {
-        return PdaMcpToolResult.error(
-          HttpStatus.badRequest,
-          'Argument "sessionId" is required when invoked without a caller session context.',
-        );
-      }
-    }
+    final target = _resolveReasoningTargetSession(
+      args,
+      nodeId: nodeId,
+      callerSessionId: callerSessionId,
+      isRemoteFallback: isRemoteFallback,
+    );
+    if (target.error != null) return target.error!;
+    final targetSessionId = target.sessionId!;
 
     final hasEffortArg = args.containsKey('effort') && args['effort'] != null;
     String? requestedEffort;
-    var numericOrBoolZeroRequested = false;
+    var literalZeroRequested = false;
     if (hasEffortArg) {
-      final rawEffort = args['effort'];
-      if (rawEffort is num && rawEffort == 0) {
-        numericOrBoolZeroRequested = true;
-      } else if (rawEffort is bool && rawEffort == false) {
-        numericOrBoolZeroRequested = true;
-      } else if (rawEffort is! String || rawEffort.trim().isEmpty) {
+      final raw = args['effort'];
+      if ((raw is num && raw == 0) || (raw is bool && raw == false)) {
+        literalZeroRequested = true;
+      } else if (raw is! String || raw.trim().isEmpty) {
         return PdaMcpToolResult.error(
           HttpStatus.badRequest,
           'Argument "effort" must be a non-empty string when provided.',
         );
       } else {
-        requestedEffort = rawEffort.trim();
+        requestedEffort = raw.trim();
       }
     }
 
@@ -365,28 +313,26 @@ extension _PdaMcpReasoningEffort on PdaMcpServer {
     );
     final option = findReasoningEffortOption(configOptions);
     if (option == null) {
-      return PdaMcpToolResult(
+      if (isRemoteFallback && !_hasSessionOnNode(nodeId, targetSessionId)) {
+        return PdaMcpToolResult.error(
+          HttpStatus.notFound,
+          'Remote session "$targetSessionId" not found on "$nodeId".',
+        );
+      }
+      return _effortError(
         statusCode: HttpStatus.unprocessableEntity,
-        body: <String, Object?>{
-          'ok': false,
-          'reason': 'unsupported',
-          'nodeId': nodeId,
-          'sessionId': targetSessionId,
-          'error':
-              'Session "$targetSessionId" does not expose a reasoning effort config option.',
-        },
+        reason: 'unsupported',
+        nodeId: nodeId,
+        sessionId: targetSessionId,
+        error:
+            'Session "$targetSessionId" does not expose a reasoning effort config option.',
       );
     }
 
     final allowedChoices = option.options
-        .where(
-          (choice) =>
-              !isDisablingReasoningEffort(choice.value, label: choice.name),
-        )
+        .where((c) => !isDisablingReasoningEffort(c.value, label: c.name))
         .toList(growable: false);
-    final available = allowedChoices
-        .map((choice) => choice.value)
-        .toList(growable: false);
+    final available = allowedChoices.map((c) => c.value).toList(growable: false);
 
     // Read-only query mode when `effort` is omitted.
     if (!hasEffortArg) {
@@ -401,132 +347,81 @@ extension _PdaMcpReasoningEffort on PdaMcpServer {
     }
 
     // Safe lower bound: reject disabling / zero-reasoning values explicitly.
-    if (numericOrBoolZeroRequested ||
-        isDisablingReasoningEffort(requestedEffort!)) {
-      return PdaMcpToolResult(
+    if (literalZeroRequested || isDisablingReasoningEffort(requestedEffort!)) {
+      return _effortError(
         statusCode: HttpStatus.badRequest,
-        body: <String, Object?>{
-          'ok': false,
-          'reason': 'lower_bound_rejected',
-          'nodeId': nodeId,
-          'sessionId': targetSessionId,
-          'optionId': option.id,
-          'current': option.currentValue,
-          'available': available,
-          'error':
-              'Disabling reasoning effort ("${requestedEffort ?? args['effort']}") is not allowed. '
-              'Choose "low" (or the lowest non-off tier) or above.',
-        },
+        reason: 'lower_bound_rejected',
+        nodeId: nodeId,
+        sessionId: targetSessionId,
+        optionId: option.id,
+        current: option.currentValue,
+        available: available,
+        error:
+            'Disabling reasoning effort ("${requestedEffort ?? args['effort']}") is not allowed. '
+            'Choose "low" (or the lowest non-off tier) or above.',
       );
     }
 
     if (allowedChoices.isEmpty) {
-      return PdaMcpToolResult(
+      return _effortError(
         statusCode: HttpStatus.unprocessableEntity,
-        body: <String, Object?>{
-          'ok': false,
-          'reason': 'unsupported',
-          'nodeId': nodeId,
-          'sessionId': targetSessionId,
-          'optionId': option.id,
-          'error':
-              'Session "$targetSessionId" exposes no non-off reasoning effort values.',
-        },
+        reason: 'unsupported',
+        nodeId: nodeId,
+        sessionId: targetSessionId,
+        optionId: option.id,
+        error:
+            'Session "$targetSessionId" exposes no non-off reasoning effort values.',
       );
     }
 
-    // Resolve exact value (case-sensitive -> case-insensitive), exact display
-    // label, or canonical tier (`low`, `medium`, `high`, `xhigh`).
-    HubRemoteConfigChoice? matchedChoice;
-    final lowerReq = requestedEffort.toLowerCase();
-
-    for (final choice in option.options) {
-      if (choice.value == requestedEffort) {
-        matchedChoice = choice;
-        break;
-      }
-    }
-    if (matchedChoice == null) {
-      for (final choice in option.options) {
-        if (choice.value.trim().toLowerCase() == lowerReq) {
-          matchedChoice = choice;
-          break;
-        }
-      }
-    }
-    if (matchedChoice == null) {
-      for (final choice in option.options) {
-        if (choice.name.trim().toLowerCase() == lowerReq) {
-          matchedChoice = choice;
-          break;
-        }
-      }
-    }
-    if (matchedChoice != null &&
-        isDisablingReasoningEffort(
-          matchedChoice.value,
-          label: matchedChoice.name,
-        )) {
-      return PdaMcpToolResult(
+    var matched = _findExactChoice(option.options, requestedEffort);
+    if (matched != null &&
+        isDisablingReasoningEffort(matched.value, label: matched.name)) {
+      return _effortError(
         statusCode: HttpStatus.badRequest,
-        body: <String, Object?>{
-          'ok': false,
-          'reason': 'lower_bound_rejected',
-          'nodeId': nodeId,
-          'sessionId': targetSessionId,
-          'optionId': option.id,
-          'current': option.currentValue,
-          'available': available,
-          'error':
-              'Disabling reasoning effort ("${matchedChoice.value}") is not allowed. '
-              'Choose "low" (or the lowest non-off tier) or above.',
-        },
+        reason: 'lower_bound_rejected',
+        nodeId: nodeId,
+        sessionId: targetSessionId,
+        optionId: option.id,
+        current: option.currentValue,
+        available: available,
+        error:
+            'Disabling reasoning effort ("${matched.value}") is not allowed. '
+            'Choose "low" (or the lowest non-off tier) or above.',
       );
     }
-
-    if (matchedChoice == null) {
-      final canonical = _canonicalTierFor(requestedEffort);
-      if (canonical != null) {
-        matchedChoice = _matchCanonicalChoice(allowedChoices, canonical);
-      }
-    }
-
-    if (matchedChoice == null) {
-      return PdaMcpToolResult(
+    matched ??= _matchCanonicalChoice(allowedChoices, requestedEffort);
+    if (matched == null) {
+      return _effortError(
         statusCode: HttpStatus.badRequest,
-        body: <String, Object?>{
-          'ok': false,
-          'reason': 'invalid_effort',
-          'nodeId': nodeId,
-          'sessionId': targetSessionId,
-          'optionId': option.id,
-          'current': option.currentValue,
-          'available': available,
-          'error':
-              'Unsupported reasoning effort "$requestedEffort" for option "${option.id}". '
-              'Available values: ${available.join(', ')}.',
-        },
+        reason: 'invalid_effort',
+        nodeId: nodeId,
+        sessionId: targetSessionId,
+        optionId: option.id,
+        current: option.currentValue,
+        available: available,
+        error:
+            'Unsupported reasoning effort "$requestedEffort" for option "${option.id}". '
+            'Available values: ${available.join(', ')}.',
       );
     }
 
     final previous = option.currentValue;
-    final targetValue = matchedChoice.value;
-    final changed = targetValue != previous;
-
-    if (changed) {
-      try {
-        await delegate.setSessionConfigOption(
-          nodeId: nodeId,
-          sessionId: targetSessionId,
-          configId: option.id,
-          value: targetValue,
-        );
-      } catch (err) {
-        return PdaMcpToolResult.error(
-          HttpStatus.badGateway,
-          'Failed updating reasoning effort on "$targetSessionId": $err',
-        );
-      }
+    final targetValue = matched.value;
+    // Always dispatch idempotent `session.config.set` so cold/cached options or
+    // pre-delta consecutive calls never silently no-op on the live engine.
+    try {
+      await delegate.setSessionConfigOption(
+        nodeId: nodeId,
+        sessionId: targetSessionId,
+        configId: option.id,
+        value: targetValue,
+      );
+    } catch (err) {
+      return PdaMcpToolResult.error(
+        HttpStatus.badGateway,
+        'Failed updating reasoning effort on "$targetSessionId": $err',
+      );
     }
 
     return PdaMcpToolResult.ok(<String, Object?>{
@@ -536,7 +431,7 @@ extension _PdaMcpReasoningEffort on PdaMcpServer {
       'optionId': option.id,
       'previous': previous,
       'current': targetValue,
-      'changed': changed,
+      'changed': targetValue != previous,
       'available': available,
     });
   }

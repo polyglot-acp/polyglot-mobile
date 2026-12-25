@@ -512,18 +512,27 @@ extension PdaControllerPrompts on PdaController {
     required String configId,
     required String value,
   }) async {
-    if (isLocalNode(nodeId)) {
+    final cleanNodeId = nodeId.trim();
+    final cleanSessionId = sessionId.trim();
+    final cleanConfigId = configId.trim();
+    if (isLocalNode(cleanNodeId)) {
       await _requireLocalAcpd().setSessionConfig(
-        sessionId: sessionId,
-        configId: configId,
+        sessionId: cleanSessionId,
+        configId: cleanConfigId,
         value: value,
       );
-      return;
+    } else {
+      await _transport.setRemoteSessionConfig(
+        nodeId: cleanNodeId,
+        sessionId: cleanSessionId,
+        configId: cleanConfigId,
+        value: value,
+      );
     }
-    await _transport.setRemoteSessionConfig(
-      nodeId: nodeId,
-      sessionId: sessionId,
-      configId: configId,
+    _recordAckedConfigOverride(
+      nodeId: cleanNodeId,
+      sessionId: cleanSessionId,
+      configId: cleanConfigId,
       value: value,
     );
   }

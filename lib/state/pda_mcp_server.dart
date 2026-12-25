@@ -222,6 +222,7 @@ final class PdaMcpServer {
       toolName: clean,
       args: args,
       callerSessionId: callerSessionId,
+      allowRemoteRouting: false,
     );
   }
   bool get isPhoneUseExposed => phoneUseService?.isEnabled == true;
