@@ -201,4 +201,71 @@ extension PdaControllerSessionActions on PdaController {
     _syncKeepAliveWorkload();
     _notifyNodesChanged();
   }
+
+  /// Returns the live or cached ACP `configOptions` for `(nodeId, sessionId)`
+  /// without mutating state.
+  ///
+  /// Resolution order mirrors the session UI: live subscribed mirror ->
+  /// persisted local session record -> provider-level cached config options.
+  List<HubRemoteConfigOption> sessionConfigOptionsFor(
+    String nodeId,
+    String sessionId,
+  ) {
+    final cleanNodeId = nodeId.trim();
+    final cleanSessionId = sessionId.trim();
+    if (cleanNodeId.isEmpty || cleanSessionId.isEmpty) {
+      return const <HubRemoteConfigOption>[];
+    }
+
+    final mirror = _mirrors.mirrorFor(cleanNodeId, cleanSessionId);
+    if (mirror != null && mirror.configOptions.isNotEmpty) {
+      return mirror.configOptions;
+    }
+
+    if (isLocalNode(cleanNodeId)) {
+      final rec = _localAcpd?.sessionStore.records[cleanSessionId];
+      if (rec != null && rec.configOptions.isNotEmpty) {
+        return List<HubRemoteConfigOption>.unmodifiable(
+          rec.configOptions.map(HubRemoteConfigOption.fromJson),
+        );
+      }
+    }
+
+    var agentId = mirror?.header?.agentId.trim() ?? '';
+    if (agentId.isEmpty && isLocalNode(cleanNodeId)) {
+      agentId =
+          _localAcpd?.sessionStore.records[cleanSessionId]?.agentId.trim() ??
+          '';
+    }
+    if (agentId.isEmpty) {
+      final node = nodeById(cleanNodeId);
+      if (node != null) {
+        for (final s in node.sessions) {
+          if (s.id == cleanSessionId) {
+            agentId = s.agentId.trim();
+            break;
+          }
+        }
+      }
+    }
+    if (agentId.isNotEmpty) {
+      return cachedConfigOptionsForAgent(cleanNodeId, agentId);
+    }
+    return const <HubRemoteConfigOption>[];
+  }
+
+  /// Applies an ACP session config option (`thought_level`, `model`, `mode`,
+  /// etc.) on `(nodeId, sessionId)` using Last-Write-Wins semantics across
+  /// both local `acpd-ffi` and remote Relay nodes.
+  Future<void> setSessionConfigOption({
+    required String nodeId,
+    required String sessionId,
+    required String configId,
+    required String value,
+  }) => setSessionConfig(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    configId: configId,
+    value: value,
+  );
 }

@@ -200,6 +200,7 @@ void main() {
           'polyglot_send_to_session',
           'polyglot_create_session',
           'polyglot_set_cot_visibility',
+          'polyglot_set_reasoning_effort',
         ]),
       );
 

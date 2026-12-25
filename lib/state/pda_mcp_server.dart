@@ -17,6 +17,7 @@ import 'rich_inline_capabilities.dart';
 
 part 'pda_mcp_app_dispatch.dart';
 part 'pda_mcp_phone_use.dart';
+part 'pda_mcp_reasoning_effort.dart';
 part 'pda_mcp_session_handlers.dart';
 
 /// Structured response returned by [PdaMcpDelegate] handlers and serialized
@@ -60,8 +61,21 @@ abstract interface class PdaMcpDelegate {
   Map<String, LocalSessionRecord> get localSessionRecords;
 
   RemoteSessionMirror? mirrorFor(String nodeId, String sessionId);
+  List<HubRemoteConfigOption> sessionConfigOptionsFor(
+    String nodeId,
+    String sessionId,
+  );
   List<Map<String, Object?>> planFor(String nodeId, String sessionId);
   void updateLocalPlan(String sessionId, List<Map<String, Object?>> steps);
+
+  /// Updates an ACP session config option (`thought_level`, `reasoning_effort`,
+  /// etc.) on [nodeId] / [sessionId] using Last-Write-Wins semantics.
+  Future<void> setSessionConfigOption({
+    required String nodeId,
+    required String sessionId,
+    required String configId,
+    required String value,
+  });
 
   Future<void> addLocalProject({required String rootPath, String? name});
 

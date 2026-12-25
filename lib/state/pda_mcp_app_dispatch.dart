@@ -206,6 +206,12 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
         return _sendToLocalSession(args, callerSessionId: callerSessionId);
       case 'polyglot_set_cot_visibility':
         return _setLocalCotVisibility(args, callerSessionId: callerSessionId);
+      case 'polyglot_set_reasoning_effort':
+        return _handleReasoningEffort(
+          args,
+          nodeId: kLocalPhoneNodeId,
+          callerSessionId: callerSessionId,
+        );
       case 'polyglot_set_ui_mode':
         return _setLocalUiMode(args);
       case 'polyglot_update_project':
@@ -425,6 +431,7 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
     'polyglot_branch_fanout',
     'polyglot_branch_return',
     'polyglot_branch_peek',
+    'polyglot_set_reasoning_effort',
   }.contains(toolName);
 
   static String? _extractSessionIdArg(Map<String, Object?> args) {
@@ -497,8 +504,18 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
     final fallbackEligible =
         errorMsg.contains('local_api_unavailable') ||
         errorMsg.contains('unknown_tool') ||
+        errorMsg.contains('Unknown tool') ||
+        errorMsg.contains('Unknown Polyglot MCP tool') ||
         errorMsg.contains('Local Polyglot API service is unavailable');
 
+    if (fallbackEligible && toolName == 'polyglot_set_reasoning_effort') {
+      return _handleReasoningEffort(
+        forwardedArgs,
+        nodeId: nodeId,
+        callerSessionId: callerSessionId,
+        isRemoteFallback: true,
+      );
+    }
     if (fallbackEligible && toolName == 'polyglot_read_session') {
       final sid = _extractSessionIdArg(forwardedArgs);
       if (sid != null) {

@@ -67,6 +67,18 @@ final class FakeMcpDelegate implements PdaMcpDelegate {
   Map<String, LocalSessionRecord> localSessionRecords;
 
   final Map<String, RemoteSessionMirror> _mirrors;
+  final Map<String, List<HubRemoteConfigOption>> sessionConfigOptions =
+      <String, List<HubRemoteConfigOption>>{};
+  final List<({String nodeId, String sessionId, String configId, String value})>
+  configOptionCalls =
+      <({String nodeId, String sessionId, String configId, String value})>[];
+  Future<void> Function({
+    required String nodeId,
+    required String sessionId,
+    required String configId,
+    required String value,
+  })?
+  setSessionConfigHandler;
   final Map<String, List<Map<String, Object?>>> _plans =
       <String, List<Map<String, Object?>>>{};
   final List<({String sessionId, String prompt})> sentLocalPrompts =
@@ -93,6 +105,81 @@ final class FakeMcpDelegate implements PdaMcpDelegate {
   @override
   RemoteSessionMirror? mirrorFor(String nodeId, String sessionId) =>
       _mirrors['$nodeId::$sessionId'];
+
+  @override
+  List<HubRemoteConfigOption> sessionConfigOptionsFor(
+    String nodeId,
+    String sessionId,
+  ) {
+    final key = '$nodeId::$sessionId';
+    final explicit = sessionConfigOptions[key];
+    if (explicit != null) return explicit;
+    final mirror = _mirrors[key];
+    if (mirror != null && mirror.configOptions.isNotEmpty) {
+      return mirror.configOptions;
+    }
+    if (nodeId == kLocalPhoneNodeId) {
+      final rec = localSessionRecords[sessionId];
+      if (rec != null && rec.configOptions.isNotEmpty) {
+        return List<HubRemoteConfigOption>.unmodifiable(
+          rec.configOptions.map(HubRemoteConfigOption.fromJson),
+        );
+      }
+    }
+    return const <HubRemoteConfigOption>[];
+  }
+
+  @override
+  Future<void> setSessionConfigOption({
+    required String nodeId,
+    required String sessionId,
+    required String configId,
+    required String value,
+  }) async {
+    configOptionCalls.add((
+      nodeId: nodeId,
+      sessionId: sessionId,
+      configId: configId,
+      value: value,
+    ));
+    if (setSessionConfigHandler != null) {
+      await setSessionConfigHandler!(
+        nodeId: nodeId,
+        sessionId: sessionId,
+        configId: configId,
+        value: value,
+      );
+      return;
+    }
+    final key = '$nodeId::$sessionId';
+    final existing = sessionConfigOptions[key];
+    if (existing != null) {
+      sessionConfigOptions[key] = existing
+          .map(
+            (opt) => opt.id == configId
+                ? HubRemoteConfigOption(
+                    id: opt.id,
+                    name: opt.name,
+                    category: opt.category,
+                    description: opt.description,
+                    currentValue: value,
+                    options: opt.options,
+                  )
+                : opt,
+          )
+          .toList(growable: false);
+    }
+    if (nodeId == kLocalPhoneNodeId) {
+      final rec = localSessionRecords[sessionId];
+      if (rec != null) {
+        for (final opt in rec.configOptions) {
+          if (opt['id'] == configId) {
+            opt['currentValue'] = value;
+          }
+        }
+      }
+    }
+  }
 
   @override
   List<Map<String, Object?>> planFor(String nodeId, String sessionId) =>

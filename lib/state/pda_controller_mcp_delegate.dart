@@ -46,6 +46,12 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
       _controller.mirrorFor(nodeId, sessionId);
 
   @override
+  List<HubRemoteConfigOption> sessionConfigOptionsFor(
+    String nodeId,
+    String sessionId,
+  ) => _controller.sessionConfigOptionsFor(nodeId, sessionId);
+
+  @override
   List<Map<String, Object?>> planFor(String nodeId, String sessionId) =>
       _controller.runtimeStateFor(nodeId, sessionId).plan;
 
@@ -54,6 +60,19 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
     _controller._mirrors.updatePlan(kLocalPhoneNodeId, sessionId, steps);
     _controller._localAcpd?.sessionStore.recordPlanUpdate(sessionId, steps);
   }
+
+  @override
+  Future<void> setSessionConfigOption({
+    required String nodeId,
+    required String sessionId,
+    required String configId,
+    required String value,
+  }) => _controller.setSessionConfigOption(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    configId: configId,
+    value: value,
+  );
 
   @override
   Future<void> addLocalProject({required String rootPath, String? name}) =>
