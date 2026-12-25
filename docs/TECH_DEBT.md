@@ -14,12 +14,14 @@ Living tracker for intentional shortcuts, verified operational limits, and archi
 | Wave | ID | Title | Repo(s) | Exclusive Write-Set (Lock Domain) | Depends On | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Upstream** | `TD-001` | Background Keep-Alive OEM & Upstream Timer Limits | `polyglot-mobile` / Upstream | OS / Provider ACP boundaries | — | `boundary` |
-| **Wave 0** | `TD-009` | Closed Design & Motion Tokens + Spatial Primitives | `polyglot-mobile` | `lib/ui/sky_islands/*` *(new files only)* | Prototype sign-off | `ready` |
-| **Wave 0** | `TD-003` | Per-Session `polyglot_set_reasoning_effort` MCP | `polyglot-mobile` | `lib/state/pda_mcp_*`, `pda_controller_session_actions.dart` | — | `ready` |
-| **Wave 0** | `TD-004a` | Shared `PolyglotToolPresenter` & Desktop Portals | `polyglot-client` | `packages/polyglot_ui_kit/*`, desktop tool cards | — | `ready` |
-| **Wave 0** | `TD-002a` | Non-Blocking Child Async Push (`orchestration.child_completed`) | `polyglot-acpd`, `polyglot-server` | Rust/Go orchestration & hub wire events | — | `ready` |
-| **Wave 1** | `TD-005` + `TD-006` + `TD-007` + `TD-008a` | **ChatScreen Main-Flow Bundle:** Spatial Header/Composer, `ROOM↔STUDIO` CoT Absorption, Retire Legacy Quote, Mechanical Effort Lever | `polyglot-mobile` | `lib/ui/chat_screen*.dart`, `chat_floating_header.dart`, `morphing_bubble_dock.dart`, `code_quick_bar.dart`, `room_quote_strip.dart`, `pda_settings_store.dart` | `TD-009` | `blocked` |
-| **Wave 1** | `TD-004b` | Mobile Semantic MCP Chips & Clickable Session Portals | `polyglot-mobile` | `pubspec.yaml` (`polyglot_ui_kit` ref), `room_action_whitelist.dart`, `activity_step_group_card.dart`, `transcript_entry_card.dart` | `TD-004a` | `blocked` |
+| **Wave 0** | `TD-009` | Closed Design & Motion Tokens + Spatial Primitives (ADR 0014) | `polyglot-mobile` | `lib/ui/sky_islands/*` *(new files only)* | ADR 0014 | `in_progress` |
+| **Wave 0** | `TD-003` | Per-Session `polyglot_set_reasoning_effort` MCP | `polyglot-mobile` | `lib/state/pda_mcp_*`, `pda_controller_session_actions.dart` | — | `done (PR #21)` |
+| **Wave 0** | `TD-004a` | Shared `PolyglotToolPresenter` & Desktop Portals | `polyglot-client` | `packages/polyglot_ui_kit/*`, desktop tool cards | — | `done (PR #35)` |
+| **Wave 0** | `TD-002a` | Non-Blocking Child Async Push (`orchestration.child_completed`) | `polyglot-acpd`, `polyglot-server` | Rust/Go orchestration & hub wire events | — | `in_review` |
+| **Wave 1** | `TD-005` + `TD-006` + `TD-007` + `TD-008a` | **ChatScreen Main-Flow Bundle (ADR 0014):** Spatial Header/Composer, `ROOM↔STUDIO` CoT Absorption, Retire Legacy Quote, Mechanical Effort Lever | `polyglot-mobile` | `lib/ui/chat_screen*.dart`, `chat_floating_header.dart`, `morphing_bubble_dock.dart`, `code_quick_bar.dart`, `room_quote_strip.dart`, `pda_settings_store.dart` | `TD-009` | `blocked` |
+| **Wave 1** | `TD-004b` | Mobile Semantic MCP Chips & Clickable Session Portals | `polyglot-mobile` | `pubspec.yaml` (`polyglot_ui_kit` ref), `room_action_whitelist.dart`, `activity_step_group_card.dart`, `transcript_entry_card.dart` | `TD-004a` | `in_progress` |
+| **Wave 1** | `TD-010` | Structured `ask_question` Elicitation & Fast `Approval` Altitude-2 Island | `polyglot-mobile` | `lib/ui/widgets/approval_sheet_card.dart` | `TD-009` *(or hotfix anytime)* | `in_progress` |
+| **Wave 1** | `TD-011` | Responsive Wide Markdown Table Auto-Pivot & Sticky-Col Lightbox | `polyglot-mobile` | `lib/ui/widgets/rich_inline_markdown.dart`, `assistant_markdown_blocks.dart` | — | `in_progress` |
 | **Wave 2** | `TD-002b` | Mobile Non-Blocking Composer & `⚡ N running` Fleet Drawer | `polyglot-mobile` | `pda_controller_prompts.dart`, `pda_session_mirror_reducer.dart`, composer fleet drawer | `TD-002a`, Wave 1 Bundle | `blocked` |
 | **Wave 2** | `TD-008b` | Card-Collision `EngineProfile` Preset Forging (`Neon · Low`, etc.) | `polyglot-mobile` | `lib/ui/sky_islands/*`, profile store | Wave 1 Bundle | `backlog` |
 
@@ -58,8 +60,8 @@ Living tracker for intentional shortcuts, verified operational limits, and archi
 - **Wave:** Wave 0 (independent)
 - **Repo & Write-Set:** `polyglot-mobile` (`lib/state/pda_mcp_tool_definitions.dart`, `lib/state/pda_mcp_app_dispatch.dart`, `lib/state/pda_controller_session_actions.dart`, `test/pda_mcp_server_test.dart`)
 - **Gap:** `polyglot_app` has no allowlisted per-session `reasoning_effort` switcher, keeping casual chat locked at high effort and preventing agents from dialing effort up/down across task phases.
-- **Target:** Add session-scoped `polyglot_set_reasoning_effort` wrapping `setSessionConfigOption`, enforcing a safe lower bound (`low`, never `none/off`), honoring manual user overrides, and resetting cleanly per session.
-- **Done Gate:** MCP schema/dispatch contract tests + manual-override precedence test pass.
+- **Target:** Add session-scoped `polyglot_set_reasoning_effort` wrapping `setSessionConfigOption`, enforcing a safe lower bound (`low`, never `none/off`), using simple **Last-Write-Wins** semantics (no hidden manual-lock state; user UI controls and agent calls overwrite cleanly), and resetting per session.
+- **Done Gate:** MCP schema/dispatch contract tests + Last-Write-Wins local/relay parity tests pass.
 
 ---
 
@@ -92,7 +94,7 @@ Living tracker for intentional shortcuts, verified operational limits, and archi
 
 #### `TD-005` — Sky Islands Main-Flow Overhaul: Header & Bottom Composer De-Cluttering
 - **Write-Set:** `lib/ui/chat_screen.dart`, `lib/ui/chat_screen_composer.dart`, `lib/ui/widgets/chat_floating_header.dart`, `lib/ui/widgets/morphing_bubble_dock.dart`, `lib/ui/widgets/code_quick_bar.dart`
-- **Target:** Replace legacy header/composer chrome and permanent stacks of small composer pills (`Queue`, provider/model chips, shortcut strips) with the `TD-009` top spatial island + borderless `SETTINGS` cluster, restoring a spacious single-capsule darkroom composer on `360dp`.
+- **Target:** Replace legacy header/composer chrome and permanent stacks of small composer pills (`Queue`, provider/model chips, shortcut strips) with the `TD-009` top spatial island + borderless `SETTINGS` cluster, restore a spacious single-capsule darkroom composer on `360dp`, and wire direct **2D floating card / note → Composer Dock magnetic lip** attachment (plus 1D queue drag-to-composer atomic edit swap per ADR 0014).
 
 #### `TD-006` — Widen `ROOM` vs. `STUDIO` Separation & Absorb Standalone CoT Toggle
 - **Write-Set:** `lib/ui/chat_screen.dart`, `lib/state/pda_settings_store.dart`, `lib/state/pda_mcp_app_dispatch.dart`
@@ -109,6 +111,28 @@ Living tracker for intentional shortcuts, verified operational limits, and archi
 - **Architecture:** Keep runtime axes orthogonal & ACP-driven (`provider` = harness/handoff, `model` = weights, `reasoningEffort?` = optional hot-swappable `configOption`), while exposing a cohesive user-facing `EngineProfile` concept.
 - **`TD-008a` (Wave 1 Bundle):** Wire the `TD-009` omnidirectional mechanical effort lever + parametric N-shard model fission inside borderless `SETTINGS` for fast single-swipe switching (`lib/ui/chat_screen.dart`, `lib/state/pda_controller_session_actions.dart`).
 - **`TD-008b` (Wave 2 Backlog):** Add low-frequency card-collision preset forging (colliding model + effort cards to pin reusable `Neon · Low` / `Codex · High` profiles), reusing the shared floating-card fusion primitive.
+
+---
+
+### `TD-010` — Structured `ask_question` Elicitation & Fast `Approval` Altitude-2 Island (ADR 0014)
+- **Wave:** Wave 1 (independent write-set; can also hotfix ahead of Wave 1)
+- **Repo & Write-Set:** `polyglot-mobile` (`lib/ui/widgets/approval_sheet_card.dart`, `test/`)
+- **Observed device bug:** `_buildQuestionBody` in `approval_sheet_card.dart` only reads `q['message']` (e.g. `"The agent has 4 questions."`) and renders a single plain `TextField`, dropping all structured multiple-choice questions/options even though `packages/polyglot_core/lib/src/models/user_question.dart` already defines the canonical schema. In addition, permission approvals lack an inline `Enable Bypass` shortcut when the user realizes `Bypass Permissions` was left off.
+- **Target:**
+  1. Parse and render structured multi-question / multiple-choice elicitation cards cleanly on `360×792dp` (reusing `polyglot_core`'s `user_question.dart` contract), falling back to free-text only when no schema is provided.
+  2. Upgrade `ApprovalSheetCard` into an Altitude-2 `SkyIslandSurface` interruption island (per ADR 0014) where **`Allow Always`** is the primary dual-action hero (**tap** = allow always; **light flick** = escalate to **`Enable Bypass`** and approve in one motion), while **`Allow Once`** and **`Deny`** stay lower-weight secondary actions (complementing the 4-way 3D Flip Tile for `BYPASS PERMISSIONS` in `SETTINGS`).
+- **Done Gate:** Multi-question submit/decline/cancel contract tests + `360×792` layout gate pass.
+
+---
+
+### `TD-011` — Responsive Wide Markdown Table Auto-Pivot & Sticky-Column Fullscreen Lightbox
+- **Wave:** Wave 1 (independent write-set; zero overlap with `chat_screen*.dart`)
+- **Repo & Write-Set:** `polyglot-mobile` (`lib/ui/widgets/rich_inline_markdown.dart`, `lib/ui/widgets/assistant_markdown_blocks.dart`, `test/`)
+- **Observed device UX gap:** `rich_inline_markdown.dart` currently renders all Markdown tables with bare `TableOverflow.scroll`. On `360dp` narrow phones, wide `4+`-column tables force tedious horizontal panning where Column 1 row titles scroll off-screen.
+- **Target:**
+  1. Keep `2–3` column tables compact inline; automatically pivot **`4+` column wide tables** on narrow viewports (`< 420dp`) into clean stacked vertical row cards (Column 1 as card title, non-empty columns as `Header: Value` pairs, omitting `—` empty cells).
+  2. Attach a lightweight top-right `Table View` buoy that opens a pinch-zoomable fullscreen 2D grid with a **frozen sticky first column** (reusing the image lightbox interaction pattern).
+- **Done Gate:** `360×792` narrow-viewport zero-overflow widget tests for both narrow (`<=3` cols) and wide (`>=4` cols) tables pass.
 
 ---
 
