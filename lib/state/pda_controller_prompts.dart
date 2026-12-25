@@ -515,6 +515,11 @@ extension PdaControllerPrompts on PdaController {
     final cleanNodeId = nodeId.trim();
     final cleanSessionId = sessionId.trim();
     final cleanConfigId = configId.trim();
+    final writeEpoch = _beginConfigWrite(
+      nodeId: cleanNodeId,
+      sessionId: cleanSessionId,
+      configId: cleanConfigId,
+    );
     if (isLocalNode(cleanNodeId)) {
       await _requireLocalAcpd().setSessionConfig(
         sessionId: cleanSessionId,
@@ -529,11 +534,13 @@ extension PdaControllerPrompts on PdaController {
         value: value,
       );
     }
-    _recordAckedConfigOverride(
+    _finishConfigWrite(
       nodeId: cleanNodeId,
       sessionId: cleanSessionId,
       configId: cleanConfigId,
       value: value,
+      preMirrorOpts: writeEpoch.mirrorOpts,
+      generation: writeEpoch.generation,
     );
   }
 

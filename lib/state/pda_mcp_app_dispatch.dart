@@ -422,9 +422,9 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
   static ({String? sessionId, PdaMcpToolResult? error})
   _parseExplicitSessionIdArgs(Map<String, Object?> args) {
     String? explicitSessionId;
-    if (args.containsKey('sessionId')) {
-      final raw = args['sessionId'];
-      if (raw is! String || raw.trim().isEmpty) {
+    final rawSid = args['sessionId'];
+    if (rawSid != null) {
+      if (rawSid is! String || rawSid.trim().isEmpty) {
         return (
           sessionId: null,
           error: PdaMcpToolResult.error(
@@ -433,11 +433,11 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
           ),
         );
       }
-      explicitSessionId = raw.trim();
+      explicitSessionId = rawSid.trim();
     }
-    if (args.containsKey('id')) {
-      final raw = args['id'];
-      if (raw is! String || raw.trim().isEmpty) {
+    final rawId = args['id'];
+    if (rawId != null) {
+      if (rawId is! String || rawId.trim().isEmpty) {
         return (
           sessionId: null,
           error: PdaMcpToolResult.error(
@@ -446,7 +446,7 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
           ),
         );
       }
-      final trimmedId = raw.trim();
+      final trimmedId = rawId.trim();
       if (explicitSessionId != null && explicitSessionId != trimmedId) {
         return (
           sessionId: null,
@@ -461,18 +461,8 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
     return (sessionId: explicitSessionId, error: null);
   }
 
-  static String? _extractSessionIdArg(Map<String, Object?> args) {
-    final rawId = args['id'];
-    final rawSid = args['sessionId'];
-    final idStr = rawId is String && rawId.trim().isNotEmpty
-        ? rawId.trim()
-        : null;
-    final sidStr = rawSid is String && rawSid.trim().isNotEmpty
-        ? rawSid.trim()
-        : null;
-    if (idStr != null && sidStr != null && idStr != sidStr) return null;
-    return idStr ?? sidStr;
-  }
+  static String? _extractSessionIdArg(Map<String, Object?> args) =>
+      _parseExplicitSessionIdArgs(args).sessionId;
 
   bool _hasLocalSession(String sessionId) {
     if (delegate.localSessionRecords.containsKey(sessionId)) return true;

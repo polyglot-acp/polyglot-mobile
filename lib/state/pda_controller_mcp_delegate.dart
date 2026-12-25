@@ -67,7 +67,7 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
     required String sessionId,
     required String configId,
     required String value,
-  }) => _controller.setSessionConfigOption(
+  }) => _controller.setSessionConfig(
     nodeId: nodeId,
     sessionId: sessionId,
     configId: configId,

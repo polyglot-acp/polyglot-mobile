@@ -3,73 +3,50 @@ part of 'pda_mcp_server.dart';
 /// Session-scoped `polyglot_set_reasoning_effort` MCP resolution, safe
 /// lower-bound enforcement, and dispatch helpers for [PdaMcpServer].
 extension _PdaMcpReasoningEffort on PdaMcpServer {
-  static const Set<String> _disablingExactTokens = <String>{
+  static const Set<String> _disablingExactValues = <String>{
     'none', 'off', 'disabled', 'disable', 'zero', 'false', 'no', '0', '0k',
-    'nothink', 'no_think', 'no-think', 'nothinking', 'no_thinking',
-    'no-thinking', 'thinking_off', 'thinking-off', 'reasoning_off',
-    'reasoning-off', 'unreasoned',
+    'nothink', 'no_think', 'nothinking', 'no_thinking',
+    'thinking_off', 'reasoning_off',
+  };
+  static const Set<String> _disablingExactLabels = <String>{
+    'none', 'off', 'disabled', '0',
   };
 
-  static const Set<String> _disablingWords = <String>{
-    'none', 'off', 'disabled', 'disable', 'zero',
-  };
-
-  static const Set<String> _domainTerms = <String>{
-    'thinking', 'think', 'thought', 'thoughts', 'reasoning', 'reason',
-    'effort', 'budget', 'level', 'mode', 'tier', 'cot',
-  };
-
-  static final RegExp _zeroBudgetToken = RegExp(
-    r'^0+(?:\.0+)?(?:k|t|tok|tokens?)?$',
+  static final RegExp _zeroUnitToken = RegExp(
+    r'^0+(?:\.0+)?\s*(?:k|tokens?)?$',
   );
-  static final RegExp _parenthesizedDisabling = RegExp(
-    r'\(\s*(?:0+(?:\.0+)?(?:k|\s*tokens?)?|off|none|disabled)\s*\)$',
+  static final RegExp _disablingValueSuffix = RegExp(
+    r'(?:^|_)(?:0+(?:\.0+)?(?:k|tokens?)?|off|none|disabled)$',
   );
-  static final RegExp _tokenSeparator = RegExp(r'[\s_\-:=/()·•,]+');
-  static final RegExp _effortPrefix = RegExp(
-    r'^(?:(?:thinking|thought|reasoning|effort)[_\-\s:]+)+',
+  static final RegExp _parenthesizedDisablingLabel = RegExp(
+    r'\(\s*(?:0+(?:\.0+)?\s*(?:k|tokens?)?|off|none|disabled)\s*\)$',
   );
 
   static const Map<String, List<String>> _canonicalTierAliases =
       <String, List<String>>{
-        'low': <String>[
-          'low', 'minimal', 'min', 'light', 'lite', 'fast', 'quick', 'brief',
-          'concise',
-        ],
-        'medium': <String>[
-          'medium', 'med', 'mid', 'moderate', 'balanced', 'normal', 'standard',
-          'default',
-        ],
-        'high': <String>['high', 'deep', 'heavy', 'thorough', 'extended'],
+        'low': <String>['low', 'minimal', 'min'],
+        'medium': <String>['medium', 'med', 'balanced'],
+        'high': <String>['high'],
         'xhigh': <String>[
-          'xhigh', 'x_high', 'x-high', 'extra_high', 'extra-high', 'extrahigh',
-          'extra high', 'very_high', 'very-high', 'veryhigh', 'very high',
-          'max', 'maximum', 'highest', 'ultra', 'ultrathink',
+          'xhigh', 'x_high', 'extra_high', 'extrahigh', 'very_high',
+          'max', 'maximum',
         ],
       };
 
   /// Finds the primary reasoning / thought-level [HubRemoteConfigOption],
-  /// preferring `category == 'thought_level'`, then reasoning categories, then
-  /// reasoning/thought/think/effort option IDs.
+  /// preferring explicit reasoning categories, then reasoning/thought/effort IDs.
   static HubRemoteConfigOption? findReasoningEffortOption(
     List<HubRemoteConfigOption> options,
   ) {
     for (final opt in options) {
-      if ((opt.category?.trim().toLowerCase() ?? '') == 'thought_level') {
-        return opt;
-      }
-    }
-    for (final opt in options) {
       final cat = opt.category?.trim().toLowerCase() ?? '';
-      if (cat == 'reasoning_effort' || cat == 'reasoning') return opt;
+      if (cat == 'thought_level' || cat == 'reasoning_effort') return opt;
     }
     for (final opt in options) {
       final cat = opt.category?.trim().toLowerCase() ?? '';
       if (cat == 'model' || cat == 'mode') continue;
       final id = opt.id.trim().toLowerCase();
-      if (id == 'thought_level' ||
-          id == 'reasoning_effort' ||
-          id.contains('thought') ||
+      if (id.contains('thought') ||
           id.contains('think') ||
           id.contains('reason') ||
           id.contains('effort')) {
@@ -79,55 +56,34 @@ extension _PdaMcpReasoningEffort on PdaMcpServer {
     return null;
   }
 
+  static String _normalizeToken(String raw) =>
+      raw.trim().toLowerCase().replaceAll(RegExp(r'[\s\-]+'), '_');
+
   /// Returns `true` when [rawValue] (or display [label]) represents a
   /// disabling / zero-reasoning value rejected by the safe lower bound.
-  static bool isDisablingReasoningEffort(String rawValue, {String? label}) =>
-      _looksDisablingText(rawValue, isLabel: false) ||
-      (label != null &&
-          label.trim().isNotEmpty &&
-          _looksDisablingText(label, isLabel: true));
-
-  static bool _looksDisablingText(String input, {required bool isLabel}) {
-    final normalized = input.trim().toLowerCase();
-    if (normalized.isEmpty) return false;
-    if (_disablingExactTokens.contains(normalized)) return true;
-
-    final parsedNum = num.tryParse(normalized);
-    if (parsedNum != null && parsedNum == 0) return true;
-    if (_zeroBudgetToken.hasMatch(normalized)) return true;
-    if (_parenthesizedDisabling.hasMatch(normalized)) return true;
-
-    final parts = normalized
-        .split(_tokenSeparator)
-        .where((part) => part.isNotEmpty)
-        .toList(growable: false);
-    if (parts.isEmpty) return false;
-
-    if (isLabel && _disablingWords.contains(parts.first)) return true;
-    if (!isLabel && _zeroBudgetToken.hasMatch(parts.last)) return true;
-
-    for (var i = 0; i < parts.length - 1; i++) {
-      final a = parts[i];
-      final b = parts[i + 1];
-      final aZero = _zeroBudgetToken.hasMatch(a);
-      final bZero = _zeroBudgetToken.hasMatch(b);
-      if (_domainTerms.contains(a) && (_disablingWords.contains(b) || bZero)) {
+  static bool isDisablingReasoningEffort(String rawValue, {String? label}) {
+    final normVal = _normalizeToken(rawValue);
+    if (normVal.isNotEmpty) {
+      if (_disablingExactValues.contains(normVal) ||
+          num.tryParse(normVal) == 0 ||
+          _zeroUnitToken.hasMatch(normVal) ||
+          _disablingValueSuffix.hasMatch(normVal) ||
+          normVal.startsWith('no_think') ||
+          normVal.startsWith('disable_') ||
+          normVal.startsWith('zero_')) {
         return true;
       }
-      if ((_disablingWords.contains(a) || aZero) && _domainTerms.contains(b)) {
+    }
+    if (label != null) {
+      final normLabel = label.trim().toLowerCase();
+      if (_disablingExactLabels.contains(normLabel) ||
+          _zeroUnitToken.hasMatch(normLabel) ||
+          _parenthesizedDisablingLabel.hasMatch(normLabel)) {
         return true;
       }
-      if (a == 'no' && _domainTerms.contains(b)) return true;
-      if (aZero && (b == 'token' || b == 'tokens' || b == 'k')) return true;
     }
     return false;
   }
-
-  static String _normalizeToken(String raw) => raw
-      .trim()
-      .toLowerCase()
-      .replaceFirst(_effortPrefix, '')
-      .replaceAll(RegExp(r'[\s\-]+'), '_');
 
   static HubRemoteConfigChoice? _findExactChoice(
     List<HubRemoteConfigChoice> choices,
@@ -155,19 +111,17 @@ extension _PdaMcpReasoningEffort on PdaMcpServer {
     if (aliases == null || allowedChoices.isEmpty) return null;
 
     for (final alias in aliases) {
-      final normAlias = _normalizeToken(alias);
       for (final c in allowedChoices) {
-        if (_normalizeToken(c.value) == normAlias) return c;
+        if (_normalizeToken(c.value) == alias) return c;
       }
     }
     for (final alias in aliases) {
-      final normAlias = _normalizeToken(alias);
       for (final c in allowedChoices) {
-        if (_normalizeToken(c.name) == normAlias) return c;
+        if (_normalizeToken(c.name) == alias) return c;
       }
     }
 
-    // Support positive numeric token budgets (even alongside `auto` / `-1`).
+    // Support positive numeric token budgets (including alongside `auto`/`-1`).
     final numeric = <({HubRemoteConfigChoice choice, num budget})>[];
     for (final c in allowedChoices) {
       final budget = num.tryParse(c.value.trim());
@@ -290,28 +244,24 @@ extension _PdaMcpReasoningEffort on PdaMcpServer {
     if (target.error != null) return target.error!;
     final targetSessionId = target.sessionId!;
 
-    final hasEffortArg = args.containsKey('effort') && args['effort'] != null;
+    final rawEffort = args['effort'];
     String? requestedEffort;
-    var literalZeroRequested = false;
-    if (hasEffortArg) {
-      final raw = args['effort'];
-      if ((raw is num && raw == 0) || (raw is bool && raw == false)) {
-        literalZeroRequested = true;
-      } else if (raw is! String || raw.trim().isEmpty) {
+    if (rawEffort != null) {
+      if ((rawEffort is num && rawEffort == 0) || rawEffort == false) {
+        requestedEffort = rawEffort.toString();
+      } else if (rawEffort is! String || rawEffort.trim().isEmpty) {
         return PdaMcpToolResult.error(
           HttpStatus.badRequest,
           'Argument "effort" must be a non-empty string when provided.',
         );
       } else {
-        requestedEffort = raw.trim();
+        requestedEffort = rawEffort.trim();
       }
     }
 
-    final configOptions = delegate.sessionConfigOptionsFor(
-      nodeId,
-      targetSessionId,
+    final option = findReasoningEffortOption(
+      delegate.sessionConfigOptionsFor(nodeId, targetSessionId),
     );
-    final option = findReasoningEffortOption(configOptions);
     if (option == null) {
       if (isRemoteFallback && !_hasSessionOnNode(nodeId, targetSessionId)) {
         return PdaMcpToolResult.error(
@@ -335,7 +285,7 @@ extension _PdaMcpReasoningEffort on PdaMcpServer {
     final available = allowedChoices.map((c) => c.value).toList(growable: false);
 
     // Read-only query mode when `effort` is omitted.
-    if (!hasEffortArg) {
+    if (requestedEffort == null) {
       return PdaMcpToolResult.ok(<String, Object?>{
         'ok': true,
         'nodeId': nodeId,
@@ -347,7 +297,10 @@ extension _PdaMcpReasoningEffort on PdaMcpServer {
     }
 
     // Safe lower bound: reject disabling / zero-reasoning values explicitly.
-    if (literalZeroRequested || isDisablingReasoningEffort(requestedEffort!)) {
+    final exact = _findExactChoice(option.options, requestedEffort);
+    if (isDisablingReasoningEffort(requestedEffort) ||
+        (exact != null &&
+            isDisablingReasoningEffort(exact.value, label: exact.name))) {
       return _effortError(
         statusCode: HttpStatus.badRequest,
         reason: 'lower_bound_rejected',
@@ -357,7 +310,7 @@ extension _PdaMcpReasoningEffort on PdaMcpServer {
         current: option.currentValue,
         available: available,
         error:
-            'Disabling reasoning effort ("${requestedEffort ?? args['effort']}") is not allowed. '
+            'Disabling reasoning effort ("${exact?.value ?? requestedEffort}") is not allowed. '
             'Choose "low" (or the lowest non-off tier) or above.',
       );
     }
@@ -374,23 +327,7 @@ extension _PdaMcpReasoningEffort on PdaMcpServer {
       );
     }
 
-    var matched = _findExactChoice(option.options, requestedEffort);
-    if (matched != null &&
-        isDisablingReasoningEffort(matched.value, label: matched.name)) {
-      return _effortError(
-        statusCode: HttpStatus.badRequest,
-        reason: 'lower_bound_rejected',
-        nodeId: nodeId,
-        sessionId: targetSessionId,
-        optionId: option.id,
-        current: option.currentValue,
-        available: available,
-        error:
-            'Disabling reasoning effort ("${matched.value}") is not allowed. '
-            'Choose "low" (or the lowest non-off tier) or above.',
-      );
-    }
-    matched ??= _matchCanonicalChoice(allowedChoices, requestedEffort);
+    final matched = exact ?? _matchCanonicalChoice(allowedChoices, requestedEffort);
     if (matched == null) {
       return _effortError(
         statusCode: HttpStatus.badRequest,

@@ -204,13 +204,20 @@ extension PdaControllerSessionActions on PdaController {
   }
 
   /// Ack-to-delta read-your-own-writes overlay keyed per [PdaController] and
-  /// `(nodeId, sessionId, configId)`. Never blocks writes (pure LWW); auto-
-  /// expires as soon as the live mirror's `lastSeq` or local record advances.
+  /// `(nodeId, sessionId, configId)`. Never blocks writes (pure LWW); tracks
+  /// `mirror.configOptions` list identity so unrelated streaming deltas do not
+  /// evict it while any authoritative snapshot / `config_options_replace`
+  /// expires it immediately.
   static final Expando<Map<String, _AckedConfigOverride>> _ackedConfigOverrides =
       Expando<Map<String, _AckedConfigOverride>>('pdaAckedConfigOverrides');
+  static final Expando<Map<String, int>> _configWriteGenerations =
+      Expando<Map<String, int>>('pdaConfigWriteGenerations');
 
   Map<String, _AckedConfigOverride> get _ackedConfigMap =>
       _ackedConfigOverrides[this] ??= <String, _AckedConfigOverride>{};
+
+  Map<String, int> get _configWriteGenMap =>
+      _configWriteGenerations[this] ??= <String, int>{};
 
   static String _ackedConfigKey(
     String nodeId,
@@ -219,19 +226,9 @@ extension PdaControllerSessionActions on PdaController {
   ) => '$nodeId::$sessionId::$configId';
 
   void _clearAckedConfigOverridesForSession(String nodeId, String sessionId) {
-    final map = _ackedConfigOverrides[this];
-    if (map == null || map.isEmpty) return;
     final prefix = '${nodeId.trim()}::${sessionId.trim()}::';
-    map.removeWhere((k, _) => k.startsWith(prefix));
-  }
-
-  String? _localRecordConfigValue(String sessionId, String configId) {
-    final rec = _localAcpd?.sessionStore.records[sessionId];
-    if (rec == null) return null;
-    for (final opt in rec.configOptions) {
-      if (opt['id'] == configId) return opt['currentValue'] as String?;
-    }
-    return null;
+    _ackedConfigOverrides[this]?.removeWhere((k, _) => k.startsWith(prefix));
+    _configWriteGenerations[this]?.removeWhere((k, _) => k.startsWith(prefix));
   }
 
   List<HubRemoteConfigOption> _rawSessionConfigOptions(
@@ -239,9 +236,9 @@ extension PdaControllerSessionActions on PdaController {
     String cleanSessionId, {
     required RemoteSessionMirror? mirror,
   }) {
-    final hasMirrorOpts = mirror != null && mirror.configOptions.isNotEmpty;
-    if (hasMirrorOpts) return mirror.configOptions;
-
+    if (mirror != null && mirror.configOptions.isNotEmpty) {
+      return mirror.configOptions;
+    }
     if (isLocalNode(cleanNodeId)) {
       final rec = _localAcpd?.sessionStore.records[cleanSessionId];
       if (rec != null && rec.configOptions.isNotEmpty) {
@@ -268,21 +265,14 @@ extension PdaControllerSessionActions on PdaController {
         }
       }
     }
-    if (agentId.isNotEmpty) {
-      return cachedConfigOptionsForAgent(cleanNodeId, agentId);
-    }
-    return const <HubRemoteConfigOption>[];
+    return agentId.isNotEmpty
+        ? cachedConfigOptionsForAgent(cleanNodeId, agentId)
+        : const <HubRemoteConfigOption>[];
   }
 
   /// Returns the live or cached ACP `configOptions` for `(nodeId, sessionId)`
-  /// without mutating state.
-  ///
-  /// Resolution order mirrors the session UI: live subscribed mirror ->
-  /// persisted local session record -> provider-level cached config options.
-  /// Any freshly acked `setSessionConfigOption` value bridges the brief window
-  /// before an async `session.delta(config_options_replace)` arrives and
-  /// auto-expires the instant a newer snapshot/delta or external record write
-  /// is observed.
+  /// without mutating state (live mirror -> local session record -> agent cache),
+  /// overlaying any still-valid ack-before-delta LWW write.
   List<HubRemoteConfigOption> sessionConfigOptionsFor(
     String nodeId,
     String sessionId,
@@ -294,7 +284,6 @@ extension PdaControllerSessionActions on PdaController {
     }
 
     final mirror = _mirrors.mirrorFor(cleanNodeId, cleanSessionId);
-    final hasMirrorOpts = mirror != null && mirror.configOptions.isNotEmpty;
     final base = _rawSessionConfigOptions(
       cleanNodeId,
       cleanSessionId,
@@ -304,7 +293,9 @@ extension PdaControllerSessionActions on PdaController {
     final map = _ackedConfigOverrides[this];
     if (base.isEmpty || map == null || map.isEmpty) return base;
 
-    final liveMirrorOpts = hasMirrorOpts ? mirror.configOptions : null;
+    final liveMirrorOpts = (mirror != null && mirror.configOptions.isNotEmpty)
+        ? mirror.configOptions
+        : null;
     var patched = false;
     final out = List<HubRemoteConfigOption>.of(base);
     for (var i = 0; i < out.length; i++) {
@@ -312,24 +303,8 @@ extension PdaControllerSessionActions on PdaController {
       final key = _ackedConfigKey(cleanNodeId, cleanSessionId, opt.id);
       final acked = map[key];
       if (acked == null) continue;
-      final liveRecVal = isLocalNode(cleanNodeId)
-          ? _localRecordConfigValue(cleanSessionId, opt.id)
-          : null;
-      final externallyUpdatedRecord =
-          liveRecVal != null &&
-          liveRecVal != acked.value &&
-          liveRecVal != acked.observedRecordValue;
-      // Compare mirror.configOptions list identity rather than mirror.lastSeq
-      // so unrelated streaming deltas (text_append, tool_call_patch, etc.) do
-      // not evict the ack overlay before `config_options_replace` arrives,
-      // while any authoritative snapshot/config_options_replace (which allocates
-      // a fresh list) expires the overlay immediately.
-      final stillMatchesObservedEpoch =
-          acked.hadMirrorOpts == hasMirrorOpts &&
-          identical(liveMirrorOpts, acked.observedMirrorOptions) &&
-          acked.observedBaseValue == opt.currentValue &&
-          !externallyUpdatedRecord;
-      if (!stillMatchesObservedEpoch) {
+      if (!identical(liveMirrorOpts, acked.mirrorOpts) ||
+          acked.baseValue != opt.currentValue) {
         map.remove(key);
         continue;
       }
@@ -348,76 +323,68 @@ extension PdaControllerSessionActions on PdaController {
     return patched ? List<HubRemoteConfigOption>.unmodifiable(out) : base;
   }
 
-  void _recordAckedConfigOverride({
+  /// Captures the pre-await mirror list identity and monotonic per-key write
+  /// generation before dispatching a `session.config.set` RPC so late acks
+  /// cannot overwrite newer concurrent writes or in-flight authoritative deltas.
+  ({List<HubRemoteConfigOption>? mirrorOpts, int generation})
+  _beginConfigWrite({
+    required String nodeId,
+    required String sessionId,
+    required String configId,
+  }) {
+    final mirror = _mirrors.mirrorFor(nodeId, sessionId);
+    final preMirrorOpts = (mirror != null && mirror.configOptions.isNotEmpty)
+        ? mirror.configOptions
+        : null;
+    final key = _ackedConfigKey(nodeId, sessionId, configId);
+    final nextGen = (_configWriteGenMap[key] ?? 0) + 1;
+    _configWriteGenMap[key] = nextGen;
+    return (mirrorOpts: preMirrorOpts, generation: nextGen);
+  }
+
+  void _finishConfigWrite({
     required String nodeId,
     required String sessionId,
     required String configId,
     required String value,
+    required List<HubRemoteConfigOption>? preMirrorOpts,
+    required int generation,
   }) {
-    final cleanNodeId = nodeId.trim();
-    final cleanSessionId = sessionId.trim();
-    final cleanConfigId = configId.trim();
-    if (cleanNodeId.isEmpty || cleanSessionId.isEmpty || cleanConfigId.isEmpty) {
+    if (nodeId.isEmpty || sessionId.isEmpty || configId.isEmpty) return;
+    final key = _ackedConfigKey(nodeId, sessionId, configId);
+    if (_configWriteGenMap[key] != generation) return;
+
+    final mirror = _mirrors.mirrorFor(nodeId, sessionId);
+    final postMirrorOpts = (mirror != null && mirror.configOptions.isNotEmpty)
+        ? mirror.configOptions
+        : null;
+    if (!identical(postMirrorOpts, preMirrorOpts)) {
+      _ackedConfigOverrides[this]?.remove(key);
       return;
     }
-    final mirror = _mirrors.mirrorFor(cleanNodeId, cleanSessionId);
-    final hasMirrorOpts = mirror != null && mirror.configOptions.isNotEmpty;
-    final rawOpts = _rawSessionConfigOptions(
-      cleanNodeId,
-      cleanSessionId,
-      mirror: mirror,
-    );
+
+    final rawOpts = _rawSessionConfigOptions(nodeId, sessionId, mirror: mirror);
     String? baseVal;
     for (final opt in rawOpts) {
-      if (opt.id == cleanConfigId) {
+      if (opt.id == configId) {
         baseVal = opt.currentValue;
         break;
       }
     }
-    final key = _ackedConfigKey(cleanNodeId, cleanSessionId, cleanConfigId);
     if (baseVal == value) {
       _ackedConfigOverrides[this]?.remove(key);
       return;
     }
-    _ackedConfigMap[key] = _AckedConfigOverride(
+    _ackedConfigMap[key] = (
       value: value,
-      hadMirrorOpts: hasMirrorOpts,
-      observedMirrorOptions: hasMirrorOpts ? mirror.configOptions : null,
-      observedBaseValue: baseVal,
-      observedRecordValue: isLocalNode(cleanNodeId)
-          ? _localRecordConfigValue(cleanSessionId, cleanConfigId)
-          : null,
+      mirrorOpts: postMirrorOpts,
+      baseValue: baseVal,
     );
   }
-
-  /// Applies an ACP session config option (`thought_level`, `model`, `mode`,
-  /// etc.) on `(nodeId, sessionId)` using Last-Write-Wins semantics shared
-  /// directly with [setSessionConfig] across local and remote Relay nodes.
-  Future<void> setSessionConfigOption({
-    required String nodeId,
-    required String sessionId,
-    required String configId,
-    required String value,
-  }) => setSessionConfig(
-    nodeId: nodeId,
-    sessionId: sessionId,
-    configId: configId,
-    value: value,
-  );
 }
 
-final class _AckedConfigOverride {
-  const _AckedConfigOverride({
-    required this.value,
-    required this.hadMirrorOpts,
-    required this.observedMirrorOptions,
-    required this.observedBaseValue,
-    required this.observedRecordValue,
-  });
-
-  final String value;
-  final bool hadMirrorOpts;
-  final List<HubRemoteConfigOption>? observedMirrorOptions;
-  final String? observedBaseValue;
-  final String? observedRecordValue;
-}
+typedef _AckedConfigOverride = ({
+  String value,
+  List<HubRemoteConfigOption>? mirrorOpts,
+  String? baseValue,
+});

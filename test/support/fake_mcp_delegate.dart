@@ -110,24 +110,9 @@ final class FakeMcpDelegate implements PdaMcpDelegate {
   List<HubRemoteConfigOption> sessionConfigOptionsFor(
     String nodeId,
     String sessionId,
-  ) {
-    final key = '$nodeId::$sessionId';
-    final explicit = sessionConfigOptions[key];
-    if (explicit != null) return explicit;
-    final mirror = _mirrors[key];
-    if (mirror != null && mirror.configOptions.isNotEmpty) {
-      return mirror.configOptions;
-    }
-    if (nodeId == kLocalPhoneNodeId) {
-      final rec = localSessionRecords[sessionId];
-      if (rec != null && rec.configOptions.isNotEmpty) {
-        return List<HubRemoteConfigOption>.unmodifiable(
-          rec.configOptions.map(HubRemoteConfigOption.fromJson),
-        );
-      }
-    }
-    return const <HubRemoteConfigOption>[];
-  }
+  ) =>
+      sessionConfigOptions['$nodeId::$sessionId'] ??
+      const <HubRemoteConfigOption>[];
 
   @override
   Future<void> setSessionConfigOption({
@@ -168,16 +153,6 @@ final class FakeMcpDelegate implements PdaMcpDelegate {
                 : opt,
           )
           .toList(growable: false);
-    }
-    if (nodeId == kLocalPhoneNodeId) {
-      final rec = localSessionRecords[sessionId];
-      if (rec != null) {
-        for (final opt in rec.configOptions) {
-          if (opt['id'] == configId) {
-            opt['currentValue'] = value;
-          }
-        }
-      }
     }
   }
 

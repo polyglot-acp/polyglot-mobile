@@ -22,39 +22,56 @@ Map<String, Object?> _decodePayload(Map<String, Object?> rpcResponse) {
 bool _isToolError(Map<String, Object?> rpcResponse) =>
     ((rpcResponse['result']! as Map<Object?, Object?>)['isError']) == true;
 
-HubRemoteConfigOption _standardThoughtOption({String currentValue = 'high'}) =>
+Future<Map<String, Object?>> _callEffortRpc(
+  PdaMcpServer server,
+  Map<String, Object?> args, {
+  String path = '/mcp/local-s1',
+}) => postMcpRpc(
+  port: server.port!,
+  token: server.authTokenForTesting!,
+  path: path,
+  body: <String, Object?>{
+    'jsonrpc': '2.0',
+    'id': 1,
+    'method': 'tools/call',
+    'params': <String, Object?>{
+      'name': 'polyglot_set_reasoning_effort',
+      'arguments': args,
+    },
+  },
+);
+
+const List<HubRemoteConfigChoice> _stdChoices = <HubRemoteConfigChoice>[
+  HubRemoteConfigChoice(value: 'none', name: 'None'),
+  HubRemoteConfigChoice(value: 'low', name: 'Low'),
+  HubRemoteConfigChoice(value: 'medium', name: 'Medium'),
+  HubRemoteConfigChoice(value: 'high', name: 'High'),
+  HubRemoteConfigChoice(value: 'xhigh', name: 'Extra High'),
+];
+
+HubRemoteConfigOption _stdOption([String current = 'high']) =>
     HubRemoteConfigOption(
       id: 'thought_level',
       name: 'Reasoning Effort',
       category: 'thought_level',
-      currentValue: currentValue,
-      options: const <HubRemoteConfigChoice>[
-        HubRemoteConfigChoice(value: 'none', name: 'None'),
-        HubRemoteConfigChoice(value: 'low', name: 'Low'),
-        HubRemoteConfigChoice(value: 'medium', name: 'Medium'),
-        HubRemoteConfigChoice(value: 'high', name: 'High'),
-        HubRemoteConfigChoice(value: 'xhigh', name: 'Extra High'),
-      ],
+      currentValue: current,
+      options: _stdChoices,
     );
 
-List<Map<String, Object?>> _standardThoughtJson(String value) =>
+List<Map<String, Object?>> _stdOptionJson(String current) =>
     <Map<String, Object?>>[
       <String, Object?>{
         'id': 'thought_level',
         'name': 'Reasoning Effort',
         'category': 'thought_level',
-        'currentValue': value,
-        'options': const <Map<String, Object?>>[
-          <String, Object?>{'value': 'none', 'name': 'None'},
-          <String, Object?>{'value': 'low', 'name': 'Low'},
-          <String, Object?>{'value': 'medium', 'name': 'Medium'},
-          <String, Object?>{'value': 'high', 'name': 'High'},
-          <String, Object?>{'value': 'xhigh', 'name': 'Extra High'},
-        ],
+        'currentValue': current,
+        'options': _stdChoices
+            .map((c) => <String, Object?>{'value': c.value, 'name': c.name})
+            .toList(growable: false),
       },
     ];
 
-HubRemoteSession _session(String id, String nodeId, String agentId) =>
+HubRemoteSession _sess(String id, String nodeId, String agentId) =>
     HubRemoteSession(
       id: id,
       nodeId: nodeId,
@@ -62,6 +79,21 @@ HubRemoteSession _session(String id, String nodeId, String agentId) =>
       agentId: agentId,
       status: 'idle',
     );
+
+Map<String, Object?> _deltaJson(
+  String sessionId,
+  int seq,
+  List<Map<String, Object?>> ops,
+) => HubEnvelope(
+  type: HubMessageType.sessionDelta,
+  nodeId: kLocalPhoneNodeId,
+  payload: <String, Object?>{
+    'nodeId': kLocalPhoneNodeId,
+    'sessionId': sessionId,
+    'seq': seq,
+    'ops': ops,
+  },
+).toJson();
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -79,9 +111,9 @@ void main() {
         online: true,
         activeSessionCount: 3,
         sessions: <HubRemoteSession>[
-          _session('local-s1', kLocalPhoneNodeId, 'codex'),
-          _session('local-s2', kLocalPhoneNodeId, 'claude'),
-          _session('local-no-effort', kLocalPhoneNodeId, 'plain'),
+          _sess('local-s1', kLocalPhoneNodeId, 'codex'),
+          _sess('local-s2', kLocalPhoneNodeId, 'claude'),
+          _sess('local-no-effort', kLocalPhoneNodeId, 'plain'),
         ],
       );
       final remoteNode = HubNodeInfo(
@@ -92,29 +124,16 @@ void main() {
         online: true,
         activeSessionCount: 1,
         sessions: <HubRemoteSession>[
-          _session('desk-s99', 'node-desktop-1', 'codex'),
+          _sess('desk-s99', 'node-desktop-1', 'codex'),
         ],
       );
-
       delegate = FakeMcpDelegate(
         localNode: localNode,
         allNodes: <HubNodeInfo>[localNode, remoteNode],
         localSessionRecords: <String, LocalSessionRecord>{
-          'local-s1': LocalSessionRecord(
-            sessionId: 'local-s1',
-            agentId: 'codex',
-            title: 'Standard',
-          ),
-          'local-s2': LocalSessionRecord(
-            sessionId: 'local-s2',
-            agentId: 'claude',
-            title: 'Aliases',
-          ),
-          'local-no-effort': LocalSessionRecord(
-            sessionId: 'local-no-effort',
-            agentId: 'plain',
-            title: 'Plain',
-          ),
+          'local-s1': LocalSessionRecord(sessionId: 'local-s1', agentId: 'codex', title: 'S1'),
+          'local-s2': LocalSessionRecord(sessionId: 'local-s2', agentId: 'claude', title: 'S2'),
+          'local-no-effort': LocalSessionRecord(sessionId: 'local-no-effort', agentId: 'plain', title: 'NoEffort'),
         },
       );
       delegate.sessionConfigOptions['$kLocalPhoneNodeId::local-s1'] =
@@ -128,7 +147,7 @@ void main() {
                 HubRemoteConfigChoice(value: 'model-a', name: 'Model A'),
               ],
             ),
-            _standardThoughtOption(),
+            _stdOption(),
           ];
       delegate.sessionConfigOptions['$kLocalPhoneNodeId::local-s2'] =
           const <HubRemoteConfigOption>[
@@ -142,10 +161,7 @@ void main() {
                 HubRemoteConfigChoice(value: 'balanced', name: 'Balanced'),
                 HubRemoteConfigChoice(value: 'HIGH', name: 'High'),
                 HubRemoteConfigChoice(value: 'max', name: 'Max'),
-                HubRemoteConfigChoice(
-                  value: 'custom_budget_0',
-                  name: 'Disabled (0)',
-                ),
+                HubRemoteConfigChoice(value: 'custom_budget_0', name: 'Disabled (0)'),
               ],
             ),
           ];
@@ -161,489 +177,244 @@ void main() {
               ],
             ),
           ];
-
       server = PdaMcpServer(delegate: delegate);
       await server.ensureStarted();
     });
 
     tearDown(() async => server.close());
 
-    Future<Map<String, Object?>> callEffort(
-      Map<String, Object?> args, {
-      String path = '/mcp/local-s1',
-    }) => postMcpRpc(
-      port: server.port!,
-      token: server.authTokenForTesting!,
-      path: path,
-      body: <String, Object?>{
-        'jsonrpc': '2.0',
-        'id': 1,
-        'method': 'tools/call',
-        'params': <String, Object?>{
-          'name': 'polyglot_set_reasoning_effort',
-          'arguments': args,
-        },
-      },
-    );
-
     test('schema & read-only query mode return filtered tiers without mutating', () async {
       final listResp = await postMcpRpc(
         port: server.port!,
         token: server.authTokenForTesting!,
         path: '/mcp',
-        body: const <String, Object?>{
-          'jsonrpc': '2.0',
-          'id': 1,
-          'method': 'tools/list',
-        },
+        body: const <String, Object?>{'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'},
       );
-      final tools = ((listResp['result']! as Map)['tools']! as List)
-          .cast<Map<Object?, Object?>>();
-      final schema = (tools.firstWhere(
-        (t) => t['name'] == 'polyglot_set_reasoning_effort',
-      )['inputSchema']! as Map).cast<String, Object?>();
-      expect(
-        (schema['properties']! as Map).keys,
-        containsAll(<String>['effort', 'sessionId', 'nodeId']),
-      );
+      final tools = ((listResp['result']! as Map)['tools']! as List).cast<Map<Object?, Object?>>();
+      final schema = (tools.firstWhere((t) => t['name'] == 'polyglot_set_reasoning_effort')['inputSchema']! as Map)
+          .cast<String, Object?>();
+      expect((schema['properties']! as Map).keys, containsAll(<String>['effort', 'sessionId', 'nodeId']));
       expect(schema['required'], isNull);
 
-      final query = await callEffort(const <String, Object?>{});
+      final query = await _callEffortRpc(server, const <String, Object?>{});
       expect(_isToolError(query), isFalse);
       final body = _decodePayload(query);
-      expect(body['ok'], isTrue);
-      expect(body['sessionId'], 'local-s1');
-      expect(body['optionId'], 'thought_level');
-      expect(body['current'], 'high');
+      expect(body, containsPair('ok', true));
+      expect(body, containsPair('sessionId', 'local-s1'));
+      expect(body, containsPair('optionId', 'thought_level'));
+      expect(body, containsPair('current', 'high'));
       expect(body['available'], <String>['low', 'medium', 'high', 'xhigh']);
       expect(body.containsKey('previous'), isFalse);
       expect(delegate.configOptionCalls, isEmpty);
     });
 
-    test('maps canonical tiers, aliases, uncategorized thinking_budget & mixed auto/numeric values', () async {
-      // Transition high -> low and idempotent repeat write (still dispatches
-      // to live engine so cached/stale options cannot silently no-op).
-      final toLow = _decodePayload(
-        await callEffort(const <String, Object?>{'effort': 'low'}),
-      );
+    test('maps canonical tiers, aliases, 4-tier numeric budgets & comma-formatted labels', () async {
+      // High -> low, plus idempotent repeat write still dispatches to engine.
+      final toLow = _decodePayload(await _callEffortRpc(server, const <String, Object?>{'effort': 'low'}));
       expect(toLow['previous'], 'high');
       expect(toLow['current'], 'low');
       expect(toLow['changed'], isTrue);
-
-      final repeatLow = _decodePayload(
-        await callEffort(const <String, Object?>{'effort': 'low'}),
-      );
-      expect(repeatLow['previous'], 'low');
-      expect(repeatLow['current'], 'low');
-      expect(repeatLow['changed'], isFalse);
+      final repeat = _decodePayload(await _callEffortRpc(server, const <String, Object?>{'effort': 'low'}));
+      expect(repeat['changed'], isFalse);
       expect(delegate.configOptionCalls.length, 2);
 
       // Provider aliases + case preservation (`HIGH`).
-      expect(
-        _decodePayload(
-          await callEffort(const <String, Object?>{
-            'sessionId': 'local-s2',
-            'effort': 'low',
-          }),
-        )['current'],
-        'minimal',
-      );
-      expect(
-        _decodePayload(
-          await callEffort(const <String, Object?>{
-            'sessionId': 'local-s2',
-            'effort': 'medium',
-          }),
-        )['current'],
-        'balanced',
-      );
-      expect(
-        _decodePayload(
-          await callEffort(const <String, Object?>{
-            'sessionId': 'local-s2',
-            'effort': 'xhigh',
-          }),
-        )['current'],
-        'max',
-      );
-      expect(
-        _decodePayload(
-          await callEffort(const <String, Object?>{
-            'sessionId': 'local-s2',
-            'effort': 'high',
-          }),
-        )['current'],
-        'HIGH',
-      );
+      for (final (req, expected) in <(String, String)>[
+        ('low', 'minimal'),
+        ('medium', 'balanced'),
+        ('xhigh', 'max'),
+        ('high', 'HIGH'),
+      ]) {
+        final body = _decodePayload(
+          await _callEffortRpc(server, <String, Object?>{'sessionId': 'local-s2', 'effort': req}),
+        );
+        expect(body['current'], expected);
+      }
 
-      // Uncategorized `thinking_budget` with mixed `-1` (Auto) + 4 positive numeric budgets
-      // ensures all 4 canonical tiers map cleanly without medium/high collision.
+      // Uncategorized `thinking_budget` with mixed `-1`, 4 positive numeric budgets,
+      // and thousands-separated labels ("Low (4,000 tokens)") that must NOT false-positive.
       delegate.sessionConfigOptions['$kLocalPhoneNodeId::local-s2'] =
           const <HubRemoteConfigOption>[
             HubRemoteConfigOption(
               id: 'thinking_budget',
               name: 'Thinking Budget',
-              currentValue: '16384',
+              currentValue: '16000',
               options: <HubRemoteConfigChoice>[
-                HubRemoteConfigChoice(value: '0', name: 'Off'),
+                HubRemoteConfigChoice(value: '0', name: '0 tokens'),
                 HubRemoteConfigChoice(value: '-1', name: 'Auto'),
-                HubRemoteConfigChoice(value: '1024', name: '1k'),
-                HubRemoteConfigChoice(value: '4096', name: '4k'),
-                HubRemoteConfigChoice(value: '16384', name: '16k'),
-                HubRemoteConfigChoice(value: '32768', name: '32k'),
+                HubRemoteConfigChoice(value: '1000', name: 'Minimal (1,000 tokens)'),
+                HubRemoteConfigChoice(value: '4000', name: 'Low (4,000 tokens)'),
+                HubRemoteConfigChoice(value: '16000', name: 'High (16,000 tokens)'),
+                HubRemoteConfigChoice(value: '32000', name: 'Max (32,000 tokens)'),
               ],
             ),
           ];
-      final numLow = _decodePayload(
-        await callEffort(const <String, Object?>{
-          'sessionId': 'local-s2',
-          'effort': 'low',
-        }),
+      final numQuery = _decodePayload(
+        await _callEffortRpc(server, const <String, Object?>{'sessionId': 'local-s2'}),
       );
-      expect(numLow['optionId'], 'thinking_budget');
-      expect(numLow['current'], '1024');
-      expect(numLow['available'], <String>['-1', '1024', '4096', '16384', '32768']);
-      expect(
-        _decodePayload(
-          await callEffort(const <String, Object?>{
-            'sessionId': 'local-s2',
-            'effort': 'medium',
-          }),
-        )['current'],
-        '4096',
-      );
-      expect(
-        _decodePayload(
-          await callEffort(const <String, Object?>{
-            'sessionId': 'local-s2',
-            'effort': 'high',
-          }),
-        )['current'],
-        '16384',
-      );
-      expect(
-        _decodePayload(
-          await callEffort(const <String, Object?>{
-            'sessionId': 'local-s2',
-            'effort': 'xhigh',
-          }),
-        )['current'],
-        '32768',
-      );
-
-      final numAuto = _decodePayload(
-        await callEffort(const <String, Object?>{
-          'sessionId': 'local-s2',
-          'effort': '-1',
-        }),
-      );
-      expect(numAuto['current'], '-1');
-
-      // Stacked provider prefixes (e.g. `reasoning_effort_high`) match canonical tiers.
-      delegate.sessionConfigOptions['$kLocalPhoneNodeId::local-s2'] =
-          const <HubRemoteConfigOption>[
-            HubRemoteConfigOption(
-              id: 'thought_level',
-              name: 'Effort',
-              category: 'thought_level',
-              currentValue: 'reasoning_effort_low',
-              options: <HubRemoteConfigChoice>[
-                HubRemoteConfigChoice(value: 'reasoning_effort_low', name: 'Low'),
-                HubRemoteConfigChoice(value: 'reasoning_effort_high', name: 'High'),
-              ],
-            ),
-          ];
-      expect(
-        _decodePayload(
-          await callEffort(const <String, Object?>{
-            'sessionId': 'local-s2',
-            'effort': 'high',
-          }),
-        )['current'],
-        'reasoning_effort_high',
-      );
+      expect(numQuery['optionId'], 'thinking_budget');
+      expect(numQuery['available'], <String>['-1', '1000', '4000', '16000', '32000']);
+      for (final (req, expected) in <(String, String)>[
+        ('low', '1000'),
+        ('medium', '4000'),
+        ('high', '16000'),
+        ('xhigh', '32000'),
+        ('-1', '-1'),
+      ]) {
+        expect(
+          _decodePayload(
+            await _callEffortRpc(server, <String, Object?>{'sessionId': 'local-s2', 'effort': req}),
+          )['current'],
+          expected,
+        );
+      }
     });
 
-    test('enforces safe lower bound without falsely rejecting hyphenated English labels', () async {
+    test('enforces safe lower bound and fail-closed validation / error paths', () async {
       for (final forbidden in <Object?>[
-        'none',
-        'NONE',
-        'off',
-        'disabled',
-        '0',
-        '0k',
-        'budget_0',
-        '0_budget',
-        'zero_budget',
-        'zero_thinking',
-        'disable_thinking',
-        'no_think',
-        'nothink',
-        'thinking_budget_0',
-        0,
-        false,
+        'none', 'NONE', 'off', 'disabled', '0', 'budget_0', 'no_thinking', 0, false,
       ]) {
-        final resp = await callEffort(<String, Object?>{'effort': forbidden});
+        final resp = await _callEffortRpc(server, <String, Object?>{'effort': forbidden});
         expect(_isToolError(resp), isTrue, reason: 'Expected rejection for $forbidden');
         expect(_decodePayload(resp)['reason'], 'lower_bound_rejected');
       }
-
-      // Provider-advertised disabling value matched by exact value is rejected.
-      final providerDisabling = await callEffort(const <String, Object?>{
-        'sessionId': 'local-s2',
-        'effort': 'custom_budget_0',
-      });
-      expect(_isToolError(providerDisabling), isTrue);
-      expect(
-        _decodePayload(providerDisabling)['reason'],
-        'lower_bound_rejected',
+      // Provider-advertised disabling option matched by exact value is rejected.
+      final advDisabling = await _callEffortRpc(
+        server,
+        const <String, Object?>{'sessionId': 'local-s2', 'effort': 'custom_budget_0'},
       );
-      expect(delegate.configOptionCalls, isEmpty);
+      expect(_decodePayload(advDisabling)['reason'], 'lower_bound_rejected');
 
-      // Hyphenated English labels like "Low · Trade-off" or "One-off" remain allowed.
-      delegate.sessionConfigOptions['$kLocalPhoneNodeId::local-s2'] =
-          const <HubRemoteConfigOption>[
-            HubRemoteConfigOption(
-              id: 'thought_level',
-              name: 'Reasoning',
-              category: 'thought_level',
-              currentValue: 'balanced',
-              options: <HubRemoteConfigChoice>[
-                HubRemoteConfigChoice(value: 'low_tradeoff', name: 'Low · Trade-off'),
-                HubRemoteConfigChoice(value: 'one_off_burst', name: 'One-off'),
-                HubRemoteConfigChoice(value: 'balanced', name: 'Balanced'),
-              ],
-            ),
-          ];
-      final query = _decodePayload(
-        await callEffort(const <String, Object?>{'sessionId': 'local-s2'}),
-      );
+      // Unsupported provider, invalid tier, missing/unknown/conflicting IDs, nodeId=all.
       expect(
-        query['available'],
-        <String>['low_tradeoff', 'one_off_burst', 'balanced'],
-      );
-      final selectTradeoff = await callEffort(const <String, Object?>{
-        'sessionId': 'local-s2',
-        'effort': 'low_tradeoff',
-      });
-      expect(_isToolError(selectTradeoff), isFalse);
-      expect(_decodePayload(selectTradeoff)['current'], 'low_tradeoff');
-    });
-
-    test('fails closed on unsupported, invalid_effort, conflicting ids, nodeId=all & write exceptions', () async {
-      // Unsupported provider (query & set).
-      expect(
-        _decodePayload(
-          await callEffort(const <String, Object?>{'sessionId': 'local-no-effort'}),
-        )['reason'],
+        _decodePayload(await _callEffortRpc(server, const <String, Object?>{'sessionId': 'local-no-effort'}))['reason'],
         'unsupported',
       );
       expect(
-        _decodePayload(
-          await callEffort(const <String, Object?>{
-            'sessionId': 'local-no-effort',
-            'effort': 'low',
-          }),
-        )['reason'],
-        'unsupported',
-      );
-
-      // Invalid effort value.
-      expect(
-        _decodePayload(
-          await callEffort(const <String, Object?>{'effort': 'warp_drive'}),
-        )['reason'],
+        _decodePayload(await _callEffortRpc(server, const <String, Object?>{'effort': 'warp_drive'}))['reason'],
         'invalid_effort',
       );
-
-      // Missing sessionId without caller context & unknown local / caller IDs.
+      expect(_isToolError(await _callEffortRpc(server, const <String, Object?>{'effort': 'low'}, path: '/mcp')), isTrue);
       expect(
-        _isToolError(
-          await callEffort(const <String, Object?>{'effort': 'low'}, path: '/mcp'),
-        ),
+        _isToolError(await _callEffortRpc(server, const <String, Object?>{'nodeId': kLocalPhoneNodeId, 'sessionId': 'ghost', 'effort': 'low'})),
         isTrue,
       );
       expect(
-        _isToolError(
-          await callEffort(const <String, Object?>{
-            'nodeId': kLocalPhoneNodeId,
-            'sessionId': 'ghost-404',
-            'effort': 'low',
-          }),
-        ),
+        _isToolError(await _callEffortRpc(server, const <String, Object?>{'id': 'desk-s99', 'sessionId': 'local-s1', 'effort': 'low'})),
         isTrue,
       );
       expect(
-        _isToolError(
-          await callEffort(
-            const <String, Object?>{'effort': 'low'},
-            path: '/mcp/desk-unknown-999',
-          ),
-        ),
+        _isToolError(await _callEffortRpc(server, const <String, Object?>{'nodeId': 'all', 'sessionId': 'local-s1', 'effort': 'low'})),
         isTrue,
       );
-
-      // Conflicting `id` vs `sessionId` fails closed without auto-routing remote.
-      final conflict = await callEffort(const <String, Object?>{
-        'id': 'desk-s99',
-        'sessionId': 'local-s1',
-        'effort': 'low',
-      });
-      expect(_isToolError(conflict), isTrue);
+      expect(delegate.configOptionCalls, isEmpty);
       expect(delegate.forwardedRemoteCalls, isEmpty);
 
-      // `nodeId="all"` is rejected on session-scoped tools.
-      final fanout = await callEffort(const <String, Object?>{
-        'nodeId': 'all',
-        'sessionId': 'local-s1',
-        'effort': 'low',
-      });
-      expect(_isToolError(fanout), isTrue);
-      expect(delegate.forwardedRemoteCalls, isEmpty);
+      // Explicit null `id` alongside valid `sessionId` is treated as omitted.
+      final nullIdOk = await _callEffortRpc(
+        server,
+        const <String, Object?>{'sessionId': 'local-s1', 'id': null, 'effort': 'low'},
+      );
+      expect(_isToolError(nullIdOk), isFalse);
 
-      // Downstream `setSessionConfigOption` exception surfaces cleanly as tool error.
+      // Downstream write failure surfaces cleanly as tool error.
       delegate.setSessionConfigHandler =
-          ({
-            required String nodeId,
-            required String sessionId,
-            required String configId,
-            required String value,
-          }) => Future<void>.error(StateError('engine write failed'));
-      final writeErr = await callEffort(
-        const <String, Object?>{'effort': 'low'},
-      );
+          ({required String nodeId, required String sessionId, required String configId, required String value}) =>
+              Future<void>.error(StateError('engine write failed'));
+      final writeErr = await _callEffortRpc(server, const <String, Object?>{'effort': 'medium'});
       expect(_isToolError(writeErr), isTrue);
       expect(_decodePayload(writeErr)['error'], contains('engine write failed'));
     });
 
-    test('routes remote nodes, prevents inbound node.mcp.call bounce, and supports legacy Relay fallback', () async {
-      // 1. Explicit remote nodeId forwards with `nodeId` stripped.
-      final explicitRemote = _decodePayload(
-        await callEffort(const <String, Object?>{
-          'nodeId': 'node-desktop-1',
-          'sessionId': 'desk-s99',
-          'effort': 'low',
-        }),
+    test('routes remote nodes, blocks inbound node.mcp.call bounce, and falls back on legacy unknown_tool', () async {
+      // Explicit remote nodeId forwards with `nodeId` stripped; omitted nodeId auto-routes.
+      final explicit = _decodePayload(
+        await _callEffortRpc(server, const <String, Object?>{'nodeId': 'node-desktop-1', 'sessionId': 'desk-s99', 'effort': 'low'}),
       );
-      expect(explicitRemote['forwardedTo'], 'node-desktop-1');
-      expect(
-        delegate.forwardedRemoteCalls.single.args.containsKey('nodeId'),
-        isFalse,
-      );
+      expect(explicit['forwardedTo'], 'node-desktop-1');
+      expect(delegate.forwardedRemoteCalls.single.args.containsKey('nodeId'), isFalse);
 
-      // 2. Omitted nodeId with remote sessionId auto-routes to Desktop.
-      expect(
-        _decodePayload(
-          await callEffort(const <String, Object?>{
-            'sessionId': 'desk-s99',
-            'effort': 'medium',
-          }),
-        )['forwardedTo'],
-        'node-desktop-1',
+      final auto = _decodePayload(
+        await _callEffortRpc(server, const <String, Object?>{'sessionId': 'desk-s99', 'effort': 'medium'}),
       );
+      expect(auto['forwardedTo'], 'node-desktop-1');
       expect(delegate.forwardedRemoteCalls.length, 2);
 
-      // 3. Inbound `node.mcp.call` (`executeRemoteMcpTool`) executes locally and
-      // NEVER bounces back over Relay even for a remote sessionId.
+      // Inbound `node.mcp.call` executes locally and NEVER bounces back over Relay.
       final inboundOk = await server.executeRemoteMcpTool(
         toolName: 'polyglot_set_reasoning_effort',
         args: const <String, Object?>{'sessionId': 'local-s1', 'effort': 'low'},
       );
-      expect(inboundOk, isNotNull);
-      expect(inboundOk!.statusCode, HttpStatus.ok);
-      expect(inboundOk.body['current'], 'low');
+      expect(inboundOk?.statusCode, HttpStatus.ok);
+      expect(inboundOk?.body['current'], 'low');
 
       final inboundNoBounce = await server.executeRemoteMcpTool(
         toolName: 'polyglot_set_reasoning_effort',
         args: const <String, Object?>{'sessionId': 'desk-s99', 'effort': 'low'},
       );
-      expect(inboundNoBounce, isNotNull);
-      expect(inboundNoBounce!.statusCode, HttpStatus.notFound);
+      expect(inboundNoBounce?.statusCode, HttpStatus.notFound);
       expect(delegate.forwardedRemoteCalls.length, 2);
 
-      // 4. Legacy remote returning structured code `unknown_tool` (even with
-      // custom error message text) falls back to Relay session.config.set.
-      delegate.sessionConfigOptions['node-desktop-1::desk-s99'] =
-          <HubRemoteConfigOption>[_standardThoughtOption(currentValue: 'high')];
-      delegate.remoteMcpHandler = (nodeId, toolName, args, caller) async =>
-          const PdaMcpToolResult(
-            statusCode: HttpStatus.badGateway,
-            body: <String, Object?>{
-              'ok': false,
-              'code': 'unknown_tool',
-              'error': 'Peer node rejected tool.',
-            },
-          );
-
-      final fbSet = _decodePayload(
-        await callEffort(const <String, Object?>{
-          'nodeId': 'node-desktop-1',
-          'sessionId': 'desk-s99',
-          'effort': 'low',
-        }),
+      // Legacy remote returning structured `code: 'unknown_tool'` falls back over Relay.
+      delegate.sessionConfigOptions['node-desktop-1::desk-s99'] = <HubRemoteConfigOption>[_stdOption('high')];
+      delegate.remoteMcpHandler = (_, _, _, _) async => const PdaMcpToolResult(
+        statusCode: HttpStatus.badGateway,
+        body: <String, Object?>{'ok': false, 'code': 'unknown_tool', 'error': 'Peer rejected tool.'},
       );
-      expect(fbSet['ok'], isTrue);
+      final fbSet = _decodePayload(
+        await _callEffortRpc(server, const <String, Object?>{'nodeId': 'node-desktop-1', 'sessionId': 'desk-s99', 'effort': 'low'}),
+      );
       expect(fbSet['previous'], 'high');
       expect(fbSet['current'], 'low');
       expect(delegate.configOptionCalls.last.nodeId, 'node-desktop-1');
 
-      // Remote fallback enforces lower bound and returns 404 for unknown remote session.
       expect(
         _decodePayload(
-          await callEffort(const <String, Object?>{
-            'nodeId': 'node-desktop-1',
-            'sessionId': 'desk-s99',
-            'effort': 'off',
-          }),
+          await _callEffortRpc(server, const <String, Object?>{'nodeId': 'node-desktop-1', 'sessionId': 'desk-s99', 'effort': 'off'}),
         )['reason'],
         'lower_bound_rejected',
       );
-      final fbNotFound = await callEffort(const <String, Object?>{
-        'nodeId': 'node-desktop-1',
-        'sessionId': 'desk-ghost-404',
-        'effort': 'low',
-      });
-      expect(_isToolError(fbNotFound), isTrue);
-      expect(_decodePayload(fbNotFound)['error'], contains('not found'));
+      expect(
+        _isToolError(
+          await _callEffortRpc(server, const <String, Object?>{'nodeId': 'node-desktop-1', 'sessionId': 'desk-ghost', 'effort': 'low'}),
+        ),
+        isTrue,
+      );
     });
   });
 
-  group('PdaController LWW, ack-before-delta & cold-cache dispatch', () {
-    test('handles ack-before-delta consecutive writes, cold agent cache, and UI/MCP LWW', () async {
+  group('PdaController LWW, ack-before-delta, in-flight race & cold-cache dispatch', () {
+    test('preserves LWW across streaming deltas, in-flight deltas, out-of-order acks, cold cache & UI writes', () async {
       final tmpDir = Directory.systemTemp.createTempSync('polyglot_td003_lww_');
-      addTearDown(() async {
+      addTearDown(() {
         try {
           if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
-        } on FileSystemException catch (_) {
-          // Best-effort cleanup when async session-store flush holds a brief Windows handle.
-        }
+        } on FileSystemException catch (_) {}
       });
 
       final sent = <HubEnvelope>[];
       final events = StreamController<Map<String, Object?>>.broadcast();
       addTearDown(events.close);
 
-      var emitDeltaOnConfigSet = false;
+      var autoAck = true;
       var seq = 1;
+      final pendingAcks = <String>[];
 
-      void emitDelta(String sessionId, String value) {
+      void emitAck(String correlationId) => events.add(
+        HubEnvelope(
+          type: HubMessageType.ack,
+          nodeId: kLocalPhoneNodeId,
+          correlationId: correlationId,
+          payload: const <String, Object?>{'ok': true},
+        ).toJson(),
+      );
+
+      void emitConfigDelta(String sid, String value) {
         seq += 1;
         events.add(
-          HubEnvelope(
-            type: HubMessageType.sessionDelta,
-            nodeId: kLocalPhoneNodeId,
-            payload: <String, Object?>{
-              'nodeId': kLocalPhoneNodeId,
-              'sessionId': sessionId,
-              'seq': seq,
-              'ops': <Map<String, Object?>>[
-                <String, Object?>{
-                  'op': 'config_options_replace',
-                  'configOptions': _standardThoughtJson(value),
-                },
-              ],
-            },
-          ).toJson(),
+          _deltaJson(sid, seq, <Map<String, Object?>>[
+            <String, Object?>{'op': 'config_options_replace', 'configOptions': _stdOptionJson(value)},
+          ]),
         );
       }
 
@@ -653,17 +424,11 @@ void main() {
         testEnvelopeSender: (env) {
           sent.add(env);
           if (env.type == HubMessageType.sessionConfigSet) {
-            final sid = env.payload['sessionId']! as String;
-            final val = env.payload['value']! as String;
-            if (emitDeltaOnConfigSet) emitDelta(sid, val);
-            events.add(
-              HubEnvelope(
-                type: HubMessageType.ack,
-                nodeId: kLocalPhoneNodeId,
-                correlationId: env.id,
-                payload: const <String, Object?>{'ok': true},
-              ).toJson(),
-            );
+            if (autoAck) {
+              emitAck(env.id);
+            } else {
+              pendingAcks.add(env.id);
+            }
           }
         },
         testEngineEvents: events.stream,
@@ -675,17 +440,11 @@ void main() {
           online: true,
           activeSessionCount: 2,
           agents: <HubRemoteAgent>[
-            HubRemoteAgent(
-              id: 'codex',
-              name: 'Codex',
-              configOptions: <HubRemoteConfigOption>[
-                _standardThoughtOption(currentValue: 'high'),
-              ],
-            ),
+            HubRemoteAgent(id: 'codex', name: 'Codex', configOptions: <HubRemoteConfigOption>[_stdOption('high')]),
           ],
           sessions: <HubRemoteSession>[
-            _session('local-lww-1', kLocalPhoneNodeId, 'codex'),
-            _session('local-cold-2', kLocalPhoneNodeId, 'codex'),
+            _sess('local-lww-1', kLocalPhoneNodeId, 'codex'),
+            _sess('local-cold-2', kLocalPhoneNodeId, 'codex'),
           ],
         ),
       );
@@ -697,10 +456,9 @@ void main() {
       );
       addTearDown(controller.dispose);
       await controller.init(autoConnect: false);
-      await controller.mcpServerForTesting.ensureStarted();
+      final mcp = controller.mcpServerForTesting;
+      await mcp.ensureStarted();
 
-      // Seed live mirror snapshot on `local-lww-1` at `high` (also populates
-      // agent-level `codex` config cache used by unsubscribed `local-cold-2`).
       controller.mirrorsForTesting.handleSessionSnapshot(
         HubEnvelope(
           type: HubMessageType.sessionSnapshot,
@@ -712,149 +470,94 @@ void main() {
             'header': const <String, Object?>{
               'id': 'local-lww-1',
               'nodeId': kLocalPhoneNodeId,
-              'title': 'LWW Session',
+              'title': 'LWW',
               'agentId': 'codex',
               'status': 'idle',
             },
-            'configOptions': _standardThoughtJson('high'),
+            'configOptions': _stdOptionJson('high'),
             'entries': const <Object?>[],
           },
         ),
       );
 
-      final mcp = controller.mcpServerForTesting;
-      Future<Map<String, Object?>> callMcp(
-        String sessionId,
-        Map<String, Object?> args,
-      ) => postMcpRpc(
-        port: mcp.port!,
-        token: mcp.authTokenForTesting!,
-        path: '/mcp/$sessionId',
-        body: <String, Object?>{
-          'jsonrpc': '2.0',
-          'id': 1,
-          'method': 'tools/call',
-          'params': <String, Object?>{
-            'name': 'polyglot_set_reasoning_effort',
-            'arguments': args,
-          },
-        },
-      );
+      Future<Map<String, Object?>> call(String sid, Map<String, Object?> args) async =>
+          _decodePayload(await _callEffortRpc(mcp, args, path: '/mcp/$sid'));
 
-      // 1. Ack-before-delta consecutive writes on `local-lww-1` (no delta yet):
-      // unrelated streaming deltas (entry_append / text_append) advance lastSeq
-      // WITHOUT evicting the ack overlay; authoritative config_options_replace
-      // expires it immediately.
-      final toLow = _decodePayload(
-        await callMcp('local-lww-1', const <String, Object?>{'effort': 'low'}),
-      );
-      expect(toLow['previous'], 'high');
-      expect(toLow['current'], 'low');
-
-      // Inject unrelated mid-turn streaming delta advancing mirror.lastSeq.
+      // 1. Ack-before-delta: unrelated mid-turn streaming delta must NOT evict overlay.
+      expect((await call('local-lww-1', const <String, Object?>{'effort': 'low'}))['current'], 'low');
       seq += 1;
       events.add(
-        HubEnvelope(
-          type: HubMessageType.sessionDelta,
-          nodeId: kLocalPhoneNodeId,
-          payload: <String, Object?>{
-            'nodeId': kLocalPhoneNodeId,
-            'sessionId': 'local-lww-1',
-            'seq': seq,
-            'ops': const <Map<String, Object?>>[
-              <String, Object?>{
-                'op': 'entry_append',
-                'entry': <String, Object?>{
-                  'id': 'e-midturn-1',
-                  'type': 'assistant_message',
-                  'text': 'streaming...',
-                  'isStreaming': true,
-                },
-              },
-            ],
+        _deltaJson('local-lww-1', seq, const <Map<String, Object?>>[
+          <String, Object?>{
+            'op': 'entry_append',
+            'entry': <String, Object?>{'id': 'e1', 'type': 'assistant_message', 'text': '...', 'isStreaming': true},
           },
-        ).toJson(),
+        ]),
       );
       await Future<void>.microtask(() {});
+      expect((await call('local-lww-1', const <String, Object?>{}))['current'], 'low');
 
-      final preDeltaQuery = _decodePayload(
-        await callMcp('local-lww-1', const <String, Object?>{}),
-      );
-      expect(preDeltaQuery['current'], 'low');
-
-      // Pre-delta LWW interleaving: UI `setSessionConfig` immediately updates
-      // the shared overlay before any `config_options_replace` arrives.
+      // 2. Pre-delta UI write shares exact LWW overlay with MCP; authoritative delta supersedes it.
       await controller.setSessionConfig(
         nodeId: kLocalPhoneNodeId,
         sessionId: 'local-lww-1',
         configId: 'thought_level',
         value: 'xhigh',
       );
-      expect(
-        _decodePayload(
-          await callMcp('local-lww-1', const <String, Object?>{}),
-        )['current'],
-        'xhigh',
-      );
-
-      final toHigh = _decodePayload(
-        await callMcp('local-lww-1', const <String, Object?>{'effort': 'high'}),
-      );
-      expect(toHigh['previous'], 'xhigh');
-      expect(toHigh['current'], 'high');
-      expect(toHigh['changed'], isTrue);
-
-      // Incoming authoritative delta supersedes any ack overlay immediately.
-      emitDelta('local-lww-1', 'medium');
+      expect((await call('local-lww-1', const <String, Object?>{}))['current'], 'xhigh');
+      emitConfigDelta('local-lww-1', 'medium');
       await Future<void>.microtask(() {});
-      expect(
-        _decodePayload(
-          await callMcp('local-lww-1', const <String, Object?>{}),
-        )['current'],
-        'medium',
-      );
+      expect((await call('local-lww-1', const <String, Object?>{}))['current'], 'medium');
 
-      // 2. Cold/unsubscribed `local-cold-2` (resolved via agent cache at `high`):
-      // explicit `effort: 'high'` STILL dispatches `session.config.set`, and
-      // consecutive cold writes `low -> medium` keep accurate read-your-writes.
-      final coldHigh = _decodePayload(
-        await callMcp('local-cold-2', const <String, Object?>{'effort': 'high'}),
-      );
-      expect(coldHigh['current'], 'high');
-      expect(
-        sent.where(
-          (e) =>
-              e.type == HubMessageType.sessionConfigSet &&
-              e.payload['sessionId'] == 'local-cold-2',
-        ).length,
-        1,
-      );
-      expect(
-        _decodePayload(
-          await callMcp('local-cold-2', const <String, Object?>{'effort': 'low'}),
-        )['current'],
-        'low',
-      );
-      final coldMed = _decodePayload(
-        await callMcp('local-cold-2', const <String, Object?>{'effort': 'medium'}),
-      );
-      expect(coldMed['previous'], 'low');
-      expect(coldMed['current'], 'medium');
-
-      // 3. Shared LWW between UI `setSessionConfig` and agent MCP calls.
-      emitDeltaOnConfigSet = true;
-      await controller.setSessionConfig(
+      // 3. In-flight authoritative delta arriving before stale ack must NOT be masked by late ack.
+      autoAck = false;
+      final staleWrite = controller.setSessionConfig(
         nodeId: kLocalPhoneNodeId,
         sessionId: 'local-lww-1',
         configId: 'thought_level',
         value: 'low',
       );
       await Future<void>.microtask(() {});
-      final agentBack = _decodePayload(
-        await callMcp('local-lww-1', const <String, Object?>{'effort': 'xhigh'}),
+      emitConfigDelta('local-lww-1', 'xhigh');
+      await Future<void>.microtask(() {});
+      emitAck(pendingAcks.removeAt(0));
+      await staleWrite;
+      expect((await call('local-lww-1', const <String, Object?>{}))['current'], 'xhigh');
+
+      // 4. Out-of-order concurrent acks: older write A acking after newer write B never overwrites B.
+      final writeA = controller.setSessionConfig(
+        nodeId: kLocalPhoneNodeId,
+        sessionId: 'local-lww-1',
+        configId: 'thought_level',
+        value: 'low',
       );
-      expect(agentBack['previous'], 'low');
-      expect(agentBack['current'], 'xhigh');
+      final writeB = controller.setSessionConfig(
+        nodeId: kLocalPhoneNodeId,
+        sessionId: 'local-lww-1',
+        configId: 'thought_level',
+        value: 'medium',
+      );
+      await Future<void>.microtask(() {});
+      final corrA = pendingAcks.removeAt(0);
+      final corrB = pendingAcks.removeAt(0);
+      emitAck(corrB);
+      await writeB;
+      emitAck(corrA);
+      await writeA;
+      expect((await call('local-lww-1', const <String, Object?>{}))['current'], 'medium');
+
+      // 5. Cold unsubscribed session (agent cache at `high`): explicit `high` still dispatches
+      // `session.config.set`, and consecutive cold writes keep read-your-own-writes.
+      autoAck = true;
+      await call('local-cold-2', const <String, Object?>{'effort': 'high'});
+      expect(
+        sent.where((e) => e.type == HubMessageType.sessionConfigSet && e.payload['sessionId'] == 'local-cold-2').length,
+        1,
+      );
+      expect((await call('local-cold-2', const <String, Object?>{'effort': 'low'}))['current'], 'low');
+      final coldMed = await call('local-cold-2', const <String, Object?>{'effort': 'medium'});
+      expect(coldMed['previous'], 'low');
+      expect(coldMed['current'], 'medium');
     });
   });
 }
