@@ -99,6 +99,12 @@ bool isMainlineRawTranscriptEntry(Map<String, Object?> raw) =>
 bool isShellTranscriptEntryType(String type) =>
     type == 'local_shell' || type == 'shell_command';
 
+/// Returns `true` for standalone entry types that can legitimately remain
+/// active while the session header itself is `idle` (manual `/compact` and
+/// local `!shell` runs).
+bool isIdleRunnableEntryType(String type) =>
+    type == 'compaction' || isShellTranscriptEntryType(type);
+
 /// Returns `true` for thought / reasoning entries.
 bool isThoughtTranscriptEntryType(String type) =>
     type == 'thought' || type == 'agent_thought';
@@ -205,12 +211,15 @@ HubRemoteTranscriptEntry settleTranscriptEntry(
 /// By default only canonical mainline entries are settled so mainline turn
 /// completion never clobbers concurrently running side-branch entries or
 /// mutates detached history. Pass [includeSideBranches] / [includeDetached]
-/// on full disconnect or cold-restart hydration.
+/// on full disconnect or cold-restart hydration, and [preserveIdleRunnable]
+/// when settling stale turn entries on a routine `idle -> idle` inventory sync
+/// so standalone idle-initiated compaction or `!shell` runs stay intact.
 bool settleOpenTranscriptEntries(
   List<HubRemoteTranscriptEntry> entries, {
   required EntrySettleMode mode,
   bool includeSideBranches = false,
   bool includeDetached = false,
+  bool preserveIdleRunnable = false,
 }) {
   var changed = false;
   for (var i = 0; i < entries.length; i++) {
@@ -221,6 +230,7 @@ bool settleOpenTranscriptEntries(
         cur.branchId!.trim().isNotEmpty) {
       continue;
     }
+    if (preserveIdleRunnable && isIdleRunnableEntryType(cur.type)) continue;
     if (!isTranscriptEntryActive(cur)) continue;
     entries[i] = settleTranscriptEntry(cur, mode: mode);
     changed = true;

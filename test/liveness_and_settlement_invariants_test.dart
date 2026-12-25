@@ -373,12 +373,20 @@ void main() {
         }
 
         // 2b. Routine `idle -> idle` inventory broadcast MUST NOT clobber an
-        // actively running idle-initiated compaction or `!shell` command.
+        // actively running idle-initiated compaction or `!shell` command, while
+        // STILL settling stale turn-bound streaming entries on an idle header.
         final idleStore = _seedMirrorWithEntries(
           nodeId: nodeId,
           sessionId: sessionId,
           headerStatus: 'idle',
           rawEntries: <Map<String, Object?>>[
+            <String, Object?>{
+              'id': 'idle-stale-msg-1',
+              'type': 'agent_message',
+              'timestamp': '2026-12-25T00:00:00Z',
+              'text': 'Stale streaming message on idle snapshot',
+              'isStreaming': true,
+            },
             <String, Object?>{
               'id': 'idle-compact-1',
               'type': 'compaction',
@@ -403,15 +411,36 @@ void main() {
             title: 'Invariant Session',
             agentId: 'agy',
             status: 'idle',
-            entryCount: 2,
+            entryCount: 3,
           ),
         ]);
         final preservedMirror = idleStore.mirrorFor(nodeId, sessionId)!;
+        final settledStale = preservedMirror.entries.firstWhere(
+          (e) => e.id == 'idle-stale-msg-1',
+        );
+        final activeCompact = preservedMirror.entries.firstWhere(
+          (e) => e.id == 'idle-compact-1',
+        );
+        final activeShell = preservedMirror.entries.firstWhere(
+          (e) => e.id == 'idle-shell-1',
+        );
         expect(
-          preservedMirror.entries.every(isTranscriptEntryActive),
+          isTranscriptEntryActive(settledStale),
+          isFalse,
+          reason:
+              'Routine idle->idle inventory broadcast must still settle stale streaming turn entries',
+        );
+        expect(
+          isTranscriptEntryActive(activeCompact),
           isTrue,
           reason:
-              'Routine idle->idle inventory broadcast must NOT clobber active idle-initiated compaction or !shell',
+              'Routine idle->idle inventory broadcast must NOT clobber active idle-initiated compaction',
+        );
+        expect(
+          isTranscriptEntryActive(activeShell),
+          isTrue,
+          reason:
+              'Routine idle->idle inventory broadcast must NOT clobber active idle-initiated !shell',
         );
         expect(
           idleStore.runtimeStateFor(nodeId, sessionId).compactionInProgress,

@@ -626,24 +626,33 @@ final class PdaSessionMirrorStore {
           isErrorIncoming ||
           normalizedIncoming == 'cancelled' ||
           normalizedIncoming == 'canceled';
-      // Only settle on an authoritative active -> terminal transition (or an
-      // explicit error/cancelled header) so routine `idle -> idle`
-      // `node.inventory` broadcasts never clobber idle-initiated compaction or
-      // `!shell` runs.
-      final canSettleFromInventory =
+      // Full settlement applies on an authoritative active -> terminal
+      // transition or explicit error/cancelled header. On routine `idle -> idle`
+      // broadcasts, still settle stale turn-bound entries (e.g. lingering
+      // streaming messages / tool calls from an already-idle snapshot) while
+      // preserving standalone idle-initiated compaction and `!shell` runs.
+      final canSettleAll =
           settleAsFailed || (isTerminalIncoming && wasActiveHeader);
+      final canSettleIdleStale = !canSettleAll && isTerminalIncoming;
       final hasStaleSteer =
           prevRt != null &&
           (prevRt.isSteering || prevRt.steerBufferedPrompts.isNotEmpty);
       final nextActivity = isErrorIncoming ? 'error' : 'idle';
       final hasStaleActivity =
           prevRt != null && prevRt.activityState != nextActivity;
-      final shouldSettle =
-          canSettleFromInventory &&
+      final shouldSettleAll =
+          canSettleAll &&
           (mirror.entries.any(isActiveMainlineTranscriptEntry) ||
               (prevRt?.compactionInProgress ?? false) ||
               hasStaleSteer ||
               hasStaleActivity);
+      final shouldSettleIdleStale =
+          canSettleIdleStale &&
+          mirror.entries.any(
+            (e) =>
+                isActiveMainlineTranscriptEntry(e) &&
+                !isIdleRunnableEntryType(e.type),
+          );
       final headerUnchanged =
           prev != null &&
           prev.title == incoming.title &&
@@ -651,16 +660,17 @@ final class PdaSessionMirrorStore {
           prev.workspacePath == incoming.workspacePath &&
           prev.agentId == incoming.agentId &&
           prev.currentModelLabel == incoming.currentModelLabel;
-      if (headerUnchanged && !shouldSettle) {
+      if (headerUnchanged && !shouldSettleAll && !shouldSettleIdleStale) {
         continue;
       }
-      if (shouldSettle) {
+      if (shouldSettleAll || shouldSettleIdleStale) {
         final entries = List<HubRemoteTranscriptEntry>.of(mirror.entries);
         settleOpenTranscriptEntries(
           entries,
           mode: settleAsFailed
               ? EntrySettleMode.failed
               : EntrySettleMode.completed,
+          preserveIdleRunnable: !shouldSettleAll,
         );
         _mirrors[entry.key] = mirror.copyWith(
           header: incoming,
@@ -669,7 +679,7 @@ final class PdaSessionMirrorStore {
       } else {
         _mirrors[entry.key] = mirror.copyWith(header: incoming);
       }
-      if (canSettleFromInventory && prevRt != null) {
+      if (canSettleAll && prevRt != null) {
         if (prevRt.activityState != nextActivity ||
             prevRt.compactionInProgress ||
             hasStaleSteer) {
