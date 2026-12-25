@@ -1,3 +1,5 @@
+import 'transcript_entry_lifecycle.dart';
+
 /// Persisted on-device session snapshot matching `acpd-core`'s
 /// `SessionHydrateRequest` wire contract for stateless 3-tier cold resume.
 ///
@@ -116,12 +118,27 @@ final class LocalSessionRecord {
     final settledEntries = entries
         .map(_settleEntryForColdRestore)
         .toList(growable: false);
+    final settledBranches = sideBranches
+        .map((raw) {
+          final copy = deepCopyLocalSessionMap(raw);
+          final turnStatus =
+              (copy['turnStatus'] as String?)?.trim().toLowerCase() ?? '';
+          if (turnStatus == 'running') {
+            copy['turnStatus'] = 'idle';
+          }
+          return copy;
+        })
+        .toList(growable: false);
     final hasQueued = queuedPrompts.isNotEmpty;
     final paused = hasQueued ? true : isQueuePaused;
     final pauseReason = paused
         ? ((queuePauseReason != null && queuePauseReason!.trim().isNotEmpty)
               ? queuePauseReason!.trim()
               : 'restored')
+        : null;
+
+    final settledUsage = usage != null
+        ? settleUsageForTerminalState(deepCopyLocalSessionMap(usage!))
         : null;
 
     return <String, Object?>{
@@ -139,7 +156,7 @@ final class LocalSessionRecord {
       'configOptions': configOptions,
       'availableCommands': availableCommands,
       'providerAffinities': providerAffinities,
-      if (sideBranches.isNotEmpty) 'sideBranches': sideBranches,
+      if (settledBranches.isNotEmpty) 'sideBranches': settledBranches,
       'initialSeq': seq,
       'bypassPermissions': bypassPermissions,
       'queuedPrompts': queuedPrompts,
@@ -147,7 +164,7 @@ final class LocalSessionRecord {
       'queuePauseReason': ?pauseReason,
       if (createdAt != null && createdAt!.isNotEmpty) 'createdAt': createdAt,
       if (updatedAt != null && updatedAt!.isNotEmpty) 'updatedAt': updatedAt,
-      'usage': ?usage,
+      'usage': ?settledUsage,
     };
   }
 
@@ -186,21 +203,10 @@ final class LocalSessionRecord {
     Map<String, Object?> raw,
   ) {
     final copy = deepCopyLocalSessionMap(raw);
-    final type = (copy['type'] as String?) ?? '';
-    if (type == 'assistant_message' || type == 'agent_message') {
-      if (copy['isStreaming'] == true) {
-        copy['isStreaming'] = false;
-      }
-    } else if (type == 'local_shell' || type == 'shell_command') {
-      if (copy['isRunning'] == true) {
-        copy['isRunning'] = false;
-      }
-    } else if (type == 'tool_call') {
-      final status = (copy['status'] as String?) ?? '';
-      if (status == 'in_progress' || status == 'pending') {
-        copy['status'] = 'failed';
-      }
-    }
+    settleRawTranscriptEntryInPlace(
+      copy,
+      mode: EntrySettleMode.coldRestore,
+    );
     return copy;
   }
 }

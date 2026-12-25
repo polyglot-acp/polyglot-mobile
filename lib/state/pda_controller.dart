@@ -73,6 +73,7 @@ final class PdaController extends ChangeNotifier {
     bool autoReconnect = true,
     bool enableLocalAcpd = true,
     Duration streamingCoalesceWindow = kDefaultStreamingCoalesceWindow,
+    this.cancelRecoveryTimeout = const Duration(seconds: 4),
   }) : _settingsStore = settingsStore ?? FilePdaSettingsStore(),
        _diagnosticsLog = diagnosticsLog ?? PdaDiagnosticsLog.instance,
        _attachmentPicker = attachmentPicker ?? AndroidPdaAttachmentPicker(),
@@ -227,6 +228,7 @@ final class PdaController extends ChangeNotifier {
         _knownOnlineRemoteNodeIds.clear();
         _relayHostBridge.resetConnectionState();
         if (!preserveMirrors) {
+          _cancelRemoteWatchdogs();
           _mirrors.clearRemoteMirrors(localNodeId: kLocalPhoneNodeId);
         }
       },
@@ -235,6 +237,7 @@ final class PdaController extends ChangeNotifier {
           'sync',
           'Hub WebSocket disconnected unexpectedly; marking remote mirrors for resync',
         );
+        _cancelRemoteWatchdogs();
         _relayHostBridge.resetConnectionState();
         _mirrors.beginReconnectResyncAll(excludeNodeId: kLocalPhoneNodeId);
       },
@@ -295,6 +298,8 @@ final class PdaController extends ChangeNotifier {
   final PdaVoiceSecretStore _voiceSecretStore;
   final PdaVoiceAudioBridge _voiceAudioBridge;
   final DateTime Function() _clock;
+  final Duration cancelRecoveryTimeout;
+  final Map<String, Timer> _cancelWatchdogs = <String, Timer>{};
   DateTime? _manualUiModeAt;
   String? _lastManualUiMode;
 
@@ -335,6 +340,8 @@ final class PdaController extends ChangeNotifier {
   int get keepAliveSyncCountForTesting => _keepAliveSyncCount;
   @visibleForTesting
   PdaMcpServer get mcpServerForTesting => _mcpServer;
+  @visibleForTesting
+  PdaSessionMirrorStore get mirrorsForTesting => _mirrors;
   StreamSubscription<void>? _localChangeSub;
   StreamSubscription<HubEnvelope>? _localEnvelopeSub;
   late final HubClientTransport _transport;
@@ -615,8 +622,41 @@ final class PdaController extends ChangeNotifier {
     return false;
   }
 
+  void _cancelRemoteWatchdogs() {
+    if (_cancelWatchdogs.isEmpty) return;
+    final localPrefix = '$kLocalPhoneNodeId::';
+    for (final key in _cancelWatchdogs.keys.toList(growable: false)) {
+      if (!key.startsWith(localPrefix)) {
+        _cancelWatchdogs.remove(key)?.cancel();
+      }
+    }
+  }
+
   void _handleMirrorChanged(PdaMirrorChangeEvent event) {
     if (_disposed) return;
+    if (_cancelWatchdogs.isNotEmpty) {
+      if (event.nodeId != null && event.sessionId != null) {
+        if (!resolveRunStatus(event.nodeId!, event.sessionId!).isActive) {
+          _cancelWatchdogs
+              .remove(
+                PdaSessionMirrorStore.mirrorKey(event.nodeId!, event.sessionId!),
+              )
+              ?.cancel();
+        }
+      } else {
+        final prefix = event.nodeId != null ? '${event.nodeId!}::' : null;
+        for (final key in _cancelWatchdogs.keys.toList(growable: false)) {
+          if (prefix != null && !key.startsWith(prefix)) continue;
+          final sep = key.indexOf('::');
+          if (sep <= 0) continue;
+          final nId = key.substring(0, sep);
+          final sId = key.substring(sep + 2);
+          if (!resolveRunStatus(nId, sId).isActive) {
+            _cancelWatchdogs.remove(key)?.cancel();
+          }
+        }
+      }
+    }
     if (!event.isStructural &&
         event.nodeId != null &&
         event.sessionId != null) {
@@ -666,6 +706,10 @@ final class PdaController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    for (final timer in _cancelWatchdogs.values) {
+      timer.cancel();
+    }
+    _cancelWatchdogs.clear();
     unawaited(_voicePlaybackSub?.cancel());
     _voicePlaybackNotifier.dispose();
     _voiceCancelEpoch.dispose();

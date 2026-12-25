@@ -249,12 +249,75 @@ extension LocalAcpdSessions on LocalAcpdService {
     );
   }
 
+  void _markLocalNodeSessionIdle(String sessionId) {
+    final cur = _localNode;
+    if (cur == null) return;
+    var changed = false;
+    final next = cur.sessions
+        .map((s) {
+          if (s.id != sessionId) return s;
+          if (!isActiveSessionStatus(s.status) &&
+              !s.hasPendingPermission &&
+              !s.hasPendingQuestion) {
+            return s;
+          }
+          changed = true;
+          return HubRemoteSession(
+            id: s.id,
+            nodeId: s.nodeId,
+            title: s.title,
+            agentId: s.agentId,
+            status: 'idle',
+            workspacePath: s.workspacePath,
+            projectId: s.projectId,
+            worktreeBranch: s.worktreeBranch,
+            hasWorkspace: s.hasWorkspace,
+            pinned: s.pinned,
+            isActive: false,
+            entryCount: s.entryCount,
+            queuedPromptCount: s.queuedPromptCount,
+            hasPendingPermission: false,
+            hasPendingQuestion: false,
+            currentModelId: s.currentModelId,
+            currentModelLabel: s.currentModelLabel,
+            currentModeId: s.currentModeId,
+            currentThoughtLevelLabel: s.currentThoughtLevelLabel,
+            mainlineEpoch: s.mainlineEpoch,
+            activeBranchCount: s.activeBranchCount,
+            updatedAt: DateTime.now().toUtc(),
+          );
+        })
+        .toList(growable: false);
+    var nextPendingCount = 0;
+    final countedSessions = <String>{};
+    for (final entry in _pendingApprovalsBySession.entries) {
+      if (entry.value.isNotEmpty) {
+        nextPendingCount += entry.value.length;
+        countedSessions.add(entry.key);
+      }
+    }
+    for (final s in next) {
+      if (countedSessions.contains(s.id)) continue;
+      if (s.hasPendingPermission) nextPendingCount += 1;
+      if (s.hasPendingQuestion) nextPendingCount += 1;
+    }
+    if (!changed && nextPendingCount == cur.pendingApprovalCount) return;
+    _localNode = cur.copyWith(
+      sessions: List<HubRemoteSession>.unmodifiable(next),
+      pendingApprovalCount: nextPendingCount,
+    );
+    _notify();
+  }
+
   /// Gracefully disconnects an idle local ACP child process (`evict: false`
   /// preserves transcript/metadata for seamless cold respawn on next prompt).
   void disconnectSession(String sessionId, {bool evict = false}) {
     final cleanId = sessionId.trim();
     if (!isAvailable || cleanId.isEmpty) return;
     _clearIdleTracking(cleanId);
+    _pendingApprovalsBySession.remove(cleanId);
+    _sessionStore.settleSessionAsTerminal(cleanId, failed: true);
+    _markLocalNodeSessionIdle(cleanId);
     sendEnvelope(
       HubEnvelope(
         type: LocalHubMessageType.sessionDisconnect,
@@ -262,6 +325,18 @@ extension LocalAcpdSessions on LocalAcpdService {
         payload: <String, Object?>{'sessionId': cleanId, 'evict': evict},
       ),
     );
+  }
+
+  /// Persists terminal settlement for [sessionId] on disk and updates the
+  /// cached local node inventory header back to `idle` when a cancel or
+  /// disconnect fallback recovers a wedged local session.
+  void settlePersistedSessionAsInterrupted(String sessionId) {
+    final cleanId = sessionId.trim();
+    if (cleanId.isEmpty) return;
+    _clearIdleTracking(cleanId);
+    _pendingApprovalsBySession.remove(cleanId);
+    _sessionStore.settleSessionAsTerminal(cleanId, failed: true);
+    _markLocalNodeSessionIdle(cleanId);
   }
 
   /// Dispatches a user prompt to a local session (`dispatchMode`: `'normal'`

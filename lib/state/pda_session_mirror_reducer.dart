@@ -142,19 +142,43 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
               : (_runtimeStates[key]?.availableCommands ??
                     const <HubRemoteCommandSummary>[]));
 
+    final normalizedHeaderStatus =
+        header?.status.trim().toLowerCase() ?? '';
+    final isFailedTerminalSnapshot =
+        normalizedHeaderStatus == 'error' ||
+        normalizedHeaderStatus == 'cancelled' ||
+        normalizedHeaderStatus == 'canceled';
+    if (isFailedTerminalSnapshot) {
+      settleOpenTranscriptEntries(entries, mode: EntrySettleMode.failed);
+    }
+    final snapshotCompacting =
+        !isFailedTerminalSnapshot &&
+        (isUsageCompactionInProgress(env.payload['usage']) ||
+            entries.any(isMainlineCompactionEntryActive));
+    final effectiveActivity = isFailedTerminalSnapshot
+        ? (normalizedHeaderStatus == 'error' ? 'error' : 'idle')
+        : (rawActivity.isNotEmpty ? rawActivity : 'idle');
+    final effectiveSteerPhase = isFailedTerminalSnapshot
+        ? 'idle'
+        : (steerPhase.isNotEmpty ? steerPhase : 'idle');
+    final effectiveSteerBuffered = isFailedTerminalSnapshot
+        ? const <PdaQueuedPrompt>[]
+        : steerBuffered;
+
     _runtimeStates[key] = PdaSessionRuntimeState(
-      activityState: rawActivity.isNotEmpty ? rawActivity : 'idle',
+      activityState: effectiveActivity,
       detail: snapshotDetail,
       lastStopReason: snapshotStopReason,
       queuedPrompts: queuedPrompts,
       isQueuePaused: isQueuePaused,
       queuePauseReason: isQueuePaused ? queuePauseReason : null,
-      steerPhase: steerPhase.isNotEmpty ? steerPhase : 'idle',
-      steerBufferedPrompts: steerBuffered,
+      steerPhase: effectiveSteerPhase,
+      steerBufferedPrompts: effectiveSteerBuffered,
       plan: List<Map<String, Object?>>.unmodifiable(parsedPlan),
       sideBranches: parsedSideBranches,
       backgroundTasks: parsedBackgroundTasks,
       availableCommands: parsedCommands,
+      compactionInProgress: snapshotCompacting,
     );
 
     _mirrors[key] =
@@ -265,6 +289,7 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
     var configOptions = existing.configOptions;
     var runtimeState =
         _runtimeStates[key] ?? const PdaSessionRuntimeState();
+    final prevCompacting = runtimeState.compactionInProgress;
 
     for (final rawOp in rawOps) {
       if (rawOp is! Map) continue;
@@ -289,6 +314,14 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
               }
               entries.add(parsed);
               appendedNewEntries++;
+            }
+            if (parsed.type == 'compaction' &&
+                isMainlineTranscriptEntry(parsed)) {
+              runtimeState = runtimeState.copyWith(
+                compactionInProgress: entries.any(
+                  isMainlineCompactionEntryActive,
+                ),
+              );
             }
           }
         case 'text_append' || 'thought_append':
@@ -343,7 +376,18 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
                   durationMs: durationMs,
                 );
               } else {
-                entries[idx] = cur.copyWith(isStreaming: false);
+                entries[idx] = settleTranscriptEntry(
+                  cur,
+                  mode: EntrySettleMode.completed,
+                );
+                if (cur.type == 'compaction' &&
+                    isMainlineTranscriptEntry(cur)) {
+                  runtimeState = runtimeState.copyWith(
+                    compactionInProgress: entries.any(
+                      isMainlineCompactionEntryActive,
+                    ),
+                  );
+                }
               }
             }
           }
@@ -408,6 +452,20 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
             } else {
               entries.add(parsed);
             }
+            if (parsed.type == 'compaction' &&
+                isMainlineTranscriptEntry(parsed)) {
+              runtimeState = runtimeState.copyWith(
+                compactionInProgress: entries.any(
+                  isMainlineCompactionEntryActive,
+                ),
+              );
+            }
+          }
+        case 'usage_update':
+          if (hasUsageCompactionFlag(op['usage'])) {
+            runtimeState = runtimeState.copyWith(
+              compactionInProgress: isUsageCompactionInProgress(op['usage']),
+            );
           }
         case 'title_update':
           final nextTitle = (op['title'] as String?)?.trim();
@@ -457,23 +515,31 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
                       updatedAt: DateTime.now().toUtc(),
                     );
           }
-          final resolvedActivity = (nextActivity != null && nextActivity.isNotEmpty)
+          final normalizedStatus = nextStatus?.trim().toLowerCase() ?? '';
+          final isTerminalStatus = isTerminalSessionStatus(nextStatus);
+          final resolvedActivity = isTerminalStatus
+              ? (normalizedStatus == 'error' ? 'error' : 'idle')
+              : (nextActivity != null && nextActivity.isNotEmpty)
               ? (nextActivity == 'done' ? 'idle' : nextActivity)
-              : nextStatus == 'idle'
-              ? 'idle'
-              : nextStatus == 'error'
-              ? 'error'
               : runtimeState.activityState;
           runtimeState = runtimeState.copyWith(
             activityState: resolvedActivity,
             detail: nextDetail,
             clearDetail:
                 nextDetail == null &&
-                (nextStatus == 'idle' || resolvedActivity == 'idle'),
+                (isTerminalStatus || resolvedActivity == 'idle'),
             lastStopReason: nextStopReason,
+            compactionInProgress: isTerminalStatus ? false : null,
+            steerPhase: isTerminalStatus ? 'idle' : null,
+            steerBufferedPrompts: isTerminalStatus
+                ? const <PdaQueuedPrompt>[]
+                : null,
           );
-          if (nextStatus == 'idle' || nextStatus == 'error') {
-            _settleOpenEntries(entries, failed: nextStatus == 'error');
+          if (isTerminalStatus) {
+            _settleOpenEntries(
+              entries,
+              failed: normalizedStatus.isNotEmpty && normalizedStatus != 'idle',
+            );
           }
         case 'queue_replace':
           final nextQueue = PdaSessionMirrorStore._parseQueuedPrompts(op['queuedPrompts']);
@@ -538,7 +604,10 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
       lastSeq: seq > existing.lastSeq ? seq : existing.lastSeq,
       totalEntryCount: effectiveTotal,
     );
-    if (StreamingDeltaCoalescer.isStreamingOnlyDeltaOps(rawOps)) {
+    final compactionChanged =
+        runtimeState.compactionInProgress != prevCompacting;
+    if (!compactionChanged &&
+        StreamingDeltaCoalescer.isStreamingOnlyDeltaOps(rawOps)) {
       _coalescer.scheduleStreaming(nodeId, sessionId);
     } else {
       _coalescer.flushStructural(nodeId: nodeId, sessionId: sessionId);
@@ -586,22 +655,10 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
     List<HubRemoteTranscriptEntry> entries, {
     required bool failed,
   }) {
-    for (var i = 0; i < entries.length; i++) {
-      final entry = entries[i];
-      if (entry.type == 'local_shell' && entry.isRunning) {
-        entries[i] = _finalizeLocalShell(entry);
-      } else if (entry.type == 'tool_call' &&
-          (entry.isStreaming ||
-              entry.status == 'in_progress' ||
-              entry.status == 'pending')) {
-        entries[i] = entry.copyWith(
-          isStreaming: false,
-          status: failed ? 'failed' : 'completed',
-        );
-      } else if (entry.isStreaming) {
-        entries[i] = entry.copyWith(isStreaming: false);
-      }
-    }
+    settleOpenTranscriptEntries(
+      entries,
+      mode: failed ? EntrySettleMode.failed : EntrySettleMode.completed,
+    );
   }
 
   /// Handles `approval.requested` / `approval.request`.

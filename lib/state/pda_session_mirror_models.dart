@@ -100,6 +100,7 @@ final class PdaSessionRuntimeState {
     this.sideBranches = const <PdaSideBranch>[],
     this.backgroundTasks = const <PdaBackgroundTask>[],
     this.availableCommands = const <HubRemoteCommandSummary>[],
+    this.compactionInProgress = false,
   });
 
   final String activityState;
@@ -114,6 +115,7 @@ final class PdaSessionRuntimeState {
   final List<PdaSideBranch> sideBranches;
   final List<PdaBackgroundTask> backgroundTasks;
   final List<HubRemoteCommandSummary> availableCommands;
+  final bool compactionInProgress;
 
   bool get isSteering => steerPhase.isNotEmpty && steerPhase != 'idle';
   bool get hasQueuedWork =>
@@ -141,6 +143,7 @@ final class PdaSessionRuntimeState {
     List<PdaSideBranch>? sideBranches,
     List<PdaBackgroundTask>? backgroundTasks,
     List<HubRemoteCommandSummary>? availableCommands,
+    bool? compactionInProgress,
   }) => PdaSessionRuntimeState(
     activityState: activityState ?? this.activityState,
     detail: clearDetail ? null : (detail ?? this.detail),
@@ -158,6 +161,7 @@ final class PdaSessionRuntimeState {
     sideBranches: sideBranches ?? this.sideBranches,
     backgroundTasks: backgroundTasks ?? this.backgroundTasks,
     availableCommands: availableCommands ?? this.availableCommands,
+    compactionInProgress: compactionInProgress ?? this.compactionInProgress,
   );
 }
 

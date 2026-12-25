@@ -9,6 +9,7 @@ import 'package:polyglot_core/polyglot_core.dart';
 import 'async_file_write_queue.dart';
 import 'local_session_record.dart';
 import 'pda_diagnostics_log.dart';
+import 'transcript_entry_lifecycle.dart';
 
 export 'local_session_record.dart' show LocalSessionRecord;
 
@@ -301,6 +302,39 @@ final class LocalSessionStore {
     _markDirtyAndFlush(sessionId, immediate: true);
   }
 
+  /// Force-settles all open active entries and usage flags for [sessionId]
+  /// into a terminal state and flushes immediately (used on cancel recovery /
+  /// forced disconnect so persisted JSON never retains stale `in_progress`).
+  void settleSessionAsTerminal(String sessionId, {bool failed = true}) {
+    if (_disposed || sessionId.trim().isEmpty) return;
+    final rec = _records[sessionId];
+    if (rec == null) return;
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    var changed = settleOpenRawTranscriptEntries(
+      rec.entries,
+      mode: failed ? EntrySettleMode.failed : EntrySettleMode.completed,
+      nowIso: nowIso,
+      includeSideBranches: true,
+      includeDetached: true,
+    );
+    for (final branch in rec.sideBranches) {
+      final turnStatus =
+          (branch['turnStatus'] as String?)?.trim().toLowerCase() ?? '';
+      if (turnStatus == 'running') {
+        branch['turnStatus'] = 'idle';
+        changed = true;
+      }
+    }
+    if (isUsageCompactionInProgress(rec.usage)) {
+      rec.usage = settleUsageForTerminalState(rec.usage);
+      changed = true;
+    }
+    if (changed) {
+      rec.updatedAt = nowIso;
+      _markDirtyAndFlush(sessionId, immediate: true);
+    }
+  }
+
   /// Ingests an outbound `acpd-core` envelope (`session.snapshot`,
   /// `session.delta`, or `node.inventory`) to keep disk state synchronized.
   void ingestEnvelope(HubEnvelope env) {
@@ -391,6 +425,21 @@ final class LocalSessionStore {
           ? _copyStringMap(payload['usage'])
           : existing?.usage,
     );
+
+    final headerStatus =
+        (header['status'] as String?)?.trim().toLowerCase() ?? '';
+    if (headerStatus == 'error' ||
+        headerStatus == 'cancelled' ||
+        headerStatus == 'canceled') {
+      settleOpenRawTranscriptEntries(
+        rec.entries,
+        mode: EntrySettleMode.failed,
+        nowIso: nowIso,
+      );
+      if (isUsageCompactionInProgress(rec.usage)) {
+        rec.usage = settleUsageForTerminalState(rec.usage);
+      }
+    }
 
     _records[sessionId] = rec;
     _rebuildEntryIndex(sessionId, rec);
@@ -550,7 +599,7 @@ final class LocalSessionStore {
           if (idx >= 0) {
             final cur = rec.entries[idx];
             final type = (cur['type'] as String?) ?? '';
-            if (type == 'local_shell' || type == 'shell_command') {
+            if (isShellTranscriptEntryType(type)) {
               cur['isRunning'] = false;
               if (op['exitCode'] is num) {
                 cur['exitCode'] = (op['exitCode']! as num).toInt();
@@ -558,9 +607,12 @@ final class LocalSessionStore {
               if (op['durationMs'] is num) {
                 cur['durationMs'] = (op['durationMs']! as num).toInt();
               }
-            } else if (type == 'thought') {
+            } else if (isThoughtTranscriptEntryType(type)) {
+              cur['isStreaming'] = false;
               if (op['completedAt'] is String) {
                 cur['completedAt'] = op['completedAt'];
+              } else {
+                cur['completedAt'] ??= nowIso;
               }
             } else {
               cur['isStreaming'] = false;
@@ -571,6 +623,11 @@ final class LocalSessionStore {
                 cur['turnDurationMs'] = (op['turnDurationMs']! as num).toInt();
               }
             }
+            settleRawTranscriptEntryInPlace(
+              cur,
+              mode: EntrySettleMode.completed,
+              nowIso: nowIso,
+            );
             changed = true;
             flushImmediately = true;
           }
@@ -678,19 +735,16 @@ final class LocalSessionStore {
             rec.title = nextTitle;
             changed = true;
           }
-          if (nextStatus == 'idle' || nextStatus == 'error') {
-            final failed = nextStatus == 'error';
-            for (final entry in rec.entries) {
-              final type = (entry['type'] as String?) ?? '';
-              if (type == 'local_shell' && entry['isRunning'] == true) {
-                entry['isRunning'] = false;
-              } else if (type == 'tool_call' &&
-                  (entry['status'] == 'in_progress' ||
-                      entry['status'] == 'pending')) {
-                entry['status'] = failed ? 'failed' : 'completed';
-              } else if (entry['isStreaming'] == true) {
-                entry['isStreaming'] = false;
-              }
+          if (isTerminalSessionStatus(nextStatus)) {
+            final failed =
+                nextStatus != null && nextStatus.trim().toLowerCase() != 'idle';
+            settleOpenRawTranscriptEntries(
+              rec.entries,
+              mode: failed ? EntrySettleMode.failed : EntrySettleMode.completed,
+              nowIso: nowIso,
+            );
+            if (isUsageCompactionInProgress(rec.usage)) {
+              rec.usage = settleUsageForTerminalState(rec.usage);
             }
             changed = true;
             flushImmediately = true;
