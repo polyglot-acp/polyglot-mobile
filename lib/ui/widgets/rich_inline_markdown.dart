@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../../state/rich_inline_capabilities.dart';
+import 'responsive_markdown_table.dart';
 import 'room_style.dart';
 
 part 'rich_inline_style_shimmer.dart';
@@ -138,7 +139,9 @@ final class RichInlineMarkdown extends StatefulWidget {
     this.isRoomMode = false,
     this.roomStyle,
     this.baseTextStyle,
+    this.textAlign,
     this.onTapLink,
+    this.enableResponsiveTables = true,
   });
 
   final String data;
@@ -147,7 +150,9 @@ final class RichInlineMarkdown extends StatefulWidget {
   final bool isRoomMode;
   final RoomStyle? roomStyle;
   final TextStyle? baseTextStyle;
+  final TextAlign? textAlign;
   final void Function(String url, String title)? onTapLink;
+  final bool enableResponsiveTables;
 
   @override
   State<RichInlineMarkdown> createState() => _RichInlineMarkdownState();
@@ -195,6 +200,8 @@ final class _RichInlineMarkdownState extends State<RichInlineMarkdown> {
 
   Object? _htmlTagsCacheKey;
   Map<String, HtmlTag?>? _cachedHtmlTags;
+  String? _cachedSplitData;
+  List<MarkdownTableSegment>? _cachedSplitSegments;
 
   static TextStyle _applySanitizedStyle(
     TextStyle current,
@@ -714,42 +721,20 @@ final class _RichInlineMarkdownState extends State<RichInlineMarkdown> {
     return built;
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.colors;
-    final isDark = context.isDark;
-    final style =
-        widget.roomStyle ??
-        (isDark ? RoomStyle.editorialNight : RoomStyle.editorialLight);
-    final wrapped = MarkdownPreprocessing.wrapBareLatexEnvironments(
-      widget.data,
-    );
+  Widget _buildGptMarkdownWidget({
+    required String rawData,
+    required GptMarkdownThemeData mdTheme,
+    required TextStyle bodyStyle,
+    required Map<String, HtmlTag?> htmlTags,
+  }) {
+    final wrapped = MarkdownPreprocessing.wrapBareLatexEnvironments(rawData);
     final processed = MarkdownPreprocessing.stylizeCjkEmphasis(wrapped);
-    final mdTheme = buildAssistantMarkdownTheme(
-      context,
-      colors: colors,
-      isDark: isDark,
-      isRoomMode: widget.isRoomMode,
-      roomStyle: style,
-    );
-    final bodyStyle =
-        widget.baseTextStyle ??
-        PolyglotTypography.body(
-          widget.isRoomMode ? style.inkPrimary : colors.textPrimary,
-        );
-    final htmlTags = _resolveMemoizedHtmlTags(
-      colors: colors,
-      isDark: isDark,
-      isRoomMode: widget.isRoomMode,
-      roomStyle: style,
-      bodyStyle: bodyStyle,
-    );
-
-    final content = GptMarkdownTheme(
+    return GptMarkdownTheme(
       gptThemeData: mdTheme,
       child: GptMarkdown(
         processed,
         style: bodyStyle,
+        textAlign: widget.textAlign,
         isStreaming: widget.isStreaming,
         useDollarSignsForLatex: true,
         html: true,
@@ -785,6 +770,101 @@ final class _RichInlineMarkdownState extends State<RichInlineMarkdown> {
         },
       ),
     );
+  }
+
+  List<MarkdownTableSegment> _resolveMemoizedTableSegments(String data) {
+    if (_cachedSplitSegments != null && _cachedSplitData == data) {
+      return _cachedSplitSegments!;
+    }
+    final built = splitMarkdownWithWideTables(data);
+    _cachedSplitData = data;
+    _cachedSplitSegments = built;
+    return built;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final isDark = context.isDark;
+    final style =
+        widget.roomStyle ??
+        (isDark ? RoomStyle.editorialNight : RoomStyle.editorialLight);
+    final mdTheme = buildAssistantMarkdownTheme(
+      context,
+      colors: colors,
+      isDark: isDark,
+      isRoomMode: widget.isRoomMode,
+      roomStyle: style,
+    );
+    final bodyStyle =
+        widget.baseTextStyle ??
+        PolyglotTypography.body(
+          widget.isRoomMode ? style.inkPrimary : colors.textPrimary,
+        );
+    final htmlTags = _resolveMemoizedHtmlTags(
+      colors: colors,
+      isDark: isDark,
+      isRoomMode: widget.isRoomMode,
+      roomStyle: style,
+      bodyStyle: bodyStyle,
+    );
+
+    Widget buildWideTable(ParsedMarkdownTable table) {
+      return ResponsiveMarkdownTable(
+        table: table,
+        isRoomMode: widget.isRoomMode,
+        roomStyle: style,
+        isStreaming: widget.isStreaming,
+        onTapLink: widget.onTapLink,
+        nativeTableBuilder: (context, rawMarkdown) => _buildGptMarkdownWidget(
+          rawData: rawMarkdown,
+          mdTheme: mdTheme,
+          bodyStyle: bodyStyle,
+          htmlTags: htmlTags,
+        ),
+      );
+    }
+
+    final segments = widget.enableResponsiveTables
+        ? _resolveMemoizedTableSegments(widget.data)
+        : null;
+    final hasWideTable =
+        segments != null &&
+        segments.any((segment) => segment is MarkdownWideTableSegment);
+
+    final Widget content;
+    if (!hasWideTable) {
+      content = _buildGptMarkdownWidget(
+        rawData: widget.data,
+        mdTheme: mdTheme,
+        bodyStyle: bodyStyle,
+        htmlTags: htmlTags,
+      );
+    } else if (segments.length == 1 &&
+        segments.first is MarkdownWideTableSegment) {
+      content = buildWideTable(
+        (segments.first as MarkdownWideTableSegment).table,
+      );
+    } else {
+      content = Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (var i = 0; i < segments.length; i++) ...[
+            if (i > 0) const SizedBox(height: 8),
+            switch (segments[i]) {
+              MarkdownProseSegment(:final markdown) => _buildGptMarkdownWidget(
+                rawData: markdown,
+                mdTheme: mdTheme,
+                bodyStyle: bodyStyle,
+                htmlTags: htmlTags,
+              ),
+              MarkdownWideTableSegment(:final table) => buildWideTable(table),
+            },
+          ],
+        ],
+      );
+    }
 
     return widget.selectable ? SelectionArea(child: content) : content;
   }
