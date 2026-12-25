@@ -10,6 +10,8 @@ import 'package:polyglot_mobile/ui/pda_app.dart';
 import 'package:polyglot_mobile/ui/sheets/settings_sheet.dart';
 import 'package:polyglot_mobile/ui/widgets/aerospace_controls.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
+import 'support/fake_keep_alive_bridge.dart';
+import 'support/wire_fixtures.dart';
 
 void main() {
   testWidgets('renders Aerospace pairing screen when unpaired', (tester) async {
@@ -114,7 +116,7 @@ void main() {
               },
               <String, Object?>{
                 'id': 'a1',
-                'type': 'agent_message',
+                'type': kWireAssistantMessage,
                 'text': 'Running **verification** on *中文斜体* now.',
                 'modelLabel': 'Gemini Neon',
                 'timestamp': '2026-12-20T12:00:02Z',
@@ -356,7 +358,7 @@ void main() {
     tester,
   ) async {
     final keepAlive = PdaKeepAliveCoordinator(
-      bridge: _StubKeepAliveBridge(),
+      bridge: FakeKeepAliveBridge(),
       idleGraceDuration: Duration.zero,
     );
     final controller = PdaController(
@@ -438,35 +440,3 @@ void main() {
   });
 }
 
-final class _StubKeepAliveBridge implements KeepAlivePlatformBridge {
-  @override
-  Future<PdaKeepAliveStatus> getStatus() async => const PdaKeepAliveStatus(
-    isIgnoringBatteryOptimizations: false,
-  );
-
-  @override
-  Future<void> requestIgnoreBatteryOptimizations() async {}
-
-  @override
-  Future<void> openAppDetailsSettings() async {}
-
-  @override
-  Future<void> openDeveloperOptionsSettings() async {}
-
-  @override
-  void setNativeEventHandlers({
-    void Function(int? fgsType)? onTimeout,
-    void Function(String fgsType)? onFgsTypeChanged,
-  }) {}
-
-  @override
-  Future<void> startKeepAlive({
-    required String reason,
-    required bool wakeLock,
-    required bool wifiLock,
-    required bool sticky,
-  }) async {}
-
-  @override
-  Future<void> stopKeepAlive() async {}
-}

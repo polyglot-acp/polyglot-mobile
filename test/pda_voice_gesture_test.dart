@@ -8,13 +8,13 @@ import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_mobile/state/local_acpd_service.dart';
 import 'package:polyglot_mobile/state/pda_controller.dart';
 import 'package:polyglot_mobile/state/pda_settings_store.dart';
-import 'package:polyglot_mobile/state/pda_voice_audio_bridge.dart';
 import 'package:polyglot_mobile/state/pda_voice_models.dart';
 import 'package:polyglot_mobile/state/pda_voice_secret_store.dart';
 import 'package:polyglot_mobile/state/pda_voice_store.dart';
 import 'package:polyglot_mobile/state/pda_voice_stt.dart';
 import 'package:polyglot_mobile/ui/chat_screen.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
+import 'support/fake_audio_bridge.dart';
 
 final class _FakeVoiceSttWebSocket implements PdaVoiceWebSocket {
   final StreamController<Object?> incoming = StreamController<Object?>();
@@ -33,102 +33,6 @@ final class _FakeVoiceSttWebSocket implements PdaVoiceWebSocket {
     if (!incoming.isClosed) {
       await incoming.close();
     }
-  }
-}
-
-final class _FakeVoiceAudioBridge implements PdaVoiceAudioBridge {
-  _FakeVoiceAudioBridge({
-    this.permissionInitiallyGranted = true,
-    this.requestPermissionCompleter,
-    this.startRecordingCompleter,
-    this.startRecordingResult = true,
-  });
-
-  bool permissionInitiallyGranted;
-  Completer<bool>? requestPermissionCompleter;
-  Completer<void>? startRecordingCompleter;
-  bool startRecordingResult;
-
-  int hasPermissionCalls = 0;
-  int requestPermissionCalls = 0;
-  int startRecordingCalls = 0;
-  int stopRecordingCalls = 0;
-  int cancelRecordingCalls = 0;
-  int stopAudioCalls = 0;
-
-  final StreamController<VoicePcmFrame> _pcm =
-      StreamController<VoicePcmFrame>.broadcast();
-  final StreamController<PdaVoicePlaybackState> _playback =
-      StreamController<PdaVoicePlaybackState>.broadcast();
-
-  @override
-  bool get isSupported => true;
-
-  @override
-  Stream<VoicePcmFrame> get pcmFrames => _pcm.stream;
-
-  @override
-  Stream<PdaVoicePlaybackState> get playbackStates => _playback.stream;
-
-  @override
-  Future<bool> hasRecordPermission() async {
-    hasPermissionCalls++;
-    return permissionInitiallyGranted;
-  }
-
-  @override
-  Future<bool> requestRecordPermission() async {
-    requestPermissionCalls++;
-    if (requestPermissionCompleter != null) {
-      return requestPermissionCompleter!.future;
-    }
-    return true;
-  }
-
-  @override
-  Future<bool> startRecording({String? voiceDir}) async {
-    startRecordingCalls++;
-    if (startRecordingCompleter != null) {
-      await startRecordingCompleter!.future;
-    }
-    return startRecordingResult;
-  }
-
-  @override
-  Future<VoiceRecordingArtifact?> stopRecording() async {
-    stopRecordingCalls++;
-    return null;
-  }
-
-  @override
-  Future<void> cancelRecording() async {
-    cancelRecordingCalls++;
-  }
-
-  @override
-  Future<void> playAudio({
-    required String voiceId,
-    required String path,
-    int positionMs = 0,
-  }) async {}
-
-  @override
-  Future<void> pauseAudio() async {}
-
-  @override
-  Future<void> resumeAudio() async {}
-
-  @override
-  Future<void> seekAudio(int positionMs) async {}
-
-  @override
-  Future<void> stopAudio() async {
-    stopAudioCalls++;
-  }
-
-  void dispose() {
-    unawaited(_pcm.close());
-    unawaited(_playback.close());
   }
 }
 
@@ -167,7 +71,7 @@ void main() {
     });
 
     Future<PdaController> createController({
-      required _FakeVoiceAudioBridge bridge,
+      required FakeVoiceAudioBridge bridge,
       PdaVoiceStore? voiceStore,
       PdaVoiceSecretStore? voiceSecretStore,
       VoiceWebSocketConnector? voiceSttConnectorOverride,
@@ -212,7 +116,7 @@ void main() {
     testWidgets(
       'press-hold + slide-left cancels recording without calling stopRecording',
       (tester) async {
-        final bridge = _FakeVoiceAudioBridge();
+        final bridge = FakeVoiceAudioBridge();
         final controller = await createController(bridge: bridge);
         addTearDown(() {
           controller.dispose();
@@ -256,7 +160,7 @@ void main() {
     testWidgets(
       'press-hold + slide-up locks hands-free recording and keeps recording on release',
       (tester) async {
-        final bridge = _FakeVoiceAudioBridge();
+        final bridge = FakeVoiceAudioBridge();
         final controller = await createController(bridge: bridge);
         addTearDown(() {
           controller.dispose();
@@ -311,7 +215,7 @@ void main() {
       'early release before permission dialog resolves NEVER starts a runaway recording',
       (tester) async {
         final permCompleter = Completer<bool>();
-        final bridge = _FakeVoiceAudioBridge(
+        final bridge = FakeVoiceAudioBridge(
           permissionInitiallyGranted: false,
           requestPermissionCompleter: permCompleter,
         );
@@ -354,7 +258,7 @@ void main() {
       'double-tap / re-entrant press while startup is in flight never overlaps recordings',
       (tester) async {
         final startCompleter = Completer<void>();
-        final bridge = _FakeVoiceAudioBridge(
+        final bridge = FakeVoiceAudioBridge(
           startRecordingCompleter: startCompleter,
         );
         final controller = await createController(bridge: bridge);
@@ -399,7 +303,7 @@ void main() {
     testWidgets(
       'handleAppBackgrounded() during locked voice recording closes STT session and dismisses overlay',
       (tester) async {
-        final bridge = _FakeVoiceAudioBridge();
+        final bridge = FakeVoiceAudioBridge();
         final fakeWs = _FakeVoiceSttWebSocket();
         final controller = await createController(
           bridge: bridge,
@@ -457,7 +361,7 @@ void main() {
     testWidgets(
       'native startRecording returning cancelled=true (false) aborts capture cleanly without zombie overlay',
       (tester) async {
-        final bridge = _FakeVoiceAudioBridge(startRecordingResult: false);
+        final bridge = FakeVoiceAudioBridge(startRecordingResult: false);
         final controller = await createController(bridge: bridge);
         addTearDown(() {
           controller.dispose();
@@ -583,7 +487,7 @@ void main() {
             ),
           );
 
-          final bridge = _FakeVoiceAudioBridge();
+          final bridge = FakeVoiceAudioBridge();
           final controller = PdaController(
             settingsStore: MemoryPdaSettingsStore(),
             localAcpdService: localAcpd,

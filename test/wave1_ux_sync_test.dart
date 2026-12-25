@@ -11,118 +11,7 @@ import 'package:polyglot_mobile/ui/diagnostics_log_screen.dart';
 import 'package:polyglot_mobile/ui/nodes_sessions_screen.dart';
 import 'package:polyglot_mobile/ui/sheets/settings_sheet.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
-
-final class _ReadyPhoneUseBackend implements PhoneUseBackend {
-  @override
-  String get backendId => 'fake-ready-a11y';
-
-  @override
-  Future<PhoneUseStatus> getStatus() async => const PhoneUseStatus(
-    accessibilityEnabled: true,
-    serviceConnected: true,
-    sdkInt: 35,
-    supportsScreenshot: true,
-    screenWidthPx: 1080,
-    screenHeightPx: 2400,
-    density: 3.0,
-  );
-
-  @override
-  Future<Map<String, Object?>> inspectUiTree({
-    int maxNodes = 160,
-    int maxDepth = 18,
-  }) async => const <String, Object?>{'ok': true};
-
-  @override
-  Future<Map<String, Object?>> takeScreenshot({
-    int maxWidth = 720,
-    int quality = 75,
-  }) async => const <String, Object?>{'ok': true};
-
-  @override
-  Future<Map<String, Object?>> click({
-    String? elementId,
-    String? viewId,
-    String? text,
-    String? desc,
-    String? contains,
-    int index = 0,
-    int? x,
-    int? y,
-    double? normX,
-    double? normY,
-    bool longPress = false,
-  }) async => const <String, Object?>{'ok': true};
-
-  @override
-  Future<Map<String, Object?>> swipe({
-    int? fromX,
-    int? fromY,
-    int? toX,
-    int? toY,
-    String? direction,
-    int durationMs = 320,
-  }) async => const <String, Object?>{'ok': true};
-
-  @override
-  Future<Map<String, Object?>> typeText({
-    required String text,
-    String? elementId,
-    String? viewId,
-    String? targetText,
-    String? desc,
-    String? contains,
-    int index = 0,
-    bool clearFirst = false,
-    bool submit = false,
-  }) async => const <String, Object?>{'ok': true};
-
-  @override
-  Future<Map<String, Object?>> waitForWindow({
-    String? targetPackage,
-    String? waitForChangeFrom,
-    int timeoutMs = 3000,
-    int settleMs = 250,
-  }) async => const <String, Object?>{'ok': true};
-
-  @override
-  Future<Map<String, Object?>> globalAction(String action) async =>
-      const <String, Object?>{'ok': true};
-
-  @override
-  Future<Map<String, Object?>> listApps({String? query, int limit = 60}) async =>
-      const <String, Object?>{'ok': true};
-
-  @override
-  Future<Map<String, Object?>> openApp({
-    String? packageName,
-    String? appName,
-  }) async => const <String, Object?>{'ok': true};
-
-  @override
-  Future<void> showOverlay({
-    String label = 'PU Active',
-    int autoHideMs = 14000,
-  }) async {}
-
-  @override
-  Future<void> hideOverlay() async {}
-
-  @override
-  Future<void> triggerEmergencyStop(String reason) async {}
-
-  @override
-  Future<void> resetEmergencyStop() async {}
-
-  @override
-  Future<bool> openAccessibilitySettings() async => true;
-
-  @override
-  Future<bool> openAppDetailsSettings() async => true;
-
-  @override
-  void setEmergencyStopHandler(void Function(String reason)? handler) {}
-}
+import 'support/fake_phone_use_backend.dart';
 
 Widget _wrapApp(Widget home) {
   return PolyglotWindowScope(
@@ -479,7 +368,7 @@ void main() {
       'SettingsSheet displays dynamic mcpPhoneUseToolCount instead of hardcoded 9',
       (tester) async {
         final pu = PhoneUseService(
-          backend: _ReadyPhoneUseBackend(),
+          backend: FakePhoneUseBackend(),
           initialEnabled: true,
         );
         await pu.refreshStatus();

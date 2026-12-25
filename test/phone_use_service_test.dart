@@ -5,449 +5,16 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_mobile/state/local_acpd_service.dart';
-import 'package:polyglot_mobile/state/local_session_store.dart';
 import 'package:polyglot_mobile/state/pda_diagnostics_log.dart';
 import 'package:polyglot_mobile/state/pda_mcp_server.dart';
 import 'package:polyglot_mobile/state/phone_use_service.dart';
-
-final class _FakePhoneUseBackend implements PhoneUseBackend {
-  PhoneUseStatus status = const PhoneUseStatus(
-    accessibilityEnabled: true,
-    serviceConnected: true,
-    sdkInt: 35,
-    supportsScreenshot: true,
-    screenWidthPx: 1264,
-    screenHeightPx: 2780,
-    density: 3.0,
-    foregroundPackage: 'com.example.notes',
-    foregroundClass: 'com.example.notes.MainActivity',
-  );
-
-  void Function(String reason)? _emergencyHandler;
-  bool overlayShown = false;
-  final List<String> calls = <String>[];
-  final List<Map<String, Object?>> clickArgs = <Map<String, Object?>>[];
-  final List<Map<String, Object?>> typeArgs = <Map<String, Object?>>[];
-  final List<Map<String, Object?>> waitArgs = <Map<String, Object?>>[];
-  void Function(int callIndex)? onClickHook;
-  void Function(String packageName)? onOpenAppHook;
-  Map<String, Object?>? uiTreeResponseOverride;
-  Map<String, Object?>? typeTextResponseOverride;
-
-  @override
-  String get backendId => 'fake-android-a11y';
-
-  @override
-  void setEmergencyStopHandler(void Function(String reason)? handler) {
-    _emergencyHandler = handler;
-  }
-
-  void simulateOverlayStop(String reason) {
-    status = PhoneUseStatus(
-      accessibilityEnabled: status.accessibilityEnabled,
-      serviceConnected: status.serviceConnected,
-      sdkInt: status.sdkInt,
-      supportsScreenshot: status.supportsScreenshot,
-      screenWidthPx: status.screenWidthPx,
-      screenHeightPx: status.screenHeightPx,
-      density: status.density,
-      foregroundPackage: status.foregroundPackage,
-      foregroundClass: status.foregroundClass,
-      emergencyStopped: true,
-      emergencyStopReason: reason,
-    );
-    _emergencyHandler?.call(reason);
-  }
-
-  @override
-  Future<PhoneUseStatus> getStatus() async => status;
-
-  @override
-  Future<Map<String, Object?>> inspectUiTree({
-    int maxNodes = 160,
-    int maxDepth = 18,
-  }) async {
-    calls.add('inspectUiTree');
-    if (uiTreeResponseOverride != null) {
-      return Map<String, Object?>.of(uiTreeResponseOverride!);
-    }
-    return <String, Object?>{
-      'ok': true,
-      'foregroundPackage': status.foregroundPackage,
-      'foregroundClass': status.foregroundClass,
-      'nodeCount': 1,
-      'nodes': <Map<String, Object?>>[
-        <String, Object?>{
-          'id': 'e1',
-          'text': 'Hello Note',
-          'clickable': true,
-          'center': <int>[200, 400],
-        },
-      ],
-    };
-  }
-
-  @override
-  Future<Map<String, Object?>> takeScreenshot({
-    int maxWidth = 720,
-    int quality = 75,
-  }) async {
-    calls.add('takeScreenshot');
-    return <String, Object?>{
-      'ok': true,
-      'mimeType': 'image/jpeg',
-      'base64': base64Encode(const <int>[0xFF, 0xD8, 0xFF, 0xD9]),
-      'bytes': 4,
-      'width': 720,
-      'height': 1584,
-      'foregroundPackage': status.foregroundPackage,
-      'foregroundClass': status.foregroundClass,
-    };
-  }
-
-  @override
-  Future<Map<String, Object?>> click({
-    String? elementId,
-    String? viewId,
-    String? text,
-    String? desc,
-    String? contains,
-    int index = 0,
-    int? x,
-    int? y,
-    double? normX,
-    double? normY,
-    bool longPress = false,
-  }) async {
-    final callIndex = clickArgs.length;
-    clickArgs.add(<String, Object?>{
-      'elementId': elementId,
-      'viewId': viewId,
-      'text': text,
-      'desc': desc,
-      'contains': contains,
-      'index': index,
-      'x': x,
-      'y': y,
-      'normX': normX,
-      'normY': normY,
-      'longPress': longPress,
-    });
-    calls.add(
-      'click:${elementId ?? viewId ?? text ?? desc ?? contains ?? (normX != null ? "norm:$normX,$normY" : "$x,$y")}',
-    );
-    onClickHook?.call(callIndex);
-    return <String, Object?>{
-      'ok': true,
-      'method': 'accessibility_click',
-      'resolvedId': ?viewId,
-    };
-  }
-
-  @override
-  Future<Map<String, Object?>> swipe({
-    int? fromX,
-    int? fromY,
-    int? toX,
-    int? toY,
-    String? direction,
-    int durationMs = 320,
-  }) async {
-    calls.add('swipe:${direction ?? "coords"}');
-    return <String, Object?>{'ok': true};
-  }
-
-  @override
-  Future<Map<String, Object?>> typeText({
-    required String text,
-    String? elementId,
-    String? viewId,
-    String? targetText,
-    String? desc,
-    String? contains,
-    int index = 0,
-    bool clearFirst = false,
-    bool submit = false,
-  }) async {
-    typeArgs.add(<String, Object?>{
-      'text': text,
-      'elementId': elementId,
-      'viewId': viewId,
-      'targetText': targetText,
-      'desc': desc,
-      'contains': contains,
-      'index': index,
-      'clearFirst': clearFirst,
-      'submit': submit,
-    });
-    calls.add('typeText:${text.length}${submit ? "+submit" : ""}');
-    if (typeTextResponseOverride != null) {
-      return Map<String, Object?>.of(typeTextResponseOverride!);
-    }
-    return <String, Object?>{
-      'ok': true,
-      'charactersWritten': text.length,
-      if (submit) 'submitted': true,
-    };
-  }
-
-  @override
-  Future<Map<String, Object?>> waitForWindow({
-    String? targetPackage,
-    String? waitForChangeFrom,
-    int timeoutMs = 3000,
-    int settleMs = 250,
-  }) async {
-    waitArgs.add(<String, Object?>{
-      'targetPackage': targetPackage,
-      'waitForChangeFrom': waitForChangeFrom,
-      'timeoutMs': timeoutMs,
-      'settleMs': settleMs,
-    });
-    calls.add('waitForWindow:${targetPackage ?? waitForChangeFrom ?? "settle"}');
-    final matched =
-        targetPackage == null || status.foregroundPackage == targetPackage;
-    return <String, Object?>{
-      'ok': true,
-      'matched': matched,
-      'elapsedMs': 42,
-      'foregroundPackage': status.foregroundPackage,
-      'foregroundClass': status.foregroundClass,
-    };
-  }
-
-  @override
-  Future<Map<String, Object?>> globalAction(String action) async {
-    calls.add('key:$action');
-    return <String, Object?>{'ok': true, 'action': action};
-  }
-
-  @override
-  Future<Map<String, Object?>> listApps({String? query, int limit = 60}) async {
-    calls.add('listApps');
-    return <String, Object?>{
-      'ok': true,
-      'apps': <Map<String, Object?>>[
-        <String, Object?>{
-          'packageName': 'com.eg.android.AlipayGphone',
-          'label': 'Alipay',
-        },
-        <String, Object?>{
-          'packageName': 'com.coloros.calculator',
-          'label': 'Calculator',
-        },
-        <String, Object?>{
-          'packageName': 'com.example.notes',
-          'label': 'Notes',
-        },
-      ],
-    };
-  }
-
-  @override
-  Future<Map<String, Object?>> openApp({
-    String? packageName,
-    String? appName,
-  }) async {
-    final resolvedPkg =
-        packageName ??
-        (appName?.toLowerCase() == 'calculator'
-            ? 'com.coloros.calculator'
-            : 'com.example.notes');
-    calls.add('openApp:$resolvedPkg');
-    if (onOpenAppHook != null) {
-      onOpenAppHook!(resolvedPkg);
-    } else {
-      status = PhoneUseStatus(
-        accessibilityEnabled: status.accessibilityEnabled,
-        serviceConnected: status.serviceConnected,
-        sdkInt: status.sdkInt,
-        supportsScreenshot: status.supportsScreenshot,
-        screenWidthPx: status.screenWidthPx,
-        screenHeightPx: status.screenHeightPx,
-        density: status.density,
-        foregroundPackage: resolvedPkg,
-        foregroundClass: '$resolvedPkg.MainActivity',
-        emergencyStopped: status.emergencyStopped,
-        emergencyStopReason: status.emergencyStopReason,
-      );
-    }
-    return <String, Object?>{
-      'ok': true,
-      'packageName': resolvedPkg,
-    };
-  }
-
-  @override
-  Future<void> showOverlay({
-    String label = 'PU Active',
-    int autoHideMs = 14000,
-  }) async {
-    overlayShown = true;
-  }
-
-  @override
-  Future<void> hideOverlay() async {
-    overlayShown = false;
-  }
-
-  @override
-  Future<void> triggerEmergencyStop(String reason) async {
-    status = PhoneUseStatus(
-      accessibilityEnabled: status.accessibilityEnabled,
-      serviceConnected: status.serviceConnected,
-      sdkInt: status.sdkInt,
-      supportsScreenshot: status.supportsScreenshot,
-      foregroundPackage: status.foregroundPackage,
-      foregroundClass: status.foregroundClass,
-      emergencyStopped: true,
-      emergencyStopReason: reason,
-    );
-  }
-
-  @override
-  Future<void> resetEmergencyStop() async {
-    status = PhoneUseStatus(
-      accessibilityEnabled: status.accessibilityEnabled,
-      serviceConnected: status.serviceConnected,
-      sdkInt: status.sdkInt,
-      supportsScreenshot: status.supportsScreenshot,
-      foregroundPackage: status.foregroundPackage,
-      foregroundClass: status.foregroundClass,
-      emergencyStopped: false,
-    );
-  }
-
-  @override
-  Future<bool> openAccessibilitySettings() async => true;
-
-  @override
-  Future<bool> openAppDetailsSettings() async => true;
-}
-
-final class _MinimalMcpDelegate implements PdaMcpDelegate {
-  @override
-  String get appVersion => '0.1.0';
-  @override
-  bool get isHubConnected => false;
-  @override
-  String get localDeviceName => 'Test Phone';
-  @override
-  String get localWorkspacesDir => '/tmp';
-  @override
-  bool get showChainOfThought => true;
-  @override
-  String get uiMode => 'room';
-  @override
-  bool showChainOfThoughtForSession(String? sessionId) => showChainOfThought;
-  @override
-  List<HubNodeInfo> get allNodes => const <HubNodeInfo>[];
-  @override
-  HubNodeInfo? get localNode => null;
-  @override
-  Map<String, LocalSessionRecord> get localSessionRecords =>
-      const <String, LocalSessionRecord>{};
-  @override
-  RemoteSessionMirror? mirrorFor(String nodeId, String sessionId) => null;
-  @override
-  List<Map<String, Object?>> planFor(String nodeId, String sessionId) =>
-      const <Map<String, Object?>>[];
-  @override
-  void updateLocalPlan(String sessionId, List<Map<String, Object?>> steps) {}
-  @override
-  Future<void> addLocalProject({required String rootPath, String? name}) async {}
-  @override
-  Future<HubRemoteSession> createSession({
-    required String nodeId,
-    String? agentId,
-    String? projectId,
-    String? workspacePath,
-    String? title,
-    bool bypassPermissions = false,
-  }) => throw UnimplementedError();
-  @override
-  Future<void> deleteLocalSession(String sessionId) async {}
-  @override
-  Future<void> updateLocalSessionMetadata({
-    required String sessionId,
-    String? title,
-    bool? pinned,
-  }) async {}
-  @override
-  Future<void> setShowChainOfThought(bool visible) async {}
-  @override
-  Future<void> setSessionShowChainOfThought(
-    String sessionId,
-    bool visible,
-  ) async {}
-  @override
-  Future<void> clearSessionShowChainOfThought(String sessionId) async {}
-  @override
-  Future<Map<String, Object?>> setUiModeFromMcp({
-    required String mode,
-    bool? showCot,
-    bool force = false,
-  }) async => <String, Object?>{
-    'ok': true,
-    'applied': true,
-    'currentMode': mode,
-    'showCot': showCot ?? (mode == 'studio'),
-  };
-  @override
-  Future<void> sendLocalPrompt({
-    required String sessionId,
-    required String prompt,
-  }) async {}
-  @override
-  Future<String?> waitForLocalTurnCompletion({
-    required String sessionId,
-    required Duration timeout,
-  }) async => null;
-  @override
-  Future<PdaMcpToolResult> callRemoteMcpTool({
-    required String nodeId,
-    required String toolName,
-    required Map<String, Object?> args,
-    String? callerSessionId,
-    List<String> delegationChain = const <String>[],
-  }) async => PdaMcpToolResult.error(503, 'offline');
-  @override
-  Future<RemoteSessionEntriesPage?> fetchRemoteEntriesFallback({
-    required String nodeId,
-    required String sessionId,
-    int limit = 80,
-  }) async => null;
-}
-
-Future<Map<String, Object?>> _postRpc({
-  required int port,
-  required String token,
-  required String path,
-  required Map<String, Object?> body,
-}) async {
-  final prevOverrides = HttpOverrides.current;
-  HttpOverrides.global = null;
-  final client = HttpClient();
-  try {
-    final req = await client.postUrl(
-      Uri.parse('http://127.0.0.1:$port$path'),
-    );
-    req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
-    req.headers.contentType = ContentType.json;
-    req.write(jsonEncode(body));
-    final resp = await req.close();
-    final text = await utf8.decoder.bind(resp).join();
-    return (jsonDecode(text) as Map<Object?, Object?>).cast<String, Object?>();
-  } finally {
-    client.close(force: true);
-    HttpOverrides.global = prevOverrides;
-  }
-}
+import 'support/fake_mcp_delegate.dart';
+import 'support/fake_phone_use_backend.dart';
 
 void main() {
   group('PhoneUseService guardrails', () {
     test('blocks sensitive apps & WeChat Pay while permitting normal chat and back/home escape', () async {
-      final backend = _FakePhoneUseBackend();
+      final backend = FakePhoneUseBackend();
       final pu = PhoneUseService(backend: backend, initialEnabled: true);
       addTearDown(pu.dispose);
 
@@ -495,7 +62,7 @@ void main() {
     });
 
     test('floating overlay Kill-Switch halts all PU calls until manually resumed', () async {
-      final backend = _FakePhoneUseBackend();
+      final backend = FakePhoneUseBackend();
       final pu = PhoneUseService(backend: backend, initialEnabled: true);
       addTearDown(pu.dispose);
 
@@ -517,10 +84,10 @@ void main() {
 
   group('PdaMcpServer /pu integration', () {
     test('exposes polyglot_phone_use only when enabled and returns native MCP image block', () async {
-      final backend = _FakePhoneUseBackend();
+      final backend = FakePhoneUseBackend();
       final pu = PhoneUseService(backend: backend, initialEnabled: false);
       final server = PdaMcpServer(
-        delegate: _MinimalMcpDelegate(),
+        delegate: FakeMcpDelegate(),
         phoneUseService: pu,
       );
       await server.ensureStarted();
@@ -547,7 +114,7 @@ void main() {
       final port = server.port!;
       final token = server.authTokenForTesting!;
 
-      final listResp = await _postRpc(
+      final listResp = await postMcpRpc(
         port: port,
         token: token,
         path: '/pu',
@@ -576,7 +143,7 @@ void main() {
       );
 
       // Screenshot returns JSON metadata text block + native image block.
-      final shotResp = await _postRpc(
+      final shotResp = await postMcpRpc(
         port: port,
         token: token,
         path: '/pu',
@@ -606,7 +173,7 @@ void main() {
     });
 
     test('pu_batch executes calculator sequence in one MCP call with selectors and uiTree', () async {
-      final backend = _FakePhoneUseBackend();
+      final backend = FakePhoneUseBackend();
       final sleeps = <Duration>[];
       final pu = PhoneUseService(
         backend: backend,
@@ -614,7 +181,7 @@ void main() {
         sleep: (d) async => sleeps.add(d),
       );
       final server = PdaMcpServer(
-        delegate: _MinimalMcpDelegate(),
+        delegate: FakeMcpDelegate(),
         phoneUseService: pu,
       );
       await server.ensureStarted();
@@ -623,7 +190,7 @@ void main() {
         pu.dispose();
       });
 
-      final batchResp = await _postRpc(
+      final batchResp = await postMcpRpc(
         port: server.port!,
         token: server.authTokenForTesting!,
         path: '/pu',
@@ -679,7 +246,7 @@ void main() {
   group('PhoneUseService Tier-1 v2 (batch guards, selectors, submit, returnUiTree)', () {
     test('pu_batch enforces Kill-Switch, unexpected window change, sensitive app landing, and step cap', () async {
       // 1. Step cap (> 20) rejected before touching backend.
-      final capBackend = _FakePhoneUseBackend();
+      final capBackend = FakePhoneUseBackend();
       final capPu = PhoneUseService(
         backend: capBackend,
         initialEnabled: true,
@@ -697,7 +264,7 @@ void main() {
       expect(capBackend.calls, isEmpty);
 
       // 2. Mid-batch Kill-Switch stops before step 1 and withholds uiTree.
-      final ksBackend = _FakePhoneUseBackend();
+      final ksBackend = FakePhoneUseBackend();
       ksBackend.onClickHook = (idx) {
         if (idx == 0) ksBackend.simulateOverlayStop('STOP button tapped');
       };
@@ -721,7 +288,7 @@ void main() {
       expect(ksBackend.clickArgs, hasLength(1));
 
       // 3. Unexpected app switch halts next step and attaches current uiTree for recovery.
-      final winBackend = _FakePhoneUseBackend();
+      final winBackend = FakePhoneUseBackend();
       winBackend.onClickHook = (idx) {
         if (idx == 0) {
           winBackend.status = const PhoneUseStatus(
@@ -751,7 +318,7 @@ void main() {
       expect(winBackend.clickArgs, hasLength(1));
 
       // 4. Landing in a sensitive app mid-batch halts and NEVER leaks uiTree.
-      final sensBackend = _FakePhoneUseBackend();
+      final sensBackend = FakePhoneUseBackend();
       sensBackend.onClickHook = (idx) {
         if (idx == 0) {
           sensBackend.status = const PhoneUseStatus(
@@ -782,7 +349,7 @@ void main() {
     });
 
     test('pu_type forwards live selectors + submit:true and pu_open_app returns post-settle uiTree safely', () async {
-      final backend = _FakePhoneUseBackend();
+      final backend = FakePhoneUseBackend();
       final pu = PhoneUseService(
         backend: backend,
         initialEnabled: true,
@@ -832,7 +399,7 @@ void main() {
     });
 
     test('screenOn/deviceLocked fast-fails UI actions and halts pu_batch mid-flight while allowing pu_status and pu_list_apps', () async {
-      final backend = _FakePhoneUseBackend();
+      final backend = FakePhoneUseBackend();
       backend.status = const PhoneUseStatus(
         accessibilityEnabled: true,
         serviceConnected: true,
@@ -922,14 +489,14 @@ void main() {
     });
 
     test('pu_click and pu_batch forward normalized normX/normY coordinates over /pu MCP', () async {
-      final backend = _FakePhoneUseBackend();
+      final backend = FakePhoneUseBackend();
       final pu = PhoneUseService(
         backend: backend,
         initialEnabled: true,
         sleep: (_) async {},
       );
       final server = PdaMcpServer(
-        delegate: _MinimalMcpDelegate(),
+        delegate: FakeMcpDelegate(),
         phoneUseService: pu,
       );
       await server.ensureStarted();
@@ -938,7 +505,7 @@ void main() {
         pu.dispose();
       });
 
-      final clickResp = await _postRpc(
+      final clickResp = await postMcpRpc(
         port: server.port!,
         token: server.authTokenForTesting!,
         path: '/pu',
@@ -956,7 +523,7 @@ void main() {
       expect(backend.clickArgs.single['normX'], closeTo(0.88, 1e-6));
       expect(backend.clickArgs.single['normY'], closeTo(0.08, 1e-6));
 
-      final batchResp = await _postRpc(
+      final batchResp = await postMcpRpc(
         port: server.port!,
         token: server.authTokenForTesting!,
         path: '/pu',
@@ -1084,7 +651,7 @@ void main() {
       'surfaces window diagnostics & isAccessibilityTool in pu_status/pu_ui_tree and redacts raw typed text',
       () async {
         PdaDiagnosticsLog.instance.clear();
-        final backend = _FakePhoneUseBackend()
+        final backend = FakePhoneUseBackend()
           ..status = PhoneUseStatus.fromMap(<Object?, Object?>{
             'accessibilityEnabled': true,
             'serviceConnected': true,
@@ -1184,7 +751,7 @@ void main() {
           }
         });
 
-        final backend = _FakePhoneUseBackend();
+        final backend = FakePhoneUseBackend();
         final pu = PhoneUseService(
           backend: backend,
           initialEnabled: true,
@@ -1192,7 +759,7 @@ void main() {
           screenshotDirProvider: () => tempDir.path,
         );
         final server = PdaMcpServer(
-          delegate: _MinimalMcpDelegate(),
+          delegate: FakeMcpDelegate(),
           phoneUseService: pu,
         );
         await server.ensureStarted();
@@ -1203,7 +770,7 @@ void main() {
 
         // 1. Local /pu action with returnScreenshot:true -> screenshotPath written,
         //    no redundant base64 MCP image block.
-        final clickResp = await _postRpc(
+        final clickResp = await postMcpRpc(
           port: server.port!,
           token: server.authTokenForTesting!,
           path: '/pu',
@@ -1262,7 +829,7 @@ void main() {
 
         // 3. pu_screenshot(inlineImage: false) over local /pu omits image block
         //    while returning screenshotPath.
-        final shotOnlyResp = await _postRpc(
+        final shotOnlyResp = await postMcpRpc(
           port: server.port!,
           token: server.authTokenForTesting!,
           path: '/pu',
@@ -1333,7 +900,7 @@ void main() {
       'pu_status surfaces IME readiness and pu_type logs accessibility_ime & clipboard_staged without leaking text',
       () async {
         PdaDiagnosticsLog.instance.clear();
-        final backend = _FakePhoneUseBackend()
+        final backend = FakePhoneUseBackend()
           ..status = PhoneUseStatus.fromMap(const <Object?, Object?>{
             'accessibilityEnabled': true,
             'serviceConnected': true,

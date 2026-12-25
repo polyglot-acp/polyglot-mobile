@@ -9,7 +9,6 @@ import 'package:path/path.dart' as p;
 import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_mobile/state/local_acpd_service.dart';
 import 'package:polyglot_mobile/state/local_runtime_installer.dart';
-import 'package:polyglot_mobile/state/local_session_store.dart';
 import 'package:polyglot_mobile/state/mcp_http_security.dart';
 import 'package:polyglot_mobile/state/pda_controller.dart';
 import 'package:polyglot_mobile/state/pda_mcp_server.dart';
@@ -18,6 +17,8 @@ import 'package:polyglot_mobile/state/pda_secret_store.dart';
 import 'package:polyglot_mobile/state/pda_settings_store.dart';
 import 'package:polyglot_mobile/ui/sheets/local_providers_sheet.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
+import 'support/fake_local_engine.dart';
+import 'support/fake_mcp_delegate.dart';
 
 Widget _wrapSheet(Widget child) => PolyglotWindowScope(
   isWindowFocused: true,
@@ -32,199 +33,6 @@ Widget _wrapSheet(Widget child) => PolyglotWindowScope(
     home: Scaffold(body: child),
   ),
 );
-
-final class _MinimalMcpDelegate implements PdaMcpDelegate {
-  @override
-  String get appVersion => '0.1.0-test';
-
-  @override
-  bool get isHubConnected => false;
-
-  @override
-  String get localDeviceName => 'Test PDA';
-
-  @override
-  String get localWorkspacesDir => '/tmp/workspaces';
-
-  @override
-  bool showChainOfThought = true;
-
-  @override
-  String uiMode = 'room';
-
-  @override
-  bool showChainOfThoughtForSession(String? sessionId) => showChainOfThought;
-
-  @override
-  List<HubNodeInfo> get allNodes => const <HubNodeInfo>[];
-
-  @override
-  HubNodeInfo? get localNode => null;
-
-  @override
-  Map<String, LocalSessionRecord> get localSessionRecords =>
-      const <String, LocalSessionRecord>{};
-
-  @override
-  RemoteSessionMirror? mirrorFor(String nodeId, String sessionId) => null;
-
-  @override
-  List<Map<String, Object?>> planFor(String nodeId, String sessionId) =>
-      const <Map<String, Object?>>[];
-
-  @override
-  void updateLocalPlan(String sessionId, List<Map<String, Object?>> steps) {}
-
-  @override
-  Future<void> addLocalProject({required String rootPath, String? name}) async {}
-
-  @override
-  Future<HubRemoteSession> createSession({
-    required String nodeId,
-    String? agentId,
-    String? projectId,
-    String? workspacePath,
-    String? title,
-    bool bypassPermissions = false,
-  }) async => HubRemoteSession(
-    id: 'sess_example0001',
-    nodeId: nodeId,
-    title: title ?? 'Test',
-    agentId: agentId ?? 'agy',
-    status: 'idle',
-    workspacePath: workspacePath ?? localWorkspacesDir,
-    projectId: projectId,
-  );
-
-  @override
-  Future<void> deleteLocalSession(String sessionId) async {}
-
-  @override
-  Future<void> updateLocalSessionMetadata({
-    required String sessionId,
-    String? title,
-    bool? pinned,
-  }) async {}
-
-  @override
-  Future<void> setShowChainOfThought(bool visible) async {
-    showChainOfThought = visible;
-  }
-
-  @override
-  Future<void> setSessionShowChainOfThought(
-    String sessionId,
-    bool visible,
-  ) async {}
-
-  @override
-  Future<void> clearSessionShowChainOfThought(String sessionId) async {}
-
-  @override
-  Future<Map<String, Object?>> setUiModeFromMcp({
-    required String mode,
-    bool? showCot,
-    bool force = false,
-  }) async {
-    uiMode = mode;
-    return <String, Object?>{
-      'ok': true,
-      'applied': true,
-      'currentMode': mode,
-      'showCot': showCot ?? (mode == 'studio'),
-    };
-  }
-
-  @override
-  Future<void> sendLocalPrompt({
-    required String sessionId,
-    required String prompt,
-  }) async {}
-
-  @override
-  Future<String?> waitForLocalTurnCompletion({
-    required String sessionId,
-    required Duration timeout,
-  }) async => null;
-
-  @override
-  Future<PdaMcpToolResult> callRemoteMcpTool({
-    required String nodeId,
-    required String toolName,
-    required Map<String, Object?> args,
-    String? callerSessionId,
-    List<String> delegationChain = const <String>[],
-  }) async => PdaMcpToolResult.ok(const <String, Object?>{'ok': true});
-
-  @override
-  Future<RemoteSessionEntriesPage?> fetchRemoteEntriesFallback({
-    required String nodeId,
-    required String sessionId,
-    int limit = 80,
-  }) async => null;
-}
-
-final class _FakeLocalEngine {
-  _FakeLocalEngine({
-    required Directory supportDir,
-    PdaSecretCipher? secretCipher,
-    HubNodeInfo? initialNode,
-    LocalProcessRunner? processRunner,
-  }) {
-    service = LocalAcpdService(
-      supportDirProvider: () async => supportDir,
-      nativeLibDirProvider: () async => '',
-      secretCipher: secretCipher,
-      processRunner: processRunner,
-      testEnvelopeSender: _onOutbound,
-      testEngineEvents: _events.stream,
-      initialLocalNode:
-          initialNode ??
-          const HubNodeInfo(
-            nodeId: kLocalPhoneNodeId,
-            name: kLocalPhoneNodeName,
-            kind: 'local',
-            platform: 'android',
-            arch: 'aarch64',
-            online: true,
-          ),
-      initialDiagnostics: LocalRuntimeDiagnostics(
-        ffiLoaded: true,
-        runtimeDir: p.join(supportDir.path, 'runtime'),
-        workspacesDir: p.join(supportDir.path, 'workspaces'),
-      ),
-    );
-  }
-
-  late final LocalAcpdService service;
-  final StreamController<Map<String, Object?>> _events =
-      StreamController<Map<String, Object?>>.broadcast();
-  final List<HubEnvelope> sent = <HubEnvelope>[];
-
-  bool _onOutbound(HubEnvelope env) {
-    sent.add(env);
-    if (env.type == LocalHubMessageType.providersUpsert ||
-        env.type == LocalHubMessageType.providersRemove) {
-      scheduleMicrotask(() {
-        _events.add(<String, Object?>{
-          'version': 1,
-          'id': 'ack_${env.id}',
-          'type': HubMessageType.ack,
-          'timestamp': DateTime.now().toUtc().toIso8601String(),
-          'nodeId': kLocalPhoneNodeId,
-          'correlationId': env.id,
-          'payload': <String, Object?>{'ok': true},
-        });
-      });
-    }
-    return true;
-  }
-
-  void dispose() {
-    unawaited(_events.close());
-    service.dispose();
-  }
-}
 
 void main() {
   group('1. WorkspacePathGuard & PdaRelayHostBridge symlink boundary', () {
@@ -332,9 +140,9 @@ void main() {
         }
 
         // Also verify PdaRelayHostBridge delegates directly to the guard.
-        final engine = _FakeLocalEngine(supportDir: rootTmp);
+        final engine = FakeLocalEngineHarness(supportDir: rootTmp);
         addTearDown(engine.dispose);
-        final mcpServer = PdaMcpServer(delegate: _MinimalMcpDelegate());
+        final mcpServer = PdaMcpServer(delegate: FakeMcpDelegate());
         addTearDown(mcpServer.close);
         final bridge = PdaRelayHostBridge(
           getLocalAcpd: () => engine.service,
@@ -473,7 +281,7 @@ void main() {
       final cipher = InMemoryTestSecretCipher();
       const apiKey = 'example0001-gemini-api-key';
 
-      final engine1 = _FakeLocalEngine(supportDir: tmp, secretCipher: cipher);
+      final engine1 = FakeLocalEngineHarness(supportDir: tmp, secretCipher: cipher);
       addTearDown(engine1.dispose);
       await engine1.service.init();
       await engine1.service.upsertProvider(
@@ -497,7 +305,7 @@ void main() {
       expect(rawDisk, contains('info'));
 
       // Reload into fresh LocalAcpdService -> plaintext decrypted in memory.
-      final engine2 = _FakeLocalEngine(supportDir: tmp, secretCipher: cipher);
+      final engine2 = FakeLocalEngineHarness(supportDir: tmp, secretCipher: cipher);
       addTearDown(engine2.dispose);
       await engine2.service.init();
       expect(engine2.service.savedProviders, hasLength(1));
@@ -519,7 +327,7 @@ void main() {
         ]),
       );
 
-      final engine3 = _FakeLocalEngine(supportDir: tmp, secretCipher: cipher);
+      final engine3 = FakeLocalEngineHarness(supportDir: tmp, secretCipher: cipher);
       addTearDown(engine3.dispose);
       await engine3.service.init();
       expect(engine3.service.savedProviders.single.env['ANTHROPIC_API_KEY'], legacyKey);
@@ -538,7 +346,7 @@ void main() {
       savedOverrides = HttpOverrides.current;
       HttpOverrides.global = null;
       server = PdaMcpServer(
-        delegate: _MinimalMcpDelegate(),
+        delegate: FakeMcpDelegate(),
         maxBodyBytes: 256,
       );
       await server.ensureStarted();
@@ -669,7 +477,7 @@ void main() {
       final tmp = Directory.systemTemp.createTempSync('polyglot_w3a_http_');
       addTearDown(() => tmp.deleteSync(recursive: true));
 
-      final engine = _FakeLocalEngine(supportDir: tmp);
+      final engine = FakeLocalEngineHarness(supportDir: tmp);
       addTearDown(engine.dispose);
       await engine.service.init();
 
@@ -710,7 +518,7 @@ void main() {
         });
 
         var extractCount = 0;
-        final engine = _FakeLocalEngine(
+        final engine = FakeLocalEngineHarness(
           supportDir: tmp,
           processRunner: (exe, args, {workingDirectory, environment}) async {
             extractCount++;
@@ -776,7 +584,7 @@ void main() {
           ..createSync(recursive: true)
           ..writeAsStringSync('#!/system/bin/sh\n');
 
-        final engine = _FakeLocalEngine(
+        final engine = FakeLocalEngineHarness(
           supportDir: tmp,
           initialNode: const HubNodeInfo(
             nodeId: kLocalPhoneNodeId,

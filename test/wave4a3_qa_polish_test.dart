@@ -1,4 +1,3 @@
-import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -6,8 +5,6 @@ import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_mobile/state/local_acpd_service.dart';
 import 'package:polyglot_mobile/state/pda_controller.dart';
 import 'package:polyglot_mobile/state/pda_settings_store.dart';
-import 'package:polyglot_mobile/state/pda_voice_audio_bridge.dart';
-import 'package:polyglot_mobile/state/pda_voice_models.dart';
 import 'package:polyglot_mobile/state/pda_voice_secret_store.dart';
 import 'package:polyglot_mobile/state/quoted_prompt_parser.dart';
 import 'package:polyglot_mobile/ui/chat_screen.dart';
@@ -21,6 +18,7 @@ import 'package:polyglot_mobile/ui/workspace/sky_islands_engine.dart';
 import 'package:polyglot_mobile/ui/workspace/sky_islands_models.dart';
 import 'package:polyglot_mobile/ui/workspace/sky_islands_overlay_layers.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
+import 'support/fake_audio_bridge.dart';
 
 Widget _wrapApp(
   Widget child, {
@@ -62,63 +60,8 @@ Widget _wrapApp(
   );
 }
 
-final class _FakeAudioBridge implements PdaVoiceAudioBridge {
-  final StreamController<VoicePcmFrame> _pcm =
-      StreamController<VoicePcmFrame>.broadcast();
-  final StreamController<PdaVoicePlaybackState> _playback =
-      StreamController<PdaVoicePlaybackState>.broadcast();
-
-  @override
-  bool get isSupported => true;
-
-  @override
-  Stream<VoicePcmFrame> get pcmFrames => _pcm.stream;
-
-  @override
-  Stream<PdaVoicePlaybackState> get playbackStates => _playback.stream;
-
-  @override
-  Future<bool> hasRecordPermission() async => true;
-
-  @override
-  Future<bool> requestRecordPermission() async => true;
-
-  @override
-  Future<bool> startRecording({String? voiceDir}) async => true;
-
-  @override
-  Future<VoiceRecordingArtifact?> stopRecording() async => null;
-
-  @override
-  Future<void> cancelRecording() async {}
-
-  @override
-  Future<void> playAudio({
-    required String voiceId,
-    required String path,
-    int positionMs = 0,
-  }) async {}
-
-  @override
-  Future<void> pauseAudio() async {}
-
-  @override
-  Future<void> resumeAudio() async {}
-
-  @override
-  Future<void> seekAudio(int positionMs) async {}
-
-  @override
-  Future<void> stopAudio() async {}
-
-  void dispose() {
-    unawaited(_pcm.close());
-    unawaited(_playback.close());
-  }
-}
-
 Future<PdaController> _buildController({
-  required _FakeAudioBridge bridge,
+  required FakeVoiceAudioBridge bridge,
   bool isRoomMode = true,
 }) async {
   final store = MemoryPdaSettingsStore(
@@ -358,7 +301,7 @@ void main() {
           tester.view.resetDevicePixelRatio();
         });
 
-        final bridge = _FakeAudioBridge();
+        final bridge = FakeVoiceAudioBridge();
         final controller = await _buildController(bridge: bridge);
         addTearDown(() {
           controller.dispose();
@@ -522,7 +465,7 @@ void main() {
           tester.view.resetDevicePixelRatio();
         });
 
-        final bridge = _FakeAudioBridge();
+        final bridge = FakeVoiceAudioBridge();
         final controller = await _buildController(
           bridge: bridge,
           isRoomMode: false, // Studio mode shows Send orb + Stop orb + Mic + Attach
@@ -613,7 +556,7 @@ void main() {
           tester.view.resetDevicePixelRatio();
         });
 
-        final bridge = _FakeAudioBridge();
+        final bridge = FakeVoiceAudioBridge();
         final controller = await _buildController(bridge: bridge);
         addTearDown(() {
           controller.dispose();

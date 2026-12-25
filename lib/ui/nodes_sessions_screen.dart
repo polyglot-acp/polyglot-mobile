@@ -639,11 +639,15 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen> {
                       color: surface.inkMuted,
                     ),
                     const SizedBox(width: 6),
-                    Text(
-                      label,
-                      style: PolyglotTypography.uiLabel(
-                        surface.inkMuted,
-                        size: 12,
+                    Flexible(
+                      child: Text(
+                        label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: PolyglotTypography.uiLabel(
+                          surface.inkMuted,
+                          size: 12,
+                        ),
                       ),
                     ),
                   ],

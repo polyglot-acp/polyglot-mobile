@@ -14,6 +14,7 @@ import 'package:polyglot_mobile/state/pda_session_mirror.dart';
 import 'package:polyglot_mobile/state/pda_settings_store.dart';
 import 'package:polyglot_mobile/ui/sheets/local_providers_sheet.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
+import 'support/wire_fixtures.dart';
 
 Widget _wrapScreen(Widget child) {
   return PolyglotWindowScope(
@@ -364,7 +365,7 @@ void main() {
               'entries': <Object?>[
                 <String, Object?>{
                   'id': 'm1',
-                  'type': 'agent_message',
+                  'type': kWireAssistantMessage,
                   'text': 'Finished reply',
                   'isStreaming': true,
                   'timestamp': '2026-12-20T12:00:00Z',
@@ -451,7 +452,7 @@ void main() {
                   'op': 'entry_append',
                   'entry': <String, Object?>{
                     'id': 'm2',
-                    'type': 'agent_message',
+                    'type': kWireAssistantMessage,
                     'text': 'Final answer',
                     'isStreaming': true,
                     'timestamp': '2026-12-20T12:00:03Z',

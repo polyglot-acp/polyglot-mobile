@@ -17,6 +17,7 @@ import 'package:polyglot_mobile/ui/widgets/aerospace_sheet.dart';
 import 'package:polyglot_mobile/ui/widgets/chat_session_actions_sheet.dart';
 import 'package:polyglot_mobile/ui/widgets/transcript_entry_card.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
+import 'support/wire_fixtures.dart';
 
 Widget _wrapScreen(
   Widget child, {
@@ -521,7 +522,7 @@ void main() {
                   },
                   <String, Object?>{
                     'id': 'a1',
-                    'type': 'agent_message',
+                    'type': kWireAssistantMessage,
                     'text': 'All three checks completed cleanly.',
                     'modelLabel': 'Gemini Pro',
                     'timestamp': '2026-12-22T12:00:04Z',
@@ -635,7 +636,7 @@ void main() {
           ),
           HubRemoteTranscriptEntry(
             id: '3',
-            type: 'agent_message',
+            type: kWireAssistantMessage,
             text: 'Passed 120/120.',
             timestamp: DateTime.utc(2026, 12, 22, 12, 0, 2),
           ),

@@ -1,0 +1,419 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:polyglot_core/polyglot_core.dart';
+import 'package:polyglot_mobile/state/local_acpd_service.dart';
+import 'package:polyglot_mobile/state/pda_controller.dart';
+import 'package:polyglot_mobile/state/pda_keep_alive_coordinator.dart';
+import 'package:polyglot_mobile/state/pda_settings_store.dart';
+
+import 'support/fake_keep_alive_bridge.dart';
+import 'support/fake_local_engine.dart';
+import 'support/wire_fixtures.dart';
+
+final class _DirectHttpOverrides extends HttpOverrides {}
+
+/// Minimal real loopback Hub Relay HTTP + WebSocket test server.
+///
+/// Speaks the authentic `/v1/nodes` REST and `/v1/ws` WebSocket wire contract
+/// without mocking internal [HubClientTransport] or [HubRelayClient] code.
+final class _LoopbackHubServer {
+  late final HttpServer server;
+  final List<HubEnvelope> received = <HubEnvelope>[];
+  WebSocket? activeSocket;
+  bool dropPromptCancel = false;
+  int wsConnectCount = 0;
+
+  static const String remoteNodeId = 'node-relay-1';
+  static const String remoteSessionId = 'sess-remote-1';
+
+  int _remoteSeq = 1;
+
+  Future<void> start() async {
+    server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    server.listen(_handleRequest);
+  }
+
+  String get baseUrl => 'http://127.0.0.1:${server.port}';
+
+  Future<void> _handleRequest(HttpRequest req) async {
+    if (req.uri.path == '/v1/nodes') {
+      req.response
+        ..statusCode = HttpStatus.ok
+        ..headers.contentType = ContentType.json
+        ..write(
+          jsonEncode(<String, Object?>{
+            'nodes': <Map<String, Object?>>[
+              <String, Object?>{
+                'nodeId': remoteNodeId,
+                'name': 'Remote Workstation',
+                'kind': 'desktop',
+                'platform': 'linux',
+                'arch': 'x86_64',
+                'online': true,
+                'agents': <Map<String, Object?>>[
+                  <String, Object?>{
+                    'id': 'demo-acp',
+                    'name': 'Demo ACP',
+                    'installed': true,
+                    'authStatus': 'signed_in',
+                  },
+                ],
+                'sessions': <Map<String, Object?>>[
+                  <String, Object?>{
+                    'id': remoteSessionId,
+                    'nodeId': remoteNodeId,
+                    'title': 'Remote Relay Session',
+                    'agentId': 'demo-acp',
+                    'status': 'idle',
+                    'workspacePath': '/home/dev/remote-repo',
+                  },
+                ],
+              },
+            ],
+          }),
+        );
+      await req.response.close();
+      return;
+    }
+
+    if (req.uri.path == '/v1/ws') {
+      final ws = await WebSocketTransformer.upgrade(req);
+      wsConnectCount++;
+      activeSocket = ws;
+      ws.listen((raw) {
+        if (raw is! String) return;
+        final decoded = (jsonDecode(raw) as Map<Object?, Object?>)
+            .cast<String, Object?>();
+        final env = HubEnvelope.fromJson(decoded);
+        received.add(env);
+        _onEnvelope(ws, env);
+      });
+      return;
+    }
+
+    req.response.statusCode = HttpStatus.notFound;
+    await req.response.close();
+  }
+
+  void _onEnvelope(WebSocket ws, HubEnvelope env) {
+    switch (env.type) {
+      case HubMessageType.sessionSubscribe:
+        final sid = (env.payload['sessionId'] as String?) ?? remoteSessionId;
+        sendEnvelope(
+          ws,
+          wireSnapshotEnvelope(
+            nodeId: remoteNodeId,
+            sessionId: sid,
+            seq: _remoteSeq,
+            status: 'idle',
+            title: 'Remote Relay Session',
+            entries: <Map<String, Object?>>[
+              wireUserEntry(id: 'ru-0', text: 'Initial remote turn'),
+              wireAssistantEntry(id: 'ra-0', text: 'Remote baseline reply'),
+            ],
+          ),
+        );
+      case HubMessageType.promptSend:
+        final sid = (env.payload['sessionId'] as String?) ?? remoteSessionId;
+        sendEnvelope(
+          ws,
+          HubEnvelope(
+            type: HubMessageType.ack,
+            nodeId: remoteNodeId,
+            correlationId: env.id,
+            payload: const <String, Object?>{'ok': true},
+          ),
+        );
+        _remoteSeq++;
+        sendEnvelope(
+          ws,
+          wireDeltaEnvelope(
+            nodeId: remoteNodeId,
+            sessionId: sid,
+            seq: _remoteSeq,
+            ops: <Map<String, Object?>>[
+              const <String, Object?>{
+                'op': 'status_update',
+                'status': 'running',
+              },
+              <String, Object?>{
+                'op': 'entry_append',
+                'entry': wireAssistantEntry(
+                  id: 'ra-stream',
+                  text: 'Remote streaming reply...',
+                  isStreaming: true,
+                ),
+              },
+            ],
+          ),
+        );
+      case HubMessageType.promptCancel:
+        if (!dropPromptCancel) {
+          sendEnvelope(
+            ws,
+            HubEnvelope(
+              type: HubMessageType.ack,
+              nodeId: remoteNodeId,
+              correlationId: env.id,
+              payload: const <String, Object?>{'ok': true},
+            ),
+          );
+        }
+      default:
+        break;
+    }
+  }
+
+  void sendEnvelope(WebSocket ws, HubEnvelope env) {
+    if (ws.readyState == WebSocket.open) {
+      ws.add(jsonEncode(env.toJson()));
+    }
+  }
+
+  Future<void> forceDropSocket() async {
+    final ws = activeSocket;
+    activeSocket = null;
+    if (ws != null) {
+      await ws.close(WebSocketStatus.goingAway, 'simulated drop');
+    }
+  }
+
+  Future<void> close() async {
+    await forceDropSocket();
+    await server.close(force: true);
+  }
+}
+
+void main() {
+  test(
+    'Local FFI <-> Relay WS Dual-Track Lifecycle Backbone: '
+    'create -> prompt/queue -> forward switch -> cancel watchdog -> compaction -> '
+    'reconnect/hydrate -> symmetric return -> teardown',
+    () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final httpOverrides = _DirectHttpOverrides();
+      await HttpOverrides.runZoned(() async {
+        final tmpDir = Directory.systemTemp.createTempSync('dual_track_bb_');
+        addTearDown(() {
+          if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+        });
+
+        final hub = _LoopbackHubServer();
+        await hub.start();
+        addTearDown(hub.close);
+
+        final localHarness = FakeLocalEngineHarness(supportDir: tmpDir);
+        addTearDown(localHarness.dispose);
+
+        final keepAliveBridge = FakeKeepAliveBridge();
+        final keepAlive = PdaKeepAliveCoordinator(
+          bridge: keepAliveBridge,
+          idleGraceDuration: Duration.zero,
+        );
+        final controller = PdaController(
+          settingsStore: MemoryPdaSettingsStore(
+            PdaSettings(
+              serverUrl: hub.baseUrl,
+              token: 'pgt_example0001',
+              deviceId: 'dev_mobile_01',
+              deviceName: 'Test PDA',
+            ),
+          ),
+          localAcpdService: localHarness.service,
+          keepAliveCoordinator: keepAlive,
+          autoReconnect: false,
+          enableLocalAcpd: true,
+          cancelRecoveryTimeout: const Duration(milliseconds: 80),
+        );
+        addTearDown(controller.dispose);
+
+        // 1. Connect dual-track: Local FFI + real loopback Relay WS both online.
+        await controller.init(autoConnect: false);
+        await localHarness.service.init();
+        await controller.connect();
+        expect(controller.isConnected, isTrue);
+        expect(hub.wsConnectCount, 1);
+        final nodeIds = controller.nodes.map((n) => n.nodeId).toList();
+        expect(nodeIds.first, kLocalPhoneNodeId);
+        expect(nodeIds, contains(_LoopbackHubServer.remoteNodeId));
+
+        // 2. Local FFI track: create -> stream assistant_message -> FIFO queue -> keep-alive active.
+        final localSession = await controller.createRemoteSession(
+          nodeId: kLocalPhoneNodeId,
+          agentId: 'demo-acp',
+          title: 'Local Track Session',
+        );
+        final localSid = localSession.id;
+        controller.subscribeSession(kLocalPhoneNodeId, localSid);
+        localHarness.emitDelta(
+          sessionId: localSid,
+          seq: 2,
+          ops: <Map<String, Object?>>[
+            const <String, Object?>{'op': 'status_update', 'status': 'running'},
+            <String, Object?>{
+              'op': 'entry_append',
+              'entry': wireAssistantEntry(
+                id: 'la-1',
+                text: 'Local FFI reply preserved across switches.',
+                isStreaming: true,
+              ),
+            },
+            const <String, Object?>{
+              'op': 'queue_replace',
+              'queuedPrompts': <Map<String, Object?>>[
+                <String, Object?>{'id': 'q-1', 'text': 'Queued local follow-up'},
+              ],
+            },
+          ],
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        expect(
+          controller.resolveRunStatus(kLocalPhoneNodeId, localSid).isActive,
+          isTrue,
+        );
+        expect(
+          controller.runtimeStateFor(kLocalPhoneNodeId, localSid).queuedPrompts,
+          hasLength(1),
+        );
+
+        // 3. Forward switch (Local FFI -> Relay WS): open & prompt remote session over real WS.
+        controller.subscribeSession(
+          _LoopbackHubServer.remoteNodeId,
+          _LoopbackHubServer.remoteSessionId,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 40));
+        expect(
+          controller
+              .mirrorFor(
+                _LoopbackHubServer.remoteNodeId,
+                _LoopbackHubServer.remoteSessionId,
+              )
+              ?.entries
+              .any((e) => e.id == 'ra-0'),
+          isTrue,
+        );
+
+        await controller.sendMessage(
+          nodeId: _LoopbackHubServer.remoteNodeId,
+          sessionId: _LoopbackHubServer.remoteSessionId,
+          rawInput: 'Run remote task',
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 40));
+        expect(
+          controller
+              .resolveRunStatus(
+                _LoopbackHubServer.remoteNodeId,
+                _LoopbackHubServer.remoteSessionId,
+              )
+              .isActive,
+          isTrue,
+        );
+
+        // 4. Cancel + bounded watchdog recovery on unresponsive Relay track (local track unaffected!).
+        hub.dropPromptCancel = true;
+        controller.cancelTurn(
+          _LoopbackHubServer.remoteNodeId,
+          _LoopbackHubServer.remoteSessionId,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 140));
+        expect(
+          controller
+              .resolveRunStatus(
+                _LoopbackHubServer.remoteNodeId,
+                _LoopbackHubServer.remoteSessionId,
+              )
+              .isActive,
+          isFalse,
+        );
+        expect(
+          controller.resolveRunStatus(kLocalPhoneNodeId, localSid).isActive,
+          isTrue,
+          reason: 'Remote watchdog recovery must never clobber local FFI session',
+        );
+
+        // 5. Compaction lifecycle on Local FFI track: active -> finalized -> settled.
+        localHarness.emitDelta(
+          sessionId: localSid,
+          seq: 3,
+          ops: <Map<String, Object?>>[
+            const <String, Object?>{
+              'op': 'usage_update',
+              'usage': <String, Object?>{'compactionInProgress': true},
+            },
+            <String, Object?>{
+              'op': 'entry_append',
+              'entry': wireCompactionEntry(id: 'lcmp-1', status: 'in_progress'),
+            },
+          ],
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+        expect(
+          controller
+              .runtimeStateFor(kLocalPhoneNodeId, localSid)
+              .compactionInProgress,
+          isTrue,
+        );
+        localHarness.emitDelta(
+          sessionId: localSid,
+          seq: 4,
+          ops: const <Map<String, Object?>>[
+            <String, Object?>{
+              'op': 'entry_finalize',
+              'entryId': 'lcmp-1',
+              'status': 'completed',
+            },
+            <String, Object?>{'op': 'queue_replace', 'queuedPrompts': <Object?>[]},
+            <String, Object?>{'op': 'status_update', 'status': 'idle'},
+          ],
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+        expect(
+          controller
+              .runtimeStateFor(kLocalPhoneNodeId, localSid)
+              .compactionInProgress,
+          isFalse,
+        );
+        expect(
+          controller.resolveRunStatus(kLocalPhoneNodeId, localSid).isActive,
+          isFalse,
+        );
+
+        // 6. Reconnect / hydrate continuity: unexpected Relay drop marks remote resync
+        // without tainting local mirror; reconnect automatically re-subscribes remote.
+        await hub.forceDropSocket();
+        await Future<void>.delayed(const Duration(milliseconds: 40));
+        expect(controller.isConnected, isFalse);
+        expect(
+          controller.mirrorStore.isAwaitingResync(kLocalPhoneNodeId, localSid),
+          isFalse,
+        );
+
+        await controller.connect(preserveMirrors: true);
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+        expect(controller.isConnected, isTrue);
+        expect(hub.wsConnectCount, 2);
+        expect(
+          hub.received.where((e) => e.type == HubMessageType.sessionSubscribe).length,
+          greaterThanOrEqualTo(2),
+        );
+
+        // 7. Symmetric return (Relay WS -> Local FFI): local transcript continuity intact.
+        final localMirror = controller.mirrorFor(kLocalPhoneNodeId, localSid);
+        expect(localMirror, isNotNull);
+        expect(
+          localMirror!.entries.any(
+            (e) =>
+                e.id == 'la-1' &&
+                e.type == kWireAssistantMessage &&
+                e.text.contains('preserved across switches'),
+          ),
+          isTrue,
+        );
+        await controller.disconnect();
+        expect(controller.isConnected, isFalse);
+      }, createHttpClient: httpOverrides.createHttpClient);
+    },
+  );
+}

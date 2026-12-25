@@ -17,6 +17,7 @@ import 'package:polyglot_mobile/ui/widgets/room_action_whitelist.dart';
 import 'package:polyglot_mobile/ui/widgets/room_style.dart';
 import 'package:polyglot_mobile/ui/widgets/voice_message_bubble.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
+import 'support/wire_fixtures.dart';
 
 Widget _wrapApp(
   Widget child, {
@@ -160,7 +161,7 @@ void main() {
           'text': 'Internal reasoning hidden from preview',
         },
         <String, Object?>{
-          'type': 'agent_message',
+          'type': kWireAssistantMessage,
           'text': '## Release Ready\n\nAll `42` checks passed cleanly on [Hub](https://hub.example.com).',
         },
       ]);
@@ -269,7 +270,7 @@ void main() {
               'entries': <Object?>[
                 <String, Object?>{
                   'id': 'e-1',
-                  'type': 'agent_message',
+                  'type': kWireAssistantMessage,
                   'text': 'Ready to ship Wave 3B with clean tests.',
                 },
               ],
