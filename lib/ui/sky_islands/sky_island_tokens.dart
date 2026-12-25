@@ -314,7 +314,7 @@ abstract final class SkyIslandTokens {
   }
 
   // ---------------------------------------------------------------------------
-  // 4. Closed Surface, Bevel & 9-Step Semantic Opacity Scale
+  // 4. Closed Surface, Bevel & 10-Step Semantic Opacity Scale
   // ---------------------------------------------------------------------------
 
   static const double surfaceOpacityResting = 0.89;
@@ -346,7 +346,7 @@ abstract final class SkyIslandTokens {
   static const double glowStrengthActive = 0.45;
   static const double glowStrengthArmed = 0.80;
 
-  // Closed 9-step semantic opacity scale (preserving dark/light low-alpha clarity).
+  // Closed 10-step semantic opacity scale (preserving dark/light low-alpha clarity).
   static const double alphaWhisper = 0.10;
   static const double alphaHairlineSubtle = 0.14;
   static const double alphaLightTint = 0.18;

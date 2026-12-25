@@ -67,8 +67,7 @@ final class SkyIslandEffortLever extends StatefulWidget {
 final class SkyIslandEffortLeverState extends State<SkyIslandEffortLever>
     with SingleTickerProviderStateMixin {
   late final AnimationController _settleController;
-  final ValueNotifier<_SkyThumbArcOverlayState?> _overlayNotifier =
-      ValueNotifier<_SkyThumbArcOverlayState?>(null);
+  _SkyThumbArcOverlayState? _overlayState;
   OverlayEntry? _overlayEntry;
 
   bool _dragging = false;
@@ -122,6 +121,10 @@ final class SkyIslandEffortLeverState extends State<SkyIslandEffortLever>
 
   @override
   void deactivate() {
+    _activePointerId = null;
+    _dragging = false;
+    _dirLocked = false;
+    _activeTrack = null;
     _removeOverlay();
     super.deactivate();
   }
@@ -129,7 +132,6 @@ final class SkyIslandEffortLeverState extends State<SkyIslandEffortLever>
   @override
   void dispose() {
     _removeOverlay();
-    _overlayNotifier.dispose();
     _settleController
       ..removeListener(_onSettleTick)
       ..dispose();
@@ -171,13 +173,13 @@ final class SkyIslandEffortLeverState extends State<SkyIslandEffortLever>
     final overlay = Overlay.maybeOf(context, rootOverlay: true);
     if (overlay == null) return;
     _overlayEntry = OverlayEntry(
-      builder: (_) => _SkyThumbArcOverlay(notifier: _overlayNotifier),
+      builder: (_) => _SkyThumbArcOverlay(state: _overlayState),
     );
     overlay.insert(_overlayEntry!);
   }
 
   void _removeOverlay() {
-    _overlayNotifier.value = null;
+    _overlayState = null;
     _overlayEntry?.remove();
     _overlayEntry = null;
   }
@@ -185,10 +187,11 @@ final class SkyIslandEffortLeverState extends State<SkyIslandEffortLever>
   void _publishOverlay(SkyIslandPalette palette, Color accent) {
     final track = _activeTrack;
     if (!_dragging || !_dirLocked || track == null) {
-      _overlayNotifier.value = null;
+      _overlayState = null;
+      _overlayEntry?.markNeedsBuild();
       return;
     }
-    _overlayNotifier.value = _SkyThumbArcOverlayState(
+    _overlayState = _SkyThumbArcOverlayState(
       track: track,
       tiers: widget.tiers,
       selectedIndex: _activeSelectedIdx,
@@ -196,6 +199,7 @@ final class SkyIslandEffortLeverState extends State<SkyIslandEffortLever>
       accent: accent,
       palette: palette,
     );
+    _overlayEntry?.markNeedsBuild();
   }
 
   void _onPointerDown(PointerDownEvent event) {
@@ -471,33 +475,29 @@ final class SkyIslandEffortLeverState extends State<SkyIslandEffortLever>
 }
 
 final class _SkyThumbArcOverlay extends StatelessWidget {
-  const _SkyThumbArcOverlay({required this.notifier});
+  const _SkyThumbArcOverlay({required this.state});
 
-  final ValueNotifier<_SkyThumbArcOverlayState?> notifier;
+  final _SkyThumbArcOverlayState? state;
 
   @override
   Widget build(BuildContext context) {
+    final activeState = state;
+    if (activeState == null) return const SizedBox.shrink();
     final screen = MediaQuery.sizeOf(context);
     return IgnorePointer(
       child: Material(
         type: MaterialType.transparency,
-        child: ValueListenableBuilder<_SkyThumbArcOverlayState?>(
-          valueListenable: notifier,
-          builder: (context, state, _) {
-            if (state == null) return const SizedBox.shrink();
-            return Stack(
-              key: const ValueKey<String>('sky-effort-thumb-arc-overlay'),
-              children: [
-                Positioned.fill(
-                  child: CustomPaint(
-                    painter: _SkyThumbArcLinePainter(state: state),
-                  ),
-                ),
-                for (var i = 0; i < state.tiers.length; i++)
-                  _buildBareLabel(state: state, index: i, screen: screen),
-              ],
-            );
-          },
+        child: Stack(
+          key: const ValueKey<String>('sky-effort-thumb-arc-overlay'),
+          children: [
+            Positioned.fill(
+              child: CustomPaint(
+                painter: _SkyThumbArcLinePainter(state: activeState),
+              ),
+            ),
+            for (var i = 0; i < activeState.tiers.length; i++)
+              _buildBareLabel(state: activeState, index: i, screen: screen),
+          ],
         ),
       ),
     );

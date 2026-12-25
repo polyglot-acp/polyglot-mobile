@@ -943,6 +943,29 @@ void main() {
         },
       );
 
+      // R11: mid-drag unmount while root thumb-arc overlay is mounted.
+      final midDragLeverKey = GlobalKey<SkyIslandEffortLeverState>();
+      await verifyUnmount(
+        (unmount) => SkyIslandEffortLever(
+          key: midDragLeverKey,
+          label: 'EFFORT',
+          tiers: const <String>['LOW', 'MED', 'HIGH', 'MAX'],
+          selectedIndex: 0,
+          onChanged: (_) => unmount(),
+        ),
+        () async {
+          final g = await tester.startGesture(
+            tester.getCenter(find.byKey(const ValueKey<String>('sky-effort-lever'))),
+          );
+          await g.moveBy(const Offset(18.0, 0.0));
+          await tester.pump();
+          expect(midDragLeverKey.currentState!.hasOverlayForTesting, isTrue);
+          await g.moveBy(const Offset(42.0, 0.0));
+          await tester.pump();
+          await g.up();
+        },
+      );
+
       await verifyUnmount(
         (unmount) => SkyIslandFissionChoice(
           label: 'MODEL',
