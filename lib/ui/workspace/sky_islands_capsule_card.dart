@@ -38,6 +38,7 @@ final class FreeFloatingIslandCard extends StatefulWidget {
     this.onDragCancel,
     required this.onDoubleTap,
     this.onQuoteCards,
+    this.onPromoteToFullEntry,
     this.onExtractMember,
     this.onScatterGroup,
   });
@@ -54,6 +55,7 @@ final class FreeFloatingIslandCard extends StatefulWidget {
   final VoidCallback? onDragCancel;
   final VoidCallback onDoubleTap;
   final ValueChanged<List<WorkspaceCardItem>>? onQuoteCards;
+  final ValueChanged<WorkspaceCardItem>? onPromoteToFullEntry;
   final GroupMemberExtractHandler? onExtractMember;
   final VoidCallback? onScatterGroup;
 
@@ -513,6 +515,41 @@ final class _FreeFloatingIslandCardState extends State<FreeFloatingIslandCard> {
                 ),
               ),
             ),
+            if (item.isBlockExcerpt && widget.onPromoteToFullEntry != null) ...[
+              const SizedBox(width: 4),
+              GestureDetector(
+                key: ValueKey<String>('capsule-promote-full-${item.id}'),
+                behavior: HitTestBehavior.opaque,
+                onTap: () {
+                  final full = item.toFullEntryCard();
+                  if (full != null) {
+                    widget.onPromoteToFullEntry!(full);
+                  }
+                },
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6.5,
+                    vertical: 2.5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: surface.slipSurface,
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: surface.hairlineBorder,
+                      width: 0.8,
+                    ),
+                  ),
+                  child: Text(
+                    '取整条',
+                    style: PolyglotTypography.mono(
+                      surface.inkSecondary,
+                      size: 9.6,
+                      weight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+            ],
             if (widget.onQuoteCards != null) ...[
               const SizedBox(width: 6),
               GestureDetector(
@@ -606,14 +643,16 @@ final class _FreeFloatingIslandCardState extends State<FreeFloatingIslandCard> {
           ),
           const SizedBox(height: 5),
         ],
-        Text(
-          item.fullText,
-          maxLines: isVoice ? 3 : 4,
-          overflow: TextOverflow.ellipsis,
-          style: PolyglotTypography.body(
-            surface.inkSecondary,
-            size: 11.6,
-          ).copyWith(height: 1.42),
+        Flexible(
+          child: Text(
+            item.fullText,
+            maxLines: isVoice ? 3 : 4,
+            overflow: TextOverflow.ellipsis,
+            style: PolyglotTypography.body(
+              surface.inkSecondary,
+              size: 11.6,
+            ).copyWith(height: 1.42),
+          ),
         ),
       ],
     );

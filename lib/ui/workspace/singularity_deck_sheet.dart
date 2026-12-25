@@ -11,9 +11,11 @@ import 'sky_islands_models.dart';
 /// native `◉ N` slot in `MorphingBubbleDock`.
 ///
 /// Supports:
-/// - Gold `全部喷出` (75ms choreographed White-Hole Jet salvo into list/matrix)
-/// - Real `带去引用` (injects collected cards with source labels into composer)
-/// - `清空` (clears the cross-session Singularity stash)
+/// - Header actions: Gold `全部喷出` (75ms White-Hole Jet salvo) & `清空`
+/// - Bottom 3-exit bar (`360dp`-safe):
+///   1. `带去引用` (injects collected cards into current composer & clears stash)
+///   2. `新会话` (spawns a fresh session on current node/workspace with context)
+///   3. `复制` (copies structured source-attributed Markdown without clearing)
 /// - Per-entry / per-group `放出` / `整组放出` (45° White-Hole Jet) & `引用`
 /// - Inline expandable groups for single-member `单吐` & `引用`
 final class SingularityDeckSheet extends StatefulWidget {
@@ -30,6 +32,9 @@ final class SingularityDeckSheet extends StatefulWidget {
     required this.onQuoteCards,
     required this.onClearAll,
     required this.onClose,
+    this.onOpenNewSession,
+    this.creatingNewSession = false,
+    this.onCopyMarkdown,
     this.onEjectSingleMemberFromGroup,
   });
 
@@ -44,6 +49,9 @@ final class SingularityDeckSheet extends StatefulWidget {
   final ValueChanged<List<WorkspaceCardItem>> onQuoteCards;
   final VoidCallback onClearAll;
   final VoidCallback onClose;
+  final VoidCallback? onOpenNewSession;
+  final bool creatingNewSession;
+  final VoidCallback? onCopyMarkdown;
   final void Function(
     SingularityCollectedEntry group,
     WorkspaceCardItem member,
@@ -56,6 +64,26 @@ final class SingularityDeckSheet extends StatefulWidget {
 
 final class _SingularityDeckSheetState extends State<SingularityDeckSheet> {
   final Set<String> _expandedGroupIds = <String>{};
+  bool _copiedFeedback = false;
+  Timer? _copiedResetTimer;
+
+  @override
+  void dispose() {
+    _copiedResetTimer?.cancel();
+    super.dispose();
+  }
+
+  void _handleCopyTap() {
+    unawaited(HapticFeedback.selectionClick());
+    widget.onCopyMarkdown?.call();
+    _copiedResetTimer?.cancel();
+    setState(() => _copiedFeedback = true);
+    _copiedResetTimer = Timer(const Duration(milliseconds: 1600), () {
+      if (mounted) {
+        setState(() => _copiedFeedback = false);
+      }
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -165,20 +193,6 @@ final class _SingularityDeckSheetState extends State<SingularityDeckSheet> {
                         },
                       ),
                       _DeckActionChip(
-                        key: const ValueKey<String>('deck-quote-all'),
-                        label: '带去引用',
-                        foreground: surface.inkPrimary,
-                        background: surface.accentSecondary.withValues(
-                          alpha: 0.14,
-                        ),
-                        border: surface.accentSecondary.withValues(alpha: 0.42),
-                        bold: true,
-                        onTap: () {
-                          unawaited(HapticFeedback.selectionClick());
-                          widget.onQuoteAll();
-                        },
-                      ),
-                      _DeckActionChip(
                         key: const ValueKey<String>('deck-clear-all'),
                         label: '清空',
                         foreground: surface.inkSecondary,
@@ -229,6 +243,81 @@ final class _SingularityDeckSheetState extends State<SingularityDeckSheet> {
                 ),
               ),
             ),
+          if (ordered.isNotEmpty) ...[
+            Divider(
+              height: 1,
+              thickness: 0.8,
+              color: surface.hairlineBorder.withValues(alpha: 0.75),
+            ),
+            _buildBottomActionBar(surface: surface),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBottomActionBar({required PolyglotSurfaceTheme surface}) {
+    final creating = widget.creatingNewSession;
+    return Padding(
+      key: const ValueKey<String>('singularity-deck-bottom-actions'),
+      padding: const EdgeInsets.fromLTRB(12, 9, 12, 10),
+      child: Row(
+        children: [
+          Expanded(
+            child: _DeckExitButton(
+              key: const ValueKey<String>('deck-quote-all'),
+              icon: Icons.format_quote_rounded,
+              label: '带去引用',
+              foreground: surface.inkPrimary,
+              background: surface.accentSecondary.withValues(alpha: 0.16),
+              border: surface.accentSecondary.withValues(alpha: 0.46),
+              bold: true,
+              onTap: () {
+                unawaited(HapticFeedback.selectionClick());
+                widget.onQuoteAll();
+              },
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: _DeckExitButton(
+              key: const ValueKey<String>('deck-new-session'),
+              icon: Icons.add_comment_outlined,
+              label: creating ? '创建中…' : '新会话',
+              foreground: surface.accent,
+              background: surface.accent.withValues(alpha: 0.14),
+              border: surface.accent.withValues(alpha: 0.44),
+              bold: true,
+              loading: creating,
+              onTap: (creating || widget.onOpenNewSession == null)
+                  ? null
+                  : () {
+                      unawaited(HapticFeedback.selectionClick());
+                      widget.onOpenNewSession!();
+                    },
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: _DeckExitButton(
+              key: const ValueKey<String>('deck-copy-markdown'),
+              icon: _copiedFeedback
+                  ? Icons.check_rounded
+                  : Icons.copy_rounded,
+              label: _copiedFeedback ? '已复制' : '复制',
+              foreground: _copiedFeedback
+                  ? surface.accent
+                  : surface.inkSecondary,
+              background: _copiedFeedback
+                  ? surface.accent.withValues(alpha: 0.14)
+                  : surface.slipSurface,
+              border: _copiedFeedback
+                  ? surface.accent.withValues(alpha: 0.44)
+                  : surface.hairlineBorder,
+              bold: _copiedFeedback,
+              onTap: widget.onCopyMarkdown == null ? null : _handleCopyTap,
+            ),
+          ),
         ],
       ),
     );
@@ -508,6 +597,78 @@ final class _DeckActionChip extends StatelessWidget {
             size: compact ? 9.8 : 10.6,
             weight: bold ? FontWeight.w600 : FontWeight.w500,
           ),
+        ),
+      ),
+    );
+  }
+}
+
+final class _DeckExitButton extends StatelessWidget {
+  const _DeckExitButton({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.foreground,
+    required this.background,
+    required this.border,
+    required this.onTap,
+    this.bold = false,
+    this.loading = false,
+  });
+
+  final IconData icon;
+  final String label;
+  final Color foreground;
+  final Color background;
+  final Color border;
+  final VoidCallback? onTap;
+  final bool bold;
+  final bool loading;
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = onTap != null;
+    final fg = enabled ? foreground : foreground.withValues(alpha: 0.45);
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Container(
+        height: 36,
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        decoration: BoxDecoration(
+          color: background,
+          borderRadius: BorderRadius.circular(11),
+          border: Border.all(color: border, width: 0.9),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (loading)
+              SizedBox(
+                width: 12,
+                height: 12,
+                child: CircularProgressIndicator(
+                  strokeWidth: 1.7,
+                  color: fg,
+                ),
+              )
+            else
+              Icon(icon, size: 13.5, color: fg),
+            const SizedBox(width: 5),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: PolyglotTypography.mono(
+                  fg,
+                  size: 11.0,
+                  weight: bold ? FontWeight.w600 : FontWeight.w500,
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );

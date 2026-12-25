@@ -679,10 +679,10 @@ final class SkyIslandsInteractionSolver {
         anchor.dx.clamp(expBounds.left, expBounds.right).toDouble(),
         anchor.dy.clamp(expBounds.top, expBounds.bottom).toDouble(),
       );
-      topLimit = safePadding.top + 68.0 + pillHalfH + 8.0;
+      topLimit = expBounds.top;
       bottomLimit = math.max(
         topLimit + 12.0,
-        stageSize.height - safePadding.bottom - 76.0 - pillHalfH - 8.0,
+        expBounds.bottom + (expanded.currentSize.height - SkyIslandBody.compactHeight),
       );
     } else {
       targetExpPos = anchor;
@@ -803,6 +803,7 @@ final class SkyIslandsInteractionSolver {
     required int Function() allocateZOrder,
     Size? stageSize,
     EdgeInsets safePadding = EdgeInsets.zero,
+    double? bottomDockHeight,
   }) {
     if (!group.isGroup) return <SkyIslandBody>[group];
     if (_expandedId == group.id) {
@@ -829,9 +830,13 @@ final class SkyIslandsInteractionSolver {
       colX = origin.dx.clamp(minX, maxX).toDouble();
 
       final topLimit = safePadding.top + 68.0 + pillHalfH + 8.0;
+      final bottomMargin =
+          bottomDockHeight != null && bottomDockHeight > 0.0
+          ? bottomDockHeight + 10.0
+          : safePadding.bottom + 84.0;
       final bottomLimit = math.max(
         topLimit + 12.0,
-        stageSize.height - safePadding.bottom - 76.0 - pillHalfH - 8.0,
+        stageSize.height - bottomMargin - pillHalfH,
       );
       final span = (count - 1) * pitch;
       final maxFirstY = math.max(topLimit, bottomLimit - span);

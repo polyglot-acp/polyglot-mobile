@@ -39,18 +39,86 @@ final class WorkspaceCardItem {
     required this.fullText,
     this.nodeId = '',
     this.timestamp = '',
+    this.blockIndex,
+    this.fullEntryText,
     this.voiceId,
     this.voiceLocalPath,
     this.voiceDurationLabel,
     this.voiceBars = const <int>[],
   });
 
-  /// Builds a canonical cross-session identifier for `(nodeId, sessionId, entryId)`.
+  /// Builds a canonical cross-session identifier for
+  /// `(nodeId, sessionId, entryId[, blockIndex])`.
   static String buildCardId({
     required String nodeId,
     required String sessionId,
     required String entryId,
-  }) => nodeId.isEmpty ? '$sessionId::$entryId' : '$nodeId::$sessionId::$entryId';
+    int? blockIndex,
+  }) {
+    final base = nodeId.isEmpty
+        ? '$sessionId::$entryId'
+        : '$nodeId::$sessionId::$entryId';
+    return blockIndex == null ? base : '$base::b$blockIndex';
+  }
+
+  /// Adapts a single parsed block of an assistant Markdown reply into a
+  /// fine-grained [WorkspaceCardItem] (`blockIndex != null`).
+  static WorkspaceCardItem? fromAssistantBlock({
+    required String nodeId,
+    required String sessionId,
+    required String sessionTitle,
+    required HubRemoteTranscriptEntry entry,
+    required int blockIndex,
+    required String blockMarkdown,
+    String? blockPlainText,
+    bool isCodeBlock = false,
+  }) {
+    final trimmedMd = blockMarkdown.trim();
+    final trimmedPlain = (blockPlainText ?? trimmedMd).trim();
+    if (trimmedMd.isEmpty && trimmedPlain.isEmpty) return null;
+
+    final effectiveText = trimmedMd.isNotEmpty ? trimmedMd : trimmedPlain;
+    final hasCalloutOrQuote = _isCalloutOrBlockquote(effectiveText);
+    final hasHighlightMark = _hasHighlightOrColorMark(effectiveText);
+    final kind = hasCalloutOrQuote
+        ? WorkspaceCardKind.quote
+        : hasHighlightMark
+            ? WorkspaceCardKind.note
+            : WorkspaceCardKind.assistant;
+
+    final cleanTitle = isCodeBlock
+        ? _deriveCodeTitle(effectiveText)
+        : _deriveConciseTitle(
+            trimmedPlain.isNotEmpty ? trimmedPlain : effectiveText,
+            isVoice: false,
+          );
+    final cleanPreview = _derivePreview(
+      trimmedPlain.isNotEmpty ? trimmedPlain : effectiveText,
+    );
+
+    return WorkspaceCardItem(
+      id: buildCardId(
+        nodeId: nodeId,
+        sessionId: sessionId,
+        entryId: entry.id,
+        blockIndex: blockIndex,
+      ),
+      nodeId: nodeId,
+      sessionId: sessionId,
+      sessionTitle: sessionTitle.trim().isNotEmpty
+          ? sessionTitle.trim()
+          : 'Session',
+      entryId: entry.id,
+      role: 'assistant',
+      kind: kind,
+      title: cleanTitle,
+      preview: cleanPreview,
+      fullText: effectiveText,
+      fullEntryText: entry.text.trim(),
+      blockIndex: blockIndex,
+      timestamp: _formatTimestamp(entry.timestamp),
+    );
+  }
 
   /// Adapts a live [HubRemoteTranscriptEntry] (text or voice transcript) into a
   /// [WorkspaceCardItem]. Returns `null` when the entry carries no peelable
@@ -158,6 +226,8 @@ final class WorkspaceCardItem {
   final String preview;
   final String fullText;
   final String timestamp;
+  final int? blockIndex;
+  final String? fullEntryText;
   final String? voiceId;
   final String? voiceLocalPath;
   final String? voiceDurationLabel;
@@ -165,6 +235,32 @@ final class WorkspaceCardItem {
 
   bool get isUser => role == 'user';
   bool get isVoice => kind == WorkspaceCardKind.voice;
+  bool get isBlockExcerpt => blockIndex != null;
+
+  /// Promotes a block-level excerpt back into its full parent message card
+  /// when [fullEntryText] is present (used by the expanded `取整条` action).
+  WorkspaceCardItem? toFullEntryCard() {
+    if (!isBlockExcerpt) return null;
+    final parentText = (fullEntryText ?? '').trim();
+    if (parentText.isEmpty) return null;
+    return WorkspaceCardItem(
+      id: buildCardId(
+        nodeId: nodeId,
+        sessionId: sessionId,
+        entryId: entryId,
+      ),
+      nodeId: nodeId,
+      sessionId: sessionId,
+      sessionTitle: sessionTitle,
+      entryId: entryId,
+      role: role,
+      kind: WorkspaceCardKind.assistant,
+      title: _deriveConciseTitle(parentText, isVoice: false),
+      preview: _derivePreview(parentText),
+      fullText: parentText,
+      timestamp: timestamp,
+    );
+  }
 
   String get roleLabel => switch (role) {
     'user' => 'You',
@@ -175,13 +271,62 @@ final class WorkspaceCardItem {
   static final RegExp _markdownHeadingOrQuote = RegExp(
     r'^\s*(?:[#>*+-]+\s+|\d+[.)]\s+)',
   );
+  static final RegExp _calloutTag = RegExp(
+    r'^\s*\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*',
+    caseSensitive: false,
+  );
+  static final RegExp _htmlTag = RegExp(r'<\/?[a-zA-Z][^>]*>');
+  static final RegExp _highlightMarkTag = RegExp(
+    r'<mark\b|<span\b[^>]*style\s*=\s*["' "'" r'][^"' "'" r']*(?:color|background)',
+    caseSensitive: false,
+  );
+  static final RegExp _codeFenceHeader = RegExp(
+    r'^\s*(?:`{3,}|~{3,})\s*([a-zA-Z0-9_+#.-]*)',
+  );
   static final RegExp _markdownInlineDecor = RegExp(r'[*_`~]+');
   static final RegExp _whitespaceRun = RegExp(r'\s+');
 
+  static bool _isCalloutOrBlockquote(String text) {
+    for (final line in text.split('\n')) {
+      final trimmed = line.trimLeft();
+      if (trimmed.isEmpty) continue;
+      return trimmed.startsWith('>');
+    }
+    return false;
+  }
+
+  static bool _hasHighlightOrColorMark(String text) =>
+      _highlightMarkTag.hasMatch(text);
+
   static String _stripMarkdownLine(String raw) {
-    final withoutPrefix = raw.replaceFirst(_markdownHeadingOrQuote, '');
-    final withoutDecor = withoutPrefix.replaceAll(_markdownInlineDecor, '');
+    final withoutPrefix = raw
+        .replaceFirst(_markdownHeadingOrQuote, '')
+        .replaceFirst(_calloutTag, '');
+    final withoutHtml = withoutPrefix.replaceAll(_htmlTag, '');
+    final withoutDecor = withoutHtml.replaceAll(_markdownInlineDecor, '');
     return withoutDecor.replaceAll(_whitespaceRun, ' ').trim();
+  }
+
+  static String _deriveCodeTitle(String fencedMarkdown) {
+    final lines = fencedMarkdown.replaceAll('\r\n', '\n').split('\n');
+    var lang = '';
+    for (var i = 0; i < lines.length; i++) {
+      final trimmed = lines[i].trim();
+      if (trimmed.isEmpty) continue;
+      final fence = _codeFenceHeader.firstMatch(trimmed);
+      if (fence != null) {
+        if (i == 0) {
+          lang = (fence.group(1) ?? '').trim();
+        }
+        continue;
+      }
+      final snippet = _truncateRunes(
+        trimmed.replaceAll(_whitespaceRun, ' '),
+        lang.isNotEmpty ? 28 : 36,
+      );
+      return lang.isNotEmpty ? '$lang · $snippet' : snippet;
+    }
+    return lang.isNotEmpty ? '代码 · $lang' : '代码块';
   }
 
   static String _truncateRunes(String text, int maxRunes) {
@@ -366,11 +511,98 @@ final class SingularityWorkspaceController extends ChangeNotifier {
     return target;
   }
 
+  /// Removes all cards whose IDs match [cardIds] from the Singularity stash,
+  /// dropping any entry or fused group that becomes empty.
+  bool removeCardsByIds(Iterable<String> cardIds) {
+    final idSet = cardIds.toSet();
+    if (idSet.isEmpty || _collected.isEmpty) return false;
+    var changed = false;
+    for (var i = _collected.length - 1; i >= 0; i--) {
+      final entry = _collected[i];
+      if (!entry.members.any((m) => idSet.contains(m.id))) continue;
+      changed = true;
+      final remaining = entry.members
+          .where((m) => !idSet.contains(m.id))
+          .toList(growable: false);
+      if (remaining.isEmpty) {
+        _collected.removeAt(i);
+      } else {
+        _collected[i] = SingularityCollectedEntry(members: remaining);
+      }
+    }
+    if (changed && !_disposed) {
+      notifyListeners();
+    }
+    return changed;
+  }
+
   /// Empties the entire cross-session Singularity stash.
   void clear() {
     if (_collected.isEmpty) return;
     _collected.clear();
     notifyListeners();
+  }
+
+  /// Formats all collected entries (preserving fused groups) into clean
+  /// source-attributed Markdown for system clipboard export.
+  static String formatEntriesAsMarkdown(
+    List<SingularityCollectedEntry> entries, {
+    String? currentSessionId,
+  }) {
+    if (entries.isEmpty) return '';
+    final sections = <String>[];
+    for (final entry in entries) {
+      if (entry.isGroup) {
+        final buf = StringBuffer('## 组合上下文（${entry.groupSize} 条）\n');
+        for (var i = 0; i < entry.members.length; i++) {
+          final member = entry.members[i];
+          final body = member.fullText.trim().isNotEmpty
+              ? member.fullText.trim()
+              : member.preview.trim();
+          if (body.isEmpty) continue;
+          final source = _buildSourceHeaderLabel(
+            member,
+            currentSessionId: currentSessionId,
+          );
+          buf.writeln();
+          buf.writeln('### ${i + 1}. $source');
+          buf.writeln();
+          buf.writeln(body);
+        }
+        sections.add(buf.toString().trim());
+      } else {
+        final card = entry.head;
+        final body = card.fullText.trim().isNotEmpty
+            ? card.fullText.trim()
+            : card.preview.trim();
+        if (body.isEmpty) continue;
+        final source = _buildSourceHeaderLabel(
+          card,
+          currentSessionId: currentSessionId,
+        );
+        sections.add('### $source\n\n$body');
+      }
+    }
+    return sections.join('\n\n---\n\n');
+  }
+
+  static String _buildSourceHeaderLabel(
+    WorkspaceCardItem card, {
+    String? currentSessionId,
+  }) {
+    final isCrossSession =
+        currentSessionId == null ||
+        currentSessionId.isEmpty ||
+        (card.sessionId.isNotEmpty && card.sessionId != currentSessionId);
+    final parts = <String>[
+      if (isCrossSession && card.sessionTitle.trim().isNotEmpty)
+        card.sessionTitle.trim(),
+      card.roleLabel,
+      if (card.isVoice && (card.voiceDurationLabel?.isNotEmpty ?? false))
+        '语音 ${card.voiceDurationLabel}',
+      if (card.timestamp.isNotEmpty) card.timestamp,
+    ];
+    return parts.join(' · ');
   }
 
   /// Formats collected entries (newest-last chronological or caller order) into
@@ -399,10 +631,9 @@ final class SingularityWorkspaceController extends ChangeNotifier {
           : card.preview.trim();
       if (body.isEmpty) continue;
       final isCrossSession =
-          currentSessionId != null &&
-          currentSessionId.isNotEmpty &&
-          card.sessionId.isNotEmpty &&
-          card.sessionId != currentSessionId;
+          currentSessionId == null ||
+          currentSessionId.isEmpty ||
+          (card.sessionId.isNotEmpty && card.sessionId != currentSessionId);
       final sourceParts = <String>[
         if (isCrossSession && card.sessionTitle.trim().isNotEmpty)
           card.sessionTitle.trim(),

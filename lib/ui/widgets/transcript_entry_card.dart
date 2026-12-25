@@ -8,8 +8,10 @@ import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 import '../../state/pda_attachments.dart';
 import '../../state/pda_controller.dart';
 import '../../state/pda_voice_models.dart';
+import '../../state/quoted_prompt_parser.dart';
 import 'aerospace_controls.dart';
 import 'assistant_markdown_blocks.dart';
+import 'quoted_context_pill.dart';
 import 'room_style.dart';
 import 'voice_message_bubble.dart';
 
@@ -29,6 +31,9 @@ final class TranscriptEntryCard extends StatefulWidget {
     this.markedParagraphKey,
     this.onToggleMarkParagraph,
     this.onQuoteParagraph,
+    this.onFloatBlock,
+    this.blockPeelWrapper,
+    this.speakerHeaderWrapper,
     this.voiceRecordResolver,
     this.voicePlaybackListenable,
     this.onToggleVoicePlay,
@@ -70,6 +75,16 @@ final class TranscriptEntryCard extends StatefulWidget {
 
   /// Invoked when the user taps "Quote & ask" on a marked paragraph.
   final ValueChanged<String>? onQuoteParagraph;
+
+  /// Invoked when the user taps `浮起` on a marked assistant block.
+  final AssistantBlockFloatCallback? onFloatBlock;
+
+  /// Optional per-block horizontal peel wrapper for multi-block assistant replies.
+  final AssistantBlockPeelWrapper? blockPeelWrapper;
+
+  /// Optional peel wrapper around the assistant turn header for full-message
+  /// fallback extraction on multi-block replies.
+  final Widget Function(Widget header)? speakerHeaderWrapper;
 
   /// Callback invoked when the user taps a Markdown link inside the entry.
   final void Function(String url, String title)? onTapLink;
@@ -279,14 +294,37 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
                     ],
                   ),
                 ),
-              if (hasText)
-                SelectableText(
-                  displayText,
-                  style: PolyglotTypography.body(
-                    isRoom ? style.inkPrimary : colors.textPrimary,
-                    size: isRoom ? 14.2 : 14,
-                  ).copyWith(height: 1.55),
-                ),
+              if (hasText) ...() {
+                final parsed = parseQuotedUserPrompt(displayText);
+                if (!parsed.hasQuotes) {
+                  return <Widget>[
+                    SelectableText(
+                      displayText,
+                      style: PolyglotTypography.body(
+                        isRoom ? style.inkPrimary : colors.textPrimary,
+                        size: isRoom ? 14.2 : 14,
+                      ).copyWith(height: 1.55),
+                    ),
+                  ];
+                }
+                return <Widget>[
+                  QuotedContextPill(
+                    segments: parsed.segments,
+                    isRoomMode: isRoom,
+                    roomStyle: style,
+                  ),
+                  if (parsed.userBody.isNotEmpty) ...[
+                    const SizedBox(height: 7),
+                    SelectableText(
+                      parsed.userBody,
+                      style: PolyglotTypography.body(
+                        isRoom ? style.inkPrimary : colors.textPrimary,
+                        size: isRoom ? 14.2 : 14,
+                      ).copyWith(height: 1.55),
+                    ),
+                  ],
+                ];
+              }(),
             ],
           ),
         ),
@@ -384,12 +422,16 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
         widget.roomStyle ??
         (context.isDark ? RoomStyle.editorialNight : RoomStyle.editorialLight);
     final showHeader = widget.showSpeakerHeader && !widget.isRoomMode;
+    final headerWidget = showHeader ? _buildTurnHeader(context, entry) : null;
     return Padding(
       padding: EdgeInsets.only(top: showHeader ? 2 : 6, bottom: 10),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (showHeader) _buildTurnHeader(context, entry),
+          if (headerWidget != null)
+            widget.speakerHeaderWrapper != null
+                ? widget.speakerHeaderWrapper!(headerWidget)
+                : headerWidget,
           if (entry.text.trim().isNotEmpty)
             AssistantMarkdownBody(
               entryId: entry.id,
@@ -400,6 +442,8 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
               markedParagraphKey: widget.markedParagraphKey,
               onToggleMarkParagraph: widget.onToggleMarkParagraph,
               onQuoteParagraph: widget.onQuoteParagraph,
+              onFloatBlock: widget.onFloatBlock,
+              blockPeelWrapper: widget.blockPeelWrapper,
               onTapLink: widget.onTapLink,
             )
           else if (entry.isStreaming)

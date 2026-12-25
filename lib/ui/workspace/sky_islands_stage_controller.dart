@@ -12,6 +12,8 @@ import 'sky_islands_engine.dart';
 import 'sky_islands_interactions.dart';
 import 'sky_islands_models.dart';
 
+part 'sky_islands_stage_actions.dart';
+
 /// Stage-scoped controller orchestrating the Sky Islands 2D spatial workspace
 /// on top of a live `ChatScreen` while delegating cross-session Black Hole
 /// persistence to the App-scoped [SingularityWorkspaceController].
@@ -81,6 +83,8 @@ final class SkyIslandsStageController extends ChangeNotifier {
   ui.FragmentProgram? lensProgram;
   Size stageSize = Size.zero;
   EdgeInsets safePadding = EdgeInsets.zero;
+  double bottomDockHeight = 96.0;
+  bool keyboardOpen = false;
 
   int _zCounter = 1;
   int _whiteHoleBurstCounter = 0;
@@ -104,13 +108,23 @@ final class SkyIslandsStageController extends ChangeNotifier {
   void updateViewport({
     required Size size,
     required EdgeInsets padding,
+    double? bottomDockHeight,
+    bool? keyboardOpen,
     Color? nextWarmAccent,
     Color? nextFocusAccent,
   }) {
+    final nextDock = bottomDockHeight ?? this.bottomDockHeight;
+    final nextKeyboard = keyboardOpen ?? this.keyboardOpen;
     final layoutChanged =
-        !size.isEmpty && (stageSize != size || safePadding != padding);
+        !size.isEmpty &&
+        (stageSize != size ||
+            safePadding != padding ||
+            (this.bottomDockHeight - nextDock).abs() > 0.5 ||
+            this.keyboardOpen != nextKeyboard);
     stageSize = size;
     safePadding = padding;
+    this.bottomDockHeight = nextDock;
+    this.keyboardOpen = nextKeyboard;
     if (nextWarmAccent != null && nextWarmAccent != warmAccent) {
       warmAccent = nextWarmAccent;
       engine.setWarmAccent(nextWarmAccent);
@@ -175,6 +189,12 @@ final class SkyIslandsStageController extends ChangeNotifier {
     }
   }
 
+  void _notifyStageChanged() {
+    if (!_disposed) {
+      notifyListeners();
+    }
+  }
+
   void _ensureTickerRunning() {
     if (_disposed) return;
     _idleFrames = 0;
@@ -198,6 +218,8 @@ final class SkyIslandsStageController extends ChangeNotifier {
       tuning: tuning,
       stageSize: effectiveSize,
       safePadding: safePadding,
+      bottomDockHeight: bottomDockHeight,
+      keyboardOpen: keyboardOpen,
     );
     if (islands.length != countBefore) {
       _bumpMembership();
@@ -243,7 +265,11 @@ final class SkyIslandsStageController extends ChangeNotifier {
     if (stageSize.isEmpty) return;
     final rH = SkyIslandsPhysicsEngine.horizonRadius(stageSize);
     _emitWave(
-      SkyIslandsPhysicsEngine.singularityCenter(stageSize),
+      SkyIslandsPhysicsEngine.singularityCenter(
+        stageSize,
+        bottomDockHeight: bottomDockHeight,
+        keyboardOpen: keyboardOpen,
+      ),
       color,
       startRadius: rH,
       maxRadius: rH + tuning.fieldReach * 0.92,
@@ -536,6 +562,7 @@ final class SkyIslandsStageController extends ChangeNotifier {
       island,
       stageSize: stageSize,
       safePadding: safePadding,
+      bottomDockHeight: bottomDockHeight,
     );
     if (island.isExpanded) {
       island.zOrder = ++_zCounter;
@@ -575,6 +602,8 @@ final class SkyIslandsStageController extends ChangeNotifier {
       releaseVelocity: releaseVelocity,
       stageSize: stageSize,
       tuning: tuning,
+      bottomDockHeight: bottomDockHeight,
+      keyboardOpen: keyboardOpen,
     )) {
       island.velocity = Offset(
         releaseVelocity.dx.clamp(-1800.0, 1800.0),
@@ -589,6 +618,7 @@ final class SkyIslandsStageController extends ChangeNotifier {
       releaseVelocity: releaseVelocity,
       stageSize: stageSize,
       safePadding: safePadding,
+      bottomDockHeight: bottomDockHeight,
     );
     if (edgeExitTarget != null) {
       recallIsland(island, target: edgeExitTarget);
@@ -673,6 +703,8 @@ final class SkyIslandsStageController extends ChangeNotifier {
     final launch = SkyIslandsPhysicsEngine.computeWhiteHoleJetLaunch(
       stageSize: stage,
       safePadding: safePadding,
+      bottomDockHeight: bottomDockHeight,
+      keyboardOpen: keyboardOpen,
       burstIndex: _whiteHoleBurstCounter++,
       occupiedPositions: occupied,
     );
@@ -740,138 +772,6 @@ final class SkyIslandsStageController extends ChangeNotifier {
     _emitGiantHorizonWave(warmAccent);
     _ensureTickerRunning();
     notifyListeners();
-  }
-
-  Offset _resolveReturnTarget(String cardId, Offset fallbackOrigin) {
-    final slotBox = _timelineSlotKeys[cardId]?.currentContext
-        ?.findRenderObject() as RenderBox?;
-    if (slotBox != null && slotBox.attached && slotBox.hasSize) {
-      final center = _globalToStage(
-        slotBox.localToGlobal(slotBox.size.center(Offset.zero)),
-      );
-      if (center.dy >= -24.0 && center.dy <= stageSize.height + 24.0) {
-        return center;
-      }
-    }
-    final targetX = fallbackOrigin.dx
-        .clamp(56.0, math.max(56.0, stageSize.width - 56.0))
-        .toDouble();
-    return Offset(targetX, -56.0);
-  }
-
-  void recallIsland(
-    SkyIslandBody island, {
-    Offset? target,
-    double delaySec = 0.0,
-    bool emitHaptic = true,
-  }) {
-    if (island.isAbsorbing) return;
-    if (island.isExpanded) engine.collapseAllExpanded(animateRestore: true);
-    _activeJetTargets.remove(island.id);
-
-    if (island.isGroup) {
-      final origin = island.position;
-      final members = List<WorkspaceCardItem>.of(island.members);
-      islands.remove(island);
-      for (var i = 0; i < members.length; i++) {
-        final m = members[i];
-        islands.add(
-          SkyIslandBody(
-            id: m.id,
-            card: m,
-            position: origin,
-            zOrder: ++_zCounter,
-            compactWidth: island.compactWidth,
-          )
-            ..scale = 1.0
-            ..isAbsorbing = true
-            ..absorbingIntoHorizon = false
-            ..absorbDelaySec = delaySec + i * 0.045
-            ..absorbTarget = target ?? _resolveReturnTarget(m.id, origin),
-        );
-      }
-      _emitWave(origin, warmAccent, startRadius: 14, maxRadius: 44);
-      if (emitHaptic && hapticsEnabled) unawaited(HapticFeedback.mediumImpact());
-      _bumpMembership();
-      _ensureTickerRunning();
-      notifyListeners();
-      return;
-    }
-
-    island
-      ..isAbsorbing = true
-      ..absorbingIntoHorizon = false
-      ..absorbDelaySec = delaySec
-      ..isExpanded = false
-      ..smoothTarget = null
-      ..absorbTarget =
-          target ?? _resolveReturnTarget(island.id, island.position);
-    _emitWave(
-      island.position,
-      warmAccent,
-      startRadius: 12.0,
-      maxRadius: 34.0,
-    );
-    if (emitHaptic && hapticsEnabled) unawaited(HapticFeedback.lightImpact());
-    _ensureTickerRunning();
-    notifyListeners();
-  }
-
-  void onExtractMember(SkyIslandBody group, String memberId, double dir) {
-    if (group.isAbsorbing || group.isDragging) return;
-    if (engine.extractMemberFromGroup(
-          group: group,
-          memberId: memberId,
-          nextZOrder: ++_zCounter,
-          horizontalDirection: dir,
-          stageSize: stageSize.isEmpty ? null : stageSize,
-        ) !=
-        null) {
-      engine.refreshExpandedLayout(
-        stageSize: stageSize,
-        safePadding: safePadding,
-      );
-      _bumpMembership();
-      _ensureTickerRunning();
-      notifyListeners();
-    }
-  }
-
-  void onScatterGroup(SkyIslandBody group) {
-    if (group.isAbsorbing || group.isDragging) return;
-    engine.scatterGroup(
-      group: group,
-      allocateZOrder: () => ++_zCounter,
-      stageSize: stageSize.isEmpty ? null : stageSize,
-      safePadding: safePadding,
-    );
-    _bumpMembership();
-    _ensureTickerRunning();
-    notifyListeners();
-  }
-
-  void onTapDetachedPlaceholder(WorkspaceCardItem item) {
-    for (final island in islands) {
-      if (island.containsCardId(item.id)) {
-        if (island.isAbsorbing || island.isDragging) return;
-        if (island.isGroup) {
-          onExtractMember(island, item.id, 0.0);
-        } else {
-          recallIsland(island);
-        }
-        return;
-      }
-    }
-    for (final entry in singularity.collected) {
-      if (entry.id == item.id && !entry.isGroup) {
-        launchViaWhiteHoleJet(entry, closeDeck: true);
-        return;
-      }
-      if (entry.isGroup && entry.containsCardId(item.id)) {
-        launchSingleMemberFromCollectedGroup(entry, item);
-        return;
-      }
-    }
   }
 
   @override

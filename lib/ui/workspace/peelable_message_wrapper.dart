@@ -25,9 +25,11 @@ enum _PeelAxis { undecided, horizontal, rejected }
 ///   timeline scroll, horizontal code/table scroll, long-press text selection,
 ///   double-tap-drag selection, tap-to-quote, inline image lightbox, and voice
 ///   bubble tap/seek/pin 100% intact.
-/// - While detached (`isFloating` or `isInBlackHole`, including the entire
-///   Black Hole infall spiral), renders a calm low-contrast dimmed placeholder
-///   that never flashes bright back to the full message card.
+/// - **Lossless Peel**: While detached (`isFloating` or `isInBlackHole`,
+///   including the entire Black Hole infall spiral), the original message or
+///   block remains 100% readable at its exact natural height (zero placeholder
+///   collapse, zero list height jump), accented only by a restrained `2px`
+///   warm-gold left bar and a quiet corner `悬浮` / `黑洞` badge.
 final class PeelableMessageWrapper extends StatefulWidget {
   const PeelableMessageWrapper({
     super.key,
@@ -38,6 +40,7 @@ final class PeelableMessageWrapper extends StatefulWidget {
     required this.onPeelStart,
     required this.onTapDetached,
     required this.child,
+    this.accentBarLeftOffset = -6.0,
   });
 
   final WorkspaceCardItem item;
@@ -47,6 +50,7 @@ final class PeelableMessageWrapper extends StatefulWidget {
   final PeelMessageStartCallback onPeelStart;
   final VoidCallback onTapDetached;
   final Widget child;
+  final double accentBarLeftOffset;
 
   @override
   State<PeelableMessageWrapper> createState() => _PeelableMessageWrapperState();
@@ -226,65 +230,16 @@ final class _PeelableMessageWrapperState extends State<PeelableMessageWrapper> {
   Widget build(BuildContext context) {
     final surface = widget.surface;
     final item = widget.item;
-
-    if (_isDetached) {
-      return GestureDetector(
-        key: ValueKey<String>('peeled-placeholder-${item.id}'),
-        behavior: HitTestBehavior.opaque,
-        onTap: widget.onTapDetached,
-        child: Opacity(
-          opacity: 0.34,
-          child: Container(
-            margin: const EdgeInsets.symmetric(vertical: 4),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            decoration: BoxDecoration(
-              color: surface.slipSurface.withValues(alpha: 0.55),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(
-                color: surface.hairlineBorder.withValues(alpha: 0.75),
-                width: 0.8,
-              ),
-            ),
-            child: Row(
-              children: [
-                Icon(
-                  iconForWorkspaceKind(item.kind),
-                  size: 12.5,
-                  color: surface.inkMuted,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    item.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: PolyglotTypography.body(
-                      surface.inkMuted,
-                      size: 11.5,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  widget.isInBlackHole ? '黑洞' : '悬浮',
-                  style: PolyglotTypography.mono(
-                    surface.inkMuted,
-                    size: 9.8,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      );
-    }
+    final detached = _isDetached;
 
     final sign = _rawDragX >= 0 ? 1.0 : -1.0;
-    final rubber = LiquidSpringPhysics.rubberBand(
-      _rawDragX.abs(),
-      maxPull: 86.0,
-      resistance: 54.0,
-    );
+    final rubber = detached
+        ? 0.0
+        : LiquidSpringPhysics.rubberBand(
+            _rawDragX.abs(),
+            maxPull: 86.0,
+            resistance: 54.0,
+          );
     final peelT = (rubber / _kPeelThreshold).clamp(0.0, 1.0);
 
     final peelTransform = peelT <= 0.001
@@ -307,9 +262,10 @@ final class _PeelableMessageWrapperState extends State<PeelableMessageWrapper> {
         onPointerMove: _onPointerMove,
         onPointerUp: _onPointerUp,
         onPointerCancel: _onPointerCancel,
-        // Keep Stack + Transform mounted unconditionally so widget.child
-        // (TranscriptEntryCard, horizontal code/table scrollers, SelectionArea)
-        // is never unmounted/remounted when peelT crosses 0.001.
+        // Keep Stack + Transform + widget.child mounted unconditionally across
+        // attached, dragging, floating, and Black Hole infall states so the
+        // original text stays 100% readable at its exact natural height (zero
+        // collapse, zero list jump, zero child remount).
         child: Stack(
           clipBehavior: Clip.none,
           children: [
@@ -318,7 +274,69 @@ final class _PeelableMessageWrapperState extends State<PeelableMessageWrapper> {
               transform: peelTransform,
               child: widget.child,
             ),
-            if (peelT > 0.14)
+            if (detached)
+              Positioned(
+                left: widget.accentBarLeftOffset,
+                top: 2,
+                bottom: 2,
+                width: 2.0,
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    key: ValueKey<String>('peeled-accent-bar-${item.id}'),
+                    decoration: BoxDecoration(
+                      color: surface.accent.withValues(alpha: 0.85),
+                      borderRadius: BorderRadius.circular(1.5),
+                    ),
+                  ),
+                ),
+              ),
+            if (detached)
+              Positioned(
+                top: -2,
+                right: 0,
+                child: GestureDetector(
+                  key: ValueKey<String>('peeled-badge-${item.id}'),
+                  behavior: HitTestBehavior.opaque,
+                  onTap: widget.onTapDetached,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 1.5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: surface.cardSurface.withValues(alpha: 0.88),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: surface.accent.withValues(alpha: 0.48),
+                        width: 0.75,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 4.5,
+                          height: 4.5,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: surface.accent.withValues(alpha: 0.90),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          widget.isInBlackHole ? '黑洞' : '悬浮',
+                          style: PolyglotTypography.mono(
+                            surface.accent,
+                            size: 9.2,
+                            weight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            if (!detached && peelT > 0.14)
               Positioned(
                 top: 6,
                 right: sign > 0 ? null : 10,
