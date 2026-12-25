@@ -105,9 +105,25 @@ bool isShellTranscriptEntryType(String type) =>
 bool isIdleRunnableEntryType(String type) =>
     type == 'compaction' || isShellTranscriptEntryType(type);
 
+/// Returns `true` for user-authored prompt / message entries across wire aliases.
+bool isUserTranscriptEntryType(String type) {
+  final normalized = type.trim().toLowerCase();
+  return normalized == 'user_prompt' || normalized == 'user';
+}
+
+/// Returns `true` for assistant-authored reply entries across all wire aliases.
+bool isAssistantTranscriptEntryType(String type) {
+  final normalized = type.trim().toLowerCase();
+  return normalized == 'assistant_message' ||
+      normalized == 'agent_message' ||
+      normalized == 'assistant';
+}
+
 /// Returns `true` for thought / reasoning entries.
-bool isThoughtTranscriptEntryType(String type) =>
-    type == 'thought' || type == 'agent_thought';
+bool isThoughtTranscriptEntryType(String type) {
+  final normalized = type.trim().toLowerCase();
+  return normalized == 'thought' || normalized == 'agent_thought';
+}
 
 /// Returns `true` if a parsed [HubRemoteTranscriptEntry] is still active
 /// (streaming, running, or carrying a non-terminal active `status`).

@@ -7,6 +7,7 @@ import 'package:polyglot_core/polyglot_core.dart';
 
 import 'pda_attachments.dart';
 import 'pda_voice_models.dart';
+import 'transcript_entry_lifecycle.dart';
 
 /// Hard cap on cards inside a single temporary fused workspace group.
 const int kMaxFusionGroupSize = 6;
@@ -63,10 +64,9 @@ final class WorkspaceCardItem {
         const <PdaEntryAttachmentSummary>[],
     PdaVoiceRecord? voiceRecord,
   }) {
-    final type = entry.type.trim().toLowerCase();
-    final isUser = type == 'user_prompt' || type == 'user';
-    final isAssistant = type == 'agent_message' || type == 'assistant';
-    final isThought = type == 'thought' || type == 'agent_thought';
+    final isUser = isUserTranscriptEntryType(entry.type);
+    final isAssistant = isAssistantTranscriptEntryType(entry.type);
+    final isThought = isThoughtTranscriptEntryType(entry.type);
     if (!isUser && !isAssistant && !isThought) {
       return null;
     }
