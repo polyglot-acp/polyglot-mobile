@@ -426,6 +426,29 @@ final class _ChatScreenState extends State<ChatScreen>
             ? null
             : mainlineEntries.last.id;
 
+        final approvalMedia = MediaQuery.of(context);
+        final approvalDockReserve = isRoomMode
+            ? 120.0
+            : (showQuickBar ? 204.0 : 160.0);
+        final approvalMaxHeight =
+            (approvalMedia.size.height -
+                    approvalMedia.viewInsets.bottom -
+                    topClearance -
+                    approvalDockReserve)
+                .clamp(140.0, 380.0);
+        bool submitApproval(HubApprovalOutcome outcome) {
+          final err = widget.controller.decideApproval(
+            request: pendingApprovals.first,
+            outcome: outcome,
+          );
+          if (err != null && mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('Approval failed: $err')),
+            );
+          }
+          return err == null;
+        }
+
         final topAccessorySlots = <Widget>[
           if (pendingApprovals.isNotEmpty)
             Padding(
@@ -433,17 +456,24 @@ final class _ChatScreenState extends State<ChatScreen>
               child: ApprovalSheetCard(
                 request: pendingApprovals.first,
                 pendingCount: pendingApprovals.length,
-                onDecide: (outcome) {
-                  final err = widget.controller.decideApproval(
-                    request: pendingApprovals.first,
-                    outcome: outcome,
-                  );
-                  if (err != null && mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text('Approval failed: $err')),
-                    );
-                  }
-                },
+                maxHeight: approvalMaxHeight,
+                onDecide: submitApproval,
+                onEnableBypassAndDecide: _isSessionBypassPermissions(mirror)
+                    ? null
+                    : (outcome) {
+                        if (!submitApproval(outcome)) return;
+                        final modeOpt = effectiveOptions
+                            .where(_ChatScreenTimeline._isModeOption)
+                            .firstOrNull;
+                        if (modeOpt != null) {
+                          unawaited(
+                            _applyConfigOption(
+                              modeOpt,
+                              _ChatScreenState._kBypassPermissionsValue,
+                            ),
+                          );
+                        }
+                      },
               ),
             ),
           if (pendingApprovals.isEmpty &&
