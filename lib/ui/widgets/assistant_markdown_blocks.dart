@@ -50,7 +50,7 @@ final RegExp _bareListOrQuotePrefixRe = RegExp(
   r'^ {0,3}(?:(?:>\s*)+|(?:[-*+]|\d+[.)])\s+)$',
 );
 final RegExp _tableSeparatorLineRe = RegExp(
-  r'^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$',
+  r'^\s*\|?\s*:?-{1,}:?\s*(?:\|\s*:?-{1,}:?\s*)+\|?\s*$',
 );
 
 bool _isEscapedAt(String text, int index) {
