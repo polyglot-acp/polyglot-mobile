@@ -444,6 +444,33 @@ final class _ChatScreenState extends State<ChatScreen>
                     );
                   }
                 },
+                onEnableBypassAndDecide: _isSessionBypassPermissions(mirror)
+                    ? null
+                    : (outcome) {
+                        final err = widget.controller.decideApproval(
+                          request: pendingApprovals.first,
+                          outcome: outcome,
+                        );
+                        if (err != null) {
+                          if (mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text('Approval failed: $err')),
+                            );
+                          }
+                          return;
+                        }
+                        final modeOpt = effectiveOptions
+                            .where(_ChatScreenTimeline._isModeOption)
+                            .firstOrNull;
+                        if (modeOpt != null) {
+                          unawaited(
+                            _applyConfigOption(
+                              modeOpt,
+                              _ChatScreenState._kBypassPermissionsValue,
+                            ),
+                          );
+                        }
+                      },
               ),
             ),
           if (pendingApprovals.isEmpty &&
