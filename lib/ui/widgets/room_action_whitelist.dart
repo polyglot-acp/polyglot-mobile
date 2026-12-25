@@ -174,14 +174,10 @@ final class RoomActionWhitelist {
     return pathRoots.contains(segments.first);
   }
 
-  static String normalizeStatus(String? raw) =>
-      (raw ?? '').trim().toLowerCase().replaceAll(RegExp(r'[\s_-]+'), '');
+  static String normalizeStatus(String? raw) => normalizeHubToolStatus(raw);
 
   static bool isErrorStatus(String normalizedStatus) =>
-      normalizedStatus == 'failed' ||
-      normalizedStatus == 'error' ||
-      normalizedStatus == 'rejected' ||
-      normalizedStatus == 'denied';
+      isHubToolErrorStatus(normalizedStatus);
 
   static bool isApprovalStatus(String normalizedStatus) =>
       normalizedStatus == 'needspermission' ||
@@ -193,10 +189,8 @@ final class RoomActionWhitelist {
       normalizedStatus == 'succeeded' ||
       normalizedStatus == 'success';
 
-  static bool isRunningEntry(HubRemoteTranscriptEntry entry) {
-    final norm = normalizeStatus(entry.status);
-    return entry.isStreaming || norm == 'inprogress' || norm == 'pending';
-  }
+  static bool isRunningEntry(HubRemoteTranscriptEntry entry) =>
+      isHubToolRunning(entry);
 
   /// Extracts canonical tool identifier candidates from [entry.kind] and the
   /// leading identifier of [entry.title], unwrapping MCP namespaces such as
@@ -421,11 +415,17 @@ final class RoomActionWhitelist {
         pendingApprovalNames: pendingApprovalNames,
       );
       if (cat == null) continue;
-      categories.add(cat);
+      final effectiveCat =
+          cat != RoomActionCategory.approval &&
+              cat != RoomActionCategory.error &&
+              (presentHubTranscriptToolCall(entry)?.isError ?? false)
+          ? RoomActionCategory.error
+          : cat;
+      categories.add(effectiveCat);
       if (isRunningEntry(entry)) anyRunning = true;
-      if (cat == RoomActionCategory.error) errorCount++;
-      if (cat == RoomActionCategory.approval) approvalCount++;
-      if (cat == RoomActionCategory.device) {
+      if (effectiveCat == RoomActionCategory.error) errorCount++;
+      if (effectiveCat == RoomActionCategory.approval) approvalCount++;
+      if (effectiveCat == RoomActionCategory.device) {
         final tokens = _extractToolIdentifierTokens(entry);
         final isObs = tokens.any(_deviceObservationTools.contains);
         if (!isObs) allDeviceObservation = false;
@@ -709,22 +709,14 @@ final class _RoomActionStatusPillState extends State<RoomActionStatusPill> {
         ? style.inkPrimary
         : style.inkMuted;
     final disableAnimations = MediaQuery.disableAnimationsOf(context);
-    PolyglotToolPresentation? primaryPortal;
-    ValueChanged<PolyglotSessionPortalTarget>? primaryPortalCallback;
-    for (var i = visibleEntries.length - 1; i >= 0; i--) {
-      final presented = presentHubTranscriptToolCall(visibleEntries[i]);
-      if (presented == null || !presented.hasNavigablePortal) continue;
-      final cb = resolveMobileSessionPortalCallback(
-        context,
-        presentation: presented,
-        override: widget.onOpenSessionPortal,
-      );
-      if (cb != null) {
-        primaryPortal = presented;
-        primaryPortalCallback = cb;
-        break;
-      }
-    }
+    final presentations = <PolyglotToolPresentation?>[
+      for (final e in visibleEntries) presentHubTranscriptToolCall(e),
+    ];
+    final primaryPortal = resolveLatestMobileSessionPortal(
+      context,
+      presentations: presentations,
+      override: widget.onOpenSessionPortal,
+    );
 
     final pillControl = Semantics(
       button: true,
@@ -803,7 +795,7 @@ final class _RoomActionStatusPillState extends State<RoomActionStatusPill> {
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (primaryPortal != null && primaryPortalCallback != null)
+          if (primaryPortal != null)
             LayoutBuilder(
               builder: (context, constraints) {
                 final chipMaxWidth = constraints.maxWidth.isFinite
@@ -819,8 +811,8 @@ final class _RoomActionStatusPillState extends State<RoomActionStatusPill> {
                       key: ValueKey<String>(
                         'room-action-portal-${widget.entries.first.id}',
                       ),
-                      presentation: primaryPortal!,
-                      onOpenPortal: primaryPortalCallback,
+                      presentation: primaryPortal.presentation,
+                      onOpenPortal: primaryPortal.onOpenPortal,
                       compact: true,
                       maxWidth: chipMaxWidth,
                     ),
@@ -853,7 +845,12 @@ final class _RoomActionStatusPillState extends State<RoomActionStatusPill> {
                         thickness: 1,
                         color: style.hairlineColor,
                       ),
-                    _buildDetailRow(context, visibleEntries[i], style),
+                    _buildDetailRow(
+                      context,
+                      visibleEntries[i],
+                      style,
+                      presentation: presentations[i],
+                    ),
                   ],
                 ],
               ),
@@ -866,31 +863,12 @@ final class _RoomActionStatusPillState extends State<RoomActionStatusPill> {
   Widget _buildDetailRow(
     BuildContext context,
     HubRemoteTranscriptEntry entry,
-    RoomStyle style,
-  ) {
+    RoomStyle style, {
+    PolyglotToolPresentation? presentation,
+  }) {
     final colors = context.colors;
-    final normStatus = RoomActionWhitelist.normalizeStatus(entry.status);
-    final presentation = presentHubTranscriptToolCall(entry);
     final isErr =
-        RoomActionWhitelist.isErrorStatus(normStatus) ||
-        (presentation?.isError ?? false);
-    final isApproval =
-        RoomActionWhitelist.classify(
-          entry,
-          pendingApprovalToolCallIds: widget.pendingApprovalToolCallIds,
-          pendingApprovalNames: widget.pendingApprovalNames,
-        ) ==
-        RoomActionCategory.approval;
-    final isRun = RoomActionWhitelist.isRunningEntry(entry);
-    final isWarmActive = isRun || isApproval;
-    final title = presentation != null
-        ? presentation.headerLine
-        : formatToolStepLabel(entry.title ?? '', kind: entry.kind);
-    final statusColor = isErr
-        ? colors.statusDanger
-        : isWarmActive
-        ? style.accentWarm
-        : style.inkMuted;
+        isHubToolErrorStatus(entry.status) || (presentation?.isError ?? false);
     final portalCallback = presentation != null
         ? resolveMobileSessionPortalCallback(
             context,
@@ -904,6 +882,47 @@ final class _RoomActionStatusPillState extends State<RoomActionStatusPill> {
         (presentation.category == PolyglotToolCategory.uiControl ||
             presentation.hasNavigablePortal);
 
+    Widget buildFallbackHeader() {
+      final isApproval =
+          RoomActionWhitelist.classify(
+            entry,
+            pendingApprovalToolCallIds: widget.pendingApprovalToolCallIds,
+            pendingApprovalNames: widget.pendingApprovalNames,
+          ) ==
+          RoomActionCategory.approval;
+      final isWarmActive = isHubToolRunning(entry) || isApproval;
+      final statusColor = isErr
+          ? colors.statusDanger
+          : isWarmActive
+          ? style.accentWarm
+          : style.inkMuted;
+      return Row(
+        children: [
+          StatusDot(color: statusColor, size: 5, pulsing: isWarmActive),
+          const SizedBox(width: 7),
+          Expanded(
+            child: Text(
+              formatToolStepLabel(entry.title ?? '', kind: entry.kind),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: PolyglotTypography.mono(
+                isErr ? colors.statusDanger : style.inkPrimary,
+                size: 11.5,
+                weight: FontWeight.w500,
+              ),
+            ),
+          ),
+          if ((entry.status ?? '').trim().isNotEmpty) ...[
+            const SizedBox(width: 6),
+            Text(
+              entry.status!.trim(),
+              style: PolyglotTypography.monoBadge(statusColor, size: 9.5),
+            ),
+          ],
+        ],
+      );
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
@@ -914,31 +933,7 @@ final class _RoomActionStatusPillState extends State<RoomActionStatusPill> {
             onOpenPortal: portalCallback,
           )
         else
-          Row(
-            children: [
-              StatusDot(color: statusColor, size: 5, pulsing: isWarmActive),
-              const SizedBox(width: 7),
-              Expanded(
-                child: Text(
-                  title,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: PolyglotTypography.mono(
-                    isErr ? colors.statusDanger : style.inkPrimary,
-                    size: 11.5,
-                    weight: FontWeight.w500,
-                  ),
-                ),
-              ),
-              if ((entry.status ?? '').trim().isNotEmpty) ...[
-                const SizedBox(width: 6),
-                Text(
-                  entry.status!.trim(),
-                  style: PolyglotTypography.monoBadge(statusColor, size: 9.5),
-                ),
-              ],
-            ],
-          ),
+          buildFallbackHeader(),
         if (entry.command != null && entry.command!.trim().isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(top: 5),

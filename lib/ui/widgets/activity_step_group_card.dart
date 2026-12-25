@@ -30,18 +30,13 @@ final class _ActivityStepGroupCardState extends State<ActivityStepGroupCard> {
   Widget build(BuildContext context) {
     final colors = context.colors;
     final entries = widget.entries;
-    final anyRunning = entries.any((e) {
-      final norm = normalizeHubToolStatus(e.status);
-      return e.isStreaming || norm == 'inprogress' || norm == 'pending';
-    });
+    final anyRunning = entries.any(isHubToolRunning);
     final presentations = <PolyglotToolPresentation?>[
       for (final e in entries) presentHubTranscriptToolCall(e),
     ];
-    final anyFailed = <int>[for (var i = 0; i < entries.length; i++) i].any(
-      (i) =>
-          isHubToolErrorStatus(entries[i].status) ||
-          (presentations[i]?.isError ?? false),
-    );
+    final anyFailed =
+        entries.any((e) => isHubToolErrorStatus(e.status)) ||
+        presentations.any((p) => p?.isError ?? false);
     final dotColor = anyFailed
         ? colors.statusDanger
         : anyRunning
@@ -53,22 +48,11 @@ final class _ActivityStepGroupCardState extends State<ActivityStepGroupCard> {
         .length;
     final toolCount = entries.length - thoughtCount;
     final singlePresentation = entries.length == 1 ? presentations.first : null;
-    PolyglotToolPresentation? primaryPortal;
-    ValueChanged<PolyglotSessionPortalTarget>? primaryPortalCallback;
-    for (var i = presentations.length - 1; i >= 0; i--) {
-      final p = presentations[i];
-      if (p == null || !p.hasNavigablePortal) continue;
-      final cb = resolveMobileSessionPortalCallback(
-        context,
-        presentation: p,
-        override: widget.onOpenSessionPortal,
-      );
-      if (cb != null) {
-        primaryPortal = p;
-        primaryPortalCallback = cb;
-        break;
-      }
-    }
+    final primaryPortal = resolveLatestMobileSessionPortal(
+      context,
+      presentations: presentations,
+      override: widget.onOpenSessionPortal,
+    );
     final summary = _buildSummary(
       entries: entries,
       singlePresentation: singlePresentation,
@@ -152,7 +136,6 @@ final class _ActivityStepGroupCardState extends State<ActivityStepGroupCard> {
                                 : 140.0;
                             final showInlinePortal =
                                 primaryPortal != null &&
-                                primaryPortalCallback != null &&
                                 portalMaxWidth >= 70.0;
                             return Row(
                               children: [
@@ -188,8 +171,8 @@ final class _ActivityStepGroupCardState extends State<ActivityStepGroupCard> {
                                     key: ValueKey<String>(
                                       'activity-group-portal-${entries.first.id}',
                                     ),
-                                    presentation: primaryPortal,
-                                    onOpenPortal: primaryPortalCallback,
+                                    presentation: primaryPortal.presentation,
+                                    onOpenPortal: primaryPortal.onOpenPortal,
                                     compact: true,
                                     maxWidth: portalMaxWidth,
                                   ),

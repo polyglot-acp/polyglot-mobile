@@ -551,12 +551,8 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
 
   Widget _buildToolCard(BuildContext context, HubRemoteTranscriptEntry entry) {
     final colors = context.colors;
-    final normStatus = normalizeHubToolStatus(entry.status);
     final isFailed = isHubToolErrorStatus(entry.status);
-    final isRunning =
-        normStatus == 'inprogress' ||
-        normStatus == 'pending' ||
-        entry.isStreaming;
+    final isRunning = isHubToolRunning(entry);
     final presentation = presentHubTranscriptToolCall(entry);
     final isSemanticError = isFailed || (presentation?.isError ?? false);
     final dotColor = isSemanticError

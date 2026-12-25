@@ -12,17 +12,32 @@ import '../chat_screen.dart';
 /// [PolyglotSessionPortalTarget], or `null` when routing is safely suppressed.
 typedef MobileSessionPortalDestination = ({String nodeId, String sessionId});
 
+/// Navigable [PolyglotToolPresentation] paired with its resolved tap callback.
+typedef ResolvedMobileSessionPortal = ({
+  PolyglotToolPresentation presentation,
+  ValueChanged<PolyglotSessionPortalTarget> onOpenPortal,
+});
+
+final RegExp _hubToolStatusSeparator = RegExp(r'[\s_-]+');
+
 /// Normalizes an ACP / Hub tool status string for consistent comparison.
 String normalizeHubToolStatus(String? raw) =>
-    (raw ?? '').trim().toLowerCase().replaceAll(RegExp(r'[\s_-]+'), '');
+    (raw ?? '').trim().toLowerCase().replaceAll(_hubToolStatusSeparator, '');
 
-/// Returns `true` when [rawStatus] denotes a terminal failure or rejection.
+/// Returns `true` when [rawStatus] (raw or pre-normalized) denotes a terminal
+/// failure or rejection.
 bool isHubToolErrorStatus(String? rawStatus) {
   final norm = normalizeHubToolStatus(rawStatus);
   return norm == 'failed' ||
       norm == 'error' ||
       norm == 'rejected' ||
       norm == 'denied';
+}
+
+/// Returns `true` when [entry] is actively streaming, in progress, or pending.
+bool isHubToolRunning(HubRemoteTranscriptEntry entry) {
+  final norm = normalizeHubToolStatus(entry.status);
+  return entry.isStreaming || norm == 'inprogress' || norm == 'pending';
 }
 
 /// Adapts a mobile [HubRemoteTranscriptEntry] into a shared
@@ -51,7 +66,7 @@ PolyglotToolPresentation? presentHubTranscriptToolCall(
 ///   mobile `ChatScreen`).
 /// - Suppresses dead portals targeting offline/disconnected relays, offline
 ///   peer nodes, or unknown peer node IDs.
-/// - Normalizes self-node echoes (`local-phone` or the phone's paired
+/// - Normalizes self-node echoes ([kLocalPhoneNodeId] or the phone's paired
 ///   `deviceId`) back to the local on-device node.
 /// - Supports uncached remote session fallback when a session on a connected
 ///   remote node falls outside the Relay Hub's cached inventory window.
@@ -70,6 +85,7 @@ MobileSessionPortalDestination? resolveMobileSessionPortalDestination({
 
   final rawNodeId = target.nodeId?.trim();
   final hasNode = rawNodeId != null && rawNodeId.isNotEmpty;
+  final trimmedCurrentNode = currentNodeId.trim();
   final cleanLocalDeviceId = localDeviceNodeId?.trim();
 
   bool isSelfNodeAlias(String id) =>
@@ -136,18 +152,18 @@ MobileSessionPortalDestination? resolveMobileSessionPortalDestination({
     final hitNodeId = findRemoteNodeForSession(sessionId);
     if (hitNodeId != null) {
       resolvedNodeId = hitNodeId;
-    } else if (canRouteRemoteNode(currentNodeId)) {
+    } else if (canRouteRemoteNode(trimmedCurrentNode)) {
       // Uncached remote session fallback when a session on the active remote
       // desktop node is outside the Relay Hub's inventory cache.
-      resolvedNodeId = currentNodeId;
+      resolvedNodeId = trimmedCurrentNode;
     }
   }
 
   if (resolvedNodeId == null) return null;
 
-  final normalizedCurrentNode = isSelfNodeAlias(currentNodeId.trim())
+  final normalizedCurrentNode = isSelfNodeAlias(trimmedCurrentNode)
       ? localNodeKey
-      : currentNodeId.trim();
+      : trimmedCurrentNode;
   if (resolvedNodeId == normalizedCurrentNode &&
       sessionId == currentSessionId.trim()) {
     return null;
@@ -156,27 +172,70 @@ MobileSessionPortalDestination? resolveMobileSessionPortalDestination({
   return (nodeId: resolvedNodeId, sessionId: sessionId);
 }
 
+MobileSessionPortalDestination? _resolveDestinationForChat(
+  ChatScreen chat,
+  PolyglotSessionPortalTarget target,
+) {
+  final controller = chat.controller;
+  return resolveMobileSessionPortalDestination(
+    target: target,
+    currentNodeId: chat.nodeId,
+    currentSessionId: chat.sessionId,
+    nodes: controller.nodes,
+    isRemoteConnected: controller.isConnected,
+    localDeviceNodeId: controller.settings.deviceId,
+    hasCachedMirror: (nodeId, sessionId) =>
+        controller.mirrorFor(nodeId, sessionId) != null,
+  );
+}
+
 /// Resolves the portal tap callback for a [PolyglotToolPresentation] without
 /// requiring callers to thread a callback through `ChatScreen`.
 ///
 /// Returns `null` when [presentation] has no navigable portal, or when using
-/// the default mobile `ChatScreen` navigator on a branch-only target (no
-/// `sessionId`).
+/// the default mobile `ChatScreen` router and the target is currently
+/// unreachable, branch-only, or points to the active session itself.
 ValueChanged<PolyglotSessionPortalTarget>? resolveMobileSessionPortalCallback(
   BuildContext context, {
   required PolyglotToolPresentation presentation,
   ValueChanged<PolyglotSessionPortalTarget>? override,
 }) {
-  if (!presentation.hasNavigablePortal) return null;
+  final target = presentation.portalTarget;
+  if (!presentation.hasNavigablePortal || target == null) return null;
   if (override != null) return override;
-  if (!(presentation.portalTarget?.hasSession ?? false)) return null;
+  if (!target.hasSession) return null;
   final hostChat = context.findAncestorWidgetOfExactType<ChatScreen>();
-  if (hostChat == null) return null;
-  return (target) => openMobileSessionPortal(
+  if (hostChat == null || _resolveDestinationForChat(hostChat, target) == null) {
+    return null;
+  }
+  return (tapped) => openMobileSessionPortal(
     context,
-    target: target,
+    target: tapped,
     hostChat: hostChat,
   );
+}
+
+/// Returns the latest reachable session portal from [presentations] so
+/// collapsed group headers and Room pills surface a live jump target without
+/// letting dead or self-session portals shadow earlier reachable ones.
+ResolvedMobileSessionPortal? resolveLatestMobileSessionPortal(
+  BuildContext context, {
+  required List<PolyglotToolPresentation?> presentations,
+  ValueChanged<PolyglotSessionPortalTarget>? override,
+}) {
+  for (var i = presentations.length - 1; i >= 0; i--) {
+    final presentation = presentations[i];
+    if (presentation == null || !presentation.hasNavigablePortal) continue;
+    final callback = resolveMobileSessionPortalCallback(
+      context,
+      presentation: presentation,
+      override: override,
+    );
+    if (callback != null) {
+      return (presentation: presentation, onOpenPortal: callback);
+    }
+  }
+  return null;
 }
 
 /// Executes mobile session portal navigation from [hostChat] to [target],
@@ -187,25 +246,17 @@ bool openMobileSessionPortal(
   required PolyglotSessionPortalTarget target,
   ChatScreen? hostChat,
 }) {
+  if (!context.mounted) return false;
   final chat = hostChat ?? context.findAncestorWidgetOfExactType<ChatScreen>();
   if (chat == null) return false;
 
-  final controller = chat.controller;
-  final destination = resolveMobileSessionPortalDestination(
-    target: target,
-    currentNodeId: chat.nodeId,
-    currentSessionId: chat.sessionId,
-    nodes: controller.nodes,
-    isRemoteConnected: controller.isConnected,
-    localDeviceNodeId: controller.settings.deviceId,
-    hasCachedMirror: (nodeId, sessionId) =>
-        controller.mirrorFor(nodeId, sessionId) != null,
-  );
+  final destination = _resolveDestinationForChat(chat, target);
   if (destination == null) return false;
 
   final navigator = Navigator.maybeOf(context);
   if (navigator == null) return false;
 
+  final controller = chat.controller;
   controller.subscribeSession(destination.nodeId, destination.sessionId);
   unawaited(
     navigator.push(
