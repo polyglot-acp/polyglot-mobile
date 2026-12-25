@@ -10,8 +10,8 @@ import 'approval_question_body.dart';
 
 /// Closed local visual/motion constants for the Altitude-2 Interruption Island
 /// (ADR 0014 §1 & §4).
-const double _kHeroButtonHeight = 46.0;
-const double _kSecondaryButtonHeight = 38.0;
+const double _kHeroButtonHeight = 44.0;
+const double _kSecondaryButtonHeight = 34.0;
 const double _kFlickDistanceThreshold = 44.0;
 const double _kFlickVelocityThreshold = 260.0;
 const double _kMaxFlickVisualDrag = 88.0;
@@ -152,11 +152,14 @@ final class ApprovalSheetCard extends StatelessWidget {
                   ),
                 ),
                 if (preview != null && preview.isNotEmpty) ...[
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 6),
                   Container(
                     width: double.infinity,
-                    constraints: const BoxConstraints(maxHeight: 96),
-                    padding: const EdgeInsets.all(9),
+                    constraints: const BoxConstraints(maxHeight: 90),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 7,
+                    ),
                     decoration: BoxDecoration(
                       color: PolyglotTypography.codeBlockCanvas(
                         isDark: context.isDark,
@@ -179,7 +182,7 @@ final class ApprovalSheetCard extends StatelessWidget {
             ),
           ),
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 8),
         if (heroOption != null) ...[
           _BypassEscalationHeroButton(
             key: const ValueKey<String>('approval-allow-always-hero'),
@@ -196,11 +199,11 @@ final class ApprovalSheetCard extends StatelessWidget {
                     HubApprovalOutcome.permissionSelected(heroOption.optionId),
                   ),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 6),
         ],
         Wrap(
           spacing: 8,
-          runSpacing: 8,
+          runSpacing: 6,
           children: [
             for (final option in secondaryOptions)
               _buildSecondaryPermissionButton(colors, option),
@@ -212,6 +215,7 @@ final class ApprovalSheetCard extends StatelessWidget {
                 foregroundColor: colors.textMuted,
                 side: BorderSide(color: colors.borderSubtle),
                 minimumSize: const Size(0, _kSecondaryButtonHeight),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 padding: const EdgeInsets.symmetric(horizontal: 12),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(kApprovalInnerRadius),
@@ -258,6 +262,7 @@ final class ApprovalSheetCard extends StatelessWidget {
               : colors.borderSubtle,
         ),
         minimumSize: const Size(0, _kSecondaryButtonHeight),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
         padding: const EdgeInsets.symmetric(horizontal: 12),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(kApprovalInnerRadius),
