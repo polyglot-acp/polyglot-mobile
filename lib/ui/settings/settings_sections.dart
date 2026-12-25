@@ -333,3 +333,74 @@ final class SettingsConnectionNodesCard extends StatelessWidget {
     );
   }
 }
+
+/// Persisted toggle for the Wave 4A 2D Spatial Workspace (Sky Islands).
+final class SettingsSpatialWorkspaceCard extends StatelessWidget {
+  const SettingsSpatialWorkspaceCard({super.key, required this.controller});
+
+  final PdaController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final enabled = controller.spatialWorkspaceEnabled;
+
+    return SettingsSectionCard(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Container(
+            width: 34,
+            height: 34,
+            decoration: BoxDecoration(
+              color: enabled ? c.bgAccentSubtle : c.bgSubtle,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: enabled
+                    ? c.accentPrimary.withValues(alpha: 0.45)
+                    : c.borderSubtle,
+              ),
+            ),
+            child: Icon(
+              Icons.layers_outlined,
+              size: 18,
+              color: enabled ? c.accentPrimary : c.textSecondary,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Spatial Workspace (Sky Islands)',
+                  style: PolyglotTypography.uiLabel(
+                    c.textPrimary,
+                    size: 13.5,
+                    weight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  'Peel messages into floating 2D capsules and stash cross-session context in the bottom-right Singularity. Turn off for classic linear chat.',
+                  style: PolyglotTypography.uiLabel(c.textMuted, size: 11.5),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          Semantics(
+            toggled: enabled,
+            label: 'Spatial Workspace (Sky Islands)',
+            child: Switch.adaptive(
+              key: const ValueKey<String>('settings-spatial-workspace-switch'),
+              value: enabled,
+              onChanged: (value) =>
+                  unawaited(controller.setSpatialWorkspaceEnabled(value)),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

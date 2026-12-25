@@ -103,6 +103,7 @@ final class MorphingBubbleDock extends StatefulWidget {
     this.hasContextStrips = false,
     this.showStudioConfigBar = false,
     this.studioConfigBar,
+    this.singularitySlot,
     this.topAccessorySlots = const <Widget>[],
     this.onHeightChanged,
   });
@@ -140,6 +141,7 @@ final class MorphingBubbleDock extends StatefulWidget {
   final bool hasContextStrips;
   final bool showStudioConfigBar;
   final Widget? studioConfigBar;
+  final Widget? singularitySlot;
   final List<Widget> topAccessorySlots;
   final ValueChanged<double>? onHeightChanged;
 
@@ -684,6 +686,11 @@ final class _MorphingBubbleDockState extends State<MorphingBubbleDock>
             ),
           ),
         ],
+        if (!isHoldRecording &&
+            !widget.inShellMode &&
+            !widget.inSideBranch &&
+            widget.singularitySlot != null)
+          widget.singularitySlot!,
         if (showStopOrb) ...[
           const SizedBox(
             key: ValueKey<String>('morph-dock-stop-spacer'),

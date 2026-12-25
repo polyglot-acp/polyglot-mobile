@@ -33,12 +33,18 @@ import 'widgets/room_action_whitelist.dart';
 import 'widgets/room_quote_strip.dart';
 import 'widgets/room_style.dart';
 import 'widgets/transcript_entry_card.dart';
+import 'workspace/peelable_message_wrapper.dart';
+import 'workspace/singularity_mass_slot.dart';
+import 'workspace/sky_islands_models.dart';
+import 'workspace/sky_islands_overlay_layers.dart';
+import 'workspace/sky_islands_stage_controller.dart';
 
 part 'chat_screen_models.dart';
 part 'chat_screen_actions.dart';
 part 'chat_screen_composer.dart';
 part 'chat_screen_timeline.dart';
 part 'chat_screen_voice.dart';
+part 'chat_screen_workspace.dart';
 
 /// Full-screen Aerospace streaming session screen for Polyglot PDA.
 final class ChatScreen extends StatefulWidget {
@@ -57,7 +63,8 @@ final class ChatScreen extends StatefulWidget {
   State<ChatScreen> createState() => _ChatScreenState();
 }
 
-final class _ChatScreenState extends State<ChatScreen> {
+final class _ChatScreenState extends State<ChatScreen>
+    with TickerProviderStateMixin {
   final TextEditingController _composerController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
   final FocusNode _composerFocusNode = FocusNode();
@@ -99,6 +106,7 @@ final class _ChatScreenState extends State<ChatScreen> {
   int? _voiceActiveStartSeq;
   bool _voicePointerDown = false;
   bool _voiceStarting = false;
+  SkyIslandsStageController? _workspaceStage;
   late Listenable _chatListenable;
 
   Listenable _createChatListenable() => Listenable.merge(<Listenable>[
@@ -111,6 +119,10 @@ final class _ChatScreenState extends State<ChatScreen> {
   void initState() {
     super.initState();
     _chatListenable = _createChatListenable();
+    _syncWorkspaceController();
+    widget.controller.settingsListenable.addListener(
+      _onWorkspaceSettingChanged,
+    );
     widget.controller.voiceCancelEpoch.addListener(_onVoiceBackgroundCancel);
     _scrollController.addListener(_onScroll);
     _composerFocusNode.addListener(_onFocusChanged);
@@ -121,6 +133,12 @@ final class _ChatScreenState extends State<ChatScreen> {
   void didUpdateWidget(covariant ChatScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.controller, widget.controller)) {
+      oldWidget.controller.settingsListenable.removeListener(
+        _onWorkspaceSettingChanged,
+      );
+      widget.controller.settingsListenable.addListener(
+        _onWorkspaceSettingChanged,
+      );
       oldWidget.controller.voiceCancelEpoch.removeListener(
         _onVoiceBackgroundCancel,
       );
@@ -142,11 +160,20 @@ final class _ChatScreenState extends State<ChatScreen> {
       _chatListenable = _createChatListenable();
       _quotedSnippet = null;
       _markedParagraphKey = null;
+      if (!identical(oldWidget.controller, widget.controller)) {
+        _disposeWorkspaceController();
+        _syncWorkspaceController();
+      } else {
+        _workspaceStage?.resetSessionStage(notify: false);
+      }
     }
   }
 
   @override
   void dispose() {
+    widget.controller.settingsListenable.removeListener(
+      _onWorkspaceSettingChanged,
+    );
     widget.controller.voiceCancelEpoch.removeListener(_onVoiceBackgroundCancel);
     _voiceGestureSeq++;
     _voicePointerDown = false;
@@ -180,6 +207,7 @@ final class _ChatScreenState extends State<ChatScreen> {
     _composerController.removeListener(_onComposerChanged);
     _composerFocusNode.removeListener(_onFocusChanged);
     _scrollController.removeListener(_onScroll);
+    _disposeWorkspaceController();
     _pullOverlayController.dispose();
     _scrollController.dispose();
     _composerController.dispose();
@@ -247,6 +275,8 @@ final class _ChatScreenState extends State<ChatScreen> {
           isRoomMode: isRoomMode,
           roomStyle: roomStyle,
         );
+        final isDark = Theme.of(context).brightness == Brightness.dark;
+        final workspaceStage = _workspaceStage;
         final pendingApprovalToolCallIds = <String>{
           for (final req in pendingApprovals)
             if ((req.permission?.toolCallId ?? '').trim().isNotEmpty)
@@ -458,9 +488,22 @@ final class _ChatScreenState extends State<ChatScreen> {
           backgroundColor: scaffoldBg,
           body: ColoredBox(
             color: scaffoldBg,
-            child: Stack(
-              key: _stackKey,
-              children: [
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final stageSize = Size(
+                  constraints.maxWidth,
+                  constraints.maxHeight,
+                );
+                workspaceStage?.updateViewport(
+                  size: stageSize,
+                  padding: MediaQuery.paddingOf(context),
+                  nextWarmAccent: surface.accent,
+                  nextFocusAccent: surface.accentSecondary,
+                );
+                final stack = Stack(
+                  key: _stackKey,
+                  clipBehavior: Clip.none,
+                  children: [
                 // Layer 1: Full-bleed scrollable timeline flowing cleanly
                 // beneath the decoupled floating header and floating dock.
                 Positioned.fill(
@@ -468,6 +511,7 @@ final class _ChatScreenState extends State<ChatScreen> {
                     behavior: HitTestBehavior.translucent,
                     onTap: () {
                       FocusScope.of(context).unfocus();
+                      workspaceStage?.collapseOverlays();
                       if (_markedParagraphKey != null) {
                         setState(() => _markedParagraphKey = null);
                       }
@@ -547,9 +591,11 @@ final class _ChatScreenState extends State<ChatScreen> {
                                     ),
                             ),
                           )
-                        : ListView.builder(
-                            controller: _scrollController,
-                            reverse: true,
+                        : _wrapScrollLockableList(
+                            (scrollPhysics) => ListView.builder(
+                              controller: _scrollController,
+                              physics: scrollPhysics,
+                              reverse: true,
                             padding: EdgeInsets.fromLTRB(
                               14,
                               topClearance,
@@ -583,61 +629,76 @@ final class _ChatScreenState extends State<ChatScreen> {
                                       1 -
                                       adjustedReverse];
                               return switch (item) {
-                                _EntryTimelineItem(:final row) =>
-                                  TranscriptEntryCard(
-                                    key: ValueKey(row.entry.id),
+                                _EntryTimelineItem(:final row) => () {
+                                  final entryAttachments = widget.controller
+                                      .entryAttachments(
+                                        widget.nodeId,
+                                        widget.sessionId,
+                                        row.entry.id,
+                                      );
+                                  return _wrapPeelableTimelineEntry(
                                     entry: row.entry,
-                                    showSpeakerHeader: row.showSpeakerHeader,
-                                    fallbackSpeakerLabel: fallbackSpeakerLabel,
-                                    attachments: widget.controller
-                                        .entryAttachments(
-                                          widget.nodeId,
-                                          widget.sessionId,
-                                          row.entry.id,
-                                        ),
-                                    voiceRecordResolver: (att) => widget
-                                        .controller
-                                        .voiceStore
-                                        .findByAttachment(
-                                          voiceId: att.voiceId,
-                                          path: att.path,
-                                          displayName: att.displayName,
-                                        ),
-                                    voicePlaybackListenable: widget
-                                        .controller
-                                        .voicePlaybackListenable,
-                                    onToggleVoicePlay: (voiceId, path) =>
-                                        unawaited(
-                                          widget.controller.toggleVoicePlayback(
-                                            voiceId: voiceId,
-                                            localPath: path,
+                                    sessionTitle: title,
+                                    attachments: entryAttachments,
+                                    surface: surface,
+                                    child: TranscriptEntryCard(
+                                      key: ValueKey(row.entry.id),
+                                      entry: row.entry,
+                                      showSpeakerHeader: row.showSpeakerHeader,
+                                      fallbackSpeakerLabel:
+                                          fallbackSpeakerLabel,
+                                      attachments: entryAttachments,
+                                      voiceRecordResolver: (att) => widget
+                                          .controller
+                                          .voiceStore
+                                          .findByAttachment(
+                                            voiceId: att.voiceId,
+                                            path: att.path,
+                                            displayName: att.displayName,
                                           ),
+                                      voicePlaybackListenable: widget
+                                          .controller
+                                          .voicePlaybackListenable,
+                                      onToggleVoicePlay: (voiceId, path) =>
+                                          unawaited(
+                                            widget.controller
+                                                .toggleVoicePlayback(
+                                                  voiceId: voiceId,
+                                                  localPath: path,
+                                                ),
+                                          ),
+                                      onSeekVoice: (voiceId, posMs) =>
+                                          unawaited(
+                                            widget.controller.seekVoicePlayback(
+                                              voiceId,
+                                              posMs,
+                                            ),
+                                          ),
+                                      onToggleVoicePin: (voiceId) => unawaited(
+                                        widget.controller.toggleVoicePin(
+                                          voiceId,
                                         ),
-                                    onSeekVoice: (voiceId, posMs) => unawaited(
-                                      widget.controller.seekVoicePlayback(
-                                        voiceId,
-                                        posMs,
                                       ),
+                                      isRoomMode: isRoomMode,
+                                      roomStyle: roomStyle,
+                                      markedParagraphKey: _markedParagraphKey,
+                                      onToggleMarkParagraph: (key) {
+                                        setState(
+                                          () => _markedParagraphKey = key,
+                                        );
+                                      },
+                                      onQuoteParagraph: (snippet) {
+                                        setState(() {
+                                          _quotedSnippet = snippet;
+                                          _markedParagraphKey = null;
+                                        });
+                                        _composerFocusNode.requestFocus();
+                                      },
+                                      onTapLink: (url, _) =>
+                                          unawaited(_openExternalUrl(url)),
                                     ),
-                                    onToggleVoicePin: (voiceId) => unawaited(
-                                      widget.controller.toggleVoicePin(voiceId),
-                                    ),
-                                    isRoomMode: isRoomMode,
-                                    roomStyle: roomStyle,
-                                    markedParagraphKey: _markedParagraphKey,
-                                    onToggleMarkParagraph: (key) {
-                                      setState(() => _markedParagraphKey = key);
-                                    },
-                                    onQuoteParagraph: (snippet) {
-                                      setState(() {
-                                        _quotedSnippet = snippet;
-                                        _markedParagraphKey = null;
-                                      });
-                                      _composerFocusNode.requestFocus();
-                                    },
-                                    onTapLink: (url, _) =>
-                                        unawaited(_openExternalUrl(url)),
-                                  ),
+                                  );
+                                }(),
                                 _ActivityGroupTimelineItem(
                                   :final entries,
                                   :final showSpeakerHeader,
@@ -709,8 +770,29 @@ final class _ChatScreenState extends State<ChatScreen> {
                               };
                             },
                           ),
+                          ),
                   ),
                 ),
+                // Layer 1.5: Spatial Workspace (Sky Islands) physics field &
+                // floating 2D capsules (0 overhead when disabled in Settings).
+                if (workspaceStage != null)
+                  Positioned.fill(
+                    child: SkyIslandsPhysicsStageOverlay(
+                      stageController: workspaceStage,
+                      surface: surface,
+                      isDark: isDark,
+                      stageSize: stageSize,
+                      voicePlaybackListenable:
+                          widget.controller.voicePlaybackListenable,
+                      onToggleVoicePlay: (voiceId, path) => unawaited(
+                        widget.controller.toggleVoicePlayback(
+                          voiceId: voiceId,
+                          localPath: path,
+                        ),
+                      ),
+                      onQuoteCards: _handleWorkspaceQuoteCards,
+                    ),
+                  ),
                 // Layer 2: Scroll-to-bottom floating orb hovering above dock.
                 if (!_atBottom && timelineItems.isNotEmpty)
                   Positioned(
@@ -811,6 +893,20 @@ final class _ChatScreenState extends State<ChatScreen> {
                     ),
                   ),
                 ),
+                // Layer 3.5: Scrollable Singularity Deck anchored above dock.
+                if (workspaceStage != null)
+                  Positioned.fill(
+                    child: SkyIslandsDeckOverlay(
+                      stageController: workspaceStage,
+                      surface: surface,
+                      isDark: isDark,
+                      currentSessionId: widget.sessionId,
+                      stageSize: stageSize,
+                      bottomClearance: _dockHeight,
+                      onQuoteAll: _handleWorkspaceQuoteAll,
+                      onQuoteCards: _handleWorkspaceQuoteCards,
+                    ),
+                  ),
                 // Layer 4: Single-surface floating Morphing Bubble Dock.
                 Positioned(
                   left: 0,
@@ -831,6 +927,10 @@ final class _ChatScreenState extends State<ChatScreen> {
                     isRoomMode: isRoomMode,
                     roomStyle: roomStyle,
                     topAccessorySlots: topAccessorySlots,
+                    singularitySlot: _buildSingularitySlot(
+                      surface: surface,
+                      isDark: isDark,
+                    ),
                   ),
                 ),
                 // Layer 5: Unclipped top-level semi-fluid lamp-cord teardrop.
@@ -843,11 +943,23 @@ final class _ChatScreenState extends State<ChatScreen> {
                   beadHighlightColor: scaffoldBg,
                 ),
               ],
+            );
+                if (workspaceStage == null) {
+                  return stack;
+                }
+                return Listener(
+                  behavior: HitTestBehavior.translucent,
+                  onPointerDown: workspaceStage.onStagePointerDown,
+                  onPointerMove: workspaceStage.onStagePointerMove,
+                  onPointerUp: workspaceStage.onStagePointerUp,
+                  onPointerCancel: workspaceStage.onStagePointerCancel,
+                  child: stack,
+                );
+              },
             ),
           ),
         );
       },
     );
   }
-
 }

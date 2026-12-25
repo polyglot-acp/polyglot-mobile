@@ -27,6 +27,7 @@ import 'pda_voice_secret_store.dart';
 import 'pda_voice_store.dart';
 import 'pda_voice_stt.dart';
 import 'phone_use_service.dart';
+import 'singularity_workspace_controller.dart';
 
 part 'pda_controller_mcp_delegate.dart';
 part 'pda_controller_session_actions.dart';
@@ -348,6 +349,8 @@ final class PdaController extends ChangeNotifier {
   late final PdaRelayHostBridge _relayHostBridge;
   late final PdaSessionMirrorStore _mirrors;
   final PdaControllerSlices _slices = PdaControllerSlices();
+  final SingularityWorkspaceController _singularityWorkspace =
+      SingularityWorkspaceController();
 
   Listenable get nodesListenable => _slices.nodesListenable;
   Listenable get settingsListenable => _slices.settingsListenable;
@@ -391,6 +394,9 @@ final class PdaController extends ChangeNotifier {
   String get uiMode => _settings.uiMode;
   bool get isRoomMode => _settings.uiMode == PdaSettings.uiModeRoom;
   bool get isStudioMode => _settings.uiMode == PdaSettings.uiModeStudio;
+  bool get spatialWorkspaceEnabled => _settings.spatialWorkspaceEnabled;
+  SingularityWorkspaceController get singularityWorkspace =>
+      _singularityWorkspace;
   DateTime? get manualUiModeAt => _manualUiModeAt;
   String? get lastManualUiMode => _lastManualUiMode;
   bool get showChainOfThought => _settings.showChainOfThought;
@@ -727,6 +733,7 @@ final class PdaController extends ChangeNotifier {
     unawaited(_localEnvelopeSub?.cancel());
     _mirrors.dispose();
     _slices.dispose();
+    _singularityWorkspace.dispose();
     _relayHostBridge.dispose();
     unawaited(_mcpServer.close());
     _localAcpd?.dispose();
