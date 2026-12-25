@@ -1513,5 +1513,156 @@ void main() {
         expect(tester.binding.transientCallbackCount, 0);
       },
     );
+
+    testWidgets(
+      'Real wire assistant_message with Markdown SelectionArea peels via Zero-Lift into Black Hole',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final bridge = _FakeAudioBridge();
+        final controller = await _buildController(bridge: bridge);
+        addTearDown(() {
+          controller.dispose();
+          bridge.dispose();
+        });
+
+        _seedSession(
+          controller,
+          sessionId: 'sess-wire-assistant',
+          title: 'Wire Assistant Reply',
+          entries: <Map<String, Object?>>[
+            <String, Object?>{
+              'id': 'wa-u1',
+              'type': 'user_prompt',
+              'text': 'Summarize the deployment rollout steps.',
+              'timestamp': '2026-12-25T13:00:00Z',
+            },
+            <String, Object?>{
+              'id': 'wa-a1',
+              'type': 'assistant_message',
+              'text':
+                  '## Rollout Checklist\n\nVerify **canary health** and promote `hub.example.com` after checks pass.',
+              'timestamp': '2026-12-25T13:00:05Z',
+            },
+          ],
+        );
+
+        await tester.pumpWidget(
+          _wrapApp(
+            ChatScreen(
+              controller: controller,
+              nodeId: kLocalPhoneNodeId,
+              sessionId: 'sess-wire-assistant',
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final assistantCardId = WorkspaceCardItem.buildCardId(
+          nodeId: kLocalPhoneNodeId,
+          sessionId: 'sess-wire-assistant',
+          entryId: 'wa-a1',
+        );
+        final placeholderFinder = find.byKey(
+          ValueKey<String>('peeled-placeholder-$assistantCardId'),
+        );
+        expect(placeholderFinder, findsNothing);
+
+        final replyFinder = find.textContaining('canary health', findRichText: true);
+        expect(replyFinder, findsOneWidget);
+
+        // Continuous Zero-Lift horizontal peel on real wire assistant_message.
+        final gesture = await tester.startGesture(tester.getCenter(replyFinder));
+        await tester.pump();
+        for (var i = 0; i < 6; i++) {
+          await gesture.moveBy(const Offset(24, 0));
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+
+        expect(find.byType(FreeFloatingIslandCard), findsOneWidget);
+        expect(placeholderFinder, findsOneWidget);
+
+        // Drop straight into bottom-right Black Hole capture throat.
+        await gesture.moveTo(const Offset(350, 770));
+        await tester.pump(const Duration(milliseconds: 16));
+        await gesture.up();
+        await tester.pumpAndSettle();
+
+        expect(controller.singularityWorkspace.totalCardCount, 1);
+        expect(
+          controller.singularityWorkspace.collected.single.members.single.entryId,
+          'wa-a1',
+        );
+        expect(
+          controller.singularityWorkspace.collected.single.members.single.kind,
+          WorkspaceCardKind.assistant,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('composer-mass-slot')),
+          findsOneWidget,
+        );
+      },
+    );
+
+    test(
+      'WorkspaceCardItem.fromTranscriptEntry supports all canonical assistant/user/thought wire types',
+      () {
+        WorkspaceCardItem? adapt(String type) =>
+            WorkspaceCardItem.fromTranscriptEntry(
+              nodeId: kLocalPhoneNodeId,
+              sessionId: 'sess-enum',
+              sessionTitle: 'Wire Enum Coverage',
+              entry: HubRemoteTranscriptEntry.fromJson(<String, Object?>{
+                'id': 'entry-$type',
+                'type': type,
+                'text': 'Synthetic wire payload for $type.',
+                'timestamp': '2026-12-25T13:05:00Z',
+              }),
+            );
+
+        for (final assistantType in const <String>[
+          'assistant_message',
+          'agent_message',
+          'assistant',
+        ]) {
+          final item = adapt(assistantType);
+          expect(item, isNotNull, reason: '$assistantType must be peelable');
+          expect(item!.kind, WorkspaceCardKind.assistant);
+          expect(item.role, 'assistant');
+        }
+
+        for (final userType in const <String>['user_prompt', 'user']) {
+          final item = adapt(userType);
+          expect(item, isNotNull, reason: '$userType must be peelable');
+          expect(item!.kind, WorkspaceCardKind.user);
+          expect(item.role, 'user');
+        }
+
+        for (final thoughtType in const <String>['thought', 'agent_thought']) {
+          final item = adapt(thoughtType);
+          expect(item, isNotNull, reason: '$thoughtType must be peelable');
+          expect(item!.kind, WorkspaceCardKind.thought);
+          expect(item.role, 'thought');
+        }
+
+        for (final nonPeelable in const <String>[
+          'tool_call',
+          'local_shell',
+          'compaction',
+          'system',
+        ]) {
+          expect(
+            adapt(nonPeelable),
+            isNull,
+            reason: '$nonPeelable should not peel as a conversation bubble',
+          );
+        }
+      },
+    );
   });
 }

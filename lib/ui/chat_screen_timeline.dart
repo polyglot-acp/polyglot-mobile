@@ -4,7 +4,7 @@ part of 'chat_screen.dart';
 /// banners, and prompt queue strip builders for [_ChatScreenState].
 extension _ChatScreenTimeline on _ChatScreenState {
   static bool _isThoughtEntry(HubRemoteTranscriptEntry entry) =>
-      entry.type == 'thought' || entry.type == 'agent_thought';
+      isThoughtTranscriptEntryType(entry.type);
 
   static String _normalizeToolStatus(String? raw) =>
       (raw ?? '').trim().toLowerCase().replaceAll(RegExp(r'[\s_-]+'), '');
@@ -31,9 +31,8 @@ extension _ChatScreenTimeline on _ChatScreenState {
   );
 
   static bool _isAssistantSideEntry(HubRemoteTranscriptEntry entry) =>
-      entry.type == 'agent_message' ||
-      entry.type == 'thought' ||
-      entry.type == 'agent_thought' ||
+      isAssistantTranscriptEntryType(entry.type) ||
+      isThoughtTranscriptEntryType(entry.type) ||
       entry.type == 'tool_call';
 
   static List<_TranscriptRow> _buildRows(
