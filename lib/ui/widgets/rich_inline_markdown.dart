@@ -200,6 +200,8 @@ final class _RichInlineMarkdownState extends State<RichInlineMarkdown> {
 
   Object? _htmlTagsCacheKey;
   Map<String, HtmlTag?>? _cachedHtmlTags;
+  String? _cachedSplitData;
+  List<MarkdownTableSegment>? _cachedSplitSegments;
 
   static TextStyle _applySanitizedStyle(
     TextStyle current,
@@ -770,6 +772,16 @@ final class _RichInlineMarkdownState extends State<RichInlineMarkdown> {
     );
   }
 
+  List<MarkdownTableSegment> _resolveMemoizedTableSegments(String data) {
+    if (_cachedSplitSegments != null && _cachedSplitData == data) {
+      return _cachedSplitSegments!;
+    }
+    final built = splitMarkdownWithWideTables(data);
+    _cachedSplitData = data;
+    _cachedSplitSegments = built;
+    return built;
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
@@ -797,8 +809,24 @@ final class _RichInlineMarkdownState extends State<RichInlineMarkdown> {
       bodyStyle: bodyStyle,
     );
 
+    Widget buildWideTable(ParsedMarkdownTable table) {
+      return ResponsiveMarkdownTable(
+        table: table,
+        isRoomMode: widget.isRoomMode,
+        roomStyle: style,
+        isStreaming: widget.isStreaming,
+        onTapLink: widget.onTapLink,
+        nativeTableBuilder: (context, rawMarkdown) => _buildGptMarkdownWidget(
+          rawData: rawMarkdown,
+          mdTheme: mdTheme,
+          bodyStyle: bodyStyle,
+          htmlTags: htmlTags,
+        ),
+      );
+    }
+
     final segments = widget.enableResponsiveTables
-        ? splitMarkdownWithWideTables(widget.data)
+        ? _resolveMemoizedTableSegments(widget.data)
         : null;
     final hasWideTable =
         segments != null &&
@@ -812,20 +840,10 @@ final class _RichInlineMarkdownState extends State<RichInlineMarkdown> {
         bodyStyle: bodyStyle,
         htmlTags: htmlTags,
       );
-    } else if (segments.length == 1 && segments.first is MarkdownWideTableSegment) {
-      final wideSegment = segments.first as MarkdownWideTableSegment;
-      content = ResponsiveMarkdownTable(
-        table: wideSegment.table,
-        isRoomMode: widget.isRoomMode,
-        roomStyle: style,
-        isStreaming: widget.isStreaming,
-        onTapLink: widget.onTapLink,
-        nativeTableBuilder: (context, rawMarkdown) => _buildGptMarkdownWidget(
-          rawData: rawMarkdown,
-          mdTheme: mdTheme,
-          bodyStyle: bodyStyle,
-          htmlTags: htmlTags,
-        ),
+    } else if (segments.length == 1 &&
+        segments.first is MarkdownWideTableSegment) {
+      content = buildWideTable(
+        (segments.first as MarkdownWideTableSegment).table,
       );
     } else {
       content = Column(
@@ -841,20 +859,7 @@ final class _RichInlineMarkdownState extends State<RichInlineMarkdown> {
                 bodyStyle: bodyStyle,
                 htmlTags: htmlTags,
               ),
-              MarkdownWideTableSegment(:final table) => ResponsiveMarkdownTable(
-                table: table,
-                isRoomMode: widget.isRoomMode,
-                roomStyle: style,
-                isStreaming: widget.isStreaming,
-                onTapLink: widget.onTapLink,
-                nativeTableBuilder: (context, rawMarkdown) =>
-                    _buildGptMarkdownWidget(
-                      rawData: rawMarkdown,
-                      mdTheme: mdTheme,
-                      bodyStyle: bodyStyle,
-                      htmlTags: htmlTags,
-                    ),
-              ),
+              MarkdownWideTableSegment(:final table) => buildWideTable(table),
             },
           ],
         ],

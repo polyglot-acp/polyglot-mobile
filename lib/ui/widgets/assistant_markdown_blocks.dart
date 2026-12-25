@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import 'inline_image_lightbox.dart';
+import 'responsive_markdown_table.dart';
 import 'rich_inline_markdown.dart';
 import 'room_quote_strip.dart';
 import 'room_style.dart';
@@ -43,9 +44,6 @@ final class AssistantImageBlock extends AssistantMarkdownBlock {
   final String localPath;
 }
 
-final RegExp _fenceOpenRe = RegExp(r'^ {0,3}(`{3,}|~{3,})(.*)$');
-final RegExp _displayMathFenceRe = RegExp(r'^ {0,3}\$\$[ \t]*$');
-final RegExp _linkRefDefRe = RegExp(r'^ {0,3}\[([^\]^\r\n][^\]]*)\]:\s+\S');
 final RegExp _bareListOrQuotePrefixRe = RegExp(
   r'^ {0,3}(?:(?:>\s*)+|(?:[-*+]|\d+[.)])\s+)$',
 );
@@ -117,27 +115,6 @@ bool _isInsideMarkdownTableRow(String text, int imageStart, int imageEnd) {
     }
   }
   return false;
-}
-
-bool _isClosingFence(String line, String fenceChar, int fenceLen) {
-  var i = 0;
-  var leadingSpaces = 0;
-  while (i < line.length && line[i] == ' ' && leadingSpaces < 3) {
-    leadingSpaces++;
-    i++;
-  }
-  var count = 0;
-  while (i < line.length && line[i] == fenceChar) {
-    count++;
-    i++;
-  }
-  if (count < fenceLen) return false;
-  while (i < line.length) {
-    final ch = line[i];
-    if (ch != ' ' && ch != '\t') return false;
-    i++;
-  }
-  return true;
 }
 
 ({int end, String alt, String rawDest})? _tryParseMarkdownImageAt(
@@ -255,44 +232,7 @@ List<AssistantMarkdownBlock> parseAssistantMarkdownBlocks(String markdown) {
   // First pass: collect top-level link reference definitions outside code
   // fences and display math so reference-style links (`[Docs][docs]`) remain
   // resolvable when paragraphs are rendered independently.
-  final linkRefDefs = <String, String>{};
-  {
-    String? scanFenceChar;
-    var scanFenceLen = 0;
-    var scanDisplayMath = false;
-    for (final line in lines) {
-      if (scanFenceChar != null) {
-        if (_isClosingFence(line, scanFenceChar, scanFenceLen)) {
-          scanFenceChar = null;
-          scanFenceLen = 0;
-        }
-        continue;
-      }
-      if (_displayMathFenceRe.hasMatch(line)) {
-        scanDisplayMath = !scanDisplayMath;
-        continue;
-      }
-      if (scanDisplayMath) continue;
-
-      final fenceMatch = _fenceOpenRe.firstMatch(line);
-      if (fenceMatch != null) {
-        final marker = fenceMatch.group(1)!;
-        final info = fenceMatch.group(2) ?? '';
-        if (marker[0] != '`' || !info.contains('`')) {
-          scanFenceChar = marker[0];
-          scanFenceLen = marker.length;
-          continue;
-        }
-      }
-      final refMatch = _linkRefDefRe.firstMatch(line);
-      if (refMatch != null) {
-        final label = refMatch.group(1)!.trim().toLowerCase();
-        if (label.isNotEmpty) {
-          linkRefDefs.putIfAbsent(label, () => line);
-        }
-      }
-    }
-  }
+  final linkRefDefs = collectMarkdownLinkRefDefs(lines);
 
   final blocks = <AssistantMarkdownBlock>[];
   final proseBuf = <String>[];
@@ -308,31 +248,12 @@ List<AssistantMarkdownBlock> parseAssistantMarkdownBlocks(String markdown) {
 
     // Pure link-reference-definition paragraphs are non-visual metadata;
     // their definitions are appended to referencing prose blocks instead.
-    if (linkRefDefs.isNotEmpty) {
-      final chunkLines = trimmed
-          .split('\n')
-          .where((l) => l.trim().isNotEmpty)
-          .toList(growable: false);
-      if (chunkLines.isNotEmpty &&
-          chunkLines.every((l) => _linkRefDefRe.hasMatch(l))) {
-        return;
-      }
+    if (linkRefDefs.isNotEmpty && isPureMarkdownLinkRefBlock(trimmed)) {
+      return;
     }
 
     final quote = normalizeQuoteSnippet(trimmed);
-    var renderMarkdown = trimmed;
-    if (linkRefDefs.isNotEmpty && trimmed.contains('[')) {
-      final lower = trimmed.toLowerCase();
-      final neededDefs = <String>[];
-      for (final entry in linkRefDefs.entries) {
-        if (lower.contains('[${entry.key}]')) {
-          neededDefs.add(entry.value);
-        }
-      }
-      if (neededDefs.isNotEmpty) {
-        renderMarkdown = '$trimmed\n\n${neededDefs.join('\n')}';
-      }
-    }
+    final renderMarkdown = appendNeededMarkdownLinkRefDefs(trimmed, linkRefDefs);
 
     blocks.add(
       AssistantProseBlock(
@@ -442,7 +363,7 @@ List<AssistantMarkdownBlock> parseAssistantMarkdownBlocks(String markdown) {
   for (final line in lines) {
     if (activeFenceChar != null) {
       codeBuf.add(line);
-      if (_isClosingFence(line, activeFenceChar, activeFenceLen)) {
+      if (isMarkdownClosingFence(line, activeFenceChar, activeFenceLen)) {
         blocks.add(AssistantCodeBlock(rawMarkdown: codeBuf.join('\n')));
         codeBuf.clear();
         activeFenceChar = null;
@@ -453,19 +374,19 @@ List<AssistantMarkdownBlock> parseAssistantMarkdownBlocks(String markdown) {
 
     if (inDisplayMath) {
       proseBuf.add(line);
-      if (_displayMathFenceRe.hasMatch(line)) {
+      if (markdownDisplayMathFenceRe.hasMatch(line)) {
         inDisplayMath = false;
       }
       continue;
     }
 
-    if (_displayMathFenceRe.hasMatch(line)) {
+    if (markdownDisplayMathFenceRe.hasMatch(line)) {
       inDisplayMath = true;
       proseBuf.add(line);
       continue;
     }
 
-    final fenceMatch = _fenceOpenRe.firstMatch(line);
+    final fenceMatch = markdownFenceOpenRe.firstMatch(line);
     if (fenceMatch != null) {
       final marker = fenceMatch.group(1)!;
       final info = fenceMatch.group(2) ?? '';

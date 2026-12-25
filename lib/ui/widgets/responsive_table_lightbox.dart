@@ -1,13 +1,4 @@
-import 'dart:math' as math;
-
-import 'package:flutter/foundation.dart' show ValueListenable;
-import 'package:flutter/rendering.dart';
-import 'package:material_ui/material_ui.dart';
-import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
-
-import 'polyglot_surface_theme.dart';
-import 'responsive_markdown_table.dart';
-import 'room_style.dart';
+part of 'responsive_markdown_table.dart';
 
 /// Opens an Altitude-2 fullscreen table lightbox displaying [table] as a full
 /// 2D horizontal+vertical grid with a sticky frozen Column 1 and sticky header.
@@ -18,11 +9,15 @@ Future<void> showResponsiveTableLightbox(
   RoomStyle? roomStyle,
   void Function(String url, String title)? onTapLink,
 }) {
+  final scrimColor = context.isDark
+      ? const Color(0xCC070709)
+      : const Color(0x991A1816);
   return Navigator.of(context).push<void>(
     PageRouteBuilder<void>(
       opaque: false,
       barrierDismissible: true,
-      barrierColor: Colors.transparent,
+      barrierLabel: 'Close table view',
+      barrierColor: scrimColor,
       transitionDuration: const Duration(milliseconds: 240),
       reverseTransitionDuration: const Duration(milliseconds: 200),
       pageBuilder: (_, _, _) => ResponsiveTableLightbox(
@@ -142,9 +137,6 @@ final class _ResponsiveTableLightboxState extends State<ResponsiveTableLightbox>
       colors: colors,
     );
     final screenSize = MediaQuery.sizeOf(context);
-    final scrimColor = isDark
-        ? const Color(0xCC070709)
-        : const Color(0x991A1816);
     final headerBg = surface.slipSurface;
     final evenRowBg = surface.cardSurface;
     final oddRowBg = Color.alphaBlend(
@@ -172,240 +164,196 @@ final class _ResponsiveTableLightboxState extends State<ResponsiveTableLightbox>
         ? widget.table.headers.first.trim()
         : 'Col 1';
 
-    return Scaffold(
+    return SafeArea(
       key: const ValueKey<String>('responsive-table-lightbox'),
-      backgroundColor: Colors.transparent,
-      body: Stack(
-        children: [
-          Positioned.fill(
-            child: GestureDetector(
-              key: const ValueKey<String>('responsive-table-lightbox-backdrop'),
-              behavior: HitTestBehavior.opaque,
-              onTap: () => Navigator.of(context).maybePop(),
-              child: ColoredBox(color: scrimColor),
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 20),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: 920,
+              maxHeight: math.max(240.0, screenSize.height * 0.82),
             ),
-          ),
-          SafeArea(
-            child: Center(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 20,
-                ),
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxWidth: 920,
-                    maxHeight: math.max(240.0, screenSize.height * 0.82),
+            child: DecoratedBox(
+              key: const ValueKey<String>('responsive-table-lightbox-card'),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: surface.hairlineBorder),
+                boxShadow: <BoxShadow>[
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: isDark ? 0.52 : 0.18),
+                    blurRadius: 28,
+                    offset: const Offset(0, 12),
                   ),
+                ],
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(18),
+                // ColoredBox absorbs taps across the entire card (including
+                // top-bar whitespace) so taps never fall through to the route
+                // ModalBarrier and accidentally dismiss the lightbox.
+                child: ColoredBox(
+                  color: surface.paperBackground,
                   child: Material(
-                    color: Colors.transparent,
-                    child: Container(
-                      key: const ValueKey<String>(
-                        'responsive-table-lightbox-card',
-                      ),
-                      decoration: BoxDecoration(
-                        color: surface.paperBackground,
-                        borderRadius: BorderRadius.circular(18),
-                        border: Border.all(color: surface.hairlineBorder),
-                        boxShadow: <BoxShadow>[
-                          BoxShadow(
-                            color: Colors.black.withValues(
-                              alpha: isDark ? 0.52 : 0.18,
-                            ),
-                            blurRadius: 28,
-                            offset: const Offset(0, 12),
-                          ),
-                        ],
-                      ),
-                      clipBehavior: Clip.antiAlias,
-                      child: SelectionArea(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            _buildTopBar(
-                              context,
-                              surface: surface,
-                              headerBg: headerBg,
-                              col0Name: col0Name,
-                            ),
-                            Flexible(
-                              child: LayoutBuilder(
-                                builder: (context, constraints) {
-                                  final availableWidth =
-                                      constraints.hasBoundedWidth
-                                      ? constraints.maxWidth
-                                      : screenSize.width - 24;
-                                  final colWidths = _computeColumnWidths(
-                                    widget.table,
-                                    availableWidth,
-                                  );
-                                  final totalWidth = colWidths.fold<double>(
-                                    0.0,
-                                    (a, b) => a + b,
-                                  );
-
-                                  return SingleChildScrollView(
-                                    key: const ValueKey<String>(
-                                      'responsive-table-lightbox-hscroll',
-                                    ),
-                                    controller: _horizontalController,
-                                    scrollDirection: Axis.horizontal,
-                                    physics: const ClampingScrollPhysics(),
-                                    child: SizedBox(
-                                      width: totalWidth,
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          DecoratedBox(
-                                            decoration: BoxDecoration(
-                                              border: Border(
-                                                bottom: BorderSide(
-                                                  color: surface.hairlineBorder,
-                                                ),
-                                              ),
-                                            ),
-                                            child: _StickyFirstColumnRow(
-                                              key: const ValueKey<String>(
-                                                'responsive-table-lightbox-header-row',
-                                              ),
-                                              columnWidths: colWidths,
-                                              horizontalOffset:
-                                                  _horizontalOffset,
-                                              dividerColor:
-                                                  surface.hairlineBorder,
-                                              shadowColor: shadowColor,
-                                              children: List<Widget>.generate(
-                                                widget.table.columnCount,
-                                                (col) => _buildGridCell(
-                                                  rawMarkdown:
-                                                      widget.table.headers[col],
-                                                  style: headerTextStyle,
-                                                  backgroundColor: headerBg,
-                                                  borderColor:
-                                                      surface.hairlineBorder,
-                                                  alignment: widget
-                                                      .table
-                                                      .alignments[col],
-                                                  showRightBorder:
-                                                      col > 0 &&
-                                                      col <
-                                                          widget
-                                                                  .table
-                                                                  .columnCount -
-                                                              1,
-                                                  roomStyle: style,
-                                                ),
-                                                growable: false,
-                                              ),
-                                            ),
-                                          ),
-                                          Flexible(
-                                            child: SingleChildScrollView(
-                                              key: const ValueKey<String>(
-                                                'responsive-table-lightbox-vscroll',
-                                              ),
-                                              scrollDirection: Axis.vertical,
-                                              physics:
-                                                  const ClampingScrollPhysics(),
-                                              child: Column(
-                                                crossAxisAlignment:
-                                                    CrossAxisAlignment.start,
-                                                mainAxisSize: MainAxisSize.min,
-                                                children: [
-                                                  for (
-                                                    var r = 0;
-                                                    r <
-                                                        widget
-                                                            .table
-                                                            .rows
-                                                            .length;
-                                                    r++
-                                                  )
-                                                    DecoratedBox(
-                                                      decoration: BoxDecoration(
-                                                        border:
-                                                            r <
-                                                                widget
-                                                                        .table
-                                                                        .rows
-                                                                        .length -
-                                                                    1
-                                                            ? Border(
-                                                                bottom: BorderSide(
-                                                                  color: surface
-                                                                      .hairlineBorder,
-                                                                ),
-                                                              )
-                                                            : null,
-                                                      ),
-                                                      child: _StickyFirstColumnRow(
-                                                        key: ValueKey<String>(
-                                                          'responsive-table-lightbox-row-$r',
-                                                        ),
-                                                        columnWidths: colWidths,
-                                                        horizontalOffset:
-                                                            _horizontalOffset,
-                                                        dividerColor: surface
-                                                            .hairlineBorder,
-                                                        shadowColor:
-                                                            shadowColor,
-                                                        children: List<Widget>.generate(
-                                                          widget
-                                                              .table
-                                                              .columnCount,
-                                                          (col) => _buildGridCell(
-                                                            rawMarkdown: widget
-                                                                .table
-                                                                .rows[r][col],
-                                                            style: col == 0
-                                                                ? frozenColStyle
-                                                                : cellTextStyle,
-                                                            backgroundColor:
-                                                                r.isEven
-                                                                ? evenRowBg
-                                                                : oddRowBg,
-                                                            borderColor: surface
-                                                                .hairlineBorder,
-                                                            alignment: widget
-                                                                .table
-                                                                .alignments[col],
-                                                            showRightBorder:
-                                                                col > 0 &&
-                                                                col <
-                                                                    widget
-                                                                            .table
-                                                                            .columnCount -
-                                                                        1,
-                                                            roomStyle: style,
-                                                          ),
-                                                          growable: false,
-                                                        ),
-                                                      ),
-                                                    ),
-                                                ],
-                                              ),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  );
-                                },
-                              ),
-                            ),
-                          ],
+                    type: MaterialType.transparency,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _buildTopBar(
+                          context,
+                          surface: surface,
+                          headerBg: headerBg,
+                          col0Name: col0Name,
                         ),
-                      ),
+                        Flexible(
+                          child: SelectionArea(
+                            child: LayoutBuilder(
+                              builder: (context, constraints) {
+                                final availableWidth =
+                                    constraints.hasBoundedWidth
+                                    ? constraints.maxWidth
+                                    : screenSize.width - 24;
+                                final colWidths = _computeColumnWidths(
+                                  widget.table,
+                                  availableWidth,
+                                );
+                                final totalWidth = colWidths.fold<double>(
+                                  0.0,
+                                  (a, b) => a + b,
+                                );
+
+                                return SingleChildScrollView(
+                                  key: const ValueKey<String>(
+                                    'responsive-table-lightbox-hscroll',
+                                  ),
+                                  controller: _horizontalController,
+                                  scrollDirection: Axis.horizontal,
+                                  physics: const ClampingScrollPhysics(),
+                                  child: SizedBox(
+                                    width: totalWidth,
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        _buildStickyRow(
+                                          rowKey: const ValueKey<String>(
+                                            'responsive-table-lightbox-header-row',
+                                          ),
+                                          cells: widget.table.headers,
+                                          colWidths: colWidths,
+                                          col0Style: headerTextStyle,
+                                          otherCellStyle: headerTextStyle,
+                                          backgroundColor: headerBg,
+                                          borderColor: surface.hairlineBorder,
+                                          shadowColor: shadowColor,
+                                          showBottomBorder: true,
+                                          roomStyle: style,
+                                        ),
+                                        Flexible(
+                                          child: SingleChildScrollView(
+                                            key: const ValueKey<String>(
+                                              'responsive-table-lightbox-vscroll',
+                                            ),
+                                            scrollDirection: Axis.vertical,
+                                            physics:
+                                                const ClampingScrollPhysics(),
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                for (
+                                                  var r = 0;
+                                                  r < widget.table.rows.length;
+                                                  r++
+                                                )
+                                                  _buildStickyRow(
+                                                    rowKey: ValueKey<String>(
+                                                      'responsive-table-lightbox-row-$r',
+                                                    ),
+                                                    cells: widget.table.rows[r],
+                                                    colWidths: colWidths,
+                                                    col0Style: frozenColStyle,
+                                                    otherCellStyle:
+                                                        cellTextStyle,
+                                                    backgroundColor: r.isEven
+                                                        ? evenRowBg
+                                                        : oddRowBg,
+                                                    borderColor:
+                                                        surface.hairlineBorder,
+                                                    shadowColor: shadowColor,
+                                                    showBottomBorder:
+                                                        r <
+                                                        widget
+                                                                .table
+                                                                .rows
+                                                                .length -
+                                                            1,
+                                                    roomStyle: style,
+                                                  ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ),
               ),
             ),
           ),
-        ],
+        ),
       ),
+    );
+  }
+
+  Widget _buildStickyRow({
+    required Key rowKey,
+    required List<String> cells,
+    required List<double> colWidths,
+    required TextStyle col0Style,
+    required TextStyle otherCellStyle,
+    required Color backgroundColor,
+    required Color borderColor,
+    required Color shadowColor,
+    required bool showBottomBorder,
+    required RoomStyle roomStyle,
+  }) {
+    final rowWidget = _StickyFirstColumnRow(
+      key: rowKey,
+      columnWidths: colWidths,
+      horizontalOffset: _horizontalOffset,
+      dividerColor: borderColor,
+      shadowColor: shadowColor,
+      children: List<Widget>.generate(
+        widget.table.columnCount,
+        (col) => _buildGridCell(
+          rawMarkdown: col < cells.length ? cells[col] : '',
+          style: col == 0 ? col0Style : otherCellStyle,
+          backgroundColor: backgroundColor,
+          borderColor: borderColor,
+          alignment: widget.table.alignments[col],
+          showRightBorder: col > 0 && col < widget.table.columnCount - 1,
+          roomStyle: roomStyle,
+        ),
+        growable: false,
+      ),
+    );
+    if (!showBottomBorder) return rowWidget;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: borderColor)),
+      ),
+      child: rowWidget,
     );
   }
 
@@ -415,60 +363,57 @@ final class _ResponsiveTableLightboxState extends State<ResponsiveTableLightbox>
     required Color headerBg,
     required String col0Name,
   }) {
-    return SelectionContainer.disabled(
-      child: Container(
-        padding: const EdgeInsets.fromLTRB(14, 8, 6, 8),
-        decoration: BoxDecoration(
-          color: headerBg,
-          border: Border(bottom: BorderSide(color: surface.hairlineBorder)),
-        ),
-        child: Row(
-          children: [
-            Icon(Icons.table_chart_outlined, size: 16, color: surface.accent),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    'Table View · ${widget.table.rows.length}×${widget.table.columnCount}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: PolyglotTypography.uiLabel(
-                      surface.inkPrimary,
-                      size: 12.5,
-                      weight: FontWeight.w600,
-                    ),
+    return Container(
+      key: const ValueKey<String>('responsive-table-lightbox-topbar'),
+      padding: const EdgeInsets.fromLTRB(14, 8, 6, 8),
+      decoration: BoxDecoration(
+        color: headerBg,
+        border: Border(bottom: BorderSide(color: surface.hairlineBorder)),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.table_chart_outlined, size: 16, color: surface.accent),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'Table View · ${widget.table.rows.length}×${widget.table.columnCount}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: PolyglotTypography.uiLabel(
+                    surface.inkPrimary,
+                    size: 12.5,
+                    weight: FontWeight.w600,
                   ),
-                  Text(
-                    'Frozen: $col0Name',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: PolyglotTypography.uiLabel(
-                      surface.inkMuted,
-                      size: 10.5,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            Semantics(
-              button: true,
-              label: 'Close table view',
-              child: IconButton(
-                key: const ValueKey<String>('responsive-table-lightbox-close'),
-                tooltip: 'Close',
-                constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-                style: IconButton.styleFrom(
-                  foregroundColor: surface.inkPrimary,
                 ),
-                onPressed: () => Navigator.of(context).maybePop(),
-                icon: const Icon(Icons.close_rounded, size: 20),
-              ),
+                Text(
+                  'Frozen: $col0Name',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: PolyglotTypography.uiLabel(
+                    surface.inkMuted,
+                    size: 10.5,
+                  ),
+                ),
+              ],
             ),
-          ],
-        ),
+          ),
+          Semantics(
+            button: true,
+            label: 'Close table view',
+            child: IconButton(
+              key: const ValueKey<String>('responsive-table-lightbox-close'),
+              tooltip: 'Close',
+              constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+              style: IconButton.styleFrom(foregroundColor: surface.inkPrimary),
+              onPressed: () => Navigator.of(context).maybePop(),
+              icon: const Icon(Icons.close_rounded, size: 20),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -495,7 +440,7 @@ final class _ResponsiveTableLightboxState extends State<ResponsiveTableLightbox>
         TextAlign.right => Alignment.centerRight,
         _ => Alignment.centerLeft,
       },
-      child: buildResponsiveMarkdownTableCell(
+      child: _buildMarkdownTableCell(
         rawMarkdown: rawMarkdown,
         style: style,
         isRoomMode: widget.isRoomMode,
@@ -589,13 +534,9 @@ final class _RenderStickyFirstColumnRow extends RenderBox
 
   set horizontalOffset(ValueListenable<double> value) {
     if (identical(_horizontalOffset, value)) return;
-    if (attached) {
-      _horizontalOffset.removeListener(_onHorizontalScroll);
-    }
+    if (attached) _horizontalOffset.removeListener(_onHorizontalScroll);
     _horizontalOffset = value;
-    if (attached) {
-      _horizontalOffset.addListener(_onHorizontalScroll);
-    }
+    if (attached) _horizontalOffset.addListener(_onHorizontalScroll);
     markNeedsPaint();
   }
 
@@ -639,6 +580,22 @@ final class _RenderStickyFirstColumnRow extends RenderBox
     return _horizontalOffset.value.clamp(0.0, maxDx);
   }
 
+  double _computeIntrinsicHeight({required bool isMin}) {
+    var maxH = 0.0;
+    var child = firstChild;
+    var index = 0;
+    while (child != null) {
+      final w = index < _columnWidths.length ? _columnWidths[index] : 100.0;
+      final h = isMin
+          ? child.getMinIntrinsicHeight(w)
+          : child.getMaxIntrinsicHeight(w);
+      if (h > maxH) maxH = h;
+      child = childAfter(child);
+      index++;
+    }
+    return maxH;
+  }
+
   @override
   double computeMinIntrinsicWidth(double height) =>
       _columnWidths.fold<double>(0.0, (a, b) => a + b);
@@ -648,32 +605,12 @@ final class _RenderStickyFirstColumnRow extends RenderBox
       computeMinIntrinsicWidth(height);
 
   @override
-  double computeMinIntrinsicHeight(double width) {
-    var maxH = 0.0;
-    var child = firstChild;
-    var index = 0;
-    while (child != null) {
-      final w = index < _columnWidths.length ? _columnWidths[index] : 100.0;
-      maxH = math.max(maxH, child.getMinIntrinsicHeight(w));
-      child = childAfter(child);
-      index++;
-    }
-    return maxH;
-  }
+  double computeMinIntrinsicHeight(double width) =>
+      _computeIntrinsicHeight(isMin: true);
 
   @override
-  double computeMaxIntrinsicHeight(double width) {
-    var maxH = 0.0;
-    var child = firstChild;
-    var index = 0;
-    while (child != null) {
-      final w = index < _columnWidths.length ? _columnWidths[index] : 100.0;
-      maxH = math.max(maxH, child.getMaxIntrinsicHeight(w));
-      child = childAfter(child);
-      index++;
-    }
-    return maxH;
-  }
+  double computeMaxIntrinsicHeight(double width) =>
+      _computeIntrinsicHeight(isMin: false);
 
   @override
   void performLayout() {
@@ -786,6 +723,15 @@ final class _RenderStickyFirstColumnRow extends RenderBox
           first.hitTest(result, position: transformed),
     );
     if (hitFirst) return true;
+
+    // Block click-through on empty/padded regions of opaque frozen Column 1 so
+    // links scrolling underneath in Columns 2..N can never be activated.
+    if (position.dx >= dx &&
+        position.dx <= dx + first.size.width &&
+        position.dy >= 0.0 &&
+        position.dy <= size.height) {
+      return false;
+    }
 
     var child = lastChild;
     while (child != null && !identical(child, first)) {

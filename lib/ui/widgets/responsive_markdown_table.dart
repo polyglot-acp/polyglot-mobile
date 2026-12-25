@@ -1,13 +1,16 @@
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import 'polyglot_surface_theme.dart';
-import 'responsive_table_lightbox.dart';
 import 'rich_inline_markdown.dart';
 import 'room_style.dart';
 
-export 'responsive_table_lightbox.dart';
+part 'responsive_table_lightbox.dart';
 
 /// Available width threshold below which wide (`>= 4`-column) Markdown tables
 /// auto-pivot into stacked key-value row cards.
@@ -17,16 +20,117 @@ const double kWideMarkdownTablePivotBreakpoint = 420.0;
 /// Compact 2–3 column tables remain native inline tables on all viewports.
 const int kWideMarkdownTableMinColumns = 4;
 
-final RegExp _fenceOpenRe = RegExp(r'^ {0,3}(`{3,}|~{3,})(.*)$');
-final RegExp _displayMathFenceRe = RegExp(r'^ {0,3}\$\$[ \t]*$');
+/// CommonMark fenced code opener (` ``` ` or `~~~`, up to 3 leading spaces).
+final RegExp markdownFenceOpenRe = RegExp(r'^ {0,3}(`{3,}|~{3,})(.*)$');
+
+/// Standalone `$$` display-math block delimiter.
+final RegExp markdownDisplayMathFenceRe = RegExp(r'^ {0,3}\$\$[ \t]*$');
+
+/// Top-level Markdown link reference definition (`[label]: url`).
+final RegExp markdownLinkRefDefRe = RegExp(r'^ {0,3}\[([^\]^\r\n][^\]]*)\]:\s+\S');
+
 final RegExp _delimiterCellRe = RegExp(r'^:?-{1,}:?$');
-final RegExp _linkRefDefRe = RegExp(r'^ {0,3}\[([^\]^\r\n][^\]]*)\]:\s+\S');
 final RegExp _nonTableBlockStartRe = RegExp(
   r'^ {0,3}(?:#{1,6}(?:[ \t]|$)|>|(?:[-*_][ \t]*){3,}$)',
 );
 final RegExp _inlineMarkdownSyntaxRe = RegExp(
   r'[*_`\[\]<$~\\]|https?://|www\.|mailto:',
 );
+
+/// Returns true when [line] closes an open fenced code block of [fenceChar]
+/// with at least [fenceLen] fence characters (CommonMark §4.5).
+bool isMarkdownClosingFence(String line, String fenceChar, int fenceLen) {
+  var i = 0;
+  var spaces = 0;
+  while (i < line.length && line[i] == ' ' && spaces < 3) {
+    spaces++;
+    i++;
+  }
+  var count = 0;
+  while (i < line.length && line[i] == fenceChar) {
+    count++;
+    i++;
+  }
+  if (count < fenceLen) return false;
+  while (i < line.length) {
+    final ch = line[i];
+    if (ch != ' ' && ch != '\t') return false;
+    i++;
+  }
+  return true;
+}
+
+/// Collects top-level link reference definitions (`[label]: url`) across
+/// [lines] while skipping fenced code blocks and `$$` display-math blocks.
+Map<String, String> collectMarkdownLinkRefDefs(List<String> lines) {
+  final defs = <String, String>{};
+  String? fenceChar;
+  var fenceLen = 0;
+  var inMath = false;
+
+  for (final line in lines) {
+    if (fenceChar != null) {
+      if (isMarkdownClosingFence(line, fenceChar, fenceLen)) {
+        fenceChar = null;
+        fenceLen = 0;
+      }
+      continue;
+    }
+    if (markdownDisplayMathFenceRe.hasMatch(line)) {
+      inMath = !inMath;
+      continue;
+    }
+    if (inMath) continue;
+
+    final fence = markdownFenceOpenRe.firstMatch(line);
+    if (fence != null) {
+      final marker = fence.group(1)!;
+      final info = fence.group(2) ?? '';
+      if (marker[0] != '`' || !info.contains('`')) {
+        fenceChar = marker[0];
+        fenceLen = marker.length;
+        continue;
+      }
+    }
+
+    final ref = markdownLinkRefDefRe.firstMatch(line);
+    if (ref != null) {
+      final label = ref.group(1)!.trim().toLowerCase();
+      if (label.isNotEmpty) {
+        defs.putIfAbsent(label, () => line);
+      }
+    }
+  }
+  return defs;
+}
+
+/// Returns true when every non-empty line in [block] is a Markdown link
+/// reference definition.
+bool isPureMarkdownLinkRefBlock(String block) {
+  final nonEmpty = block
+      .split('\n')
+      .where((l) => l.trim().isNotEmpty)
+      .toList(growable: false);
+  return nonEmpty.isNotEmpty && nonEmpty.every(markdownLinkRefDefRe.hasMatch);
+}
+
+/// Appends any link reference definitions from [defs] that are referenced by
+/// [markdown] so extracted blocks/cells keep resolving `[Label][ref]` links.
+String appendNeededMarkdownLinkRefDefs(
+  String markdown,
+  Map<String, String> defs,
+) {
+  if (defs.isEmpty || !markdown.contains('[')) return markdown;
+  final lower = markdown.toLowerCase();
+  final needed = <String>[];
+  for (final entry in defs.entries) {
+    if (lower.contains('[${entry.key}]')) {
+      needed.add(entry.value);
+    }
+  }
+  if (needed.isEmpty) return markdown;
+  return '$markdown\n\n${needed.join('\n')}';
+}
 
 /// Parsed representation of a GFM pipe table with preserved raw cell Markdown.
 @immutable
@@ -46,7 +150,6 @@ final class ParsedMarkdownTable {
   final Map<String, String> linkRefDefs;
 
   int get columnCount => headers.length;
-  bool get isWide => columnCount >= kWideMarkdownTableMinColumns;
 }
 
 /// Top-level segment produced by [splitMarkdownWithWideTables].
@@ -66,25 +169,34 @@ final class MarkdownWideTableSegment extends MarkdownTableSegment {
   final ParsedMarkdownTable table;
 }
 
-bool _isClosingFence(String line, String fenceChar, int fenceLen) {
+/// Unescapes GFM table pipe escapes (`\|` -> `|`) inside an inline code span
+/// per GFM §4.10 Example 200, while preserving even backslash runs (`\\|`).
+String _unescapeTablePipesInCodeSpan(String span) {
+  if (!span.contains(r'\|')) return span;
+  final buf = StringBuffer();
   var i = 0;
-  var spaces = 0;
-  while (i < line.length && line[i] == ' ' && spaces < 3) {
-    spaces++;
+  while (i < span.length) {
+    if (span[i] == '|') {
+      var backslashes = 0;
+      var pos = i - 1;
+      while (pos >= 0 && span[pos] == '\\') {
+        backslashes++;
+        pos--;
+      }
+      if (backslashes.isOdd) {
+        final current = buf.toString();
+        buf
+          ..clear()
+          ..write(current.substring(0, current.length - 1))
+          ..write('|');
+        i++;
+        continue;
+      }
+    }
+    buf.write(span[i]);
     i++;
   }
-  var count = 0;
-  while (i < line.length && line[i] == fenceChar) {
-    count++;
-    i++;
-  }
-  if (count < fenceLen) return false;
-  while (i < line.length) {
-    final ch = line[i];
-    if (ch != ' ' && ch != '\t') return false;
-    i++;
-  }
-  return true;
+  return buf.toString();
 }
 
 /// Splits a single GFM table row into cell strings while preserving pipes
@@ -136,7 +248,7 @@ List<String>? _splitTableRowCells(String line) {
         search++;
       }
       if (closedAt >= 0) {
-        buf.write(trimmed.substring(i, closedAt));
+        buf.write(_unescapeTablePipesInCodeSpan(trimmed.substring(i, closedAt)));
         i = closedAt;
       } else {
         buf.write(trimmed.substring(i, i + ticks));
@@ -158,7 +270,6 @@ List<String>? _splitTableRowCells(String line) {
   if (!foundPipe) return null;
   cells.add(buf.toString().trim());
 
-  // Strip optional outer leading/trailing pipes (`| a | b |`).
   if (trimmed.startsWith('|') && cells.isNotEmpty && cells.first.isEmpty) {
     cells.removeAt(0);
   }
@@ -217,44 +328,7 @@ List<MarkdownTableSegment> splitMarkdownWithWideTables(String markdown) {
 
   final normalized = markdown.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
   final lines = normalized.split('\n');
-
-  final linkRefDefs = <String, String>{};
-  {
-    String? fenceChar;
-    var fenceLen = 0;
-    var inMath = false;
-    for (final line in lines) {
-      if (fenceChar != null) {
-        if (_isClosingFence(line, fenceChar, fenceLen)) {
-          fenceChar = null;
-          fenceLen = 0;
-        }
-        continue;
-      }
-      if (_displayMathFenceRe.hasMatch(line)) {
-        inMath = !inMath;
-        continue;
-      }
-      if (inMath) continue;
-      final fence = _fenceOpenRe.firstMatch(line);
-      if (fence != null) {
-        final marker = fence.group(1)!;
-        final info = fence.group(2) ?? '';
-        if (marker[0] != '`' || !info.contains('`')) {
-          fenceChar = marker[0];
-          fenceLen = marker.length;
-          continue;
-        }
-      }
-      final ref = _linkRefDefRe.firstMatch(line);
-      if (ref != null) {
-        final label = ref.group(1)!.trim().toLowerCase();
-        if (label.isNotEmpty) {
-          linkRefDefs.putIfAbsent(label, () => line);
-        }
-      }
-    }
-  }
+  final linkRefDefs = collectMarkdownLinkRefDefs(lines);
 
   final segments = <MarkdownTableSegment>[];
   final proseLines = <String>[];
@@ -268,16 +342,14 @@ List<MarkdownTableSegment> splitMarkdownWithWideTables(String markdown) {
     final joined = proseLines.join('\n').trim();
     proseLines.clear();
     if (joined.isEmpty) return;
-    if (linkRefDefs.isNotEmpty) {
-      final nonEmpty = joined
-          .split('\n')
-          .where((l) => l.trim().isNotEmpty)
-          .toList(growable: false);
-      if (nonEmpty.isNotEmpty && nonEmpty.every(_linkRefDefRe.hasMatch)) {
-        return;
-      }
+    if (linkRefDefs.isNotEmpty && isPureMarkdownLinkRefBlock(joined)) {
+      return;
     }
-    segments.add(MarkdownProseSegment(joined));
+    segments.add(
+      MarkdownProseSegment(
+        appendNeededMarkdownLinkRefDefs(joined, linkRefDefs),
+      ),
+    );
   }
 
   var i = 0;
@@ -286,7 +358,7 @@ List<MarkdownTableSegment> splitMarkdownWithWideTables(String markdown) {
 
     if (activeFenceChar != null) {
       proseLines.add(line);
-      if (_isClosingFence(line, activeFenceChar, activeFenceLen)) {
+      if (isMarkdownClosingFence(line, activeFenceChar, activeFenceLen)) {
         activeFenceChar = null;
         activeFenceLen = 0;
       }
@@ -296,21 +368,21 @@ List<MarkdownTableSegment> splitMarkdownWithWideTables(String markdown) {
 
     if (inDisplayMath) {
       proseLines.add(line);
-      if (_displayMathFenceRe.hasMatch(line)) {
+      if (markdownDisplayMathFenceRe.hasMatch(line)) {
         inDisplayMath = false;
       }
       i++;
       continue;
     }
 
-    if (_displayMathFenceRe.hasMatch(line)) {
+    if (markdownDisplayMathFenceRe.hasMatch(line)) {
       inDisplayMath = true;
       proseLines.add(line);
       i++;
       continue;
     }
 
-    final fenceMatch = _fenceOpenRe.firstMatch(line);
+    final fenceMatch = markdownFenceOpenRe.firstMatch(line);
     if (fenceMatch != null) {
       final marker = fenceMatch.group(1)!;
       final info = fenceMatch.group(2) ?? '';
@@ -339,9 +411,9 @@ List<MarkdownTableSegment> splitMarkdownWithWideTables(String markdown) {
             final rowLine = lines[j];
             if (rowLine.trim().isEmpty ||
                 _nonTableBlockStartRe.hasMatch(rowLine) ||
-                _fenceOpenRe.hasMatch(rowLine) ||
-                _displayMathFenceRe.hasMatch(rowLine) ||
-                _linkRefDefRe.hasMatch(rowLine)) {
+                markdownFenceOpenRe.hasMatch(rowLine) ||
+                markdownDisplayMathFenceRe.hasMatch(rowLine) ||
+                markdownLinkRefDefRe.hasMatch(rowLine)) {
               break;
             }
             final parsedRow = _splitTableRowCells(rowLine);
@@ -360,19 +432,10 @@ List<MarkdownTableSegment> splitMarkdownWithWideTables(String markdown) {
           if (bodyRows.isNotEmpty) {
             flushProse();
             foundWideTable = true;
-            var rawTableMarkdown = rawTableLines.join('\n');
-            if (linkRefDefs.isNotEmpty && rawTableMarkdown.contains('[')) {
-              final lower = rawTableMarkdown.toLowerCase();
-              final needed = <String>[];
-              for (final entry in linkRefDefs.entries) {
-                if (lower.contains('[${entry.key}]')) {
-                  needed.add(entry.value);
-                }
-              }
-              if (needed.isNotEmpty) {
-                rawTableMarkdown = '$rawTableMarkdown\n\n${needed.join('\n')}';
-              }
-            }
+            final rawTableMarkdown = appendNeededMarkdownLinkRefDefs(
+              rawTableLines.join('\n'),
+              linkRefDefs,
+            );
             segments.add(
               MarkdownWideTableSegment(
                 ParsedMarkdownTable(
@@ -402,23 +465,7 @@ List<MarkdownTableSegment> splitMarkdownWithWideTables(String markdown) {
   return List<MarkdownTableSegment>.unmodifiable(segments);
 }
 
-String _withNeededLinkRefDefs(String cell, Map<String, String> defs) {
-  if (defs.isEmpty || !cell.contains('[')) return cell;
-  final lower = cell.toLowerCase();
-  final needed = <String>[];
-  for (final entry in defs.entries) {
-    if (lower.contains('[${entry.key}]')) {
-      needed.add(entry.value);
-    }
-  }
-  if (needed.isEmpty) return cell;
-  return '$cell\n\n${needed.join('\n')}';
-}
-
-/// Renders a single Markdown table cell, fast-pathing plain text while
-/// delegating cells with inline Markdown, code spans, or links to
-/// [RichInlineMarkdown] with recursive table parsing disabled.
-Widget buildResponsiveMarkdownTableCell({
+Widget _buildMarkdownTableCell({
   required String rawMarkdown,
   required TextStyle style,
   required bool isRoomMode,
@@ -435,8 +482,8 @@ Widget buildResponsiveMarkdownTableCell({
     return Text(trimmed, style: style, textAlign: textAlign);
   }
 
-  final rendered = RichInlineMarkdown(
-    data: _withNeededLinkRefDefs(trimmed, linkRefDefs),
+  return RichInlineMarkdown(
+    data: appendNeededMarkdownLinkRefDefs(trimmed, linkRefDefs),
     isStreaming: isStreaming,
     selectable: false,
     isRoomMode: isRoomMode,
@@ -446,14 +493,6 @@ Widget buildResponsiveMarkdownTableCell({
     onTapLink: onTapLink,
     enableResponsiveTables: false,
   );
-
-  if (textAlign == TextAlign.center) {
-    return Align(alignment: Alignment.center, child: rendered);
-  }
-  if (textAlign == TextAlign.right) {
-    return Align(alignment: Alignment.centerRight, child: rendered);
-  }
-  return rendered;
 }
 
 /// Renders a wide (`>= 4`-column) Markdown table responsively:
@@ -606,9 +645,7 @@ final class ResponsiveMarkdownTable extends StatelessWidget {
     final kvIndices = <int>[];
     for (var col = 1; col < table.columnCount; col++) {
       final cell = col < row.length ? row[col] : '';
-      if (!_isEmptyTableCell(cell)) {
-        kvIndices.add(col);
-      }
+      if (!_isEmptyTableCell(cell)) kvIndices.add(col);
     }
 
     return Container(
@@ -641,7 +678,7 @@ final class ResponsiveMarkdownTable extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     if (col0Header.isNotEmpty) ...[
-                      buildResponsiveMarkdownTableCell(
+                      _buildMarkdownTableCell(
                         rawMarkdown: col0Header,
                         style: PolyglotTypography.uiLabel(
                           surface.inkMuted,
@@ -656,7 +693,7 @@ final class ResponsiveMarkdownTable extends StatelessWidget {
                       ),
                       const SizedBox(height: 1),
                     ],
-                    buildResponsiveMarkdownTableCell(
+                    _buildMarkdownTableCell(
                       rawMarkdown: effectiveAnchor,
                       style: titleStyle,
                       isRoomMode: isRoomMode,
@@ -710,7 +747,7 @@ final class ResponsiveMarkdownTable extends StatelessWidget {
       children: [
         Expanded(
           flex: 36,
-          child: buildResponsiveMarkdownTableCell(
+          child: _buildMarkdownTableCell(
             rawMarkdown: headerLabel,
             style: keyStyle,
             isRoomMode: isRoomMode,
@@ -723,7 +760,7 @@ final class ResponsiveMarkdownTable extends StatelessWidget {
         const SizedBox(width: 10),
         Expanded(
           flex: 64,
-          child: buildResponsiveMarkdownTableCell(
+          child: _buildMarkdownTableCell(
             rawMarkdown: row[col],
             style: valueStyle,
             isRoomMode: isRoomMode,
