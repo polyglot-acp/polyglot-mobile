@@ -1,0 +1,424 @@
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:polyglot_core/polyglot_core.dart';
+import 'package:polyglot_mobile/state/local_acpd_service.dart';
+import 'package:polyglot_mobile/state/pda_controller.dart';
+import 'package:polyglot_mobile/state/pda_settings_store.dart';
+import 'package:polyglot_mobile/ui/chat_screen.dart';
+import 'package:polyglot_mobile/ui/widgets/polyglot_session_portal.dart';
+import 'package:polyglot_mobile/ui/widgets/room_action_whitelist.dart';
+import 'package:polyglot_mobile/ui/widgets/room_style.dart';
+import 'package:polyglot_mobile/ui/widgets/transcript_entry_card.dart';
+import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
+
+import 'support/wire_fixtures.dart';
+
+HubRemoteTranscriptEntry _toolEntry({
+  required String id,
+  required String title,
+  String type = kWireToolCall,
+  String? kind = 'execute',
+  String status = 'completed',
+  String? command,
+  String? output,
+  List<String> diffFiles = const <String>[],
+}) => HubRemoteTranscriptEntry(
+  id: id, type: type, toolCallId: id, title: title, kind: kind,
+  status: status, command: command, output: output, diffFiles: diffFiles,
+  timestamp: DateTime.utc(2026, 12, 26, 4, 45),
+);
+
+HubRemoteSession _session(
+  String id, {
+  String nodeId = kLocalPhoneNodeId,
+  String title = 'Session',
+  String agentId = 'agy',
+}) => HubRemoteSession(
+  id: id, nodeId: nodeId, title: title, agentId: agentId, status: 'idle',
+);
+
+HubNodeInfo _node(
+  String nodeId, {
+  required String name,
+  String kind = 'desktop',
+  bool online = true,
+  List<HubRemoteSession> sessions = const <HubRemoteSession>[],
+}) => HubNodeInfo(
+  nodeId: nodeId, name: name, kind: kind, online: online, sessions: sessions,
+);
+
+Widget _wrapApp(
+  Widget home, {
+  Brightness brightness = Brightness.dark,
+  Size? viewportSize,
+}) => PolyglotWindowScope(
+  isWindowFocused: true, glowEnabled: false,
+  fileIconThemeId: 'catppuccin', accentId: 'supernova',
+  child: MaterialApp(
+    theme: buildPolyglotTheme(brightness: brightness, accentId: 'supernova'),
+    builder: viewportSize == null
+        ? null
+        : (context, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(
+              size: viewportSize, disableAnimations: true,
+            ),
+            child: child!,
+          ),
+    home: home,
+  ),
+);
+
+Future<PdaController> _makeController({required String uiMode}) async {
+  final controller = PdaController(
+    settingsStore: MemoryPdaSettingsStore(
+      PdaSettings(
+        serverUrl: 'https://hub.example.com',
+        token: 'pgt_example0001',
+        deviceId: 'dev_mobile_example0001',
+        deviceName: 'Test PDA',
+        uiMode: uiMode,
+        showChainOfThought: uiMode == PdaSettings.uiModeStudio,
+      ),
+    ),
+    autoReconnect: false,
+    enableLocalAcpd: false,
+  );
+  await controller.init(autoConnect: false);
+  return controller;
+}
+
+void main() {
+  group('TD-004b: Mobile adapter, Room whitelist & portal routing', () {
+    test(
+      'presentHubTranscriptToolCall guards non-tool entries/commands/diffs; '
+      'RoomActionWhitelist silences reasoning_effort and lifts semantic MCP errors',
+      () {
+        expect(
+          presentHubTranscriptToolCall(_toolEntry(
+            id: 'non-tc', type: kWireAssistantMessage, title: 'polyglot_create_session',
+          )),
+          isNull,
+        );
+        expect(
+          presentHubTranscriptToolCall(_toolEntry(
+            id: 'cmd', title: 'polyglot_create_session', command: 'echo hi',
+          )),
+          isNull,
+        );
+        expect(
+          presentHubTranscriptToolCall(_toolEntry(
+            id: 'diff', title: 'polyglot_create_session', diffFiles: const <String>['lib/a.dart'],
+          )),
+          isNull,
+        );
+
+        final created = presentHubTranscriptToolCall(_toolEntry(
+          id: 'tc-create',
+          title: 'mcp__polyglot_app__polyglot_create_session',
+          output: jsonEncode(<String, Object?>{
+            'ok': true,
+            'nodeId': 'node-desktop-1',
+            'session': <String, Object?>{'id': 'sess_child_01', 'title': 'Audit Refactor'},
+          }),
+        ))!;
+        expect(created.badgeLabel, 'SESSION');
+        expect(created.hasNavigablePortal, isTrue);
+        expect(created.portalTarget?.sessionId, 'sess_child_01');
+
+        // TD-003 PR #21 R3: silence polyglot_set_reasoning_effort in Room Mode
+        // unless ACP itself failed.
+        expect(
+          RoomActionWhitelist.classify(_toolEntry(
+            id: 'tc-e1', title: 'mcp_polyglot_app_polyglot_set_reasoning_effort',
+          )),
+          isNull,
+        );
+        expect(
+          RoomActionWhitelist.classify(_toolEntry(
+            id: 'tc-e2', title: 'polyglot_set_reasoning_effort',
+          )),
+          isNull,
+        );
+        expect(
+          RoomActionWhitelist.classify(_toolEntry(
+            id: 'tc-e3', title: 'polyglot_set_reasoning_effort', status: 'failed',
+          )),
+          RoomActionCategory.error,
+        );
+
+        // R2: Whitelisted Room Mode MCP call with status='completed' and semantic
+        // {"ok": false} surfaces as RoomActionCategory.error in summarizeGroup.
+        final summary = RoomActionWhitelist.summarizeGroup(<HubRemoteTranscriptEntry>[
+          _toolEntry(
+            id: 'tc-sem-err',
+            title: 'polyglot_send_to_session',
+            status: 'completed',
+            output: jsonEncode(<String, Object?>{
+              'ok': false, 'error': 'Target session not found',
+            }),
+          ),
+        ]);
+        expect(summary.category, RoomActionCategory.error);
+        expect(summary.isError, isTrue);
+        expect(summary.label, 'Action failed');
+      },
+    );
+
+    test(
+      'resolveMobileSessionPortalDestination enforces local, remote, uncached fallback, '
+      'self-node normalization, and dead-portal suppression',
+      () {
+        final nodes = <HubNodeInfo>[
+          _node(kLocalPhoneNodeId, name: kLocalPhoneNodeName, kind: 'local', sessions: <HubRemoteSession>[
+            _session('sess_local_1', title: 'Local Main'),
+            _session('sess_local_2', title: 'Local Worker'),
+          ]),
+          _node('node-desktop-1', name: 'Workstation', sessions: <HubRemoteSession>[
+            _session('sess_remote_1', nodeId: 'node-desktop-1', agentId: 'claude'),
+          ]),
+          _node('node-desktop-off', name: 'Sleeping Laptop', online: false, sessions: <HubRemoteSession>[
+            _session('sess_off_1', nodeId: 'node-desktop-off'),
+          ]),
+        ];
+
+        MobileSessionPortalDestination? resolve(
+          PolyglotSessionPortalTarget target, {
+          String curNode = kLocalPhoneNodeId,
+          String curSession = 'sess_local_1',
+          bool connected = true,
+        }) => resolveMobileSessionPortalDestination(
+          target: target,
+          currentNodeId: curNode,
+          currentSessionId: curSession,
+          nodes: nodes,
+          isRemoteConnected: connected,
+          localDeviceNodeId: 'dev_mobile_example0001',
+        );
+
+        expect(
+          resolve(const PolyglotSessionPortalTarget(sessionId: 'sess_local_2', nodeId: 'dev_mobile_example0001')),
+          (nodeId: kLocalPhoneNodeId, sessionId: 'sess_local_2'),
+        );
+        expect(
+          resolve(const PolyglotSessionPortalTarget(sessionId: 'sess_local_1', nodeId: kLocalPhoneNodeId)),
+          isNull,
+        );
+        expect(
+          resolve(const PolyglotSessionPortalTarget(sessionId: 'sess_remote_1')),
+          (nodeId: 'node-desktop-1', sessionId: 'sess_remote_1'),
+        );
+        expect(
+          resolve(const PolyglotSessionPortalTarget(sessionId: 'sess_remote_uncached_99', nodeId: 'node-desktop-1')),
+          (nodeId: 'node-desktop-1', sessionId: 'sess_remote_uncached_99'),
+        );
+        expect(
+          resolve(
+            const PolyglotSessionPortalTarget(sessionId: 'sess_remote_uncached_100'),
+            curNode: 'node-desktop-1', curSession: 'sess_remote_1',
+          ),
+          (nodeId: 'node-desktop-1', sessionId: 'sess_remote_uncached_100'),
+        );
+        expect(
+          resolve(const PolyglotSessionPortalTarget(sessionId: 'sess_remote_1', nodeId: 'node-desktop-1'), connected: false),
+          isNull,
+        );
+        expect(
+          resolve(const PolyglotSessionPortalTarget(sessionId: 'sess_off_1', nodeId: 'node-desktop-off')),
+          isNull,
+        );
+        expect(
+          resolve(const PolyglotSessionPortalTarget(sessionId: 'sess_ghost', nodeId: 'node-unknown')),
+          isNull,
+        );
+        expect(resolve(const PolyglotSessionPortalTarget(branchId: 'br_only_1')), isNull);
+      },
+    );
+  });
+
+  group('TD-004b: Clickable portal navigation backbone & 360x792 layout gate', () {
+    testWidgets(
+      'Collapsed Studio group & Room pill surface live portal without dead-portal '
+      'shadowing and jump cleanly to target ChatScreen',
+      (tester) async {
+        final controller = await _makeController(uiMode: PdaSettings.uiModeStudio);
+        addTearDown(controller.dispose);
+
+        controller.setNodesForTesting(<HubNodeInfo>[
+          _node(kLocalPhoneNodeId, name: kLocalPhoneNodeName, kind: 'local', sessions: <HubRemoteSession>[
+            _session('sess_parent', title: 'Coordinator'),
+            _session('sess_target', title: 'Target Child Session'),
+          ]),
+          _node('node-desktop-1', name: 'Workstation', sessions: <HubRemoteSession>[
+            _session('sess_remote_dead', nodeId: 'node-desktop-1', agentId: 'claude'),
+          ]),
+        ]);
+
+        controller.mirrorStore.handleSessionSnapshot(
+          wireSnapshotEnvelope(
+            nodeId: kLocalPhoneNodeId, sessionId: 'sess_parent', seq: 2, title: 'Coordinator',
+            entries: <Map<String, Object?>>[
+              wireToolCallEntry(
+                id: 'tc-portal-local',
+                title: 'polyglot_create_session',
+                output: jsonEncode(<String, Object?>{
+                  'ok': true,
+                  'session': <String, Object?>{'id': 'sess_target', 'title': 'Target Child Session'},
+                }),
+              ),
+              wireToolCallEntry(
+                id: 'tc-portal-dead',
+                title: 'polyglot_send_to_session',
+                output: jsonEncode(<String, Object?>{
+                  'ok': true, 'nodeId': 'node-desktop-1', 'nodeName': 'Workstation',
+                  'sessionId': 'sess_remote_dead', 'sessionTitle': 'Disconnected Remote',
+                }),
+              ),
+            ],
+          ),
+        );
+        controller.mirrorStore.handleSessionSnapshot(
+          wireSnapshotEnvelope(
+            nodeId: kLocalPhoneNodeId, sessionId: 'sess_target', seq: 1, title: 'Target Child Session',
+            entries: <Map<String, Object?>>[
+              wireAssistantEntry(id: 'a-target-1', text: 'Welcome to Target Child Session.'),
+            ],
+          ),
+        );
+
+        await tester.pumpWidget(_wrapApp(ChatScreen(
+          controller: controller, nodeId: kLocalPhoneNodeId, sessionId: 'sess_parent',
+        )));
+        await tester.pumpAndSettle();
+
+        // R1: Collapsed Studio ActivityStepGroupCard skips dead tc-portal-dead
+        // and surfaces the live sess_target portal chip directly.
+        expect(find.byType(ActivityStepGroupCard), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey<String>('activity-group-portal-tc-portal-local')));
+        await tester.pumpAndSettle();
+        expect(find.text('Welcome to Target Child Session.'), findsOneWidget);
+        expect(controller.mirrorStore.mirrorFor(kLocalPhoneNodeId, 'sess_target')?.isSubscribed, isTrue);
+
+        // Return to parent, expand Studio group: dead remote portal chip is suppressed.
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('2 tool calls'));
+        await tester.pumpAndSettle();
+        expect(find.byType(PolyglotToolBadge), findsNWidgets(2));
+        expect(find.byKey(const ValueKey<String>('tool-row-portal-tc-portal-dead')), findsNothing);
+        expect(find.byKey(const ValueKey<String>('tool-row-portal-tc-portal-local')), findsOneWidget);
+
+        // Switch to Room Mode: collapsed pill surfaces live portal directly.
+        await controller.setUiMode(PdaSettings.uiModeRoom);
+        await tester.pumpAndSettle();
+        expect(find.byType(RoomActionStatusPill), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey<String>('room-action-portal-tc-portal-local')));
+        await tester.pumpAndSettle();
+        expect(find.text('Welcome to Target Child Session.'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      '360x792 narrow viewport renders semantic badges, portals, and expanded cards '
+      'with zero overflow in both Light and Dark themes',
+      (tester) async {
+        useNarrowPhoneViewport(tester);
+
+        final portalEntry = _toolEntry(
+          id: 'vp-portal',
+          title: 'polyglot_create_session',
+          output: jsonEncode(<String, Object?>{
+            'ok': true, 'nodeId': 'node-desktop-long', 'nodeName': 'Studio-Workstation-East-Primary',
+            'session': <String, Object?>{
+              'id': 'sess_very_long_identifier_0123456789',
+              'title': 'Very Long Cross-Session Portal Title That Must Ellipsize Cleanly',
+              'agentId': 'claude-code-sonnet',
+            },
+          }),
+        );
+        final effortRejected = _toolEntry(
+          id: 'vp-effort',
+          title: 'polyglot_set_reasoning_effort',
+          output: jsonEncode(<String, Object?>{
+            'ok': false, 'reason': 'lower_bound_rejected', 'current': 'low',
+          }),
+        );
+        final phoneEntry = _toolEntry(
+          id: 'vp-phone',
+          title: 'pu_screenshot',
+          output: jsonEncode(<String, Object?>{'width': 1080, 'height': 2400, 'device': 'Pixel-9-Pro-XL'}),
+        );
+
+        for (final brightness in const <Brightness>[Brightness.light, Brightness.dark]) {
+          PolyglotSessionPortalTarget? tapped;
+          final roomStyle = brightness == Brightness.dark
+              ? RoomStyle.editorialNight
+              : RoomStyle.editorialLight;
+
+          await tester.pumpWidget(_wrapApp(
+            Scaffold(
+              body: SingleChildScrollView(
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    TranscriptEntryCard(
+                      key: ValueKey<String>('card-portal-${brightness.name}'),
+                      entry: portalEntry, showSpeakerHeader: false,
+                      onOpenSessionPortal: (t) => tapped = t,
+                    ),
+                    TranscriptEntryCard(
+                      key: ValueKey<String>('card-effort-${brightness.name}'),
+                      entry: effortRejected, showSpeakerHeader: false,
+                    ),
+                    ActivityStepGroupCard(
+                      key: ValueKey<String>('group-${brightness.name}'),
+                      entries: <HubRemoteTranscriptEntry>[portalEntry, effortRejected, phoneEntry],
+                      onOpenSessionPortal: (t) => tapped = t,
+                    ),
+                    RoomActionStatusPill(
+                      key: ValueKey<String>('room-${brightness.name}'),
+                      entries: <HubRemoteTranscriptEntry>[portalEntry, phoneEntry],
+                      roomStyle: roomStyle,
+                      onOpenSessionPortal: (t) => tapped = t,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            brightness: brightness,
+            viewportSize: kNarrowPhoneViewport,
+          ));
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+
+          await tester.tap(find.byKey(const ValueKey<String>('tool-entry-row-vp-portal')));
+          await tester.tap(find.byKey(const ValueKey<String>('tool-entry-row-vp-effort')));
+          await tester.tap(find.text('3 tool calls'));
+          await tester.tap(find.byKey(const ValueKey<String>('room-action-pill-vp-portal')));
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+
+          final roomPortalFinder = find.byKey(const ValueKey<String>('room-action-portal-vp-portal'));
+          await tester.ensureVisible(roomPortalFinder);
+          await tester.pumpAndSettle();
+          await tester.tap(roomPortalFinder);
+          await tester.pump();
+          expect(tapped?.sessionId, 'sess_very_long_identifier_0123456789');
+
+          for (final type in const <Type>[TranscriptEntryCard, ActivityStepGroupCard, RoomActionStatusPill]) {
+            for (final element in find.byType(type).evaluate()) {
+              final box = element.renderObject! as RenderBox;
+              expect(
+                box.size.width,
+                lessThanOrEqualTo(kNarrowPhoneViewport.width),
+                reason: '$type exceeded 360dp width in ${brightness.name}',
+              );
+            }
+          }
+        }
+      },
+    );
+  });
+}

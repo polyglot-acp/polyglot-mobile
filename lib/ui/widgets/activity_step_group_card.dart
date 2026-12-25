@@ -10,12 +10,14 @@ final class ActivityStepGroupCard extends StatefulWidget {
     this.showSpeakerHeader = false,
     this.fallbackSpeakerLabel,
     this.onTapLink,
+    this.onOpenSessionPortal,
   });
 
   final List<HubRemoteTranscriptEntry> entries;
   final bool showSpeakerHeader;
   final String? fallbackSpeakerLabel;
   final void Function(String url, String title)? onTapLink;
+  final ValueChanged<PolyglotSessionPortalTarget>? onOpenSessionPortal;
 
   @override
   State<ActivityStepGroupCard> createState() => _ActivityStepGroupCardState();
@@ -28,15 +30,13 @@ final class _ActivityStepGroupCardState extends State<ActivityStepGroupCard> {
   Widget build(BuildContext context) {
     final colors = context.colors;
     final entries = widget.entries;
-    final anyRunning = entries.any(
-      (e) =>
-          e.isStreaming ||
-          e.status == 'in_progress' ||
-          e.status == 'pending',
-    );
-    final anyFailed = entries.any(
-      (e) => e.status == 'failed' || e.status == 'error',
-    );
+    final anyRunning = entries.any(isHubToolRunning);
+    final presentations = <PolyglotToolPresentation?>[
+      for (final e in entries) presentHubTranscriptToolCall(e),
+    ];
+    final anyFailed =
+        entries.any((e) => isHubToolErrorStatus(e.status)) ||
+        presentations.any((p) => p?.isError ?? false);
     final dotColor = anyFailed
         ? colors.statusDanger
         : anyRunning
@@ -47,8 +47,15 @@ final class _ActivityStepGroupCardState extends State<ActivityStepGroupCard> {
         .where((e) => e.type == 'thought' || e.type == 'agent_thought')
         .length;
     final toolCount = entries.length - thoughtCount;
+    final singlePresentation = entries.length == 1 ? presentations.first : null;
+    final primaryPortal = resolveLatestMobileSessionPortal(
+      context,
+      presentations: presentations,
+      override: widget.onOpenSessionPortal,
+    );
     final summary = _buildSummary(
       entries: entries,
+      singlePresentation: singlePresentation,
       thoughtCount: thoughtCount,
       toolCount: toolCount,
       anyRunning: anyRunning,
@@ -121,35 +128,66 @@ final class _ActivityStepGroupCardState extends State<ActivityStepGroupCard> {
                           horizontal: 11,
                           vertical: 8,
                         ),
-                        child: Row(
-                          children: [
-                            StatusDot(
-                              color: dotColor,
-                              size: 5.5,
-                              pulsing: anyRunning,
-                              glow: anyRunning,
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                summary,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: PolyglotTypography.uiLabel(
-                                  colors.textSecondary,
-                                  size: 12,
+                        child: LayoutBuilder(
+                          builder: (context, constraints) {
+                            final maxRowWidth = constraints.maxWidth;
+                            final portalMaxWidth = maxRowWidth.isFinite
+                                ? (maxRowWidth - 180.0).clamp(0.0, 140.0)
+                                : 140.0;
+                            final showInlinePortal =
+                                primaryPortal != null &&
+                                portalMaxWidth >= 70.0;
+                            return Row(
+                              children: [
+                                StatusDot(
+                                  color: dotColor,
+                                  size: 5.5,
+                                  pulsing: anyRunning,
+                                  glow: anyRunning,
                                 ),
-                              ),
-                            ),
-                            const SizedBox(width: 6),
-                            Icon(
-                              _expanded
-                                  ? Icons.keyboard_arrow_down_rounded
-                                  : Icons.keyboard_arrow_right_rounded,
-                              size: 18,
-                              color: colors.textMuted,
-                            ),
-                          ],
+                                const SizedBox(width: 8),
+                                if (singlePresentation != null) ...[
+                                  PolyglotToolBadge(
+                                    presentation: singlePresentation,
+                                  ),
+                                  const SizedBox(width: 6),
+                                ],
+                                Expanded(
+                                  child: Text(
+                                    summary,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: PolyglotTypography.uiLabel(
+                                      anyFailed
+                                          ? colors.statusDanger
+                                          : colors.textSecondary,
+                                      size: 12,
+                                    ),
+                                  ),
+                                ),
+                                if (showInlinePortal) ...[
+                                  const SizedBox(width: 6),
+                                  PolyglotToolPortalChip(
+                                    key: ValueKey<String>(
+                                      'activity-group-portal-${entries.first.id}',
+                                    ),
+                                    presentation: primaryPortal.presentation,
+                                    onOpenPortal: primaryPortal.onOpenPortal,
+                                    compact: true,
+                                    maxWidth: portalMaxWidth,
+                                  ),
+                                ],
+                                const SizedBox(width: 6),
+                                Icon(
+                                  _expanded
+                                      ? Icons.keyboard_arrow_down_rounded
+                                      : Icons.keyboard_arrow_right_rounded,
+                                  size: 18,
+                                  color: colors.textMuted,
+                                ),
+                              ],
+                            );
+                          },
                         ),
                       ),
                     ),
@@ -168,6 +206,7 @@ final class _ActivityStepGroupCardState extends State<ActivityStepGroupCard> {
                             compact: true,
                             showSpeakerHeader: false,
                             onTapLink: widget.onTapLink,
+                            onOpenSessionPortal: widget.onOpenSessionPortal,
                           ),
                       ],
                     ),
@@ -182,6 +221,7 @@ final class _ActivityStepGroupCardState extends State<ActivityStepGroupCard> {
 
   String _buildSummary({
     required List<HubRemoteTranscriptEntry> entries,
+    required PolyglotToolPresentation? singlePresentation,
     required int thoughtCount,
     required int toolCount,
     required bool anyRunning,
@@ -190,6 +230,9 @@ final class _ActivityStepGroupCardState extends State<ActivityStepGroupCard> {
       final only = entries.first;
       if (only.type == 'thought' || only.type == 'agent_thought') {
         return only.isStreaming ? 'Thinking…' : 'Thought';
+      }
+      if (singlePresentation != null) {
+        return singlePresentation.headerLine;
       }
       return formatToolStepLabel(only.title ?? '', kind: only.kind);
     }

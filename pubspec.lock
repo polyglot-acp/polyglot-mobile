@@ -5,8 +5,8 @@ packages:
     dependency: "direct main"
     description:
       path: "packages/acp"
-      ref: cd1cbe3961a776edfa8991aff894bd2808e4aa8a
-      resolved-ref: cd1cbe3961a776edfa8991aff894bd2808e4aa8a
+      ref: e6a6c4d922679f5000ea450583ac20e971e23537
+      resolved-ref: e6a6c4d922679f5000ea450583ac20e971e23537
       url: "https://github.com/polyglot-acp/polyglot-client.git"
     source: git
     version: "0.3.0"
@@ -469,8 +469,8 @@ packages:
     dependency: "direct main"
     description:
       path: "packages/polyglot_core"
-      ref: cd1cbe3961a776edfa8991aff894bd2808e4aa8a
-      resolved-ref: cd1cbe3961a776edfa8991aff894bd2808e4aa8a
+      ref: e6a6c4d922679f5000ea450583ac20e971e23537
+      resolved-ref: e6a6c4d922679f5000ea450583ac20e971e23537
       url: "https://github.com/polyglot-acp/polyglot-client.git"
     source: git
     version: "0.1.0"
@@ -478,8 +478,8 @@ packages:
     dependency: "direct main"
     description:
       path: "packages/polyglot_ui_kit"
-      ref: cd1cbe3961a776edfa8991aff894bd2808e4aa8a
-      resolved-ref: cd1cbe3961a776edfa8991aff894bd2808e4aa8a
+      ref: e6a6c4d922679f5000ea450583ac20e971e23537
+      resolved-ref: e6a6c4d922679f5000ea450583ac20e971e23537
       url: "https://github.com/polyglot-acp/polyglot-client.git"
     source: git
     version: "0.1.0"

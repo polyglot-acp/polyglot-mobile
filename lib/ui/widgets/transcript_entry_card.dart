@@ -11,6 +11,7 @@ import '../../state/pda_voice_models.dart';
 import '../../state/quoted_prompt_parser.dart';
 import 'aerospace_controls.dart';
 import 'assistant_markdown_blocks.dart';
+import 'polyglot_session_portal.dart';
 import 'quoted_context_pill.dart';
 import 'room_style.dart';
 import 'voice_message_bubble.dart';
@@ -40,6 +41,7 @@ final class TranscriptEntryCard extends StatefulWidget {
     this.onSeekVoice,
     this.onToggleVoicePin,
     this.onTapLink,
+    this.onOpenSessionPortal,
   });
 
   final HubRemoteTranscriptEntry entry;
@@ -88,6 +90,10 @@ final class TranscriptEntryCard extends StatefulWidget {
 
   /// Callback invoked when the user taps a Markdown link inside the entry.
   final void Function(String url, String title)? onTapLink;
+
+  /// Optional override invoked when the user taps a Polyglot session portal
+  /// chip. When omitted, defaults to navigating via the enclosing [ChatScreen].
+  final ValueChanged<PolyglotSessionPortalTarget>? onOpenSessionPortal;
 
   @override
   State<TranscriptEntryCard> createState() => _TranscriptEntryCardState();
@@ -545,21 +551,35 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
 
   Widget _buildToolCard(BuildContext context, HubRemoteTranscriptEntry entry) {
     final colors = context.colors;
-    final status = (entry.status ?? '').toLowerCase();
-    final isFailed = status == 'failed' || status == 'error';
-    final isRunning =
-        status == 'in_progress' || status == 'pending' || entry.isStreaming;
-    final dotColor = isFailed
+    final isFailed = isHubToolErrorStatus(entry.status);
+    final isRunning = isHubToolRunning(entry);
+    final presentation = presentHubTranscriptToolCall(entry);
+    final isSemanticError = isFailed || (presentation?.isError ?? false);
+    final dotColor = isSemanticError
         ? colors.statusDanger
         : isRunning
         ? colors.accentPrimary
         : colors.statusOk;
-    final label = formatToolStepLabel(entry.title ?? '', kind: entry.kind);
+    final label = presentation != null
+        ? presentation.headerLine
+        : formatToolStepLabel(entry.title ?? '', kind: entry.kind);
+    final portalCallback = presentation != null
+        ? resolveMobileSessionPortalCallback(
+            context,
+            presentation: presentation,
+            override: widget.onOpenSessionPortal,
+          )
+        : null;
     final hasDetails =
+        presentation != null ||
         (entry.command != null && entry.command!.trim().isNotEmpty) ||
         (entry.output != null && entry.output!.trim().isNotEmpty) ||
         entry.diffFiles.isNotEmpty ||
         entry.diffs.isNotEmpty;
+    final suppressRedundantOutput =
+        presentation != null &&
+        presentation.category == PolyglotToolCategory.uiControl &&
+        !isSemanticError;
 
     return Padding(
       padding: EdgeInsets.symmetric(vertical: widget.compact ? 2 : 3),
@@ -569,51 +589,81 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
           if (widget.showSpeakerHeader && !widget.isRoomMode)
             _buildTurnHeader(context, entry),
           InkWell(
+            key: ValueKey<String>('tool-entry-row-${entry.id}'),
             borderRadius: BorderRadius.circular(7),
             onTap: hasDetails
                 ? () => setState(() => _expanded = !_expanded)
                 : null,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
-              child: Row(
-                children: [
-                  StatusDot(
-                    color: dotColor,
-                    size: 5.5,
-                    pulsing: isRunning,
-                    glow: isRunning,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: PolyglotTypography.mono(
-                        isFailed ? colors.statusDanger : colors.textSecondary,
-                        size: 11.5,
-                        weight: FontWeight.w500,
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final maxRowWidth = constraints.maxWidth;
+                  final portalMaxWidth = maxRowWidth.isFinite
+                      ? (maxRowWidth - 190.0).clamp(0.0, 148.0)
+                      : 148.0;
+                  final showInlinePortal =
+                      presentation != null &&
+                      presentation.hasNavigablePortal &&
+                      portalCallback != null &&
+                      portalMaxWidth >= 70.0;
+                  return Row(
+                    children: [
+                      StatusDot(
+                        color: dotColor,
+                        size: 5.5,
+                        pulsing: isRunning,
+                        glow: isRunning,
                       ),
-                    ),
-                  ),
-                  if (entry.diffFiles.isNotEmpty) ...[
-                    const SizedBox(width: 6),
-                    KbdBadge(
-                      label:
-                          '${entry.diffFiles.length} file${entry.diffFiles.length == 1 ? '' : 's'}',
-                    ),
-                  ],
-                  if (hasDetails) ...[
-                    const SizedBox(width: 4),
-                    Icon(
-                      _expanded
-                          ? Icons.keyboard_arrow_down_rounded
-                          : Icons.keyboard_arrow_right_rounded,
-                      size: 16,
-                      color: colors.textMuted,
-                    ),
-                  ],
-                ],
+                      const SizedBox(width: 8),
+                      if (presentation != null) ...[
+                        PolyglotToolBadge(presentation: presentation),
+                        const SizedBox(width: 6),
+                      ],
+                      Expanded(
+                        child: Text(
+                          label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: PolyglotTypography.mono(
+                            isSemanticError
+                                ? colors.statusDanger
+                                : colors.textSecondary,
+                            size: 11.5,
+                            weight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                      if (showInlinePortal) ...[
+                        const SizedBox(width: 6),
+                        PolyglotToolPortalChip(
+                          key: ValueKey<String>('tool-row-portal-${entry.id}'),
+                          presentation: presentation,
+                          onOpenPortal: portalCallback,
+                          compact: true,
+                          maxWidth: portalMaxWidth,
+                        ),
+                      ],
+                      if (entry.diffFiles.isNotEmpty) ...[
+                        const SizedBox(width: 6),
+                        KbdBadge(
+                          label:
+                              '${entry.diffFiles.length} file${entry.diffFiles.length == 1 ? '' : 's'}',
+                        ),
+                      ],
+                      if (hasDetails) ...[
+                        const SizedBox(width: 4),
+                        Icon(
+                          _expanded
+                              ? Icons.keyboard_arrow_down_rounded
+                              : Icons.keyboard_arrow_right_rounded,
+                          size: 16,
+                          color: colors.textMuted,
+                        ),
+                      ],
+                    ],
+                  );
+                },
               ),
             ),
           ),
@@ -624,7 +674,7 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
               decoration: BoxDecoration(
                 border: Border(
                   left: BorderSide(
-                    color: isFailed
+                    color: isSemanticError
                         ? colors.statusDanger.withValues(alpha: 0.65)
                         : colors.borderStrong,
                     width: 2,
@@ -634,6 +684,14 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (presentation != null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: PolyglotToolSummaryCard(
+                        presentation: presentation,
+                        onOpenPortal: portalCallback,
+                      ),
+                    ),
                   if (entry.command != null &&
                       entry.command!.trim().isNotEmpty)
                     Container(
@@ -644,99 +702,101 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
                         color: PolyglotTypography.codeBlockCanvas(
                           isDark: context.isDark,
                         ),
-                          borderRadius: BorderRadius.circular(7),
-                        ),
-                        child: SelectableText(
-                          entry.command!.trim(),
-                          style: PolyglotTypography.mono(
-                            colors.textPrimary,
-                            size: 11.5,
-                          ),
+                        borderRadius: BorderRadius.circular(7),
+                      ),
+                      child: SelectableText(
+                        entry.command!.trim(),
+                        style: PolyglotTypography.mono(
+                          colors.textPrimary,
+                          size: 11.5,
                         ),
                       ),
-                    if (entry.diffFiles.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 6),
-                        child: Wrap(
-                          spacing: 6,
-                          runSpacing: 6,
-                          children: [
-                            for (final file in entry.diffFiles)
-                              KbdBadge(
-                                label: formatCrossPlatformWorkspaceName(file),
-                              ),
-                          ],
-                        ),
-                      ),
-                    if (entry.diffs.isNotEmpty)
-                      for (final diff in entry.diffs)
-                        Container(
-                          width: double.infinity,
-                          margin: const EdgeInsets.only(bottom: 8),
-                          padding: const EdgeInsets.all(8),
-                          decoration: BoxDecoration(
-                            color: PolyglotTypography.codeBlockCanvas(
-                              isDark: context.isDark,
+                    ),
+                  if (entry.diffFiles.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (final file in entry.diffFiles)
+                            KbdBadge(
+                              label: formatCrossPlatformWorkspaceName(file),
                             ),
-                            borderRadius: BorderRadius.circular(7),
-                            border: Border.all(color: colors.borderSubtle),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                formatCrossPlatformWorkspaceName(diff.path),
-                                style: PolyglotTypography.monoBadge(
-                                  colors.accentPrimary,
-                                  size: 11,
-                                ),
-                              ),
-                              if (diff.newText.trim().isNotEmpty) ...[
-                                const SizedBox(height: 4),
-                                ConstrainedBox(
-                                  constraints: const BoxConstraints(
-                                    maxHeight: 160,
-                                  ),
-                                  child: SingleChildScrollView(
-                                    child: SelectableText(
-                                      diff.newText.trim(),
-                                      style: PolyglotTypography.mono(
-                                        colors.textSecondary,
-                                        size: 11,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ],
-                          ),
-                        ),
-                    if (entry.output != null && entry.output!.trim().isNotEmpty)
+                        ],
+                      ),
+                    ),
+                  if (entry.diffs.isNotEmpty)
+                    for (final diff in entry.diffs)
                       Container(
                         width: double.infinity,
-                        constraints: const BoxConstraints(maxHeight: 240),
+                        margin: const EdgeInsets.only(bottom: 8),
                         padding: const EdgeInsets.all(8),
                         decoration: BoxDecoration(
                           color: PolyglotTypography.codeBlockCanvas(
                             isDark: context.isDark,
                           ),
                           borderRadius: BorderRadius.circular(7),
+                          border: Border.all(color: colors.borderSubtle),
                         ),
-                        child: SingleChildScrollView(
-                          child: SelectableText(
-                            entry.output!.trim(),
-                            style: PolyglotTypography.mono(
-                              colors.textSecondary,
-                              size: 11.5,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              formatCrossPlatformWorkspaceName(diff.path),
+                              style: PolyglotTypography.monoBadge(
+                                colors.accentPrimary,
+                                size: 11,
+                              ),
                             ),
+                            if (diff.newText.trim().isNotEmpty) ...[
+                              const SizedBox(height: 4),
+                              ConstrainedBox(
+                                constraints: const BoxConstraints(
+                                  maxHeight: 160,
+                                ),
+                                child: SingleChildScrollView(
+                                  child: SelectableText(
+                                    diff.newText.trim(),
+                                    style: PolyglotTypography.mono(
+                                      colors.textSecondary,
+                                      size: 11,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                  if (!suppressRedundantOutput &&
+                      entry.output != null &&
+                      entry.output!.trim().isNotEmpty)
+                    Container(
+                      width: double.infinity,
+                      constraints: const BoxConstraints(maxHeight: 240),
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: PolyglotTypography.codeBlockCanvas(
+                          isDark: context.isDark,
+                        ),
+                        borderRadius: BorderRadius.circular(7),
+                      ),
+                      child: SingleChildScrollView(
+                        child: SelectableText(
+                          entry.output!.trim(),
+                          style: PolyglotTypography.mono(
+                            colors.textSecondary,
+                            size: 11.5,
                           ),
                         ),
                       ),
-                  ],
-                ),
+                    ),
+                ],
               ),
-          ],
-        ),
+            ),
+        ],
+      ),
     );
   }
 
