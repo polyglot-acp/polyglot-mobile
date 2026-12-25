@@ -22,6 +22,19 @@ extension LocalAcpdSessions on LocalAcpdService {
 
     final sessionId = LocalAcpdService._generateLocalSessionId();
     final mcpServers = await _resolveMcpServers(sessionId);
+    final lifecycleResult = await _hookPipeline.runSessionStart(
+      SessionLifecycleContext(
+        sessionId: sessionId,
+        agentId: agentId?.trim() ?? '',
+        workspacePath: effectiveWorkspace ?? '',
+        projectId: projectId?.trim(),
+        supportsSystemPrompt: false,
+      ),
+    );
+    final hookSubscriptions = _hookPipeline.collectProtocolSubscriptionsJson();
+    final hookSystemPromptText = MobileSessionHookPipeline.formatContextEnvelope(
+      lifecycleResult.systemPromptBlocks,
+    );
     final seededConfigOptions = _cachedRawConfigOptionsForAgent(agentId);
     for (final opt in seededConfigOptions) {
       final id = (opt['id'] as String?)?.toLowerCase() ?? '';
@@ -71,45 +84,93 @@ extension LocalAcpdSessions on LocalAcpdService {
           modelId: resolvedModelId,
         ),
         if (mcpServers.isNotEmpty) 'mcpServers': mcpServers,
+        if (hookSystemPromptText.isNotEmpty)
+          'systemPrompt': <String, Object?>{
+            'mode': 'append',
+            'text': hookSystemPromptText,
+          },
+        if (lifecycleResult.envOverrides.isNotEmpty)
+          'envOverrides': lifecycleResult.envOverrides,
+        if (hookSubscriptions.isNotEmpty)
+          'hookSubscriptions': hookSubscriptions,
       },
     );
 
-    final ack = await _sendCorrelated(env);
-    final rawSession = ack['session'];
-    HubRemoteSession? created;
-    if (rawSession is Map) {
-      created = HubRemoteSession.fromJson(
-        rawSession.map((k, v) => MapEntry(k.toString(), v)),
-        fallbackNodeId: kLocalPhoneNodeId,
-      );
-    } else {
-      final ackSessionId = (ack['sessionId'] as String?)?.trim() ?? '';
-      final knownSessions = _localNode?.sessions ?? const <HubRemoteSession>[];
-      if (ackSessionId.isNotEmpty) {
-        for (final s in knownSessions) {
-          if (s.id == ackSessionId) {
-            created = s;
-            break;
+    final HubRemoteSession created;
+    try {
+      final ack = await _sendCorrelated(env);
+      final rawSession = ack['session'];
+      HubRemoteSession? resolved;
+      if (rawSession is Map) {
+        resolved = HubRemoteSession.fromJson(
+          rawSession.map((k, v) => MapEntry(k.toString(), v)),
+          fallbackNodeId: kLocalPhoneNodeId,
+        );
+      } else {
+        final ackSessionId = (ack['sessionId'] as String?)?.trim() ?? '';
+        final knownSessions =
+            _localNode?.sessions ?? const <HubRemoteSession>[];
+        if (ackSessionId.isNotEmpty) {
+          for (final s in knownSessions) {
+            if (s.id == ackSessionId) {
+              resolved = s;
+              break;
+            }
           }
+          resolved ??= HubRemoteSession(
+            id: ackSessionId,
+            nodeId: kLocalPhoneNodeId,
+            title: (title != null && title.trim().isNotEmpty)
+                ? title.trim()
+                : 'Local Session',
+            agentId: agentId?.trim() ?? '',
+            status: 'idle',
+            workspacePath: effectiveWorkspace ?? '',
+            projectId: projectId,
+          );
         }
-        created ??= HubRemoteSession(
-          id: ackSessionId,
-          nodeId: kLocalPhoneNodeId,
-          title: (title != null && title.trim().isNotEmpty)
-              ? title.trim()
-              : 'Local Session',
-          agentId: agentId?.trim() ?? '',
-          status: 'idle',
-          workspacePath: effectiveWorkspace ?? '',
-          projectId: projectId,
+      }
+
+      if (resolved == null || resolved.id.isEmpty) {
+        throw const HubRelayException(
+          'Local engine did not return created session metadata.',
+          code: 'invalid_ack',
         );
       }
+      created = resolved;
+    } catch (_) {
+      unawaited(
+        _hookPipeline.runSessionEnd(
+          SessionEndHookContext(
+            sessionId: sessionId,
+            agentId: agentId?.trim() ?? '',
+            workspacePath: effectiveWorkspace ?? '',
+            projectId: projectId?.trim(),
+          ),
+        ),
+      );
+      rethrow;
     }
 
-    if (created == null || created.id.isEmpty) {
-      throw const HubRelayException(
-        'Local engine did not return created session metadata.',
-        code: 'invalid_ack',
+    if (created.id != sessionId) {
+      unawaited(
+        _hookPipeline.runSessionEnd(
+          SessionEndHookContext(
+            sessionId: sessionId,
+            agentId: agentId?.trim() ?? '',
+            workspacePath: effectiveWorkspace ?? '',
+            projectId: projectId?.trim(),
+          ),
+        ),
+      );
+      await _hookPipeline.runSessionStart(
+        SessionLifecycleContext(
+          sessionId: created.id,
+          agentId: created.agentId,
+          workspacePath: created.workspacePath,
+          projectId: created.projectId,
+          supportsSystemPrompt: false,
+        ),
       );
     }
 
@@ -190,6 +251,17 @@ extension LocalAcpdSessions on LocalAcpdService {
   Future<void> deleteSession(String sessionId) async {
     final cleanId = sessionId.trim();
     if (cleanId.isEmpty) return;
+    final existingRecord = _sessionStore.records[cleanId];
+    HubRemoteSession? existingHeader;
+    final existingSessions = _localNode?.sessions;
+    if (existingSessions != null) {
+      for (final s in existingSessions) {
+        if (s.id == cleanId) {
+          existingHeader = s;
+          break;
+        }
+      }
+    }
     _clearIdleTracking(cleanId);
     final env = HubEnvelope(
       type: LocalHubMessageType.sessionDelete,
@@ -202,6 +274,19 @@ extension LocalAcpdSessions on LocalAcpdService {
     await _sendCorrelated(env);
     _pendingApprovalsBySession.remove(cleanId);
     _sessionStore.deleteSession(cleanId);
+    unawaited(
+      _hookPipeline.runSessionEnd(
+        SessionEndHookContext(
+          sessionId: cleanId,
+          agentId: existingRecord?.agentId ?? existingHeader?.agentId ?? '',
+          workspacePath:
+              existingRecord?.workspacePath ??
+              existingHeader?.workspacePath ??
+              '',
+          projectId: existingRecord?.projectId ?? existingHeader?.projectId,
+        ),
+      ),
+    );
     final cur = _localNode;
     if (cur != null) {
       final next = cur.sessions
@@ -528,6 +613,10 @@ extension LocalAcpdSessions on LocalAcpdService {
       },
     );
     final ack = await _sendCorrelated(env);
+    final ackDetail = (ack['detail'] as String?)?.trim().toLowerCase() ?? '';
+    if (ackDetail != 'provider_unchanged') {
+      _hookPipeline.notifyProviderSwitched(cleanSessionId);
+    }
     if (resolvedTargetModelId != null && resolvedTargetModelId.isNotEmpty) {
       _sessionActiveModelIds[cleanSessionId] = resolvedTargetModelId;
     } else {

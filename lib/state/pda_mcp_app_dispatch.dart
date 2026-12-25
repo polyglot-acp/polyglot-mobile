@@ -26,6 +26,7 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
               'name': PdaMcpServer.appServerName,
               'version': delegate.appVersion,
             },
+            'instructions': buildAppServerInstructions(),
           },
         };
 

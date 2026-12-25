@@ -13,6 +13,7 @@ import 'mcp_http_security.dart';
 import 'pda_diagnostics_log.dart';
 import 'pda_mcp_tool_definitions.dart';
 import 'phone_use_service.dart';
+import 'rich_inline_capabilities.dart';
 
 part 'pda_mcp_app_dispatch.dart';
 part 'pda_mcp_phone_use.dart';
@@ -210,6 +211,21 @@ final class PdaMcpServer {
     );
   }
   bool get isPhoneUseExposed => phoneUseService?.isEnabled == true;
+
+  /// Active built-in Polyglot MCP server names mounted for local sessions.
+  List<String> get mountedServerNames => List<String>.unmodifiable(<String>[
+    appServerName,
+    planServerName,
+    if (isPhoneUseExposed) phoneUseServerName,
+  ]);
+
+  /// Concise MCP `initialize.instructions` summary for clients that read
+  /// server instructions during MCP handshake.
+  String buildAppServerInstructions() {
+    final servers = mountedServerNames.join(', ');
+    return 'Polyglot Mobile client. Mounted Polyglot MCP servers: $servers. '
+        '${RichInlineCapabilities.compactSummary}';
+  }
 
   @visibleForTesting
   String? get authTokenForTesting => _authToken;
