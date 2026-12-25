@@ -1,32 +1,120 @@
-# Technical Debt & Known Limits (`polyglot-mobile`)
+# Technical Debt & Parallel Execution DAG (`polyglot-mobile`)
 
-Track intentional shortcuts and verified device-level operational gaps here before scheduling implementation waves.
+Living tracker for intentional shortcuts, verified operational limits, and architectural follow-ups—structured explicitly around **disjoint write-sets** and **dependency waves** so multiple agents can execute in parallel without hot-file merge conflicts.
 
-## Active Debt / Upstream Boundaries
+## Multi-Agent Dispatch Rules
 
-1. **Background Keep-Alive — Upstream Provider-Private Timer Visibility & OS/OEM Limits (`lib/state/pda_keep_alive_coordinator.dart`, `android/.../LocalKeepAliveService.kt`)**
-   - **What is now shipped:**
-     1. **L1 background-workload awareness (zero polling):** `PdaSessionMirrorStore`, `PdaController._syncKeepAliveWorkload`, and `LocalAcpdService` now track `acpd-core`'s `backgroundTasks` snapshot field and `background_tasks_replace` delta op alongside active foreground turns, queued/steered prompts, active side branches, running `local_shell`/`tool_call` entries, and Linux Terminal commands. `LocalAcpdService` also suppresses its 10-minute idle child-process disconnect while a tracked background task is running.
-     2. **API 34+ `specialUse` FGS hardening (preserving `targetSdk = 28` sideload profile):** `AndroidManifest.xml` declares `FOREGROUND_SERVICE_SPECIAL_USE`, `foregroundServiceType="specialUse|dataSync"`, and `PROPERTY_SPECIAL_USE_FGS_SUBTYPE`; `LocalKeepAliveService.kt` prefers `FOREGROUND_SERVICE_TYPE_SPECIAL_USE` on Android 14+ with an automatic `try/catch` fallback to `dataSync` (and keeps `onTimeout` compliance wired back to `PdaKeepAliveCoordinator.handleNativeTimeout`).
-     3. **In-app OEM Keep-Alive checklist:** Settings now surfaces battery-optimization whitelist status (`Allow`), App Info shortcut for unrestricted background/auto-start, and Developer Options shortcut for "Disable child process restrictions" (`PhantomProcessKiller` protection for Ubuntu PRoot child processes), plus clear L2/L3 guidance for long scheduled jobs.
-   - **Remaining upstream / OS boundaries (not solvable in mobile UI without polling hacks):**
-     1. **Opaque provider-internal timers:** `acpd-core` only classifies detached timers/cron/daemons/subagents that surface through ACP tool calls (`schedule`, `CronCreate`, `Monitor`, `IsDaemon`, etc.) or ACP v2 `state_update.background` / `_meta.asyncTasks`. If a provider holds an internal timer without emitting ACP background-task metadata, L1 cannot observe it; upstream ACP / agent runtimes must expose live background-task state explicitly.
-     2. **OEM ROM policy & Play Store distribution:** Aggressive OEM task killers still require the user to complete the Settings OEM checklist manually, and any future `targetSdk` bump for Play Store distribution will require formal Play Console justification for `specialUse`.
-   - **Recommended workflow for unattended / long-running timers:** Switch Keep-Alive to `L2 (Standby Node)` or `L3 (Workstation)`, complete the Settings OEM checklist, and keep long-lived remote jobs inside remote `tmux`.
+1. **One Lock Domain = One Active Agent:** Never run two parallel PRs whose **Write-Set** overlaps the same hot file (especially `lib/ui/chat_screen*.dart`, `pubspec.yaml`, or `lib/state/pda_mcp_*`).
+2. **Split Cross-Repo & Foundation Work First:** Land shared tokens (`TD-009`), shared packages (`TD-004a`), and protocol foundations (`TD-002a`) in Wave 0 before wiring `ChatScreen` consumers in Wave 1/2.
+3. **Stable IDs:** Reference `TD-XXX` in branch names, PR titles, and commits; move completed items to **Resolved** without renumbering active IDs.
+4. **Universal Done Gate:** Every PR must satisfy ADR 0012 (`< 1,000` LOC/file, pure LF), `flutter analyze --fatal-infos`, high-signal backbone/boundary tests (no speculative mock bloat), and `360×792` narrow-viewport checks for UI changes.
 
-2. **Active Background Task / Timer Blocks Seamless Foreground Chat Continuation (`lib/ui/chat_screen_composer.dart`, `lib/state/pda_controller_prompts.dart`, `lib/state/pda_session_mirror_reducer.dart`)**
-   - **Observed device symptom:** When an agent schedules an in-session background task or timer (e.g. `schedule` tool), the mobile UI treats the session as actively busy / occupied in the foreground composer flow. Sending the next user turn requires interrupting/cancelling the active background task (triggering `[Notice] All your subagents and background tasks have been stopped due to user force cancellation`) rather than letting the background timer coexist cleanly with normal conversational turns.
-   - **Target fix:** Decouple **detached background tasks / timers** (`backgroundTasks`) from **foreground turn lock** in mobile composer/session-status UX so users can keep chatting smoothly while background timers or subagents stay alive, with an explicit per-task cancel action instead of implicit force-cancellation on next prompt.
+## Parallel Execution Matrix (Active Waves)
 
-3. **Agent-Adjustable Per-Session Reasoning Effort MCP (`lib/state/pda_mcp_tool_definitions.dart`, `lib/state/pda_mcp_app_dispatch.dart`, `lib/state/pda_controller_session_actions.dart`)**
-   - **Observed UX gap:** Today `polyglot_app` exposes `polyglot_set_cot_visibility` for toggling thought-card visibility, but does not expose an allowlisted per-session `reasoning_effort` switcher. Casual 3-word chat turns stay locked at medium/high reasoning effort (adding latency and unnecessary thinking tokens), while agents cannot proactively dial effort up/down when transitioning between light conversation and deep architecture/debugging.
-   - **Target design:** Add a session-scoped `polyglot_set_reasoning_effort` (or allowlisted `polyglot_set_session_config`) MCP tool wrapping the existing `setSessionConfigOption` RPC, enforcing a safe lower bound (`low`, never `none/off` so the agent retains tool-use judgment to dial back up), preserving explicit user manual override precedence, and resetting cleanly per session.
+| Wave | ID | Title | Repo(s) | Exclusive Write-Set (Lock Domain) | Depends On | Status |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Upstream** | `TD-001` | Background Keep-Alive OEM & Upstream Timer Limits | `polyglot-mobile` / Upstream | OS / Provider ACP boundaries | — | `boundary` |
+| **Wave 0** | `TD-009` | Closed Design & Motion Tokens + Spatial Primitives | `polyglot-mobile` | `lib/ui/sky_islands/*` *(new files only)* | Prototype sign-off | `ready` |
+| **Wave 0** | `TD-003` | Per-Session `polyglot_set_reasoning_effort` MCP | `polyglot-mobile` | `lib/state/pda_mcp_*`, `pda_controller_session_actions.dart` | — | `ready` |
+| **Wave 0** | `TD-004a` | Shared `PolyglotToolPresenter` & Desktop Portals | `polyglot-client` | `packages/polyglot_ui_kit/*`, desktop tool cards | — | `ready` |
+| **Wave 0** | `TD-002a` | Non-Blocking Child Async Push (`orchestration.child_completed`) | `polyglot-acpd`, `polyglot-server` | Rust/Go orchestration & hub wire events | — | `ready` |
+| **Wave 1** | `TD-005` + `TD-006` + `TD-007` + `TD-008a` | **ChatScreen Main-Flow Bundle:** Spatial Header/Composer, `ROOM↔STUDIO` CoT Absorption, Retire Legacy Quote, Mechanical Effort Lever | `polyglot-mobile` | `lib/ui/chat_screen*.dart`, `chat_floating_header.dart`, `morphing_bubble_dock.dart`, `code_quick_bar.dart`, `room_quote_strip.dart`, `pda_settings_store.dart` | `TD-009` | `blocked` |
+| **Wave 1** | `TD-004b` | Mobile Semantic MCP Chips & Clickable Session Portals | `polyglot-mobile` | `pubspec.yaml` (`polyglot_ui_kit` ref), `room_action_whitelist.dart`, `activity_step_group_card.dart`, `transcript_entry_card.dart` | `TD-004a` | `blocked` |
+| **Wave 2** | `TD-002b` | Mobile Non-Blocking Composer & `⚡ N running` Fleet Drawer | `polyglot-mobile` | `pda_controller_prompts.dart`, `pda_session_mirror_reducer.dart`, composer fleet drawer | `TD-002a`, Wave 1 Bundle | `blocked` |
+| **Wave 2** | `TD-008b` | Card-Collision `EngineProfile` Preset Forging (`Neon · Low`, etc.) | `polyglot-mobile` | `lib/ui/sky_islands/*`, profile store | Wave 1 Bundle | `backlog` |
+
+---
+
+## Active Debt Specs
+
+### `TD-001` — Background Keep-Alive: Upstream Provider-Private Timers & OS/OEM Limits
+- **Status:** `boundary` (L1 + API 34+ `specialUse` FGS + OEM checklist shipped; remaining limits are upstream/OS)
+- **Files:** `lib/state/pda_keep_alive_coordinator.dart`, `android/.../LocalKeepAliveService.kt`
+- **Shipped:**
+  1. L1 background-workload awareness (zero polling) tracking `acpd-core` `backgroundTasks` snapshots, `background_tasks_replace` deltas, foreground turns, queued/steered prompts, side branches, and active shell/tool entries; suppresses 10-min idle child-process disconnect while tracked tasks run.
+  2. API 34+ `specialUse` FGS hardening (preserving `targetSdk = 28` sideload profile) with automatic `dataSync` fallback and `onTimeout` handling.
+  3. In-app OEM Keep-Alive checklist (battery whitelist, unrestricted auto-start, PhantomProcessKiller protection).
+- **Remaining boundaries:**
+  1. Provider-internal timers that do not emit ACP background-task metadata (`state_update.background` / `_meta.asyncTasks` / tracked tool calls) cannot be observed without polling hacks.
+  2. Aggressive OEM ROM policies require manual user checklist completion; future Play Store `targetSdk` bumps will need formal `specialUse` justification.
+- **Recommended workflow:** Use `L2 (Standby Node)` / `L3 (Workstation)` + remote `tmux` for unattended long-running jobs.
+
+---
+
+### `TD-002` — Subagent / Background Task Fleet Management & Non-Blocking Async Completion
+- **Symptom:** When an agent runs a background timer (`schedule`) or child subagent, the mobile UI lacks a dedicated fleet management surface and treats the session as foreground-busy; sending the next user turn force-cancels active background tasks (`[Notice] All your subagents and background tasks have been stopped due to user force cancellation`).
+- **`TD-002a` (Wave 0 · `polyglot-acpd` + `polyglot-server`):**
+  - **Write-Set:** Rust `acpd` runtime/event emitter + Go `polyglot-server` hub protocol/routing.
+  - **Target:** Decouple detached background tasks / child sessions from ACP's serialized foreground turn lock, and add an async push event (`orchestration.child_completed` carrying `sourceNodeId` and `sourceSessionId`) strictly separate from synchronous `ADR 0008` `host.hook.invoke` gates.
+  - **Done Gate:** Bidirectional golden wire round-trip + `-race` hub routing tests pass.
+- **`TD-002b` (Wave 2 · `polyglot-mobile`, depends on `TD-002a` + Wave 1 Bundle):**
+  - **Write-Set:** `lib/state/pda_controller_prompts.dart`, `lib/state/pda_session_mirror_reducer.dart`, composer fleet drawer widget.
+  - **Target:** Allow seamless foreground chatting while background tasks remain alive, and add a live `⚡ N running` Fleet Drawer supporting peek, direct session jump, and per-task cancel.
+  - **Done Gate:** Dual-track lifecycle backbone test + `360×792` drawer layout gate pass.
+
+---
+
+### `TD-003` — Agent-Adjustable Per-Session Reasoning Effort MCP
+- **Wave:** Wave 0 (independent)
+- **Repo & Write-Set:** `polyglot-mobile` (`lib/state/pda_mcp_tool_definitions.dart`, `lib/state/pda_mcp_app_dispatch.dart`, `lib/state/pda_controller_session_actions.dart`, `test/pda_mcp_server_test.dart`)
+- **Gap:** `polyglot_app` has no allowlisted per-session `reasoning_effort` switcher, keeping casual chat locked at high effort and preventing agents from dialing effort up/down across task phases.
+- **Target:** Add session-scoped `polyglot_set_reasoning_effort` wrapping `setSessionConfigOption`, enforcing a safe lower bound (`low`, never `none/off`), honoring manual user overrides, and resetting cleanly per session.
+- **Done Gate:** MCP schema/dispatch contract tests + manual-override precedence test pass.
+
+---
+
+### `TD-004` — Native Polyglot MCP Semantic Tool Presenters & Clickable Session Portals
+- **Gap:** `RoomActionWhitelist` already filters noisy housekeeping tools in Room Mode, but Polyglot's own MCP calls (`polyglot_create_session`, `polyglot_send_to_session`, `polyglot_read_session`, `polyglot_set_ui_mode`, `polyglot_set_cot_visibility`, `pu_*`) still render as generic tool text without domain semantics or direct navigation.
+- **`TD-004a` (Wave 0 · `polyglot-client`):**
+  - **Write-Set:** `packages/polyglot_ui_kit/*` + desktop tool-call presentation wiring.
+  - **Target:** Implement shared `PolyglotToolPresenter` extracting structured session title, target node, portal route, and subtle UI/device semantic cues.
+  - **Done Gate:** Unit/widget tests in `polyglot_ui_kit` + desktop CI pass.
+- **`TD-004b` (Wave 1 · `polyglot-mobile`, depends on `TD-004a`):**
+  - **Write-Set:** `pubspec.yaml` (`polyglot_ui_kit` git ref), `lib/ui/widgets/room_action_whitelist.dart`, `lib/ui/widgets/activity_step_group_card.dart`, `lib/ui/widgets/transcript_entry_card.dart`.
+  - **Target:** Render clickable cross-session portal chips (tap jumps straight to target session/node) and refined semantic styling in both Room and Studio streams.
+  - **Done Gate:** Widget portal-navigation test + `360×792` overflow gate pass.
+
+---
+
+### `TD-009` — Closed Visual & Motion Design Token System + Spatial Primitives Extraction
+- **Wave:** Wave 0 (foundation prerequisite for Wave 1 Bundle)
+- **Repo & Write-Set:** `polyglot-mobile` (`lib/ui/sky_islands/*` — **new files only**, zero edits to `chat_screen*.dart`)
+- **Gap:** Rapid prototype iteration introduces ad-hoc magic literals (font sizes, border alphas, corner radii, per-widget spring stiffness/damping), creating visual drift across spatial controls.
+- **Target:**
+  1. Define a minimal, closed Design & Motion Token contract (`sky_island_tokens.dart`): surface elevations, hairline alphas, nested corner radius formula (`R_outer = R_inner + padding`), typography scale steps, spacing rhythm, and 2–3 canonical spring presets.
+  2. Promote finalized spatial primitives into clean production modules built strictly from those tokens (top adaptive arc dial, borderless settings constellation, parametric N-shard model fission, omnidirectional thumb-arc effort lever without static bottom slider track, 4-way 180° 3D flip tile, `560ms` hydraulic press).
+- **Done Gate:** Zero raw magic visual/spring literals in `lib/ui/sky_islands/*`, all files `< 1,000` LOC, zero idle tickers, `360×792` geometry tests pass.
+
+---
+
+### Wave 1 Bundled Lock Domain (`chat_screen*.dart` — Single Authoritative PR)
+> `TD-005`, `TD-006`, `TD-007`, and `TD-008a` share the `ChatScreen` chrome lock domain and execute together in one clean PR immediately after `TD-009` merges.
+
+#### `TD-005` — Sky Islands Main-Flow Overhaul: Header & Bottom Composer De-Cluttering
+- **Write-Set:** `lib/ui/chat_screen.dart`, `lib/ui/chat_screen_composer.dart`, `lib/ui/widgets/chat_floating_header.dart`, `lib/ui/widgets/morphing_bubble_dock.dart`, `lib/ui/widgets/code_quick_bar.dart`
+- **Target:** Replace legacy header/composer chrome and permanent stacks of small composer pills (`Queue`, provider/model chips, shortcut strips) with the `TD-009` top spatial island + borderless `SETTINGS` cluster, restoring a spacious single-capsule darkroom composer on `360dp`.
+
+#### `TD-006` — Widen `ROOM` vs. `STUDIO` Separation & Absorb Standalone CoT Toggle
+- **Write-Set:** `lib/ui/chat_screen.dart`, `lib/state/pda_settings_store.dart`, `lib/state/pda_mcp_app_dispatch.dart`
+- **Target:** Make `ROOM ↔ STUDIO` the single authoritative cognitive mode switch:
+  - **`ROOM`:** CoT completely hidden, minimal composer chrome, quiet `RoomActionWhitelist` stream.
+  - **`STUDIO`:** Full engineering cockpit — CoT visible (auto-collapsed to a compact 1-line pill once settled on `360dp` to prevent scroll flood), full tool traces/portals, diffs, engineering affordances.
+  - Retire the standalone UI CoT button (keep `polyglot_set_cot_visibility` only as a backward-compatible MCP alias delegating cleanly alongside `polyglot_set_ui_mode`).
+
+#### `TD-007` — Retire Legacy Tap-a-Paragraph Quote Flow
+- **Write-Set:** `lib/ui/widgets/room_quote_strip.dart`, `lib/ui/widgets/assistant_markdown_blocks.dart`, `lib/ui/chat_screen_composer.dart`
+- **Target:** Remove legacy single-paragraph "Quote & ask" tap triggers and duplicate `RoomQuoteStrip` state so all block quoting routes exclusively through `SingularityWorkspaceController` (`◉ N` orb + collapsible `QuotedContextPill`). Any future partial-substring quote action feeds into the same Singularity pool from the text-selection menu.
+
+#### `TD-008` — Two-Layer `EngineProfile` Model (`(provider, model, reasoningEffort?)`)
+- **Architecture:** Keep runtime axes orthogonal & ACP-driven (`provider` = harness/handoff, `model` = weights, `reasoningEffort?` = optional hot-swappable `configOption`), while exposing a cohesive user-facing `EngineProfile` concept.
+- **`TD-008a` (Wave 1 Bundle):** Wire the `TD-009` omnidirectional mechanical effort lever + parametric N-shard model fission inside borderless `SETTINGS` for fast single-swipe switching (`lib/ui/chat_screen.dart`, `lib/state/pda_controller_session_actions.dart`).
+- **`TD-008b` (Wave 2 Backlog):** Add low-frequency card-collision preset forging (colliding model + effort cards to pin reusable `Neon · Low` / `Codex · High` profiles), reusing the shared floating-card fusion primitive.
+
+---
 
 ## Resolved
 
 - **Per-Session Chain-of-Thought (CoT) Visibility Isolation (`lib/state/pda_settings_store.dart`, `lib/state/pda_mcp_app_dispatch.dart`, `lib/ui/chat_screen.dart`):**
   - App-wide `showChainOfThought` in Settings remains the default; per-session overrides (`sessionChainOfThoughtOverrides`) are persisted per `sessionId` and cleaned up on session deletion.
-  - `ChatScreen` top-bar CoT toggle reads/writes only the active session; `polyglot_set_cot_visibility` defaults to `args['sessionId'] ?? callerSessionId` (with optional `scope: 'global'` and backward-compatible global fallback when no session ID is present).
-  - *Optional cross-repo follow-up:* Mirror the `sessionId` / `scope` schema parameters in upstream desktop `polyglot-client` if desktop adds per-session CoT overrides.
-
-
+  - `ChatScreen` top-bar CoT toggle reads/writes only the active session; `polyglot_set_cot_visibility` defaults to `args['sessionId'] ?? callerSessionId` (with optional `scope: 'global'`).
+  - *Superseded direction:* UI standalone CoT button scheduled for consolidation into `ROOM ↔ STUDIO` under `TD-006`.
