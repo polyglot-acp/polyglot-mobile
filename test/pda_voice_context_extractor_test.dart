@@ -1,5 +1,10 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:polyglot_core/polyglot_core.dart';
+import 'package:polyglot_mobile/state/pda_controller.dart';
+import 'package:polyglot_mobile/state/pda_settings_store.dart';
 import 'package:polyglot_mobile/state/pda_voice_context_extractor.dart';
+import 'package:polyglot_mobile/state/pda_voice_secret_store.dart';
+import 'package:polyglot_mobile/state/pda_voice_store.dart';
 
 void main() {
   group('PdaVoiceContextExtractor (ADR 0013 L0/L1 technical context)', () {
@@ -184,6 +189,78 @@ void main() {
             reason: 'Stopword "$stop" must not leak into STT corpus',
           );
         }
+      },
+    );
+
+    test(
+      'PdaController.createVoiceSttSessionFor extracts technical terms from wire assistant_message entries',
+      () async {
+        TestWidgetsFlutterBinding.ensureInitialized();
+        final settingsStore = MemoryPdaSettingsStore(
+          const PdaSettings(
+            voiceDirectAudioOnly: false,
+            voiceLiveTranscriptEnabled: true,
+          ),
+        );
+        final controller = PdaController(
+          settingsStore: settingsStore,
+          voiceSecretStore: MemoryPdaVoiceSecretStore('test-byok-key'),
+          voiceStore: PdaVoiceStore(
+            directoryProvider: () async =>
+                throw UnsupportedError('not used in memory-only STT check'),
+          ),
+          autoReconnect: false,
+          enableLocalAcpd: false,
+        );
+        addTearDown(controller.dispose);
+        await controller.saveVoiceSttApiKey('test-byok-key');
+
+        controller.mirrorStore.handleSessionSnapshot(
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: 'node-example-1',
+            payload: const <String, Object?>{
+              'sessionId': 'sess-voice-wire-1',
+              'seq': 1,
+              'header': <String, Object?>{
+                'id': 'sess-voice-wire-1',
+                'workspacePath': '/home/dev/polyglot-mobile',
+                'status': 'idle',
+              },
+              'entries': <Map<String, Object?>>[
+                <String, Object?>{
+                  'id': 'u1',
+                  'type': 'user_prompt',
+                  'text': 'Check `PdaVoiceSttSession` wiring.',
+                  'timestamp': '2026-12-25T10:00:00Z',
+                },
+                <String, Object?>{
+                  'id': 'a1',
+                  'type': 'assistant_message',
+                  'text':
+                      'Updated `VoiceAudioHelper.kt` and `DashScopeVoiceSttProvider` for PCM16.',
+                  'timestamp': '2026-12-25T10:00:01Z',
+                },
+                <String, Object?>{
+                  'id': 't1',
+                  'type': 'tool_call',
+                  'text': 'IgnoredToolNoiseSymbol',
+                  'timestamp': '2026-12-25T10:00:02Z',
+                },
+              ],
+            },
+          ),
+        );
+
+        final sttSession = controller.createVoiceSttSessionFor(
+          'node-example-1',
+          'sess-voice-wire-1',
+        );
+        expect(sttSession, isNotNull);
+        expect(sttSession!.corpusText, contains('VoiceAudioHelper.kt'));
+        expect(sttSession.corpusText, contains('DashScopeVoiceSttProvider'));
+        expect(sttSession.corpusText, contains('PdaVoiceSttSession'));
+        expect(sttSession.corpusText, isNot(contains('IgnoredToolNoiseSymbol')));
       },
     );
   });

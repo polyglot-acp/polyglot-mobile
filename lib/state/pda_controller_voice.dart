@@ -126,9 +126,8 @@ extension PdaControllerVoice on PdaController {
     final recentTexts = <String>[];
     for (var i = entries.length - 1; i >= 0 && recentTexts.length < 6; i--) {
       final entry = entries[i];
-      if (entry.type == 'user_prompt' ||
-          entry.type == 'user' ||
-          entry.type == 'agent_message') {
+      if (isUserTranscriptEntryType(entry.type) ||
+          isAssistantTranscriptEntryType(entry.type)) {
         final t = entry.text.trim();
         if (t.isNotEmpty) {
           recentTexts.add(t);
