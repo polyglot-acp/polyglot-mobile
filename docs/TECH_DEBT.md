@@ -14,14 +14,14 @@ Living tracker for intentional shortcuts, verified operational limits, and archi
 | Wave | ID | Title | Repo(s) | Exclusive Write-Set (Lock Domain) | Depends On | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Upstream** | `TD-001` | Background Keep-Alive OEM & Upstream Timer Limits | `polyglot-mobile` / Upstream | OS / Provider ACP boundaries | — | `boundary` |
-| **Wave 0** | `TD-009` | Closed Design & Motion Tokens + Spatial Primitives (ADR 0014) | `polyglot-mobile` | `lib/ui/sky_islands/*` *(new files only)* | ADR 0014 | `in_progress` |
+| **Wave 0** | `TD-009` | Closed Design & Motion Tokens + Spatial Primitives (ADR 0014) | `polyglot-mobile` | `lib/ui/sky_islands/*` *(new files only)* | ADR 0014 | `done (PR #26)` |
 | **Wave 0** | `TD-003` | Per-Session `polyglot_set_reasoning_effort` MCP | `polyglot-mobile` | `lib/state/pda_mcp_*`, `pda_controller_session_actions.dart` | — | `done (PR #21)` |
 | **Wave 0** | `TD-004a` | Shared `PolyglotToolPresenter` & Desktop Portals | `polyglot-client` | `packages/polyglot_ui_kit/*`, desktop tool cards | — | `done (PR #35)` |
-| **Wave 0** | `TD-002a` | Non-Blocking Child Async Push (`orchestration.child_completed`) | `polyglot-acpd`, `polyglot-server` | Rust/Go orchestration & hub wire events | — | `in_review` |
-| **Wave 1** | `TD-005` + `TD-006` + `TD-007` + `TD-008a` | **ChatScreen Main-Flow Bundle (ADR 0014):** Spatial Header/Composer, `ROOM↔STUDIO` CoT Absorption, Retire Legacy Quote, Mechanical Effort Lever | `polyglot-mobile` | `lib/ui/chat_screen*.dart`, `chat_floating_header.dart`, `morphing_bubble_dock.dart`, `code_quick_bar.dart`, `room_quote_strip.dart`, `pda_settings_store.dart` | `TD-009` | `blocked` |
-| **Wave 1** | `TD-004b` | Mobile Semantic MCP Chips & Clickable Session Portals | `polyglot-mobile` | `pubspec.yaml` (`polyglot_ui_kit` ref), `room_action_whitelist.dart`, `activity_step_group_card.dart`, `transcript_entry_card.dart` | `TD-004a` | `in_progress` |
-| **Wave 1** | `TD-010` | Structured `ask_question` Elicitation & Fast `Approval` Altitude-2 Island | `polyglot-mobile` | `lib/ui/widgets/approval_sheet_card.dart` | `TD-009` *(or hotfix anytime)* | `in_progress` |
-| **Wave 1** | `TD-011` | Responsive Wide Markdown Table Auto-Pivot & Sticky-Col Lightbox | `polyglot-mobile` | `lib/ui/widgets/rich_inline_markdown.dart`, `assistant_markdown_blocks.dart` | — | `in_progress` |
+| **Wave 0** | `TD-002a` | Non-Blocking Child Async Push (`orchestration.child_completed`) | `polyglot-acpd`, `polyglot-server` | Rust/Go orchestration & hub wire events | — | `done (acpd #30, server #20)` |
+| **Wave 1** | `TD-005` + `TD-006` + `TD-007` + `TD-008a` | **ChatScreen Main-Flow Bundle (ADR 0014):** Spatial Header/Composer, `ROOM↔STUDIO` CoT Absorption, Retire Legacy Quote, Mechanical Effort Lever | `polyglot-mobile` | `lib/ui/chat_screen*.dart`, `chat_floating_header.dart`, `morphing_bubble_dock.dart`, `code_quick_bar.dart`, `room_quote_strip.dart`, `pda_settings_store.dart` | `TD-009` | `ready` |
+| **Wave 1** | `TD-004b` | Mobile Semantic MCP Chips & Clickable Session Portals | `polyglot-mobile` | `pubspec.yaml` (`polyglot_ui_kit` ref), `room_action_whitelist.dart`, `activity_step_group_card.dart`, `transcript_entry_card.dart` | `TD-004a` | `done (PR #24)` |
+| **Wave 1** | `TD-010` | Structured `ask_question` Elicitation & Fast `Approval` Altitude-2 Island | `polyglot-mobile` | `lib/ui/widgets/approval_sheet_card.dart` | `TD-009` *(or hotfix anytime)* | `done (PR #23)` |
+| **Wave 1** | `TD-011` | Responsive Wide Markdown Table Auto-Pivot & Sticky-Col Lightbox | `polyglot-mobile` | `lib/ui/widgets/rich_inline_markdown.dart`, `assistant_markdown_blocks.dart` | — | `done (PR #25)` |
 | **Wave 2** | `TD-002b` | Mobile Non-Blocking Composer & `⚡ N running` Fleet Drawer | `polyglot-mobile` | `pda_controller_prompts.dart`, `pda_session_mirror_reducer.dart`, composer fleet drawer | `TD-002a`, Wave 1 Bundle | `blocked` |
 | **Wave 2** | `TD-008b` | Card-Collision `EngineProfile` Preset Forging (`Neon · Low`, etc.) | `polyglot-mobile` | `lib/ui/sky_islands/*`, profile store | Wave 1 Bundle | `backlog` |
 
