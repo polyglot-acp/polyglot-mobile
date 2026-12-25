@@ -154,6 +154,9 @@ final class PdaController extends ChangeNotifier {
         await _mcpServer.ensureStarted();
         return _mcpServer.mcpServersForSession(sessionId);
       });
+      _localAcpd!.setMountedMcpServerNamesProvider(
+        () => _mcpServer.mountedServerNames,
+      );
     }
     if (localRuntimeInstaller != null) {
       _localRuntimeInstaller = localRuntimeInstaller;

@@ -10,6 +10,8 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 
+import 'hooks/mobile_capability_bootstrap_hook.dart';
+import 'hooks/mobile_session_hook_pipeline.dart';
 import 'local_linux_container.dart';
 import 'local_session_inventory_projector.dart';
 import 'local_session_store.dart';
@@ -37,6 +39,7 @@ final class LocalAcpdService {
     LocalSessionStore? sessionStore,
     PdaSecretCipher? secretCipher,
     LocalMcpServersProvider? mcpServersProvider,
+    MobileSessionHookPipeline? hookPipeline,
     this.idleDisconnectTimeout = defaultIdleDisconnectTimeout,
     this.onChanged,
     this.onEnvelope,
@@ -60,6 +63,7 @@ final class LocalAcpdService {
        _localNode = initialLocalNode,
        _diagnostics = initialDiagnostics ?? const LocalRuntimeDiagnostics() {
     _mcpServersProvider = mcpServersProvider;
+    _hookPipeline = hookPipeline ?? _buildDefaultHookPipeline();
     if (_diagnostics.runtimeDir.isNotEmpty) {
       _runtimeStatus = LocalRuntimeStatus.inspect(_diagnostics.runtimeDir);
     }
@@ -121,14 +125,26 @@ final class LocalAcpdService {
   final LocalLinuxContainer _linuxContainer;
   final LocalSessionStore _sessionStore;
   final PdaSecretCipher _secretCipher;
+  late final MobileSessionHookPipeline _hookPipeline;
   LocalMcpServersProvider? _mcpServersProvider;
+  List<String> Function()? _mountedMcpServerNamesProvider;
+  List<String> _lastResolvedMcpServerNames = const <String>[];
   final void Function()? onChanged;
   final void Function(HubEnvelope envelope)? onEnvelope;
+
+  /// Active ADR 0008 lifecycle hook pipeline for local on-device sessions.
+  MobileSessionHookPipeline get hookPipeline => _hookPipeline;
 
   /// Registers or replaces the async provider returning built-in ACP
   /// `mcpServers` entries for local sessions.
   void setMcpServersProvider(LocalMcpServersProvider? provider) {
     _mcpServersProvider = provider;
+  }
+
+  /// Registers a synchronous provider returning the currently mounted Polyglot
+  /// MCP server names for capability bootstrap discovery.
+  void setMountedMcpServerNamesProvider(List<String> Function()? provider) {
+    _mountedMcpServerNamesProvider = provider;
   }
 
   /// Resolves the active loopback MCP server specs for [sessionId] (used both
@@ -143,7 +159,9 @@ final class LocalAcpdService {
     final provider = _mcpServersProvider;
     if (provider == null) return const <Map<String, Object?>>[];
     try {
-      return await provider(sessionId);
+      final resolved = await provider(sessionId);
+      _cacheResolvedMcpServerNames(resolved);
+      return resolved;
     } catch (err) {
       PdaDiagnosticsLog.instance.warn(
         'local',

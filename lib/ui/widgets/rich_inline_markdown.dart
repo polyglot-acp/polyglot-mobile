@@ -5,6 +5,7 @@ import 'package:gpt_markdown/gpt_markdown.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
+import '../../state/rich_inline_capabilities.dart';
 import 'room_style.dart';
 
 part 'rich_inline_style_shimmer.dart';
@@ -219,13 +220,18 @@ final class _RichInlineMarkdownState extends State<RichInlineMarkdown> {
               : (currentColor ?? fallbackColor));
     final finalColor = sanitized.opacity != null
         ? effectiveColor.withValues(
-            alpha: (effectiveColor.a * sanitized.opacity!).clamp(0.25, 1.0),
+            alpha: (effectiveColor.a * sanitized.opacity!).clamp(
+              RichInlineCapabilities.minOpacity,
+              RichInlineCapabilities.maxOpacity,
+            ),
           )
         : effectiveColor;
 
-    // Bound nested font-size strictly within 0.75x..1.35x of paragraph base.
-    final minFontSize = fallbackFontSize * 0.75;
-    final maxFontSize = fallbackFontSize * 1.35;
+    // Bound nested font-size strictly within the allowlisted scale range.
+    final minFontSize =
+        fallbackFontSize * RichInlineCapabilities.minFontSizeScale;
+    final maxFontSize =
+        fallbackFontSize * RichInlineCapabilities.maxFontSizeScale;
     final baseSize = current.fontSize ?? fallbackFontSize;
     final nextFontSize = sanitized.fontSizeScale != null
         ? (baseSize * sanitized.fontSizeScale!).clamp(minFontSize, maxFontSize)
@@ -653,7 +659,9 @@ final class _RichInlineMarkdownState extends State<RichInlineMarkdown> {
       final smallSanitized = SanitizedInlineStyle(
         color: parsed.color ?? secondaryInk,
         opacity: parsed.opacity,
-        fontSizeScale: parsed.fontSizeScale ?? 0.84,
+        fontSizeScale:
+            parsed.fontSizeScale ??
+            RichInlineCapabilities.defaultSmallFontSizeScale,
         letterSpacingPx: parsed.letterSpacingPx,
       );
       return TextSpan(

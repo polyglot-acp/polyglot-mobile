@@ -124,13 +124,19 @@ SanitizedInlineStyle parseSanitizedInlineStyle(
       case 'opacity':
         final parsed = double.tryParse(val);
         if (parsed != null && parsed.isFinite) {
-          opacity = parsed.clamp(0.25, 1.0);
+          opacity = parsed.clamp(
+            RichInlineCapabilities.minOpacity,
+            RichInlineCapabilities.maxOpacity,
+          );
         }
       case 'font-size':
         final match = _emSizeRe.firstMatch(val);
         final parsed = match != null ? double.tryParse(match.group(1)!) : null;
         if (parsed != null && parsed.isFinite) {
-          fontSizeScale = parsed.clamp(0.75, 1.35);
+          fontSizeScale = parsed.clamp(
+            RichInlineCapabilities.minFontSizeScale,
+            RichInlineCapabilities.maxFontSizeScale,
+          );
         }
       case 'letter-spacing':
         if (val == '0' || val == '+0' || val == '-0') {
@@ -141,7 +147,10 @@ SanitizedInlineStyle parseSanitizedInlineStyle(
               ? double.tryParse(match.group(1)!)
               : null;
           if (parsed != null && parsed.isFinite) {
-            letterSpacingPx = parsed.clamp(-0.5, 3.0);
+            letterSpacingPx = parsed.clamp(
+              RichInlineCapabilities.minLetterSpacingPx,
+              RichInlineCapabilities.maxLetterSpacingPx,
+            );
           }
         }
       default:
@@ -161,9 +170,17 @@ SanitizedInlineStyle parseSanitizedInlineStyle(
 /// Returns `true` when an allowlisted `<span>` requests the gentle shimmer
 /// effect via `data-effect="shimmer"` or `data-shimmer="iridescent"`.
 bool isShimmerSpanAttributes(Map<String, String> attributes) {
-  final effect = attributes['data-effect']?.trim().toLowerCase() ?? '';
-  if (effect == 'shimmer') return true;
-  final shimmer = attributes['data-shimmer']?.trim().toLowerCase() ?? '';
+  final effect =
+      attributes[RichInlineCapabilities.shimmerEffectAttribute]
+          ?.trim()
+          .toLowerCase() ??
+      '';
+  if (effect == RichInlineCapabilities.shimmerEffectValue) return true;
+  final shimmer =
+      attributes[RichInlineCapabilities.shimmerLegacyAttribute]
+          ?.trim()
+          .toLowerCase() ??
+      '';
   return shimmer.isNotEmpty &&
       shimmer != 'false' &&
       shimmer != 'none' &&

@@ -371,6 +371,29 @@ extension LocalAcpdRuntime on LocalAcpdService {
       if (_disposed || !isAvailable) break;
       try {
         final mcpServers = await _resolveMcpServers(rec.sessionId);
+        _hookPipeline.seedSeenCompactions(
+          rec.sessionId,
+          _extractCompletedCompactionIds(rec.entries),
+        );
+        _hookPipeline.seedSeenProviderHandoffs(
+          rec.sessionId,
+          _extractProviderHandoffIds(rec.entries),
+        );
+        final lifecycleResult = await _hookPipeline.runSessionHydrate(
+          SessionLifecycleContext(
+            sessionId: rec.sessionId,
+            agentId: rec.agentId,
+            workspacePath: rec.workspacePath,
+            projectId: rec.projectId,
+            supportsSystemPrompt: false,
+          ),
+        );
+        final hookSubscriptions = _hookPipeline
+            .collectProtocolSubscriptionsJson();
+        final hookSystemPromptText =
+            MobileSessionHookPipeline.formatContextEnvelope(
+              lifecycleResult.systemPromptBlocks,
+            );
         final hydratedModelId = LocalAcpdService._extractModelIdFromRawConfigOptions(
           rec.configOptions,
         );
@@ -384,6 +407,18 @@ extension LocalAcpdRuntime on LocalAcpdService {
         );
         if (mcpServers.isNotEmpty) {
           hydratePayload['mcpServers'] = mcpServers;
+        }
+        if (hookSystemPromptText.isNotEmpty) {
+          hydratePayload['systemPrompt'] = <String, Object?>{
+            'mode': 'append',
+            'text': hookSystemPromptText,
+          };
+        }
+        if (lifecycleResult.envOverrides.isNotEmpty) {
+          hydratePayload['envOverrides'] = lifecycleResult.envOverrides;
+        }
+        if (hookSubscriptions.isNotEmpty) {
+          hydratePayload['hookSubscriptions'] = hookSubscriptions;
         }
         final env = HubEnvelope(
           type: LocalHubMessageType.sessionHydrate,
@@ -414,6 +449,16 @@ extension LocalAcpdRuntime on LocalAcpdService {
         _upsertLocalNodeSession(header);
         hydrated++;
       } catch (err) {
+        unawaited(
+          _hookPipeline.runSessionEnd(
+            SessionEndHookContext(
+              sessionId: rec.sessionId,
+              agentId: rec.agentId,
+              workspacePath: rec.workspacePath,
+              projectId: rec.projectId,
+            ),
+          ),
+        );
         PdaDiagnosticsLog.instance.warn(
           'local',
           'Failed hydrating local session ${rec.sessionId}: $err',
@@ -556,6 +601,11 @@ extension LocalAcpdRuntime on LocalAcpdService {
               payload: parsed.payload,
             );
 
+      if (env.type == HubMessageType.hostHookInvoke) {
+        unawaited(_handleHostHookInvoke(env));
+        return;
+      }
+
       final corrId = env.correlationId;
       if (corrId != null && corrId.isNotEmpty) {
         final pending = _pendingRpcs[corrId];
@@ -603,6 +653,7 @@ extension LocalAcpdRuntime on LocalAcpdService {
       }
 
       _trackIdleLifecycleFromEnvelope(env);
+      _observeHookLifecycleFromEnvelope(env);
 
       if (env.type == HubMessageType.nodeInventory) {
         final payload = env.payload;
@@ -650,4 +701,249 @@ extension LocalAcpdRuntime on LocalAcpdService {
     }
   }
 
+  MobileSessionHookPipeline _buildDefaultHookPipeline() =>
+      MobileSessionHookPipeline(
+        runners: <LifecycleHookRunner>[
+          MobileCapabilityBootstrapHook(
+            mountedMcpServerNamesProvider: _resolveMountedMcpServerNames,
+            hasExistingTranscriptProvider: _hasExistingTranscriptForSession,
+          ),
+        ],
+      );
+
+  void _cacheResolvedMcpServerNames(List<Map<String, Object?>> servers) {
+    if (servers.isEmpty) return;
+    final names = <String>[];
+    final seen = <String>{};
+    for (final server in servers) {
+      final raw = (server['name'] as String?)?.trim() ?? '';
+      if (raw.isEmpty || !seen.add(raw)) continue;
+      names.add(raw);
+    }
+    if (names.isNotEmpty) {
+      _lastResolvedMcpServerNames = List<String>.unmodifiable(names);
+    }
+  }
+
+  List<String> _resolveMountedMcpServerNames() {
+    final provider = _mountedMcpServerNamesProvider;
+    if (provider != null) {
+      final provided = provider();
+      if (provided.isNotEmpty) return provided;
+    }
+    if (_lastResolvedMcpServerNames.isNotEmpty) {
+      return _lastResolvedMcpServerNames;
+    }
+    return MobileCapabilityBootstrapHook.defaultMcpServerNames;
+  }
+
+  bool _hasExistingTranscriptForSession(String sessionId) {
+    final rec = _sessionStore.records[sessionId];
+    if (rec != null && rec.entries.isNotEmpty) return true;
+    final sessions = _localNode?.sessions;
+    if (sessions != null) {
+      for (final s in sessions) {
+        if (s.id == sessionId && s.entryCount > 0) return true;
+      }
+    }
+    return false;
+  }
+
+  static List<String> _extractCompletedCompactionIds(
+    List<Map<String, Object?>> entries,
+  ) {
+    final ids = <String>[];
+    for (final entry in entries) {
+      if (entry['type'] != 'compaction') continue;
+      if (!isMainlineRawTranscriptEntry(entry)) continue;
+      final status = (entry['status'] as String?)?.trim().toLowerCase() ?? '';
+      if (status != 'completed') continue;
+      final id = (entry['id'] as String?)?.trim() ?? '';
+      if (id.isNotEmpty) {
+        ids.add(id);
+      }
+    }
+    return ids;
+  }
+
+  static List<String> _extractProviderHandoffIds(
+    List<Map<String, Object?>> entries,
+  ) {
+    final ids = <String>[];
+    for (final entry in entries) {
+      if (entry['type'] != 'provider_handoff') continue;
+      if (!isMainlineRawTranscriptEntry(entry)) continue;
+      if (!_isEffectiveProviderHandoff(entry)) continue;
+      final id = (entry['id'] as String?)?.trim() ?? '';
+      if (id.isNotEmpty) {
+        ids.add(id);
+      }
+    }
+    return ids;
+  }
+
+  static bool _isEffectiveProviderHandoff(Map<String, Object?> entry) {
+    final fromAgent = (entry['fromAgentId'] as String?)?.trim() ?? '';
+    final toAgent = (entry['toAgentId'] as String?)?.trim() ?? '';
+    if (toAgent.isEmpty) return false;
+    return fromAgent != toAgent;
+  }
+
+  void _observeHookLifecycleFromEnvelope(HubEnvelope env) {
+    final headerRaw = env.payload['header'];
+    final headerMap = headerRaw is Map
+        ? headerRaw.map((k, v) => MapEntry(k.toString(), v))
+        : const <String, Object?>{};
+    var sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
+    if (sessionId.isEmpty) {
+      sessionId = (headerMap['id'] as String?)?.trim() ?? '';
+    }
+    if (sessionId.isEmpty) return;
+
+    if (env.type == HubMessageType.sessionSnapshot) {
+      final rawEntries = env.payload['entries'];
+      final entries = <Map<String, Object?>>[];
+      if (rawEntries is List) {
+        for (final raw in rawEntries) {
+          if (raw is Map) {
+            entries.add(raw.map((k, v) => MapEntry(k.toString(), v)));
+          }
+        }
+      }
+      _hookPipeline.notifySnapshotResync(
+        sessionId,
+        completedCompactionIds: _extractCompletedCompactionIds(entries),
+        providerHandoffIds: _extractProviderHandoffIds(entries),
+        hasTranscript: entries.isNotEmpty,
+      );
+      return;
+    }
+
+    if (env.type != HubMessageType.sessionDelta) return;
+    final ops = env.payload['ops'];
+    if (ops is! List) return;
+
+    for (final rawOp in ops) {
+      if (rawOp is! Map) continue;
+      final op = (rawOp['op'] as String?)?.trim() ?? '';
+      if (op != 'entry_append' && op != 'entry_update') continue;
+      final rawEntry = rawOp['entry'];
+      if (rawEntry is! Map) continue;
+      final entryMap = rawEntry.map((k, v) => MapEntry(k.toString(), v));
+      if (!isMainlineRawTranscriptEntry(entryMap)) continue;
+      final opEntryId = (rawOp['entryId'] as String?)?.trim() ?? '';
+      final rawEntryId = opEntryId.isNotEmpty
+          ? opEntryId
+          : ((entryMap['id'] as String?)?.trim() ?? '');
+
+      final entryType = entryMap['type'];
+      if (entryType == 'compaction') {
+        final entryStatus =
+            (entryMap['status'] as String?)?.trim().toLowerCase() ?? '';
+        if (entryStatus == 'completed') {
+          _hookPipeline.notifyCompactionCompleted(
+            sessionId,
+            compactionEntryId: rawEntryId.isNotEmpty ? rawEntryId : null,
+          );
+        }
+      } else if (entryType == 'provider_handoff' &&
+          _isEffectiveProviderHandoff(entryMap)) {
+        _hookPipeline.notifyProviderSwitched(
+          sessionId,
+          handoffEntryId: rawEntryId.isNotEmpty ? rawEntryId : null,
+        );
+      }
+    }
+  }
+
+  Future<void> _handleHostHookInvoke(HubEnvelope env) async {
+    HostHookInvokePayload? invoke;
+    Object? parseError;
+    try {
+      invoke = HostHookInvokePayload.tryFromJson(env.payload);
+    } catch (err) {
+      parseError = err;
+    }
+
+    if (invoke == null) {
+      PdaDiagnosticsLog.instance.warn(
+        'local',
+        'Malformed host.hook.invoke payload'
+            '${parseError != null ? ': $parseError' : ''}',
+      );
+      final rawInvocationRaw = env.payload['invocationId'];
+      final rawSessionRaw = env.payload['sessionId'];
+      final rawInvocationId = rawInvocationRaw is String
+          ? rawInvocationRaw.trim()
+          : '';
+      final rawSessionId = rawSessionRaw is String ? rawSessionRaw.trim() : '';
+      if (rawInvocationId.isNotEmpty &&
+          rawSessionId.isNotEmpty &&
+          !_disposed &&
+          isAvailable) {
+        final rawEventWire = env.payload['event'];
+        final rawPolicyWire = env.payload['failurePolicy'];
+        final rawEvent = ProtocolHookEvent.fromWire(
+          rawEventWire is String ? rawEventWire : null,
+        );
+        final rawPolicy = HookFailurePolicy.fromWire(
+          rawPolicyWire is String ? rawPolicyWire : null,
+        );
+        final fallback = HostHookResultPayload(
+          invocationId: rawInvocationId,
+          sessionId: rawSessionId,
+          action: rawPolicy == HookFailurePolicy.failClosed
+              ? (rawEvent == ProtocolHookEvent.onPermissionRequest
+                    ? HookAction.deny
+                    : HookAction.reject)
+              : (rawEvent == ProtocolHookEvent.onPermissionRequest
+                    ? HookAction.ask
+                    : HookAction.continueAction),
+          error:
+              parseError?.toString() ?? 'Malformed host.hook.invoke payload',
+        );
+        sendEnvelope(
+          HubEnvelope(
+            type: HubMessageType.hostHookResult,
+            nodeId: kLocalPhoneNodeId,
+            correlationId: env.id.isNotEmpty ? env.id : null,
+            payload: fallback.toJson(),
+          ),
+        );
+      }
+      return;
+    }
+
+    HostHookResultPayload result;
+    try {
+      result = await _hookPipeline.evaluateProtocolHook(invoke);
+    } catch (err) {
+      PdaDiagnosticsLog.instance.warn(
+        'local',
+        'Hook pipeline failed for ${invoke.event.wireValue}: $err',
+      );
+      result = HostHookResultPayload(
+        invocationId: invoke.invocationId,
+        sessionId: invoke.sessionId,
+        action: invoke.failurePolicy == HookFailurePolicy.failClosed
+            ? (invoke.event == ProtocolHookEvent.onPermissionRequest
+                  ? HookAction.deny
+                  : HookAction.reject)
+            : (invoke.event == ProtocolHookEvent.onPermissionRequest
+                  ? HookAction.ask
+                  : HookAction.continueAction),
+        error: err.toString(),
+      );
+    }
+
+    if (_disposed || !isAvailable) return;
+    sendEnvelope(
+      HubEnvelope(
+        type: HubMessageType.hostHookResult,
+        nodeId: kLocalPhoneNodeId,
+        correlationId: env.id.isNotEmpty ? env.id : null,
+        payload: result.toJson(),
+      ),
+    );
+  }
 }
