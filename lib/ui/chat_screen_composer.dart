@@ -16,6 +16,7 @@ extension _ChatScreenComposer on _ChatScreenState {
     required bool isRoomMode,
     required RoomStyle roomStyle,
     List<Widget> topAccessorySlots = const <Widget>[],
+    Widget? singularitySlot,
   }) {
     final colors = context.colors;
     final inSideBranch = replyBranch != null;
@@ -166,6 +167,7 @@ extension _ChatScreenComposer on _ChatScreenState {
         hasNodeAgents: hasNodeAgents,
       ),
       topAccessorySlots: accessories,
+      singularitySlot: singularitySlot,
       onHeightChanged: (height) {
         if (!mounted || (height - _dockHeight).abs() <= 1.0) return;
         _updateState(() => _dockHeight = height);

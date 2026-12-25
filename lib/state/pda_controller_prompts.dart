@@ -555,6 +555,15 @@ extension PdaControllerPrompts on PdaController {
     await _settingsStore.save(_settings);
   }
 
+  /// Toggles the Spatial Workspace (Sky Islands) floating physics layer and
+  /// cross-session Singularity stash on `ChatScreen`.
+  Future<void> setSpatialWorkspaceEnabled(bool enabled) async {
+    if (_settings.spatialWorkspaceEnabled == enabled) return;
+    _settings = _settings.copyWith(spatialWorkspaceEnabled: enabled);
+    _notifySettingsChanged();
+    await _settingsStore.save(_settings);
+  }
+
   /// Toggles the app-wide default display visibility of model chain-of-thought
   /// (`thought` / `agent_thought`) blocks for sessions without an explicit
   /// per-session override.

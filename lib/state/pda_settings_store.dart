@@ -196,6 +196,7 @@ final class PdaSettings {
     this.voiceSttModel = kVoiceSttModelQwen3AsrFlash,
     this.voiceSttCustomEndpoint = '',
     this.voiceCacheMaxMb = kDefaultVoiceCacheMaxMb,
+    this.spatialWorkspaceEnabled = true,
   }) : showChainOfThoughtOverride = showChainOfThought;
 
   static const String uiModeRoom = 'room';
@@ -315,6 +316,9 @@ final class PdaSettings {
       voiceCacheMaxMb: json['voiceCacheMaxMb'] is num
           ? (json['voiceCacheMaxMb']! as num).round().clamp(50, 4096)
           : kDefaultVoiceCacheMaxMb,
+      spatialWorkspaceEnabled: json['spatialWorkspaceEnabled'] is bool
+          ? json['spatialWorkspaceEnabled']! as bool
+          : true,
     );
   }
 
@@ -386,6 +390,10 @@ final class PdaSettings {
 
   /// Sliding-window local voice cache budget in MiB (default 500 MiB).
   final int voiceCacheMaxMb;
+
+  /// Enables the 2D Spatial Workspace (Sky Islands floating capsules &
+  /// Singularity stash) on `ChatScreen`. Defaults to `true`.
+  final bool spatialWorkspaceEnabled;
 
   /// Returns a copy switched to global [mode] (`'room'` or `'studio'`).
   ///
@@ -578,6 +586,7 @@ final class PdaSettings {
     String? voiceSttModel,
     String? voiceSttCustomEndpoint,
     int? voiceCacheMaxMb,
+    bool? spatialWorkspaceEnabled,
   }) => PdaSettings(
     serverUrl: serverUrl ?? this.serverUrl,
     token: token ?? this.token,
@@ -604,6 +613,8 @@ final class PdaSettings {
     voiceSttCustomEndpoint:
         voiceSttCustomEndpoint ?? this.voiceSttCustomEndpoint,
     voiceCacheMaxMb: voiceCacheMaxMb ?? this.voiceCacheMaxMb,
+    spatialWorkspaceEnabled:
+        spatialWorkspaceEnabled ?? this.spatialWorkspaceEnabled,
   );
 
   PdaSettings clearPairing() => copyWith(
@@ -638,6 +649,7 @@ final class PdaSettings {
     if (voiceSttCustomEndpoint.trim().isNotEmpty)
       'voiceSttCustomEndpoint': voiceSttCustomEndpoint.trim(),
     'voiceCacheMaxMb': voiceCacheMaxMb,
+    'spatialWorkspaceEnabled': spatialWorkspaceEnabled,
   };
 }
 
