@@ -9,6 +9,7 @@ import 'package:polyglot_mobile/state/pda_settings_store.dart';
 import 'package:polyglot_mobile/state/pda_voice_secret_store.dart';
 import 'package:polyglot_mobile/ui/chat_screen.dart';
 import 'package:polyglot_mobile/ui/widgets/approval_sheet_card.dart';
+import 'package:polyglot_mobile/ui/widgets/chat_floating_header.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import 'support/fake_audio_bridge.dart';
@@ -273,14 +274,33 @@ void main() {
         expect(decided, hasLength(1));
         expect(escalated, isEmpty);
 
-        // 3. Light horizontal flick -> Enable Bypass + approve.
+        // 3. Mid-drag approvalId change invalidates active flick (anti-TOCTOU).
+        final gesture = await tester.startGesture(tester.getCenter(heroFinder));
+        await gesture.moveBy(const Offset(60, 0));
+        await tester.pump();
+        await tester.pumpWidget(
+          _wrapCard(
+            ApprovalSheetCard(
+              request: _permissionRequest(id: 'perm-2'),
+              pendingCount: 1,
+              onDecide: decided.add,
+              onEnableBypassAndDecide: escalated.add,
+            ),
+          ),
+        );
+        await gesture.up();
+        await tester.pumpAndSettle();
+        expect(decided, hasLength(1));
+        expect(escalated, isEmpty);
+
+        // 4. Light horizontal flick -> Enable Bypass + approve.
         await tester.fling(heroFinder, const Offset(72, 0), 600);
         await tester.pumpAndSettle();
         expect(escalated, hasLength(1));
         expect(escalated.single.kind, 'permission_selected');
         expect(escalated.single.optionId, 'opt_always');
 
-        // 4. Secondary Allow Once, Deny, and Cancel actions remain lower-weight & functional.
+        // 5. Secondary Allow Once, Deny, and Cancel actions remain lower-weight & functional.
         await tester.tap(
           find.byKey(const ValueKey<String>('approval-secondary-opt_once')),
         );
@@ -338,13 +358,12 @@ void main() {
             // pumpAndSettle verifies zero idle tickers in addition to layout.
             await tester.pumpAndSettle();
             expect(tester.takeException(), isNull);
+            final visibleBottom =
+                kNarrowPhoneViewport.height - viewInsets.bottom;
             final qRect = tester.getRect(find.byType(ApprovalSheetCard));
             expect(qRect.left, greaterThanOrEqualTo(0));
             expect(qRect.right, lessThanOrEqualTo(kNarrowPhoneViewport.width));
-            expect(
-              qRect.bottom,
-              lessThanOrEqualTo(kNarrowPhoneViewport.height),
-            );
+            expect(qRect.bottom, lessThanOrEqualTo(visibleBottom));
 
             await tester.pumpWidget(
               _wrapCard(
@@ -362,10 +381,7 @@ void main() {
             final pRect = tester.getRect(find.byType(ApprovalSheetCard));
             expect(pRect.left, greaterThanOrEqualTo(0));
             expect(pRect.right, lessThanOrEqualTo(kNarrowPhoneViewport.width));
-            expect(
-              pRect.bottom,
-              lessThanOrEqualTo(kNarrowPhoneViewport.height),
-            );
+            expect(pRect.bottom, lessThanOrEqualTo(visibleBottom));
           }
         }
       },
@@ -457,6 +473,74 @@ void main() {
             .single;
         expect(configEnv.payload['configId'], 'mode');
         expect(configEnv.payload['value'], 'bypass-permissions');
+
+        // R1 regression: inside ChatScreen (Studio mode) with 300dp IME open
+        // and tall structured question + Other input expanded, ApprovalSheetCard
+        // stays strictly below ChatFloatingHeader and above the keyboard.
+        controller.mirrorStore.handleSessionSnapshot(
+          wireSnapshotEnvelope(
+            nodeId: kLocalPhoneNodeId,
+            sessionId: sid,
+            seq: 3,
+            status: 'needs_permission',
+            extraPayload: <String, Object?>{
+              'pendingApprovals': <Map<String, Object?>>[
+                _multiQuestionRequest(id: 'elicit-ime-1')
+                    .toJson()
+                    ..['nodeId'] = kLocalPhoneNodeId
+                    ..['sessionId'] = sid,
+              ],
+            },
+          ),
+        );
+        const imeInsets = EdgeInsets.only(bottom: 300);
+        const safePadding = EdgeInsets.only(top: 44, bottom: 24);
+        await tester.pumpWidget(
+          PolyglotWindowScope(
+            isWindowFocused: true,
+            glowEnabled: false,
+            fileIconThemeId: 'catppuccin',
+            accentId: 'supernova',
+            child: MaterialApp(
+              theme: buildPolyglotTheme(
+                brightness: Brightness.dark,
+                accentId: 'supernova',
+              ),
+              builder: (context, child) => MediaQuery(
+                data: MediaQuery.of(context).copyWith(
+                  size: kNarrowPhoneViewport,
+                  padding: safePadding,
+                  viewPadding: safePadding,
+                  viewInsets: imeInsets,
+                ),
+                child: child!,
+              ),
+              home: ChatScreen(
+                controller: controller,
+                nodeId: kLocalPhoneNodeId,
+                sessionId: sid,
+              ),
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 250));
+        await tester.ensureVisible(find.text('Other…'));
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.tap(find.text('Other…'));
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(tester.takeException(), isNull);
+        expect(
+          find.byKey(const ValueKey<String>('approval-question-input-target')),
+          findsOneWidget,
+        );
+
+        final headerRect = tester.getRect(find.byType(ChatFloatingHeader));
+        final cardRect = tester.getRect(find.byType(ApprovalSheetCard));
+        expect(cardRect.top, greaterThanOrEqualTo(headerRect.bottom));
+        expect(
+          cardRect.bottom,
+          lessThanOrEqualTo(kNarrowPhoneViewport.height - imeInsets.bottom),
+        );
       },
     );
   });

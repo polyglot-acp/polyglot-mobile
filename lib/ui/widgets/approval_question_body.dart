@@ -94,10 +94,8 @@ final class _ApprovalQuestionBodyState extends State<ApprovalQuestionBody> {
         () => TextEditingController()..addListener(_onInputChanged),
       );
 
-  FocusNode _focusNodeFor(String questionId) => _otherFocusNodes.putIfAbsent(
-    questionId,
-    () => FocusNode()..addListener(_onInputChanged),
-  );
+  FocusNode _focusNodeFor(String questionId) =>
+      _otherFocusNodes.putIfAbsent(questionId, FocusNode.new);
 
   void _syncControllers() {
     for (final q in _prompt.questions) {
@@ -121,9 +119,7 @@ final class _ApprovalQuestionBodyState extends State<ApprovalQuestionBody> {
     }
     _otherControllers.clear();
     for (final f in _otherFocusNodes.values) {
-      f
-        ..removeListener(_onInputChanged)
-        ..dispose();
+      f.dispose();
     }
     _otherFocusNodes.clear();
   }

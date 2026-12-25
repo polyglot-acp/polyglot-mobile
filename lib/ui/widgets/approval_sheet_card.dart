@@ -37,7 +37,7 @@ final class ApprovalSheetCard extends StatelessWidget {
     required this.onDecide,
     this.onEnableBypassAndDecide,
     this.pendingCount = 1,
-    this.margin = EdgeInsets.zero,
+    this.maxHeight,
   });
 
   final HubRemoteApprovalRequest request;
@@ -48,7 +48,10 @@ final class ApprovalSheetCard extends StatelessWidget {
   /// (e.g., session is already in bypass mode), the hero stays single-action.
   final void Function(HubApprovalOutcome outcome)? onEnableBypassAndDecide;
   final int pendingCount;
-  final EdgeInsetsGeometry margin;
+
+  /// Optional viewport-aware maximum height supplied by hosts mounted inside
+  /// a [Scaffold] body (where Flutter strips `MediaQuery.viewInsets.bottom`).
+  final double? maxHeight;
 
   @override
   Widget build(BuildContext context) {
@@ -57,34 +60,32 @@ final class ApprovalSheetCard extends StatelessWidget {
     final media = MediaQuery.of(context);
     final usableHeight =
         media.size.height - media.viewInsets.bottom - media.padding.vertical;
-    final maxIslandHeight = (usableHeight * 0.48).clamp(180.0, 380.0);
+    final maxIslandHeight =
+        maxHeight ?? (usableHeight * 0.48).clamp(160.0, 380.0);
 
     return Semantics(
       liveRegion: true,
       label: isQuestion ? 'Input Requested' : 'Permission Required',
-      child: Padding(
-        padding: margin,
-        child: _AltitudeTwoIslandSurface(
-          accentColor: colors.accentPrimary,
-          maxHeight: maxIslandHeight,
-          child: Padding(
-            padding: const EdgeInsets.all(kApprovalIslandPadding),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _buildHeader(colors, isQuestion: isQuestion),
-                const SizedBox(height: 8),
-                Flexible(
-                  child: isQuestion
-                      ? ApprovalQuestionBody(
-                          request: request,
-                          onDecide: onDecide,
-                        )
-                      : _buildPermissionBody(context, colors),
-                ),
-              ],
-            ),
+      child: _AltitudeTwoIslandSurface(
+        accentColor: colors.accentPrimary,
+        maxHeight: maxIslandHeight,
+        child: Padding(
+          padding: const EdgeInsets.all(kApprovalIslandPadding),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _buildHeader(colors, isQuestion: isQuestion),
+              const SizedBox(height: 8),
+              Flexible(
+                child: isQuestion
+                    ? ApprovalQuestionBody(
+                        request: request,
+                        onDecide: onDecide,
+                      )
+                    : _buildPermissionBody(context, colors),
+              ),
+            ],
           ),
         ),
       ),
@@ -182,6 +183,7 @@ final class ApprovalSheetCard extends StatelessWidget {
         if (heroOption != null) ...[
           _BypassEscalationHeroButton(
             key: const ValueKey<String>('approval-allow-always-hero'),
+            approvalId: request.approvalId,
             label: heroOption.name.trim().isNotEmpty
                 ? heroOption.name.trim()
                 : 'Allow Always',
@@ -390,11 +392,13 @@ final class _IslandRimPainter extends CustomPainter {
 final class _BypassEscalationHeroButton extends StatefulWidget {
   const _BypassEscalationHeroButton({
     super.key,
+    required this.approvalId,
     required this.label,
     required this.onTapAllow,
     this.onFlickEnableBypass,
   });
 
+  final String approvalId;
   final String label;
   final VoidCallback onTapAllow;
   final VoidCallback? onFlickEnableBypass;
@@ -411,6 +415,7 @@ final class _BypassEscalationHeroButtonState
   double _dragOffset = 0.0;
   double _snapStartOffset = 0.0;
   bool _crossedThreshold = false;
+  bool _dragInvalidated = false;
 
   bool get _canEscalate => widget.onFlickEnableBypass != null;
 
@@ -426,7 +431,12 @@ final class _BypassEscalationHeroButtonState
   @override
   void didUpdateWidget(covariant _BypassEscalationHeroButton oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!_canEscalate && (_dragOffset != 0.0 || _crossedThreshold)) {
+    if (oldWidget.approvalId != widget.approvalId) {
+      _snapController.stop();
+      _dragOffset = 0.0;
+      _crossedThreshold = false;
+      _dragInvalidated = true;
+    } else if (!_canEscalate && (_dragOffset != 0.0 || _crossedThreshold)) {
       _snapController.stop();
       _dragOffset = 0.0;
       _crossedThreshold = false;
@@ -465,13 +475,14 @@ final class _BypassEscalationHeroButtonState
   }
 
   void _handleDragStart(DragStartDetails details) {
+    _dragInvalidated = false;
     if (_snapController.isAnimating) {
       _snapController.stop();
     }
   }
 
   void _handleDragUpdate(DragUpdateDetails details) {
-    if (!_canEscalate) return;
+    if (!_canEscalate || _dragInvalidated) return;
     final next = (_dragOffset + details.delta.dx).clamp(
       0.0,
       _kMaxFlickVisualDrag,
@@ -487,7 +498,10 @@ final class _BypassEscalationHeroButtonState
   }
 
   void _handleDragEnd(DragEndDetails details) {
-    if (!_canEscalate) return;
+    if (!_canEscalate || _dragInvalidated) {
+      _dragInvalidated = false;
+      return;
+    }
     final velocity = details.primaryVelocity ?? 0.0;
     final triggered =
         _dragOffset >= _kFlickDistanceThreshold ||
