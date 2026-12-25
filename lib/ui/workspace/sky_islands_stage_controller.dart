@@ -100,7 +100,33 @@ final class SkyIslandsStageController extends ChangeNotifier {
 
   bool get isScrollLocked => _handoffPointerId != null;
   int get collectedCardCount => singularity.totalCardCount;
+  int get activeFloatingCount =>
+      islands.where((body) => !body.isAbsorbing).length;
+  int get activeFloatingCardCount => islands
+      .where((body) => !body.isAbsorbing)
+      .fold<int>(0, (sum, body) => sum + body.groupSize);
   bool get deckOpen => singularity.deckOpen;
+
+  /// Dynamic viewport-aware capacity of capsules fitting cleanly in the upper
+  /// half (~50–55%) of the usable physics stage above the composer dock.
+  int get maxUpperHalfStageCapacity {
+    final effectiveSize =
+        stageSize.isEmpty ? const Size(390, 844) : stageSize;
+    return SkyIslandsSingularityGeometry.computeUpperHalfStageCapacity(
+      stageSize: effectiveSize,
+      safePadding: safePadding,
+      bottomDockHeight: bottomDockHeight,
+    );
+  }
+
+  /// Remaining open upper-half stage slots after subtracting currently
+  /// floating (non-absorbing) bodies.
+  int get remainingEjectSlots =>
+      math.max(0, maxUpperHalfStageCapacity - activeFloatingCount);
+
+  /// Number of stashed entries that the next `全部喷出` click will eject.
+  int get nextSalvoEjectCount =>
+      math.min(singularity.store.entryCount, remainingEjectSlots);
 
   GlobalKey slotKeyForCard(String cardId) =>
       _timelineSlotKeys.putIfAbsent(cardId, GlobalKey.new);
@@ -130,14 +156,18 @@ final class SkyIslandsStageController extends ChangeNotifier {
       engine.setWarmAccent(nextWarmAccent);
     }
     if (nextFocusAccent != null) focusAccent = nextFocusAccent;
-    if (layoutChanged && islands.isNotEmpty) {
+    if (layoutChanged && (islands.isNotEmpty || singularity.deckOpen)) {
       final responsiveW = SkyIslandBody.compactWidthForViewport(size.width);
       for (final island in islands) {
         island.compactWidth = responsiveW;
       }
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!_disposed && islands.isNotEmpty) {
+        if (_disposed) return;
+        if (islands.isNotEmpty) {
           _ensureTickerRunning();
+        }
+        if (singularity.deckOpen) {
+          notifyListeners();
         }
       });
     }
@@ -167,7 +197,9 @@ final class SkyIslandsStageController extends ChangeNotifier {
 
   void _onStoreChanged() {
     if (_disposed || _suppressStoreCallbacks) return;
-    if (singularity.store.isEmpty && singularity.deckOpen) {
+    if (singularity.store.isEmpty &&
+        activeFloatingCount == 0 &&
+        singularity.deckOpen) {
       singularity.deckOpen = false;
     }
     _bumpMembership();
@@ -738,23 +770,33 @@ final class SkyIslandsStageController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Launches all entries in the Singularity Deck as a choreographed 75ms
-  /// White-Hole Jet salvo that self-organizes into a neat column -> matrix.
+  /// Launches up to [remainingEjectSlots] entries from the Singularity Deck
+  /// as a choreographed 75ms White-Hole Jet salvo filling the upper half
+  /// (~50–55%) of the usable physics stage, leaving excess items safely in
+  /// the Black Hole (`◉ N`).
   void ejectAllFromSingularity() {
-    if (singularity.store.isEmpty) return;
+    final budget = nextSalvoEjectCount;
+    if (budget <= 0 || singularity.store.isEmpty) return;
     _salvoTimer?.cancel();
     _salvoTimer = null;
     singularity.deckOpen = false;
+    var remainingToLaunch = budget;
     whiteHoleJetPopLatest();
-    if (singularity.store.isEmpty) return;
+    remainingToLaunch--;
+    if (remainingToLaunch <= 0 || singularity.store.isEmpty) return;
     _salvoTimer = Timer.periodic(const Duration(milliseconds: 75), (timer) {
-      if (_disposed || singularity.store.isEmpty) {
+      if (_disposed ||
+          remainingToLaunch <= 0 ||
+          singularity.store.isEmpty) {
         timer.cancel();
         if (identical(_salvoTimer, timer)) _salvoTimer = null;
         return;
       }
       whiteHoleJetPopLatest();
-      if (_disposed || singularity.store.isEmpty) {
+      remainingToLaunch--;
+      if (_disposed ||
+          remainingToLaunch <= 0 ||
+          singularity.store.isEmpty) {
         timer.cancel();
         if (identical(_salvoTimer, timer)) _salvoTimer = null;
       }

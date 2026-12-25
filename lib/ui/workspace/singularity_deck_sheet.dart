@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:material_ui/material_ui.dart';
@@ -32,6 +33,9 @@ final class SingularityDeckSheet extends StatefulWidget {
     required this.onQuoteCards,
     required this.onClearAll,
     required this.onClose,
+    this.floatingCount = 0,
+    this.remainingEjectSlots,
+    this.onVacuumAllFloating,
     this.onOpenNewSession,
     this.creatingNewSession = false,
     this.onCopyMarkdown,
@@ -49,6 +53,9 @@ final class SingularityDeckSheet extends StatefulWidget {
   final ValueChanged<List<WorkspaceCardItem>> onQuoteCards;
   final VoidCallback onClearAll;
   final VoidCallback onClose;
+  final int floatingCount;
+  final int? remainingEjectSlots;
+  final VoidCallback? onVacuumAllFloating;
   final VoidCallback? onOpenNewSession;
   final bool creatingNewSession;
   final VoidCallback? onCopyMarkdown;
@@ -91,11 +98,39 @@ final class _SingularityDeckSheetState extends State<SingularityDeckSheet> {
     final surface = widget.surface;
     final isDark = widget.isDark;
     final totalCards = items.fold<int>(0, (sum, item) => sum + item.groupSize);
+    final floatingCount = widget.floatingCount;
     final ordered = items.reversed.toList(growable: false);
-    final sheetBg = Color.alphaBlend(
-      surface.cardSurface.withValues(alpha: 0.98),
-      surface.paperBackground,
+    final stashedEntries = items.length;
+    final effectiveRemaining = widget.remainingEjectSlots ?? stashedEntries;
+    final ejectableCount = math.min(
+      stashedEntries,
+      math.max(0, effectiveRemaining),
     );
+    final canEject = ejectableCount > 0;
+    final ejectLabel = !canEject
+        ? '舞台已满'
+        : ejectableCount < stashedEntries
+            ? '喷出 $ejectableCount 条'
+            : '全部喷出';
+    final showVacuum =
+        floatingCount > 0 && widget.onVacuumAllFloating != null;
+    final headerTitle = totalCards > 0
+        ? '视界抽屉 · $totalCards 条上下文'
+        : floatingCount > 0
+            ? '视界抽屉 · 舞台悬浮 $floatingCount 张'
+            : '视界抽屉 · 0 条上下文';
+    final sheetBg = isDark
+        ? Color.alphaBlend(
+            surface.inkPrimary.withValues(alpha: 0.045),
+            Color.alphaBlend(
+              surface.cardSurface.withValues(alpha: 0.99),
+              surface.paperBackground,
+            ),
+          )
+        : Color.alphaBlend(
+            surface.cardSurface.withValues(alpha: 0.99),
+            surface.paperBackground,
+          );
 
     return Container(
       key: const ValueKey<String>('singularity-deck-sheet'),
@@ -103,17 +138,23 @@ final class _SingularityDeckSheetState extends State<SingularityDeckSheet> {
       decoration: BoxDecoration(
         color: sheetBg,
         borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-        border: Border(
-          top: BorderSide(
-            color: surface.accent.withValues(alpha: 0.36),
-            width: 1.0,
-          ),
+        border: Border.all(
+          color: isDark
+              ? surface.accent.withValues(alpha: 0.36)
+              : surface.hairlineBorder.withValues(alpha: 0.92),
+          width: 1.0,
         ),
         boxShadow: <BoxShadow>[
           BoxShadow(
-            color: Colors.black.withValues(alpha: isDark ? 0.68 : 0.22),
-            blurRadius: 26,
-            offset: const Offset(0, -6),
+            color: Colors.black.withValues(alpha: isDark ? 0.78 : 0.24),
+            blurRadius: 30,
+            spreadRadius: 1,
+            offset: const Offset(0, -8),
+          ),
+          BoxShadow(
+            color: Colors.black.withValues(alpha: isDark ? 0.42 : 0.10),
+            blurRadius: 10,
+            offset: const Offset(0, -2),
           ),
         ],
       ),
@@ -125,7 +166,7 @@ final class _SingularityDeckSheetState extends State<SingularityDeckSheet> {
             width: 34,
             height: 3.5,
             decoration: BoxDecoration(
-              color: surface.inkMuted.withValues(alpha: 0.35),
+              color: surface.inkMuted.withValues(alpha: 0.38),
               borderRadius: BorderRadius.circular(2),
             ),
           ),
@@ -150,7 +191,7 @@ final class _SingularityDeckSheetState extends State<SingularityDeckSheet> {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        '视界抽屉 · $totalCards 条上下文',
+                        headerTitle,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: PolyglotTypography.heading(
@@ -174,35 +215,63 @@ final class _SingularityDeckSheetState extends State<SingularityDeckSheet> {
                     ),
                   ],
                 ),
-                if (items.isNotEmpty) ...[
+                if (items.isNotEmpty || showVacuum) ...[
                   const SizedBox(height: 8),
                   Wrap(
                     spacing: 6,
                     runSpacing: 6,
                     children: [
-                      _DeckActionChip(
-                        key: const ValueKey<String>('deck-eject-all'),
-                        label: '全部喷出',
-                        foreground: surface.accent,
-                        background: surface.accent.withValues(alpha: 0.16),
-                        border: surface.accent.withValues(alpha: 0.48),
-                        bold: true,
-                        onTap: () {
-                          unawaited(HapticFeedback.mediumImpact());
-                          widget.onEjectAllViaWhiteHole();
-                        },
-                      ),
-                      _DeckActionChip(
-                        key: const ValueKey<String>('deck-clear-all'),
-                        label: '清空',
-                        foreground: surface.inkSecondary,
-                        background: surface.slipSurface,
-                        border: surface.hairlineBorder,
-                        onTap: () {
-                          unawaited(HapticFeedback.mediumImpact());
-                          widget.onClearAll();
-                        },
-                      ),
+                      if (items.isNotEmpty)
+                        _DeckActionChip(
+                          key: const ValueKey<String>('deck-eject-all'),
+                          label: ejectLabel,
+                          foreground: canEject
+                              ? surface.accent
+                              : surface.inkMuted,
+                          background: canEject
+                              ? surface.accent.withValues(alpha: 0.16)
+                              : surface.slipSurface,
+                          border: canEject
+                              ? surface.accent.withValues(alpha: 0.48)
+                              : surface.hairlineBorder,
+                          bold: canEject,
+                          onTap: canEject
+                              ? () {
+                                  unawaited(HapticFeedback.mediumImpact());
+                                  widget.onEjectAllViaWhiteHole();
+                                }
+                              : null,
+                        ),
+                      if (showVacuum)
+                        _DeckActionChip(
+                          key: const ValueKey<String>('deck-vacuum-all'),
+                          icon: Icons.cyclone_rounded,
+                          label: '全部吸回',
+                          foreground: surface.accentSecondary,
+                          background: surface.accentSecondary.withValues(
+                            alpha: 0.15,
+                          ),
+                          border: surface.accentSecondary.withValues(
+                            alpha: 0.46,
+                          ),
+                          bold: true,
+                          onTap: () {
+                            unawaited(HapticFeedback.mediumImpact());
+                            widget.onVacuumAllFloating!();
+                          },
+                        ),
+                      if (items.isNotEmpty)
+                        _DeckActionChip(
+                          key: const ValueKey<String>('deck-clear-all'),
+                          label: '清空',
+                          foreground: surface.inkSecondary,
+                          background: surface.slipSurface,
+                          border: surface.hairlineBorder,
+                          onTap: () {
+                            unawaited(HapticFeedback.mediumImpact());
+                            widget.onClearAll();
+                          },
+                        ),
                     ],
                   ),
                 ],
@@ -216,9 +285,12 @@ final class _SingularityDeckSheetState extends State<SingularityDeckSheet> {
           ),
           if (ordered.isEmpty)
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 22),
               child: Text(
-                '暂无已收纳的视界上下文',
+                floatingCount > 0
+                    ? '舞台上有 $floatingCount 张悬浮卡片，可点「全部吸回」一键收纳进黑洞'
+                    : '暂无已收纳的视界上下文',
+                textAlign: TextAlign.center,
                 style: PolyglotTypography.body(surface.inkMuted, size: 12.2),
               ),
             )
@@ -563,6 +635,7 @@ final class _DeckActionChip extends StatelessWidget {
     required this.background,
     required this.border,
     required this.onTap,
+    this.icon,
     this.bold = false,
     this.compact = false,
   });
@@ -571,12 +644,15 @@ final class _DeckActionChip extends StatelessWidget {
   final Color foreground;
   final Color background;
   final Color border;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
+  final IconData? icon;
   final bool bold;
   final bool compact;
 
   @override
   Widget build(BuildContext context) {
+    final enabled = onTap != null;
+    final fg = enabled ? foreground : foreground.withValues(alpha: 0.52);
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
@@ -588,15 +664,27 @@ final class _DeckActionChip extends StatelessWidget {
         decoration: BoxDecoration(
           color: background,
           borderRadius: BorderRadius.circular(999),
-          border: Border.all(color: border, width: 0.85),
-        ),
-        child: Text(
-          label,
-          style: PolyglotTypography.mono(
-            foreground,
-            size: compact ? 9.8 : 10.6,
-            weight: bold ? FontWeight.w600 : FontWeight.w500,
+          border: Border.all(
+            color: enabled ? border : border.withValues(alpha: 0.55),
+            width: 0.85,
           ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (icon != null) ...[
+              Icon(icon, size: compact ? 11.0 : 12.5, color: fg),
+              const SizedBox(width: 4),
+            ],
+            Text(
+              label,
+              style: PolyglotTypography.mono(
+                fg,
+                size: compact ? 9.8 : 10.6,
+                weight: bold ? FontWeight.w600 : FontWeight.w500,
+              ),
+            ),
+          ],
         ),
       ),
     );

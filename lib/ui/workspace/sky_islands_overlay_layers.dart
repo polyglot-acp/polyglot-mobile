@@ -210,8 +210,22 @@ final class SkyIslandsDeckOverlay extends StatelessWidget {
                 key: const ValueKey<String>('singularity-deck-scrim'),
                 behavior: HitTestBehavior.opaque,
                 onTap: stageController.closeDeck,
-                child: ColoredBox(
-                  color: Colors.black.withValues(alpha: isDark ? 0.34 : 0.16),
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: isDark
+                          ? <Color>[
+                              Colors.black.withValues(alpha: 0.48),
+                              Colors.black.withValues(alpha: 0.64),
+                            ]
+                          : <Color>[
+                              Colors.black.withValues(alpha: 0.22),
+                              Colors.black.withValues(alpha: 0.34),
+                            ],
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -225,10 +239,13 @@ final class SkyIslandsDeckOverlay extends StatelessWidget {
                 isDark: isDark,
                 currentSessionId: currentSessionId,
                 maxHeight: maxSheetHeight,
+                floatingCount: stageController.activeFloatingCount,
+                remainingEjectSlots: stageController.remainingEjectSlots,
                 onEjectViaWhiteHole: (entry) => stageController
                     .launchViaWhiteHoleJet(entry, closeDeck: true),
                 onEjectAllViaWhiteHole:
                     stageController.ejectAllFromSingularity,
+                onVacuumAllFloating: stageController.vacuumAllToSingularity,
                 onQuoteAll: onQuoteAll,
                 onQuoteCards: onQuoteCards,
                 onOpenNewSession: onOpenNewSession,
