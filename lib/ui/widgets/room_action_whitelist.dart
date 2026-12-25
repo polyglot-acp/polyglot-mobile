@@ -3,6 +3,7 @@ import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import 'aerospace_controls.dart';
+import 'polyglot_session_portal.dart';
 import 'room_style.dart';
 
 /// High-impact action categories surfaced inside Room Mode so users always see
@@ -65,6 +66,7 @@ final class RoomActionWhitelist {
     'polyglot_branch_peek',
     'polyglot_set_cot_visibility',
     'polyglot_set_ui_mode',
+    'polyglot_set_reasoning_effort',
     'update_steps',
     'update_plan',
     'todo_write',
@@ -632,12 +634,14 @@ final class RoomActionStatusPill extends StatefulWidget {
     required this.roomStyle,
     this.pendingApprovalToolCallIds = const <String>{},
     this.pendingApprovalNames = const <String>{},
+    this.onOpenSessionPortal,
   });
 
   final List<HubRemoteTranscriptEntry> entries;
   final RoomStyle roomStyle;
   final Set<String> pendingApprovalToolCallIds;
   final Set<String> pendingApprovalNames;
+  final ValueChanged<PolyglotSessionPortalTarget>? onOpenSessionPortal;
 
   @override
   State<RoomActionStatusPill> createState() => _RoomActionStatusPillState();
@@ -705,6 +709,93 @@ final class _RoomActionStatusPillState extends State<RoomActionStatusPill> {
         ? style.inkPrimary
         : style.inkMuted;
     final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    PolyglotToolPresentation? primaryPortal;
+    ValueChanged<PolyglotSessionPortalTarget>? primaryPortalCallback;
+    for (var i = visibleEntries.length - 1; i >= 0; i--) {
+      final presented = presentHubTranscriptToolCall(visibleEntries[i]);
+      if (presented == null || !presented.hasNavigablePortal) continue;
+      final cb = resolveMobileSessionPortalCallback(
+        context,
+        presentation: presented,
+        override: widget.onOpenSessionPortal,
+      );
+      if (cb != null) {
+        primaryPortal = presented;
+        primaryPortalCallback = cb;
+        break;
+      }
+    }
+
+    final pillControl = Semantics(
+      button: true,
+      expanded: _expanded,
+      label: '${summary.label}, tap to inspect details',
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          key: ValueKey<String>(
+            'room-action-pill-${widget.entries.first.id}',
+          ),
+          borderRadius: BorderRadius.circular(999),
+          onTap: () => setState(() => _expanded = !_expanded),
+          child: AnimatedContainer(
+            duration: disableAnimations
+                ? Duration.zero
+                : const Duration(milliseconds: 240),
+            curve: Curves.easeOutCubic,
+            padding: const EdgeInsets.symmetric(
+              horizontal: 11,
+              vertical: 6,
+            ),
+            decoration: BoxDecoration(
+              color: pillBg,
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(color: pillBorder),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                StatusDot(
+                  color: accentColor,
+                  size: 5.5,
+                  pulsing: isWarmActive,
+                  glow: isWarmActive,
+                ),
+                const SizedBox(width: 7),
+                Icon(
+                  _iconFor(summary.category),
+                  size: 13.5,
+                  color: accentColor,
+                ),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    summary.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: PolyglotTypography.uiLabel(
+                      textColor,
+                      size: 12,
+                      weight: isWarmActive
+                          ? FontWeight.w500
+                          : FontWeight.w400,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 5),
+                Icon(
+                  _expanded
+                      ? Icons.keyboard_arrow_down_rounded
+                      : Icons.keyboard_arrow_right_rounded,
+                  size: 15,
+                  color: style.inkMuted,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
@@ -712,76 +803,33 @@ final class _RoomActionStatusPillState extends State<RoomActionStatusPill> {
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Semantics(
-            button: true,
-            expanded: _expanded,
-            label: '${summary.label}, tap to inspect details',
-            child: Material(
-              color: Colors.transparent,
-              child: InkWell(
-                key: ValueKey<String>(
-                  'room-action-pill-${widget.entries.first.id}',
-                ),
-                borderRadius: BorderRadius.circular(999),
-                onTap: () => setState(() => _expanded = !_expanded),
-                child: AnimatedContainer(
-                  duration: disableAnimations
-                      ? Duration.zero
-                      : const Duration(milliseconds: 240),
-                  curve: Curves.easeOutCubic,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 11,
-                    vertical: 6,
-                  ),
-                  decoration: BoxDecoration(
-                    color: pillBg,
-                    borderRadius: BorderRadius.circular(999),
-                    border: Border.all(color: pillBorder),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      StatusDot(
-                        color: accentColor,
-                        size: 5.5,
-                        pulsing: isWarmActive,
-                        glow: isWarmActive,
+          if (primaryPortal != null && primaryPortalCallback != null)
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final chipMaxWidth = constraints.maxWidth.isFinite
+                    ? constraints.maxWidth
+                    : 280.0;
+                return Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    pillControl,
+                    PolyglotToolPortalChip(
+                      key: ValueKey<String>(
+                        'room-action-portal-${widget.entries.first.id}',
                       ),
-                      const SizedBox(width: 7),
-                      Icon(
-                        _iconFor(summary.category),
-                        size: 13.5,
-                        color: accentColor,
-                      ),
-                      const SizedBox(width: 6),
-                      Flexible(
-                        child: Text(
-                          summary.label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: PolyglotTypography.uiLabel(
-                            textColor,
-                            size: 12,
-                            weight: isWarmActive
-                                ? FontWeight.w500
-                                : FontWeight.w400,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 5),
-                      Icon(
-                        _expanded
-                            ? Icons.keyboard_arrow_down_rounded
-                            : Icons.keyboard_arrow_right_rounded,
-                        size: 15,
-                        color: style.inkMuted,
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
+                      presentation: primaryPortal!,
+                      onOpenPortal: primaryPortalCallback,
+                      compact: true,
+                      maxWidth: chipMaxWidth,
+                    ),
+                  ],
+                );
+              },
+            )
+          else
+            pillControl,
           if (_expanded)
             Container(
               key: ValueKey<String>(
@@ -822,7 +870,10 @@ final class _RoomActionStatusPillState extends State<RoomActionStatusPill> {
   ) {
     final colors = context.colors;
     final normStatus = RoomActionWhitelist.normalizeStatus(entry.status);
-    final isErr = RoomActionWhitelist.isErrorStatus(normStatus);
+    final presentation = presentHubTranscriptToolCall(entry);
+    final isErr =
+        RoomActionWhitelist.isErrorStatus(normStatus) ||
+        (presentation?.isError ?? false);
     final isApproval =
         RoomActionWhitelist.classify(
           entry,
@@ -832,42 +883,62 @@ final class _RoomActionStatusPillState extends State<RoomActionStatusPill> {
         RoomActionCategory.approval;
     final isRun = RoomActionWhitelist.isRunningEntry(entry);
     final isWarmActive = isRun || isApproval;
-    final title = formatToolStepLabel(entry.title ?? '', kind: entry.kind);
+    final title = presentation != null
+        ? presentation.headerLine
+        : formatToolStepLabel(entry.title ?? '', kind: entry.kind);
     final statusColor = isErr
         ? colors.statusDanger
         : isWarmActive
         ? style.accentWarm
         : style.inkMuted;
+    final portalCallback = presentation != null
+        ? resolveMobileSessionPortalCallback(
+            context,
+            presentation: presentation,
+            override: widget.onOpenSessionPortal,
+          )
+        : null;
+    final suppressRawOutput =
+        presentation != null &&
+        !isErr &&
+        (presentation.category == PolyglotToolCategory.uiControl ||
+            presentation.hasNavigablePortal);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Row(
-          children: [
-            StatusDot(color: statusColor, size: 5, pulsing: isWarmActive),
-            const SizedBox(width: 7),
-            Expanded(
-              child: Text(
-                title,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: PolyglotTypography.mono(
-                  isErr ? colors.statusDanger : style.inkPrimary,
-                  size: 11.5,
-                  weight: FontWeight.w500,
+        if (presentation != null)
+          PolyglotToolSummaryCard(
+            presentation: presentation,
+            onOpenPortal: portalCallback,
+          )
+        else
+          Row(
+            children: [
+              StatusDot(color: statusColor, size: 5, pulsing: isWarmActive),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: PolyglotTypography.mono(
+                    isErr ? colors.statusDanger : style.inkPrimary,
+                    size: 11.5,
+                    weight: FontWeight.w500,
+                  ),
                 ),
               ),
-            ),
-            if ((entry.status ?? '').trim().isNotEmpty) ...[
-              const SizedBox(width: 6),
-              Text(
-                entry.status!.trim(),
-                style: PolyglotTypography.monoBadge(statusColor, size: 9.5),
-              ),
+              if ((entry.status ?? '').trim().isNotEmpty) ...[
+                const SizedBox(width: 6),
+                Text(
+                  entry.status!.trim(),
+                  style: PolyglotTypography.monoBadge(statusColor, size: 9.5),
+                ),
+              ],
             ],
-          ],
-        ),
+          ),
         if (entry.command != null && entry.command!.trim().isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(top: 5),
@@ -890,7 +961,9 @@ final class _RoomActionStatusPillState extends State<RoomActionStatusPill> {
               ],
             ),
           ),
-        if (entry.output != null && entry.output!.trim().isNotEmpty)
+        if (!suppressRawOutput &&
+            entry.output != null &&
+            entry.output!.trim().isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(top: 5),
             child: Text(

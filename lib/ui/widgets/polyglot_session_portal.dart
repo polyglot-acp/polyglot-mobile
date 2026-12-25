@@ -1,0 +1,222 @@
+import 'dart:async';
+
+import 'package:material_ui/material_ui.dart';
+import 'package:polyglot_core/polyglot_core.dart';
+import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
+
+import '../../state/local_acpd_service.dart';
+import '../../state/pda_controller.dart';
+import '../chat_screen.dart';
+
+/// Resolved mobile destination `(nodeId, sessionId)` for a tapped
+/// [PolyglotSessionPortalTarget], or `null` when routing is safely suppressed.
+typedef MobileSessionPortalDestination = ({String nodeId, String sessionId});
+
+/// Normalizes an ACP / Hub tool status string for consistent comparison.
+String normalizeHubToolStatus(String? raw) =>
+    (raw ?? '').trim().toLowerCase().replaceAll(RegExp(r'[\s_-]+'), '');
+
+/// Returns `true` when [rawStatus] denotes a terminal failure or rejection.
+bool isHubToolErrorStatus(String? rawStatus) {
+  final norm = normalizeHubToolStatus(rawStatus);
+  return norm == 'failed' ||
+      norm == 'error' ||
+      norm == 'rejected' ||
+      norm == 'denied';
+}
+
+/// Adapts a mobile [HubRemoteTranscriptEntry] into a shared
+/// [PolyglotToolPresentation] from `polyglot_ui_kit` (`TD-004a` / `TD-004b`),
+/// returning `null` for non-`tool_call` entries and 3rd-party / shell / file
+/// tools.
+PolyglotToolPresentation? presentHubTranscriptToolCall(
+  HubRemoteTranscriptEntry entry,
+) {
+  if (entry.type != 'tool_call') return null;
+  return PolyglotToolPresenter.present(
+    title: entry.title ?? '',
+    kind: entry.kind,
+    outputText: entry.output,
+    hasDiffs: entry.diffs.isNotEmpty || entry.diffFiles.isNotEmpty,
+    hasCommand: entry.command != null && entry.command!.trim().isNotEmpty,
+    isFailed: isHubToolErrorStatus(entry.status),
+  );
+}
+
+/// Routes a tapped [PolyglotSessionPortalTarget] across on-device local
+/// sessions and connected Relay Hub remote desktop nodes on mobile.
+///
+/// Mirrors Desktop's `handleShellSessionPortalNavigation` safety invariants:
+/// - Suppresses empty / branch-only targets (side branches render inline in
+///   mobile `ChatScreen`).
+/// - Suppresses dead portals targeting offline/disconnected relays, offline
+///   peer nodes, or unknown peer node IDs.
+/// - Normalizes self-node echoes (`local-phone` or the phone's paired
+///   `deviceId`) back to the local on-device node.
+/// - Supports uncached remote session fallback when a session on a connected
+///   remote node falls outside the Relay Hub's cached inventory window.
+/// - Suppresses redundant navigation to the currently open `(nodeId, sessionId)`.
+MobileSessionPortalDestination? resolveMobileSessionPortalDestination({
+  required PolyglotSessionPortalTarget target,
+  required String currentNodeId,
+  required String currentSessionId,
+  required List<HubNodeInfo> nodes,
+  required bool isRemoteConnected,
+  String? localDeviceNodeId,
+  bool Function(String nodeId, String sessionId)? hasCachedMirror,
+}) {
+  final sessionId = target.sessionId?.trim();
+  if (sessionId == null || sessionId.isEmpty) return null;
+
+  final rawNodeId = target.nodeId?.trim();
+  final hasNode = rawNodeId != null && rawNodeId.isNotEmpty;
+  final cleanLocalDeviceId = localDeviceNodeId?.trim();
+
+  bool isSelfNodeAlias(String id) =>
+      id == kLocalPhoneNodeId ||
+      (cleanLocalDeviceId != null &&
+          cleanLocalDeviceId.isNotEmpty &&
+          id == cleanLocalDeviceId);
+
+  bool isLocalNodeInfo(HubNodeInfo node) =>
+      node.nodeId == kLocalPhoneNodeId || node.kind.toLowerCase() == 'local';
+
+  final isExplicitSelf = hasNode && isSelfNodeAlias(rawNodeId);
+
+  HubNodeInfo? localNode;
+  for (final node in nodes) {
+    if (isLocalNodeInfo(node)) {
+      localNode = node;
+      break;
+    }
+  }
+  final localNodeKey = localNode?.nodeId ?? kLocalPhoneNodeId;
+
+  bool hasLocalSession(String sid) =>
+      (localNode != null && localNode.sessions.any((s) => s.id == sid)) ||
+      (hasCachedMirror?.call(localNodeKey, sid) ?? false);
+
+  bool canRouteRemoteNode(String id) {
+    if (!isRemoteConnected || isSelfNodeAlias(id)) return false;
+    for (final node in nodes) {
+      if (node.nodeId == id && !isLocalNodeInfo(node) && node.online) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  String? findRemoteNodeForSession(String sid) {
+    for (final node in nodes) {
+      if (isLocalNodeInfo(node) || !canRouteRemoteNode(node.nodeId)) continue;
+      if (node.sessions.any((s) => s.id == sid)) {
+        return node.nodeId;
+      }
+    }
+    return null;
+  }
+
+  String? resolvedNodeId;
+  if (hasNode && !isExplicitSelf) {
+    if (canRouteRemoteNode(rawNodeId)) {
+      final hitNodeId = findRemoteNodeForSession(sessionId);
+      if (hitNodeId == rawNodeId || !hasLocalSession(sessionId)) {
+        resolvedNodeId = rawNodeId;
+      } else {
+        resolvedNodeId = localNodeKey;
+      }
+    } else if (hasLocalSession(sessionId)) {
+      resolvedNodeId = localNodeKey;
+    } else {
+      return null;
+    }
+  } else if (hasLocalSession(sessionId)) {
+    resolvedNodeId = localNodeKey;
+  } else if (!isExplicitSelf) {
+    final hitNodeId = findRemoteNodeForSession(sessionId);
+    if (hitNodeId != null) {
+      resolvedNodeId = hitNodeId;
+    } else if (canRouteRemoteNode(currentNodeId)) {
+      // Uncached remote session fallback when a session on the active remote
+      // desktop node is outside the Relay Hub's inventory cache.
+      resolvedNodeId = currentNodeId;
+    }
+  }
+
+  if (resolvedNodeId == null) return null;
+
+  final normalizedCurrentNode = isSelfNodeAlias(currentNodeId.trim())
+      ? localNodeKey
+      : currentNodeId.trim();
+  if (resolvedNodeId == normalizedCurrentNode &&
+      sessionId == currentSessionId.trim()) {
+    return null;
+  }
+
+  return (nodeId: resolvedNodeId, sessionId: sessionId);
+}
+
+/// Resolves the portal tap callback for a [PolyglotToolPresentation] without
+/// requiring callers to thread a callback through `ChatScreen`.
+///
+/// Returns `null` when [presentation] has no navigable portal, or when using
+/// the default mobile `ChatScreen` navigator on a branch-only target (no
+/// `sessionId`).
+ValueChanged<PolyglotSessionPortalTarget>? resolveMobileSessionPortalCallback(
+  BuildContext context, {
+  required PolyglotToolPresentation presentation,
+  ValueChanged<PolyglotSessionPortalTarget>? override,
+}) {
+  if (!presentation.hasNavigablePortal) return null;
+  if (override != null) return override;
+  if (!(presentation.portalTarget?.hasSession ?? false)) return null;
+  final hostChat = context.findAncestorWidgetOfExactType<ChatScreen>();
+  if (hostChat == null) return null;
+  return (target) => openMobileSessionPortal(
+    context,
+    target: target,
+    hostChat: hostChat,
+  );
+}
+
+/// Executes mobile session portal navigation from [hostChat] to [target],
+/// subscribing and pushing a new [ChatScreen] when the resolved destination is
+/// reachable and distinct from the currently open session.
+bool openMobileSessionPortal(
+  BuildContext context, {
+  required PolyglotSessionPortalTarget target,
+  ChatScreen? hostChat,
+}) {
+  final chat = hostChat ?? context.findAncestorWidgetOfExactType<ChatScreen>();
+  if (chat == null) return false;
+
+  final controller = chat.controller;
+  final destination = resolveMobileSessionPortalDestination(
+    target: target,
+    currentNodeId: chat.nodeId,
+    currentSessionId: chat.sessionId,
+    nodes: controller.nodes,
+    isRemoteConnected: controller.isConnected,
+    localDeviceNodeId: controller.settings.deviceId,
+    hasCachedMirror: (nodeId, sessionId) =>
+        controller.mirrorFor(nodeId, sessionId) != null,
+  );
+  if (destination == null) return false;
+
+  final navigator = Navigator.maybeOf(context);
+  if (navigator == null) return false;
+
+  controller.subscribeSession(destination.nodeId, destination.sessionId);
+  unawaited(
+    navigator.push(
+      MaterialPageRoute<void>(
+        builder: (_) => ChatScreen(
+          controller: controller,
+          nodeId: destination.nodeId,
+          sessionId: destination.sessionId,
+        ),
+      ),
+    ),
+  );
+  return true;
+}
