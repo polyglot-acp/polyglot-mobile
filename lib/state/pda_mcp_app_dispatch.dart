@@ -133,6 +133,7 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
     required String toolName,
     required Map<String, Object?> args,
     String? callerSessionId,
+    bool allowRemoteRouting = true,
   }) async {
     if (toolName == 'polyglot_list_nodes') {
       return PdaMcpToolResult.ok(_describeNodes());
@@ -143,17 +144,24 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
         : '';
 
     // Cross-node merged convenience modes for listing/searching sessions.
-    if (explicitNodeId.toLowerCase() == 'all') {
+    if (allowRemoteRouting && explicitNodeId.toLowerCase() == 'all') {
       if (toolName == 'polyglot_list_sessions') {
         return _listAllNodesSessions(args);
       }
       if (toolName == 'polyglot_search_sessions') {
         return _searchAllNodesSessions(args, callerSessionId: callerSessionId);
       }
+      return PdaMcpToolResult.error(
+        HttpStatus.badRequest,
+        'Argument nodeId="all" is only supported for polyglot_list_sessions '
+        'and polyglot_search_sessions.',
+      );
     }
 
     // Explicit remote target node -> forward via Relay Hub `node.mcp.call`.
-    if (explicitNodeId.isNotEmpty && explicitNodeId != kLocalPhoneNodeId) {
+    if (allowRemoteRouting &&
+        explicitNodeId.isNotEmpty &&
+        explicitNodeId != kLocalPhoneNodeId) {
       return _forwardToRemoteNode(
         nodeId: explicitNodeId,
         toolName: toolName,
@@ -165,7 +173,9 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
     // Smart auto-routing: when `nodeId` is omitted and the caller supplies a
     // sessionId that belongs to an online remote node (not present locally),
     // automatically forward to that remote node.
-    if (explicitNodeId.isEmpty && _isSessionScopedTool(toolName)) {
+    if (allowRemoteRouting &&
+        explicitNodeId.isEmpty &&
+        _isSessionScopedTool(toolName)) {
       final targetSid = _extractSessionIdArg(args);
       if (targetSid != null && !_hasLocalSession(targetSid)) {
         final inferredNodeId = _inferRemoteNodeForSession(targetSid);
@@ -206,6 +216,12 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
         return _sendToLocalSession(args, callerSessionId: callerSessionId);
       case 'polyglot_set_cot_visibility':
         return _setLocalCotVisibility(args, callerSessionId: callerSessionId);
+      case 'polyglot_set_reasoning_effort':
+        return _handleReasoningEffort(
+          args,
+          nodeId: kLocalPhoneNodeId,
+          callerSessionId: callerSessionId,
+        );
       case 'polyglot_set_ui_mode':
         return _setLocalUiMode(args);
       case 'polyglot_update_project':
@@ -258,34 +274,9 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
       scope = normalized;
     }
 
-    String? explicitSessionId;
-    if (args.containsKey('sessionId')) {
-      final raw = args['sessionId'];
-      if (raw is! String || raw.trim().isEmpty) {
-        return PdaMcpToolResult.error(
-          HttpStatus.badRequest,
-          'Argument "sessionId" must be a non-empty string.',
-        );
-      }
-      explicitSessionId = raw.trim();
-    }
-    if (args.containsKey('id')) {
-      final raw = args['id'];
-      if (raw is! String || raw.trim().isEmpty) {
-        return PdaMcpToolResult.error(
-          HttpStatus.badRequest,
-          'Argument "id" must be a non-empty string.',
-        );
-      }
-      final trimmedId = raw.trim();
-      if (explicitSessionId != null && explicitSessionId != trimmedId) {
-        return PdaMcpToolResult.error(
-          HttpStatus.badRequest,
-          'Conflicting "sessionId" and "id" arguments.',
-        );
-      }
-      explicitSessionId ??= trimmedId;
-    }
+    final parsedSid = _parseExplicitSessionIdArgs(args);
+    if (parsedSid.error != null) return parsedSid.error!;
+    final explicitSessionId = parsedSid.sessionId;
 
     if (scope == 'global' && explicitSessionId != null) {
       return PdaMcpToolResult.error(
@@ -425,13 +416,53 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
     'polyglot_branch_fanout',
     'polyglot_branch_return',
     'polyglot_branch_peek',
+    'polyglot_set_reasoning_effort',
   }.contains(toolName);
 
-  static String? _extractSessionIdArg(Map<String, Object?> args) {
-    final raw = args['id'] ?? args['sessionId'];
-    if (raw is String && raw.trim().isNotEmpty) return raw.trim();
-    return null;
+  static ({String? sessionId, PdaMcpToolResult? error})
+  _parseExplicitSessionIdArgs(Map<String, Object?> args) {
+    String? explicitSessionId;
+    final rawSid = args['sessionId'];
+    if (rawSid != null) {
+      if (rawSid is! String || rawSid.trim().isEmpty) {
+        return (
+          sessionId: null,
+          error: PdaMcpToolResult.error(
+            HttpStatus.badRequest,
+            'Argument "sessionId" must be a non-empty string.',
+          ),
+        );
+      }
+      explicitSessionId = rawSid.trim();
+    }
+    final rawId = args['id'];
+    if (rawId != null) {
+      if (rawId is! String || rawId.trim().isEmpty) {
+        return (
+          sessionId: null,
+          error: PdaMcpToolResult.error(
+            HttpStatus.badRequest,
+            'Argument "id" must be a non-empty string.',
+          ),
+        );
+      }
+      final trimmedId = rawId.trim();
+      if (explicitSessionId != null && explicitSessionId != trimmedId) {
+        return (
+          sessionId: null,
+          error: PdaMcpToolResult.error(
+            HttpStatus.badRequest,
+            'Conflicting "sessionId" and "id" arguments.',
+          ),
+        );
+      }
+      explicitSessionId ??= trimmedId;
+    }
+    return (sessionId: explicitSessionId, error: null);
   }
+
+  static String? _extractSessionIdArg(Map<String, Object?> args) =>
+      _parseExplicitSessionIdArgs(args).sessionId;
 
   bool _hasLocalSession(String sessionId) {
     if (delegate.localSessionRecords.containsKey(sessionId)) return true;
@@ -494,11 +525,24 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
     // Graceful fallback for headless remote `polyglot-acpd` nodes that do not
     // host Desktop's `PolyglotLocalApiService`.
     final errorMsg = (result.body['error'] as String?) ?? '';
+    final errorCode = (result.body['code'] as String?) ?? '';
     final fallbackEligible =
+        errorCode == 'unknown_tool' ||
+        errorCode == 'local_api_unavailable' ||
         errorMsg.contains('local_api_unavailable') ||
         errorMsg.contains('unknown_tool') ||
+        errorMsg.contains('Unknown tool') ||
+        errorMsg.contains('Unknown Polyglot MCP tool') ||
         errorMsg.contains('Local Polyglot API service is unavailable');
 
+    if (fallbackEligible && toolName == 'polyglot_set_reasoning_effort') {
+      return _handleReasoningEffort(
+        forwardedArgs,
+        nodeId: nodeId,
+        callerSessionId: callerSessionId,
+        isRemoteFallback: true,
+      );
+    }
     if (fallbackEligible && toolName == 'polyglot_read_session') {
       final sid = _extractSessionIdArg(forwardedArgs);
       if (sid != null) {

@@ -512,19 +512,35 @@ extension PdaControllerPrompts on PdaController {
     required String configId,
     required String value,
   }) async {
-    if (isLocalNode(nodeId)) {
+    final cleanNodeId = nodeId.trim();
+    final cleanSessionId = sessionId.trim();
+    final cleanConfigId = configId.trim();
+    final writeEpoch = _beginConfigWrite(
+      nodeId: cleanNodeId,
+      sessionId: cleanSessionId,
+      configId: cleanConfigId,
+    );
+    if (isLocalNode(cleanNodeId)) {
       await _requireLocalAcpd().setSessionConfig(
-        sessionId: sessionId,
-        configId: configId,
+        sessionId: cleanSessionId,
+        configId: cleanConfigId,
         value: value,
       );
-      return;
+    } else {
+      await _transport.setRemoteSessionConfig(
+        nodeId: cleanNodeId,
+        sessionId: cleanSessionId,
+        configId: cleanConfigId,
+        value: value,
+      );
     }
-    await _transport.setRemoteSessionConfig(
-      nodeId: nodeId,
-      sessionId: sessionId,
-      configId: configId,
+    _finishConfigWrite(
+      nodeId: cleanNodeId,
+      sessionId: cleanSessionId,
+      configId: cleanConfigId,
       value: value,
+      preMirrorOpts: writeEpoch.mirrorOpts,
+      generation: writeEpoch.generation,
     );
   }
 

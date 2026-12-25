@@ -46,6 +46,12 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
       _controller.mirrorFor(nodeId, sessionId);
 
   @override
+  List<HubRemoteConfigOption> sessionConfigOptionsFor(
+    String nodeId,
+    String sessionId,
+  ) => _controller.sessionConfigOptionsFor(nodeId, sessionId);
+
+  @override
   List<Map<String, Object?>> planFor(String nodeId, String sessionId) =>
       _controller.runtimeStateFor(nodeId, sessionId).plan;
 
@@ -54,6 +60,19 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
     _controller._mirrors.updatePlan(kLocalPhoneNodeId, sessionId, steps);
     _controller._localAcpd?.sessionStore.recordPlanUpdate(sessionId, steps);
   }
+
+  @override
+  Future<void> setSessionConfigOption({
+    required String nodeId,
+    required String sessionId,
+    required String configId,
+    required String value,
+  }) => _controller.setSessionConfig(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    configId: configId,
+    value: value,
+  );
 
   @override
   Future<void> addLocalProject({required String rootPath, String? name}) =>
@@ -80,6 +99,10 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
   Future<void> deleteLocalSession(String sessionId) async {
     await _controller._requireLocalAcpd().deleteSession(sessionId);
     _controller._mirrors.removeMirror(kLocalPhoneNodeId, sessionId);
+    _controller._clearAckedConfigOverridesForSession(
+      kLocalPhoneNodeId,
+      sessionId,
+    );
     await _controller.clearDeletedSessionOverrides(
       nodeId: kLocalPhoneNodeId,
       sessionId: sessionId,
@@ -266,7 +289,14 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
       final status = err.code == 'node_offline'
           ? HttpStatus.serviceUnavailable
           : HttpStatus.badGateway;
-      return PdaMcpToolResult.error(status, err.message);
+      return PdaMcpToolResult(
+        statusCode: status,
+        body: <String, Object?>{
+          'ok': false,
+          'error': err.message,
+          if (err.code != null && err.code!.isNotEmpty) 'code': err.code,
+        },
+      );
     }
   }
 

@@ -530,6 +530,32 @@ const List<Map<String, Object?>> _baseAppToolDefinitions =
         },
       },
       <String, Object?>{
+        'name': 'polyglot_set_reasoning_effort',
+        'description':
+            'Query or update the live reasoning / thought-level effort config option for a Polyglot session locally or on a remote desktop node (Last-Write-Wins). Pass a canonical tier ("low", "medium", "high", "xhigh") or an exact value advertised by the session\'s reasoning config option. Omit "effort" to query the current effort and allowed values without mutating state. Disabling / zero-reasoning values ("none", "off", "disabled", "0", budget 0) are rejected.',
+        'annotations': <String, Object?>{
+          'readOnlyHint': false,
+          'destructiveHint': false,
+          'idempotentHint': true,
+          'openWorldHint': false,
+        },
+        'inputSchema': <String, Object?>{
+          'type': 'object',
+          'properties': <String, Object?>{
+            'effort': <String, Object?>{
+              'type': 'string',
+              'description':
+                  'Optional target reasoning effort: canonical tier ("low", "medium", "high", "xhigh") or an exact advertised value from the session\'s reasoning config option. Omit to query without mutating state.',
+            },
+            'sessionId': <String, Object?>{
+              'type': 'string',
+              'description':
+                  'Optional target session ID. Defaults to the calling session when invoked from a session-scoped MCP endpoint.',
+            },
+          },
+        },
+      },
+      <String, Object?>{
         'name': 'polyglot_set_ui_mode',
         'description':
             'Switch the unified global Polyglot PDA interface mode between "room" (calm editorial conversation with CoT hidden by default) and "studio" (full engineering cockpit with CoT visible by default). Respects recent manual user toggles unless force=true.',
