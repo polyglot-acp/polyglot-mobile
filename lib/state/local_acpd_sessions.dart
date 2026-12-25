@@ -463,6 +463,8 @@ extension LocalAcpdSessions on LocalAcpdService {
     required String action,
     String? itemId,
     String? text,
+    String? workflowModeName,
+    String? pauseReason,
   }) async {
     final env = HubEnvelope(
       type: LocalHubMessageType.promptQueueControl,
@@ -472,6 +474,9 @@ extension LocalAcpdSessions on LocalAcpdService {
         'action': action,
         if (itemId != null && itemId.isNotEmpty) 'itemId': itemId,
         'text': ?text,
+        'workflowModeName': ?workflowModeName,
+        if (pauseReason != null && pauseReason.isNotEmpty)
+          'pauseReason': pauseReason,
       },
     );
     await _sendCorrelated(env);

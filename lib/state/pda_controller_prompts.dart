@@ -385,13 +385,16 @@ extension PdaControllerPrompts on PdaController {
   }
 
   /// Controls the FIFO prompt queue on `(nodeId, sessionId)` (`remove`,
-  /// `clear`, `pause`, `resume`, `update`).
+  /// `clear`, `pause`, `resume`, `update`) symmetrically across both local
+  /// `acpd-ffi` and remote Relay nodes.
   Future<void> controlPromptQueue({
     required String nodeId,
     required String sessionId,
     required String action,
     String? itemId,
     String? text,
+    String? workflowModeName,
+    String? pauseReason,
   }) async {
     if (isLocalNode(nodeId)) {
       await _requireLocalAcpd().controlPromptQueue(
@@ -399,12 +402,25 @@ extension PdaControllerPrompts on PdaController {
         action: action,
         itemId: itemId,
         text: text,
+        workflowModeName: workflowModeName,
+        pauseReason: pauseReason,
       );
       _syncKeepAliveWorkload();
       return;
     }
-    throw UnsupportedError(
-      'Queue control is currently supported for on-device local sessions.',
+
+    if (_transport.isConnected) {
+      final stuck = _mirrors.isAwaitingResync(nodeId, sessionId);
+      subscribeSession(nodeId, sessionId, forceFullSnapshot: stuck);
+    }
+    await _transport.controlRemoteQueue(
+      nodeId: nodeId,
+      sessionId: sessionId,
+      action: action,
+      itemId: itemId,
+      text: text,
+      workflowModeName: workflowModeName,
+      pauseReason: pauseReason,
     );
   }
 
