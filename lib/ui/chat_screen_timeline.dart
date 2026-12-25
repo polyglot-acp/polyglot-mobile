@@ -474,7 +474,6 @@ extension _ChatScreenTimeline on _ChatScreenState {
   Widget _buildLiveStatusBanner(
     BuildContext context, {
     required PdaResolvedRunStatus resolvedStatus,
-    required bool isLocal,
   }) {
     final colors = context.colors;
     final tint = _ChatScreenActions._statusColor(colors, resolvedStatus.phase);
@@ -569,7 +568,7 @@ extension _ChatScreenTimeline on _ChatScreenState {
                 ),
               ),
             )
-          else if (resolvedStatus.phase == PdaRunPhase.queuePaused && isLocal)
+          else if (resolvedStatus.phase == PdaRunPhase.queuePaused)
             _buildBannerAction(
               label: 'Resume',
               color: colors.accentPrimary,
@@ -612,7 +611,6 @@ extension _ChatScreenTimeline on _ChatScreenState {
   Widget _buildPromptQueueStrip(
     BuildContext context, {
     required PdaSessionRuntimeState runtimeState,
-    required bool isLocal,
   }) {
     final colors = context.colors;
     final queued = runtimeState.queuedPrompts;
@@ -654,19 +652,19 @@ extension _ChatScreenTimeline on _ChatScreenState {
                   style: PolyglotTypography.monoBadge(headerColor, size: 10.5),
                 ),
               ),
-              if (isLocal && isPaused)
+              if (isPaused)
                 _buildBannerAction(
                   label: 'Resume',
                   color: colors.accentPrimary,
                   onTap: () => unawaited(_handleQueueAction('resume')),
                 )
-              else if (isLocal && queued.isNotEmpty)
+              else if (queued.isNotEmpty)
                 _buildBannerAction(
                   label: 'Pause',
                   color: colors.textSecondary,
                   onTap: () => unawaited(_handleQueueAction('pause')),
                 ),
-              if (isLocal && queued.isNotEmpty)
+              if (queued.isNotEmpty)
                 _buildBannerAction(
                   label: 'Clear',
                   color: colors.statusDanger,
@@ -706,14 +704,12 @@ extension _ChatScreenTimeline on _ChatScreenState {
                         badge: '#${i + 1}',
                         badgeColor: colors.textMuted,
                         text: queued[i].text,
-                        onRemove: isLocal
-                            ? () => unawaited(
-                                _handleQueueAction(
-                                  'remove',
-                                  itemId: queued[i].id,
-                                ),
-                              )
-                            : null,
+                        onRemove: () => unawaited(
+                          _handleQueueAction(
+                            'remove',
+                            itemId: queued[i].id,
+                          ),
+                        ),
                       ),
                   ],
                 ),

@@ -466,6 +466,8 @@ final class PdaRelayHostBridge {
         _forwardDirectToLocal(env, trackCorrelation: false);
         return true;
       case HubMessageType.promptQueueControl:
+        _handlePromptQueueControl(env);
+        return true;
       case HubMessageType.sessionUpdate:
       case HubMessageType.sessionConfigSet:
       case HubMessageType.sessionSwitchProvider:

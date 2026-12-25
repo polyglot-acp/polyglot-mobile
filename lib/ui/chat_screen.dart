@@ -453,7 +453,6 @@ final class _ChatScreenState extends State<ChatScreen>
               child: _buildLiveStatusBanner(
                 context,
                 resolvedStatus: resolvedStatus,
-                isLocal: isLocal,
               ),
             ),
           if (runtimeState.hasQueuedWork)
@@ -462,7 +461,6 @@ final class _ChatScreenState extends State<ChatScreen>
               child: _buildPromptQueueStrip(
                 context,
                 runtimeState: runtimeState,
-                isLocal: isLocal,
               ),
             ),
           if (showCompletionPopover)

@@ -144,6 +144,21 @@ extension _PdaRelayHostBridgeRpc on PdaRelayHostBridge {
     );
   }
 
+  void _handlePromptQueueControl(HubEnvelope env) {
+    final corr = env.correlationId ?? env.id;
+    final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
+    final action = (env.payload['action'] as String?)?.trim() ?? '';
+    if (sessionId.isEmpty || action.isEmpty) {
+      _sendError(
+        corr,
+        'invalid_payload',
+        'prompt.queue.control requires sessionId and action.',
+      );
+      return;
+    }
+    _forwardDirectToLocal(env, trackCorrelation: true);
+  }
+
   Future<void> _handleBranchPromptForward(HubEnvelope env) async {
     final corr = env.correlationId ?? env.id;
     final localAcpd = _requireReadyLocal(corr);
