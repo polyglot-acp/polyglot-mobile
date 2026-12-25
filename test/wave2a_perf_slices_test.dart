@@ -14,6 +14,8 @@ import 'package:polyglot_mobile/state/pda_settings_store.dart';
 import 'package:polyglot_mobile/ui/chat_screen.dart';
 import 'package:polyglot_mobile/ui/nodes_sessions_screen.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
+import 'support/fake_keep_alive_bridge.dart';
+import 'support/wire_fixtures.dart';
 
 Widget _wrapWithAerospace(Widget child) => PolyglotWindowScope(
   isWindowFocused: true,
@@ -56,7 +58,7 @@ HubEnvelope _streamingSnapshot({
       },
       <String, Object?>{
         'id': 'a1',
-        'type': 'agent_message',
+        'type': kWireAssistantMessage,
         'text': '',
         'isStreaming': true,
         'timestamp': '2026-12-22T12:00:01Z',
@@ -88,48 +90,6 @@ HubEnvelope _textAppendDelta({
     ],
   },
 );
-
-final class _CountingKeepAliveBridge implements KeepAlivePlatformBridge {
-  int startCalls = 0;
-  int stopCalls = 0;
-  final List<String> startReasons = <String>[];
-
-  @override
-  Future<PdaKeepAliveStatus> getStatus() async => const PdaKeepAliveStatus(
-    isIgnoringBatteryOptimizations: true,
-  );
-
-  @override
-  Future<void> requestIgnoreBatteryOptimizations() async {}
-
-  @override
-  Future<void> openAppDetailsSettings() async {}
-
-  @override
-  Future<void> openDeveloperOptionsSettings() async {}
-
-  @override
-  void setNativeEventHandlers({
-    void Function(int? fgsType)? onTimeout,
-    void Function(String fgsType)? onFgsTypeChanged,
-  }) {}
-
-  @override
-  Future<void> startKeepAlive({
-    required String reason,
-    required bool wakeLock,
-    required bool wifiLock,
-    required bool sticky,
-  }) async {
-    startCalls++;
-    startReasons.add(reason);
-  }
-
-  @override
-  Future<void> stopKeepAlive() async {
-    stopCalls++;
-  }
-}
 
 void main() {
   group('ADR 0012 Wave 2A: Coalescing & Granular Listenable Slices', () {
@@ -401,7 +361,7 @@ void main() {
     test(
       'pure streaming deltas do not rescan keep-alive workload, while status_update reconciles promptly',
       () async {
-        final bridge = _CountingKeepAliveBridge();
+        final bridge = FakeKeepAliveBridge();
         final keepAlive = PdaKeepAliveCoordinator(
           bridge: bridge,
           idleGraceDuration: Duration.zero,

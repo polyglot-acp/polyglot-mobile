@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_mobile/state/pda_session_mirror.dart';
 import 'package:polyglot_mobile/state/pda_settings_store.dart';
+import 'support/wire_fixtures.dart';
 
 void main() {
   group('PdaSessionMirrorStore', () {
@@ -91,7 +92,7 @@ void main() {
                 'op': 'entry_append',
                 'entry': <String, Object?>{
                   'id': 'e2',
-                  'type': 'agent_message',
+                  'type': kWireAssistantMessage,
                   'text': 'Hi ',
                   'isStreaming': true,
                   'timestamp': '2026-12-20T12:00:01Z',

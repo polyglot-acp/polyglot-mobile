@@ -1,0 +1,248 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:polyglot_core/polyglot_core.dart';
+import 'package:polyglot_mobile/state/local_acpd_service.dart';
+import 'package:polyglot_mobile/state/local_session_store.dart';
+import 'package:polyglot_mobile/state/pda_mcp_server.dart';
+
+/// Shared boundary fake for [PdaMcpDelegate].
+final class FakeMcpDelegate implements PdaMcpDelegate {
+  FakeMcpDelegate({
+    List<HubNodeInfo>? allNodes,
+    this.localNode,
+    Map<String, LocalSessionRecord>? localSessionRecords,
+    Map<String, RemoteSessionMirror>? mirrors,
+    this.isHubConnected = true,
+  }) : allNodes = allNodes ?? const <HubNodeInfo>[],
+       localSessionRecords =
+           localSessionRecords ?? <String, LocalSessionRecord>{},
+       _mirrors = mirrors ?? <String, RemoteSessionMirror>{};
+
+  @override
+  String get appVersion => '0.1.0-test';
+
+  @override
+  bool isHubConnected;
+
+  @override
+  String localDeviceName = 'Test Phone';
+
+  @override
+  String localWorkspacesDir = '/data/local/workspaces';
+
+  @override
+  bool showChainOfThought = true;
+
+  @override
+  String uiMode = 'room';
+
+  final Map<String, bool> sessionCotOverrides = <String, bool>{};
+  final List<({String mode, bool? showCot, bool force})> uiModeCalls =
+      <({String mode, bool? showCot, bool force})>[];
+
+  Future<Map<String, Object?>> Function({
+    required String mode,
+    bool? showCot,
+    bool force,
+  })?
+  setUiModeHandler;
+
+  @override
+  bool showChainOfThoughtForSession(String? sessionId) {
+    final clean = sessionId?.trim() ?? '';
+    if (clean.isNotEmpty && sessionCotOverrides.containsKey(clean)) {
+      return sessionCotOverrides[clean]!;
+    }
+    return showChainOfThought;
+  }
+
+  @override
+  List<HubNodeInfo> allNodes;
+
+  @override
+  HubNodeInfo? localNode;
+
+  @override
+  Map<String, LocalSessionRecord> localSessionRecords;
+
+  final Map<String, RemoteSessionMirror> _mirrors;
+  final Map<String, List<Map<String, Object?>>> _plans =
+      <String, List<Map<String, Object?>>>{};
+  final List<({String sessionId, String prompt})> sentLocalPrompts =
+      <({String sessionId, String prompt})>[];
+  final List<({String nodeId, String toolName, Map<String, Object?> args})>
+  forwardedRemoteCalls =
+      <({String nodeId, String toolName, Map<String, Object?> args})>[];
+
+  Future<PdaMcpToolResult> Function(
+    String nodeId,
+    String toolName,
+    Map<String, Object?> args,
+    String? callerSessionId,
+  )?
+  remoteMcpHandler;
+
+  Future<RemoteSessionEntriesPage?> Function(
+    String nodeId,
+    String sessionId,
+    int limit,
+  )?
+  remoteEntriesFallbackHandler;
+
+  @override
+  RemoteSessionMirror? mirrorFor(String nodeId, String sessionId) =>
+      _mirrors['$nodeId::$sessionId'];
+
+  @override
+  List<Map<String, Object?>> planFor(String nodeId, String sessionId) =>
+      _plans['$nodeId::$sessionId'] ?? const <Map<String, Object?>>[];
+
+  @override
+  void updateLocalPlan(String sessionId, List<Map<String, Object?>> steps) {
+    _plans['$kLocalPhoneNodeId::$sessionId'] = steps;
+  }
+
+  @override
+  Future<void> addLocalProject({required String rootPath, String? name}) async {}
+
+  @override
+  Future<void> setShowChainOfThought(bool visible) async {
+    showChainOfThought = visible;
+  }
+
+  @override
+  Future<void> setSessionShowChainOfThought(
+    String sessionId,
+    bool visible,
+  ) async {
+    sessionCotOverrides[sessionId] = visible;
+  }
+
+  @override
+  Future<void> clearSessionShowChainOfThought(String sessionId) async {
+    sessionCotOverrides.remove(sessionId);
+  }
+
+  @override
+  Future<Map<String, Object?>> setUiModeFromMcp({
+    required String mode,
+    bool? showCot,
+    bool force = false,
+  }) async {
+    uiModeCalls.add((mode: mode, showCot: showCot, force: force));
+    if (setUiModeHandler != null) {
+      return setUiModeHandler!(mode: mode, showCot: showCot, force: force);
+    }
+    uiMode = mode;
+    showChainOfThought = showCot ?? (mode == 'studio');
+    return <String, Object?>{
+      'ok': true,
+      'applied': true,
+      'currentMode': uiMode,
+      'showCot': showChainOfThought,
+    };
+  }
+
+  @override
+  Future<HubRemoteSession> createSession({
+    required String nodeId,
+    String? agentId,
+    String? projectId,
+    String? workspacePath,
+    String? title,
+    bool bypassPermissions = false,
+  }) async => HubRemoteSession(
+    id: 'sess_created_1',
+    nodeId: nodeId,
+    title: title ?? 'New Session',
+    agentId: agentId ?? 'agy',
+    status: 'idle',
+    workspacePath: workspacePath ?? localWorkspacesDir,
+    projectId: projectId,
+  );
+
+  @override
+  Future<void> deleteLocalSession(String sessionId) async {
+    localSessionRecords.remove(sessionId);
+    sessionCotOverrides.remove(sessionId);
+  }
+
+  @override
+  Future<void> updateLocalSessionMetadata({
+    required String sessionId,
+    String? title,
+    bool? pinned,
+  }) async {
+    final rec = localSessionRecords[sessionId];
+    if (rec != null) {
+      if (title != null) rec.title = title;
+      if (pinned != null) rec.pinned = pinned;
+    }
+  }
+
+  @override
+  Future<void> sendLocalPrompt({
+    required String sessionId,
+    required String prompt,
+  }) async {
+    sentLocalPrompts.add((sessionId: sessionId, prompt: prompt));
+  }
+
+  @override
+  Future<String?> waitForLocalTurnCompletion({
+    required String sessionId,
+    required Duration timeout,
+  }) async => 'Completed local turn';
+
+  @override
+  Future<PdaMcpToolResult> callRemoteMcpTool({
+    required String nodeId,
+    required String toolName,
+    required Map<String, Object?> args,
+    String? callerSessionId,
+    List<String> delegationChain = const <String>[],
+  }) async {
+    forwardedRemoteCalls.add((nodeId: nodeId, toolName: toolName, args: args));
+    if (remoteMcpHandler != null) {
+      return remoteMcpHandler!(nodeId, toolName, args, callerSessionId);
+    }
+    return PdaMcpToolResult.ok(<String, Object?>{
+      'ok': true,
+      'forwardedTo': nodeId,
+      'toolName': toolName,
+      'args': args,
+    });
+  }
+
+  @override
+  Future<RemoteSessionEntriesPage?> fetchRemoteEntriesFallback({
+    required String nodeId,
+    required String sessionId,
+    int limit = 80,
+  }) async => remoteEntriesFallbackHandler?.call(nodeId, sessionId, limit);
+}
+
+/// Shared loopback JSON-RPC POST helper for local [PdaMcpServer] tests.
+Future<Map<String, Object?>> postMcpRpc({
+  required int port,
+  required String token,
+  required String path,
+  required Map<String, Object?> body,
+}) async {
+  final prevOverrides = HttpOverrides.current;
+  HttpOverrides.global = null;
+  final client = HttpClient();
+  try {
+    final req = await client.postUrl(Uri.parse('http://127.0.0.1:$port$path'));
+    req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+    req.headers.contentType = ContentType.json;
+    req.write(jsonEncode(body));
+    final resp = await req.close();
+    final text = await utf8.decoder.bind(resp).join();
+    return (jsonDecode(text) as Map<Object?, Object?>).cast<String, Object?>();
+  } finally {
+    client.close(force: true);
+    HttpOverrides.global = prevOverrides;
+  }
+}

@@ -12,6 +12,7 @@ import 'package:polyglot_mobile/state/pda_settings_store.dart';
 import 'package:polyglot_mobile/state/phone_use_service.dart';
 import 'package:polyglot_mobile/ui/sheets/settings_sheet.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
+import 'support/fake_phone_use_backend.dart';
 
 Widget _wrapApp(Widget home) {
   return PolyglotWindowScope(
@@ -27,26 +28,6 @@ Widget _wrapApp(Widget home) {
       home: home,
     ),
   );
-}
-
-final class _FakePhoneUseBackend implements PhoneUseBackend {
-  @override
-  String get backendId => 'fake_pu_backend';
-
-  @override
-  Future<PhoneUseStatus> getStatus() async => const PhoneUseStatus(
-    accessibilityEnabled: true,
-    serviceConnected: true,
-    screenOn: true,
-    deviceLocked: false,
-  );
-
-  @override
-  void setEmergencyStopHandler(void Function(String reason)? handler) {}
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) =>
-      Future<Map<String, Object?>>.value(const <String, Object?>{'ok': true});
 }
 
 void main() {
@@ -271,7 +252,7 @@ void main() {
           ),
         );
 
-        final phoneUse = PhoneUseService(backend: _FakePhoneUseBackend());
+        final phoneUse = PhoneUseService(backend: FakePhoneUseBackend());
         final controller = PdaController(
           settingsStore: MemoryPdaSettingsStore(),
           localAcpdService: localAcpd,

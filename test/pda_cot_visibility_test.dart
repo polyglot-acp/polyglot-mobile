@@ -8,6 +8,7 @@ import 'package:polyglot_mobile/state/pda_settings_store.dart';
 import 'package:polyglot_mobile/ui/chat_screen.dart';
 import 'package:polyglot_mobile/ui/sheets/settings_sheet.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
+import 'support/wire_fixtures.dart';
 
 Widget _wrapApp(Widget home) {
   return PolyglotWindowScope(
@@ -135,7 +136,7 @@ void main() {
                 },
                 <String, Object?>{
                   'id': 'a-1',
-                  'type': 'agent_message',
+                  'type': kWireAssistantMessage,
                   'text': 'Front-stage hello!',
                   'timestamp': '2026-12-22T01:00:03Z',
                 },
@@ -148,7 +149,7 @@ void main() {
                 },
                 <String, Object?>{
                   'id': 'br-a-1',
-                  'type': 'agent_message',
+                  'type': kWireAssistantMessage,
                   'branchId': 'br-1',
                   'text': 'Branch visible reply',
                   'timestamp': '2026-12-22T01:00:05Z',

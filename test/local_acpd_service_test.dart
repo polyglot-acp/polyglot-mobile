@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -12,6 +11,7 @@ import 'package:polyglot_mobile/ui/nodes_sessions_screen.dart';
 import 'package:polyglot_mobile/ui/pda_app.dart';
 import 'package:polyglot_mobile/ui/sheets/local_providers_sheet.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
+import 'support/fake_local_engine.dart';
 
 Widget _wrapScreen(Widget child) {
   return PolyglotWindowScope(
@@ -27,191 +27,6 @@ Widget _wrapScreen(Widget child) {
       home: child,
     ),
   );
-}
-
-/// Lightweight deterministic fake `AcpdEngine` harness for unit/widget tests.
-final class _FakeLocalEngineHarness {
-  _FakeLocalEngineHarness({
-    required this.supportDir,
-    HubNodeInfo? initialNode,
-    LocalProcessRunner? processRunner,
-  }) {
-    final runtimeDir = p.join(supportDir.path, 'runtime');
-    final workspacesDir = p.join(supportDir.path, 'workspaces');
-    service = LocalAcpdService(
-      supportDirProvider: () async => supportDir,
-      testEnvelopeSender: _onOutbound,
-      testEngineEvents: _events.stream,
-      initialLocalNode:
-          initialNode ??
-          const HubNodeInfo(
-            nodeId: kLocalPhoneNodeId,
-            name: kLocalPhoneNodeName,
-            kind: 'local',
-            platform: 'android',
-            arch: 'aarch64',
-            online: true,
-            agents: <HubRemoteAgent>[
-              HubRemoteAgent(
-                id: 'demo-acp',
-                name: 'Demo ACP',
-                installed: true,
-                authStatus: 'signed_in',
-                version: '1.0.0',
-              ),
-            ],
-          ),
-      initialDiagnostics: LocalRuntimeDiagnostics(
-        ffiLoaded: true,
-        protocolVersion: 1,
-        platform: 'android',
-        arch: 'aarch64',
-        runtimeDir: runtimeDir,
-        workspacesDir: workspacesDir,
-        execProbeState: LocalExecProbeState.passed,
-        execProbeDetail: 'ELF execve() OK',
-      ),
-      processRunner: processRunner,
-    );
-  }
-
-  final Directory supportDir;
-  final List<HubEnvelope> sent = <HubEnvelope>[];
-  final StreamController<Map<String, Object?>> _events =
-      StreamController<Map<String, Object?>>.broadcast();
-  late final LocalAcpdService service;
-
-  void Function(HubEnvelope env)? customHandler;
-
-  void _onOutbound(HubEnvelope env) {
-    sent.add(env);
-    if (customHandler != null) {
-      customHandler!(env);
-      return;
-    }
-
-    switch (env.type) {
-      case HubMessageType.sessionCreate:
-        emit(<String, Object?>{
-          'version': 1,
-          'id': 'ack_${env.id}',
-          'type': HubMessageType.ack,
-          'timestamp': DateTime.now().toUtc().toIso8601String(),
-          'nodeId': kLocalPhoneNodeId,
-          'correlationId': env.id,
-          'payload': <String, Object?>{
-            'ok': true,
-            'detail': 'session_created',
-            'session': <String, Object?>{
-              'id': 'local-sess-1',
-              'nodeId': kLocalPhoneNodeId,
-              'title': (env.payload['title'] as String?) ?? 'Local Session',
-              'agentId': (env.payload['agentId'] as String?) ?? 'demo-acp',
-              'status': 'idle',
-              'workspacePath':
-                  (env.payload['workspacePath'] as String?) ?? '',
-            },
-          },
-        });
-      case HubMessageType.sessionSubscribe:
-        final sid = (env.payload['sessionId'] as String?) ?? 'local-sess-1';
-        emit(<String, Object?>{
-          'version': 1,
-          'id': 'snap_${env.id}',
-          'type': HubMessageType.sessionSnapshot,
-          'timestamp': DateTime.now().toUtc().toIso8601String(),
-          'nodeId': kLocalPhoneNodeId,
-          'correlationId': env.id,
-          'payload': <String, Object?>{
-            'sessionId': sid,
-            'seq': 1,
-            'header': <String, Object?>{
-              'id': sid,
-              'nodeId': kLocalPhoneNodeId,
-              'title': 'Local Session',
-              'agentId': 'demo-acp',
-              'status': 'idle',
-            },
-            'entries': const <Object?>[],
-          },
-        });
-      case LocalHubMessageType.sessionEntryAppend:
-        final sid = (env.payload['sessionId'] as String?) ?? 'local-sess-1';
-        final entry = env.payload['entry'];
-        emit(<String, Object?>{
-          'version': 1,
-          'id': 'delta_${env.id}',
-          'type': HubMessageType.sessionDelta,
-          'timestamp': DateTime.now().toUtc().toIso8601String(),
-          'nodeId': kLocalPhoneNodeId,
-          'payload': <String, Object?>{
-            'nodeId': kLocalPhoneNodeId,
-            'sessionId': sid,
-            'seq': 2,
-            'ops': <Object?>[
-              <String, Object?>{'op': 'entry_append', 'entry': entry},
-            ],
-          },
-        });
-        emitAck(env.id, detail: 'entry_appended');
-      case LocalHubMessageType.providerProbe:
-        emitAck(
-          env.id,
-          detail: 'provider_probed',
-          extra: <String, Object?>{
-            'providerId': env.payload['providerId'],
-            'authMethods': <Object?>[
-              <String, Object?>{'id': 'oauth', 'name': 'OAuth'},
-            ],
-          },
-        );
-      default:
-        emitAck(env.id, detail: 'ok');
-    }
-  }
-
-  void emit(Map<String, Object?> raw) {
-    if (!_events.isClosed) {
-      _events.add(raw);
-    }
-  }
-
-  void emitAck(
-    String correlationId, {
-    String detail = 'ok',
-    Map<String, Object?> extra = const <String, Object?>{},
-  }) {
-    emit(<String, Object?>{
-      'version': 1,
-      'id': 'ack_$correlationId',
-      'type': HubMessageType.ack,
-      'timestamp': DateTime.now().toUtc().toIso8601String(),
-      'nodeId': kLocalPhoneNodeId,
-      'correlationId': correlationId,
-      'payload': <String, Object?>{'ok': true, 'detail': detail, ...extra},
-    });
-  }
-
-  void emitError(
-    String correlationId, {
-    required String code,
-    required String message,
-  }) {
-    emit(<String, Object?>{
-      'version': 1,
-      'id': 'err_$correlationId',
-      'type': HubMessageType.error,
-      'timestamp': DateTime.now().toUtc().toIso8601String(),
-      'nodeId': kLocalPhoneNodeId,
-      'correlationId': correlationId,
-      'payload': <String, Object?>{'code': code, 'message': message},
-    });
-  }
-
-  void dispose() {
-    service.dispose();
-    unawaited(_events.close());
-  }
 }
 
 void main() {
@@ -299,7 +114,7 @@ void main() {
     () async {
       final tmp = Directory.systemTemp.createTempSync('polyglot_xdg_test_');
       addTearDown(() => tmp.deleteSync(recursive: true));
-      final harness = _FakeLocalEngineHarness(supportDir: tmp);
+      final harness = FakeLocalEngineHarness(supportDir: tmp);
       addTearDown(harness.dispose);
 
       await harness.service.init();
@@ -321,7 +136,7 @@ void main() {
 
       // Pre-existing real (non-shim) bash binary must never be overwritten.
       bashShimFile.writeAsStringSync('ELF_REAL_BASH_MARKER');
-      final harness2 = _FakeLocalEngineHarness(supportDir: tmp);
+      final harness2 = FakeLocalEngineHarness(supportDir: tmp);
       addTearDown(harness2.dispose);
       await harness2.service.init();
       expect(bashShimFile.readAsStringSync(), 'ELF_REAL_BASH_MARKER');
@@ -365,7 +180,7 @@ void main() {
       final archive = File(p.join(tmp.path, 'polyglot-runtime-arm64.tar.gz'))
         ..writeAsBytesSync(const <int>[0x1f, 0x8b, 0x08]);
       final commands = <String>[];
-      final harness = _FakeLocalEngineHarness(
+      final harness = FakeLocalEngineHarness(
         supportDir: tmp,
         processRunner: (exe, args, {workingDirectory, environment}) async {
           commands.add('$exe ${args.join(' ')}');
@@ -403,7 +218,7 @@ void main() {
       final tmp = Directory.systemTemp.createTempSync('polyglot_rpc_test_');
       addTearDown(() => tmp.deleteSync(recursive: true));
 
-      final harness = _FakeLocalEngineHarness(supportDir: tmp);
+      final harness = FakeLocalEngineHarness(supportDir: tmp);
       addTearDown(harness.dispose);
       await harness.service.init();
 
@@ -468,7 +283,7 @@ void main() {
       expect(stderrEvents.first.line, contains('ABCD-1234'));
 
       // 4. Fresh service instance replays saved providers from local_providers.json on init()
-      final replayHarness = _FakeLocalEngineHarness(supportDir: tmp);
+      final replayHarness = FakeLocalEngineHarness(supportDir: tmp);
       addTearDown(replayHarness.dispose);
       await replayHarness.service.init();
 
@@ -494,7 +309,7 @@ void main() {
       final tmp = Directory.systemTemp.createTempSync('polyglot_ctrl_test_');
       addTearDown(() => tmp.deleteSync(recursive: true));
 
-      final harness = _FakeLocalEngineHarness(
+      final harness = FakeLocalEngineHarness(
         supportDir: tmp,
         processRunner:
             (exe, args, {workingDirectory, environment}) async =>
@@ -638,7 +453,7 @@ void main() {
     final tmp = Directory.systemTemp.createTempSync('polyglot_sheet_test_');
     addTearDown(() => tmp.deleteSync(recursive: true));
 
-    final harness = _FakeLocalEngineHarness(supportDir: tmp);
+    final harness = FakeLocalEngineHarness(supportDir: tmp);
     final controller = PdaController(
       settingsStore: MemoryPdaSettingsStore(),
       localAcpdService: harness.service,
@@ -709,7 +524,7 @@ void main() {
     final tmp = Directory.systemTemp.createTempSync('polyglot_localmode_test_');
     addTearDown(() => tmp.deleteSync(recursive: true));
 
-    final harness = _FakeLocalEngineHarness(supportDir: tmp);
+    final harness = FakeLocalEngineHarness(supportDir: tmp);
     final controller = PdaController(
       settingsStore: MemoryPdaSettingsStore(),
       localAcpdService: harness.service,

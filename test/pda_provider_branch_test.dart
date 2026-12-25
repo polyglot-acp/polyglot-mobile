@@ -12,6 +12,7 @@ import 'package:polyglot_mobile/state/pda_session_mirror.dart';
 import 'package:polyglot_mobile/state/pda_settings_store.dart';
 import 'package:polyglot_mobile/ui/chat_screen.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
+import 'support/wire_fixtures.dart';
 
 List<Map<String, Object?>> _sampleConfigOptions() => <Map<String, Object?>>[
   <String, Object?>{
@@ -112,7 +113,7 @@ void main() {
               },
               <String, Object?>{
                 'id': 'e-b1-1',
-                'type': 'agent_message',
+                'type': kWireAssistantMessage,
                 'text': 'Branch 1 answer',
                 'branchId': 'br-1',
               },
@@ -688,13 +689,13 @@ void main() {
               },
               <String, Object?>{
                 'id': 'b1-msg',
-                'type': 'agent_message',
+                'type': kWireAssistantMessage,
                 'branchId': 'br-a',
                 'text': 'Branch A response',
               },
               <String, Object?>{
                 'id': 'm1',
-                'type': 'agent_message',
+                'type': kWireAssistantMessage,
                 'text': 'Mainline answer',
               },
               <String, Object?>{
@@ -704,7 +705,7 @@ void main() {
               },
               <String, Object?>{
                 'id': 'b2-msg',
-                'type': 'agent_message',
+                'type': kWireAssistantMessage,
                 'branchId': 'br-b',
                 'text': 'Branch B response',
               },
