@@ -2,6 +2,7 @@ import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
+import '../../state/quoted_prompt_parser.dart';
 import 'room_style.dart';
 
 /// Normalizes a quoted paragraph snippet for display and Markdown blockquote
@@ -67,7 +68,12 @@ final class RoomQuoteStrip extends StatelessWidget {
     final accent = isRoomMode ? style.accentWarm : colors.accentPrimary;
     final textColor = isRoomMode ? style.inkSecondary : colors.textSecondary;
     final mutedColor = isRoomMode ? style.inkMuted : colors.textMuted;
-    final preview = snippet.replaceAll(RegExp(r'\s+'), ' ').trim();
+    final segments = parseQuotedSnippetSegments(snippet);
+    final isMultiSegment = segments.length >= 2;
+    final singleSource = segments.length == 1 ? segments.first.source : '';
+    final preview = segments.isNotEmpty
+        ? segments.first.title
+        : snippet.replaceAll(RegExp(r'\s+'), ' ').trim();
 
     return Container(
       key: const ValueKey<String>('room-quote-strip'),
@@ -92,15 +98,59 @@ final class RoomQuoteStrip extends StatelessWidget {
           ),
           const SizedBox(width: 9),
           Expanded(
-            child: Text(
-              preview,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: PolyglotTypography.body(
-                textColor,
-                size: 12.5,
-              ).copyWith(height: 1.38),
-            ),
+            child: isMultiSegment
+                ? Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        '引用 ${segments.length} 段上下文',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: PolyglotTypography.mono(
+                          accent,
+                          size: 11.2,
+                          weight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 1),
+                      Text(
+                        preview,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: PolyglotTypography.body(
+                          mutedColor,
+                          size: 11.5,
+                        ),
+                      ),
+                    ],
+                  )
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (singleSource.isNotEmpty)
+                        Text(
+                          singleSource,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: PolyglotTypography.mono(
+                            accent,
+                            size: 10.2,
+                            weight: FontWeight.w600,
+                          ),
+                        ),
+                      Text(
+                        preview,
+                        maxLines: singleSource.isNotEmpty ? 1 : 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: PolyglotTypography.body(
+                          textColor,
+                          size: 12.5,
+                        ).copyWith(height: 1.38),
+                      ),
+                    ],
+                  ),
           ),
           const SizedBox(width: 4),
           Semantics(
@@ -130,7 +180,7 @@ final class RoomQuoteStrip extends StatelessWidget {
 }
 
 /// Serene inline action bar revealed beneath a softly marked assistant
-/// paragraph (`Quote & ask` / `Copy`).
+/// paragraph (`Quote & ask` / `Copy` / optional `浮起`).
 final class RoomParagraphQuoteBar extends StatelessWidget {
   const RoomParagraphQuoteBar({
     super.key,
@@ -138,12 +188,14 @@ final class RoomParagraphQuoteBar extends StatelessWidget {
     required this.isRoomMode,
     required this.onQuoteAndAsk,
     required this.onCopy,
+    this.onFloatBlock,
   });
 
   final RoomStyle roomStyle;
   final bool isRoomMode;
   final VoidCallback onQuoteAndAsk;
   final VoidCallback onCopy;
+  final VoidCallback? onFloatBlock;
 
   @override
   Widget build(BuildContext context) {
@@ -194,6 +246,20 @@ final class RoomParagraphQuoteBar extends StatelessWidget {
               color: secondary,
               onTap: onCopy,
             ),
+            if (onFloatBlock != null) ...[
+              Container(
+                width: 1,
+                height: 14,
+                color: border,
+              ),
+              _ParagraphActionChip(
+                key: const ValueKey<String>('room-paragraph-float-btn'),
+                icon: Icons.open_in_new_rounded,
+                label: '浮起',
+                color: accent,
+                onTap: onFloatBlock!,
+              ),
+            ],
           ],
         ),
       ),

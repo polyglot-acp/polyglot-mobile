@@ -237,10 +237,14 @@ void main() {
           sessionId: 'sess-peel',
           entryId: 'e-peel-1',
         );
-        final placeholderFinder = find.byKey(
-          ValueKey<String>('peeled-placeholder-$cardId'),
+        final accentBarFinder = find.byKey(
+          ValueKey<String>('peeled-accent-bar-$cardId'),
         );
-        expect(placeholderFinder, findsNothing);
+        final badgeFinder = find.byKey(
+          ValueKey<String>('peeled-badge-$cardId'),
+        );
+        expect(accentBarFinder, findsNothing);
+        expect(badgeFinder, findsNothing);
 
         // Start a continuous Zero-Lift horizontal drag across the peel threshold
         // and carry the capsule straight into the bottom-right Black Hole.
@@ -255,9 +259,11 @@ void main() {
           await tester.pump(const Duration(milliseconds: 16));
         }
 
-        // Capsule is floating and timeline shows dimmed placeholder.
+        // Capsule is floating while timeline keeps lossless original text
+        // accented by the 2px warm-gold bar and quiet micro-badge.
         expect(find.byType(FreeFloatingIslandCard), findsOneWidget);
-        expect(placeholderFinder, findsOneWidget);
+        expect(accentBarFinder, findsOneWidget);
+        expect(badgeFinder, findsOneWidget);
 
         // Drag directly into the bottom-right capture throat and release.
         await gesture.moveTo(const Offset(350, 770));
@@ -265,14 +271,14 @@ void main() {
         await gesture.up();
 
         // Step frame-by-frame through the entire infall spiral and post-swallow
-        // settlement: placeholder MUST remain mounted on EVERY SINGLE FRAME
-        // (zero bright flash back to original message!).
+        // settlement: lossless accent bar MUST stay mounted on EVERY SINGLE
+        // FRAME with zero flash back to unpeeled state.
         for (var frame = 0; frame < 60; frame++) {
           await tester.pump(const Duration(milliseconds: 16));
           expect(
-            placeholderFinder,
+            accentBarFinder,
             findsOneWidget,
-            reason: 'Timeline placeholder flashed bright on frame $frame',
+            reason: 'Timeline lossless accent bar flickered off on frame $frame',
           );
         }
 
@@ -1406,13 +1412,13 @@ void main() {
         await tester.pumpAndSettle();
 
         final groupFinder = find.byType(FreeFloatingIslandCard);
-        final placeholderFinder = find.byKey(
-          ValueKey<String>('peeled-placeholder-$headId'),
+        final badgeFinder = find.byKey(
+          ValueKey<String>('peeled-badge-$headId'),
         );
         expect(groupFinder, findsOneWidget);
-        expect(placeholderFinder, findsOneWidget);
+        expect(badgeFinder, findsOneWidget);
 
-        // Finger 1 drags the collapsed fused group (holding it away from placeholder).
+        // Finger 1 drags the collapsed fused group (holding it away from badge).
         final finger1 = await tester.startGesture(tester.getCenter(groupFinder));
         await tester.pump();
         for (var i = 0; i < 4; i++) {
@@ -1420,9 +1426,9 @@ void main() {
           await tester.pump(const Duration(milliseconds: 16));
         }
 
-        // Finger 2 taps the head member's detached timeline placeholder mid-drag.
+        // Finger 2 taps the head member's detached micro-badge mid-drag.
         final finger2 = await tester.startGesture(
-          tester.getCenter(placeholderFinder),
+          tester.getCenter(badgeFinder),
         );
         await tester.pump();
         await finger2.up();
@@ -1563,20 +1569,22 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        final assistantCardId = WorkspaceCardItem.buildCardId(
+        final blockCardId = WorkspaceCardItem.buildCardId(
           nodeId: kLocalPhoneNodeId,
           sessionId: 'sess-wire-assistant',
           entryId: 'wa-a1',
+          blockIndex: 1,
         );
-        final placeholderFinder = find.byKey(
-          ValueKey<String>('peeled-placeholder-$assistantCardId'),
+        final accentBarFinder = find.byKey(
+          ValueKey<String>('peeled-accent-bar-$blockCardId'),
         );
-        expect(placeholderFinder, findsNothing);
+        expect(accentBarFinder, findsNothing);
 
         final replyFinder = find.textContaining('canary health', findRichText: true);
         expect(replyFinder, findsOneWidget);
 
-        // Continuous Zero-Lift horizontal peel on real wire assistant_message.
+        // Continuous Zero-Lift horizontal peel on real wire assistant_message
+        // block 1 (multi-block Markdown reply peels fine-grained per block).
         final gesture = await tester.startGesture(tester.getCenter(replyFinder));
         await tester.pump();
         for (var i = 0; i < 6; i++) {
@@ -1585,7 +1593,20 @@ void main() {
         }
 
         expect(find.byType(FreeFloatingIslandCard), findsOneWidget);
-        expect(placeholderFinder, findsOneWidget);
+        expect(accentBarFinder, findsOneWidget);
+        // Lossless peel: original Markdown text remains fully readable in timeline.
+        final timelineList = find.byType(ListView);
+        expect(
+          find.descendant(
+            of: timelineList,
+            matching: find.textContaining('Rollout Checklist', findRichText: true),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: timelineList, matching: replyFinder),
+          findsOneWidget,
+        );
 
         // Drop straight into bottom-right Black Hole capture throat.
         await gesture.moveTo(const Offset(350, 770));
@@ -1594,14 +1615,11 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(controller.singularityWorkspace.totalCardCount, 1);
-        expect(
-          controller.singularityWorkspace.collected.single.members.single.entryId,
-          'wa-a1',
-        );
-        expect(
-          controller.singularityWorkspace.collected.single.members.single.kind,
-          WorkspaceCardKind.assistant,
-        );
+        final collectedCard =
+            controller.singularityWorkspace.collected.single.members.single;
+        expect(collectedCard.entryId, 'wa-a1');
+        expect(collectedCard.blockIndex, 1);
+        expect(collectedCard.kind, WorkspaceCardKind.assistant);
         expect(
           find.byKey(const ValueKey<String>('composer-mass-slot')),
           findsOneWidget,

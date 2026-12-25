@@ -1,0 +1,285 @@
+import 'package:flutter/foundation.dart';
+
+/// A single extracted quote block from a user prompt or composer quote strip.
+@immutable
+final class QuotedPromptSegment {
+  const QuotedPromptSegment({
+    required this.source,
+    required this.title,
+    required this.body,
+  });
+
+  /// Provenance label parsed from `[Source · Role · Time]` (empty for legacy
+  /// headerless paragraph quotes).
+  final String source;
+
+  /// Concise single-line display summary derived from [body].
+  final String title;
+
+  /// Full unquoted text of this quoted segment.
+  final String body;
+}
+
+/// Result of splitting a user prompt into leading quoted context segments and
+/// the user's own message body.
+@immutable
+final class ParsedQuotedPrompt {
+  const ParsedQuotedPrompt({
+    required this.segments,
+    required this.userBody,
+  });
+
+  final List<QuotedPromptSegment> segments;
+  final String userBody;
+
+  bool get hasQuotes => segments.isNotEmpty;
+}
+
+final RegExp _kBracketHeaderRe = RegExp(r'^\[([^\]\n]{2,120})\]$');
+final RegExp _kFenceOpenRe = RegExp(r'^ {0,3}(`{3,}|~{3,})');
+final RegExp _kMarkdownStripPrefixRe = RegExp(
+  r'^\s*(?:[#>*+-]+\s+|\d+[.)]\s+)',
+);
+final RegExp _kHtmlTagRe = RegExp(r'<\/?[a-zA-Z][^>]*>');
+final RegExp _kInlineDecorRe = RegExp(r'[*_`~]+');
+final RegExp _kWhitespaceRunRe = RegExp(r'\s+');
+
+String _deriveQuoteTitle(String body, {String fallbackSource = ''}) {
+  for (final rawLine in body.split('\n')) {
+    final cleaned = rawLine
+        .replaceFirst(_kMarkdownStripPrefixRe, '')
+        .replaceAll(_kHtmlTagRe, '')
+        .replaceAll(_kInlineDecorRe, '')
+        .replaceAll(_kWhitespaceRunRe, ' ')
+        .trim();
+    if (cleaned.isEmpty || cleaned.startsWith('```')) continue;
+    final runes = cleaned.runes;
+    if (runes.length <= 44) return cleaned;
+    return '${String.fromCharCodes(runes.take(43))}…';
+  }
+  return fallbackSource.isNotEmpty ? fallbackSource : '引用上下文';
+}
+
+bool _isProvenanceHeader(String line) {
+  final match = _kBracketHeaderRe.firstMatch(line.trim());
+  if (match == null) return false;
+  final inner = match.group(1)!.trim();
+  if (inner.isEmpty) return false;
+  // Exclude Markdown callouts (`[!NOTE]`), footnotes (`[^1]`), checkboxes (`[x]`).
+  if (inner.startsWith('!') || inner.startsWith('^')) return false;
+  if (inner == 'x' || inner == 'X') return false;
+  return true;
+}
+
+String _extractProvenanceHeader(String line) =>
+    _kBracketHeaderRe.firstMatch(line.trim())!.group(1)!.trim();
+
+/// Parses raw composer quote snippet text (before `> ` prefixing, as formatted
+/// by `SingularityWorkspaceController.formatCardsForQuote` or single-paragraph
+/// `Quote & ask`) into structured [QuotedPromptSegment]s.
+List<QuotedPromptSegment> parseQuotedSnippetSegments(String rawSnippet) {
+  final normalized = rawSnippet
+      .replaceAll('\r\n', '\n')
+      .replaceAll('\r', '\n')
+      .trim();
+  if (normalized.isEmpty) return const <QuotedPromptSegment>[];
+
+  final lines = normalized.split('\n');
+  final segments = <QuotedPromptSegment>[];
+  String? currentSource;
+  final currentBody = <String>[];
+
+  void flush() {
+    final body = currentBody.join('\n').trim();
+    if (body.isEmpty && (currentSource == null || currentSource!.isEmpty)) {
+      currentSource = null;
+      currentBody.clear();
+      return;
+    }
+    final source = currentSource ?? '';
+    final effectiveBody = body.isNotEmpty ? body : source;
+    segments.add(
+      QuotedPromptSegment(
+        source: source,
+        title: _deriveQuoteTitle(effectiveBody, fallbackSource: source),
+        body: effectiveBody,
+      ),
+    );
+    currentSource = null;
+    currentBody.clear();
+  }
+
+  var sawHeader = false;
+  String? activeFenceChar;
+  var activeFenceLen = 0;
+  for (var i = 0; i < lines.length; i++) {
+    final line = lines[i].trimRight();
+    final trimmed = line.trim();
+
+    // Track Markdown code fences (``` / ~~~) so `[dependencies]` or JSON/Python
+    // arrays inside quoted code blocks are never misread as provenance headers.
+    final fenceMatch = _kFenceOpenRe.firstMatch(line);
+    if (fenceMatch != null) {
+      final run = fenceMatch.group(1)!;
+      final ch = run[0];
+      if (activeFenceChar == null) {
+        activeFenceChar = ch;
+        activeFenceLen = run.length;
+      } else if (ch == activeFenceChar &&
+          run.length >= activeFenceLen &&
+          line.substring(fenceMatch.end).trim().isEmpty) {
+        activeFenceChar = null;
+        activeFenceLen = 0;
+      }
+      currentBody.add(line);
+      continue;
+    }
+
+    if (activeFenceChar != null) {
+      currentBody.add(line);
+      continue;
+    }
+
+    if (trimmed.isEmpty) {
+      if (currentBody.isNotEmpty) {
+        // Peek ahead: if next non-empty line is a provenance header, flush now.
+        var next = i + 1;
+        while (next < lines.length && lines[next].trim().isEmpty) {
+          next++;
+        }
+        if (next < lines.length && _isProvenanceHeader(lines[next])) {
+          flush();
+        } else if (!sawHeader) {
+          // Preserve paragraph break within a single headerless quote snippet.
+          currentBody.add('');
+        } else {
+          currentBody.add('');
+        }
+      }
+      continue;
+    }
+
+    if (_isProvenanceHeader(trimmed)) {
+      // Ensure this header is followed by at least one body line or another
+      // header (or is the first line of the snippet).
+      var hasFollowingBody = false;
+      for (var k = i + 1; k < lines.length; k++) {
+        final peek = lines[k].trim();
+        if (peek.isEmpty) continue;
+        hasFollowingBody = !_isProvenanceHeader(peek);
+        break;
+      }
+      if (hasFollowingBody || (currentSource == null && currentBody.isEmpty)) {
+        if (currentSource != null || currentBody.isNotEmpty) {
+          flush();
+        }
+        sawHeader = true;
+        currentSource = _extractProvenanceHeader(trimmed);
+        continue;
+      }
+    }
+
+    currentBody.add(line);
+  }
+  flush();
+
+  return List<QuotedPromptSegment>.unmodifiable(segments);
+}
+
+/// Parses a user prompt entry's raw text into leading quoted context segments
+/// (lines prefixed with `>`) and the remaining user-authored [userBody].
+///
+/// Supports:
+/// - Multi-segment quotes formatted via `formatPromptWithQuote` (`> [Source · Role · Time]\n> ...`
+///   without blank lines between segments)
+/// - Multi-segment quotes separated by blank lines or bare `>` lines
+/// - Legacy headerless single/multi-paragraph `> ...` quotes
+/// - Non-quoted user messages (returns empty `segments` and full `userBody`).
+ParsedQuotedPrompt parseQuotedUserPrompt(String rawText) {
+  final normalized = rawText.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+  final lines = normalized.split('\n');
+
+  var firstNonEmpty = 0;
+  while (firstNonEmpty < lines.length && lines[firstNonEmpty].trim().isEmpty) {
+    firstNonEmpty++;
+  }
+  if (firstNonEmpty >= lines.length ||
+      !lines[firstNonEmpty].trimLeft().startsWith('>')) {
+    return ParsedQuotedPrompt(
+      segments: const <QuotedPromptSegment>[],
+      userBody: rawText,
+    );
+  }
+
+  final quotedGroups = <List<String>>[];
+  var activeGroup = <String>[];
+  var cursor = firstNonEmpty;
+
+  String stripQuoteMarker(String line) {
+    final trimmedLeft = line.trimLeft();
+    if (!trimmedLeft.startsWith('>')) return line;
+    final afterGt = trimmedLeft.substring(1);
+    return afterGt.startsWith(' ') ? afterGt.substring(1) : afterGt;
+  }
+
+  while (cursor < lines.length) {
+    final line = lines[cursor];
+    final trimmed = line.trim();
+    if (trimmed.startsWith('>')) {
+      final unquoted = stripQuoteMarker(line);
+      if (unquoted.trim().isEmpty) {
+        if (activeGroup.isNotEmpty) {
+          activeGroup.add('');
+        }
+      } else {
+        activeGroup.add(unquoted);
+      }
+      cursor++;
+      continue;
+    }
+    if (trimmed.isEmpty) {
+      // Look ahead past blank lines to see if another `>` quote block follows.
+      var lookahead = cursor + 1;
+      while (lookahead < lines.length && lines[lookahead].trim().isEmpty) {
+        lookahead++;
+      }
+      if (lookahead < lines.length &&
+          lines[lookahead].trimLeft().startsWith('>')) {
+        if (activeGroup.isNotEmpty) {
+          quotedGroups.add(activeGroup);
+          activeGroup = <String>[];
+        }
+        cursor = lookahead;
+        continue;
+      }
+      cursor = lookahead;
+      break;
+    }
+    break;
+  }
+
+  if (activeGroup.isNotEmpty) {
+    quotedGroups.add(activeGroup);
+  }
+
+  final segments = <QuotedPromptSegment>[];
+  for (final group in quotedGroups) {
+    final groupSegments = parseQuotedSnippetSegments(group.join('\n'));
+    segments.addAll(groupSegments);
+  }
+
+  if (segments.isEmpty) {
+    return ParsedQuotedPrompt(
+      segments: const <QuotedPromptSegment>[],
+      userBody: rawText,
+    );
+  }
+
+  final userBody = cursor < lines.length
+      ? lines.sublist(cursor).join('\n').trim()
+      : '';
+  return ParsedQuotedPrompt(
+    segments: List<QuotedPromptSegment>.unmodifiable(segments),
+    userBody: userBody,
+  );
+}

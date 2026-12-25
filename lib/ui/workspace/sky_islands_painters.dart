@@ -18,6 +18,8 @@ final class GravitationalLensBackdrop extends StatelessWidget {
     required this.fieldActivation,
     required this.phaseSec,
     required this.accentColor,
+    this.bottomDockHeight = 0.0,
+    this.keyboardOpen = false,
   });
 
   final ui.FragmentProgram? program;
@@ -25,6 +27,8 @@ final class GravitationalLensBackdrop extends StatelessWidget {
   final double fieldActivation;
   final double phaseSec;
   final Color accentColor;
+  final double bottomDockHeight;
+  final bool keyboardOpen;
 
   @override
   Widget build(BuildContext context) {
@@ -37,7 +41,11 @@ final class GravitationalLensBackdrop extends StatelessWidget {
     }
 
     final dpr = MediaQuery.devicePixelRatioOf(context);
-    final singC = SkyIslandsPhysicsEngine.singularityCenter(stageSize);
+    final singC = SkyIslandsPhysicsEngine.singularityCenter(
+      stageSize,
+      bottomDockHeight: bottomDockHeight,
+      keyboardOpen: keyboardOpen,
+    );
     final rHorizonNorm =
         SkyIslandsPhysicsEngine.horizonRadius(stageSize) / stageSize.width;
     final shader = prog.fragmentShader()
@@ -76,6 +84,8 @@ final class GravitationalFieldPainter extends CustomPainter {
     required this.warmAccent,
     required this.coolAccent,
     required this.isDark,
+    this.bottomDockHeight = 0.0,
+    this.keyboardOpen = false,
   });
 
   final double fieldActivation;
@@ -85,18 +95,37 @@ final class GravitationalFieldPainter extends CustomPainter {
   final Color warmAccent;
   final Color coolAccent;
   final bool isDark;
+  final double bottomDockHeight;
+  final bool keyboardOpen;
 
   @override
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
     final act = fieldActivation.clamp(0.0, 1.0);
-    final singC = SkyIslandsPhysicsEngine.singularityCenter(size);
+    final anchorY = SkyIslandsPhysicsEngine.effectiveSingularityBottom(
+      size,
+      bottomDockHeight: bottomDockHeight,
+      keyboardOpen: keyboardOpen,
+    );
+    final singC = SkyIslandsPhysicsEngine.singularityCenter(
+      size,
+      bottomDockHeight: bottomDockHeight,
+      keyboardOpen: keyboardOpen,
+    );
     final rHorizon = SkyIslandsPhysicsEngine.horizonRadius(size);
 
     if (act > 0.005) {
-      _paintSpacetimeCurvatureGrid(canvas, size, singC, rHorizon, act);
+      final clipToAnchor = keyboardOpen && anchorY < size.height;
+      if (clipToAnchor) {
+        canvas.save();
+        canvas.clipRect(Rect.fromLTRB(0, 0, size.width, anchorY));
+      }
+      _paintSpacetimeCurvatureGrid(canvas, size, anchorY, singC, rHorizon, act);
       _paintAccretionDustFilaments(canvas, size, singC, rHorizon, act);
       _paintGiantHorizonArc(canvas, size, singC, rHorizon, act);
+      if (clipToAnchor) {
+        canvas.restore();
+      }
     }
 
     for (final wave in waves) {
@@ -124,12 +153,13 @@ final class GravitationalFieldPainter extends CustomPainter {
   void _paintSpacetimeCurvatureGrid(
     Canvas canvas,
     Size size,
+    double anchorY,
     Offset singC,
     double rHorizon,
     double act,
   ) {
     final xStart = size.width * 0.46;
-    final yStart = size.height * 0.52;
+    final yStart = anchorY * 0.52;
     const steps = 10;
     final edgeHighlight = isDark
         ? const Color(0xFFE4DFD7)
@@ -150,7 +180,7 @@ final class GravitationalFieldPainter extends CustomPainter {
 
     for (var row = 1; row <= 6; row++) {
       final yFrac = row / 6.0;
-      final baseY = yStart + (size.height - yStart) * yFrac;
+      final baseY = yStart + (anchorY - yStart) * yFrac;
       final rowFade = math.sin(yFrac * math.pi * 0.5);
       final path = Path();
       for (var i = 0; i <= steps; i++) {
@@ -173,7 +203,7 @@ final class GravitationalFieldPainter extends CustomPainter {
           edgeHighlight.withValues(alpha: 0.22 * act * rowFade),
         ],
         stops: const <double>[0.0, 0.55, 1.0],
-      ).createShader(Rect.fromLTRB(xStart, yStart, size.width, size.height));
+      ).createShader(Rect.fromLTRB(xStart, yStart, size.width, anchorY));
       canvas.drawPath(path, gridPaint);
     }
 
@@ -185,7 +215,7 @@ final class GravitationalFieldPainter extends CustomPainter {
       for (var i = 0; i <= steps; i++) {
         final yFrac = i / steps;
         final p = warpPoint(
-          Offset(baseX, yStart + (size.height - yStart) * yFrac),
+          Offset(baseX, yStart + (anchorY - yStart) * yFrac),
         );
         if (i == 0) {
           path.moveTo(p.dx, p.dy);
@@ -202,7 +232,7 @@ final class GravitationalFieldPainter extends CustomPainter {
           edgeHighlight.withValues(alpha: 0.22 * act * colFade),
         ],
         stops: const <double>[0.0, 0.55, 1.0],
-      ).createShader(Rect.fromLTRB(xStart, yStart, size.width, size.height));
+      ).createShader(Rect.fromLTRB(xStart, yStart, size.width, anchorY));
       canvas.drawPath(path, gridPaint);
     }
   }
@@ -322,7 +352,9 @@ final class GravitationalFieldPainter extends CustomPainter {
       oldDelegate.captureBand != captureBand ||
       oldDelegate.warmAccent != warmAccent ||
       oldDelegate.coolAccent != coolAccent ||
-      oldDelegate.isDark != isDark;
+      oldDelegate.isDark != isDark ||
+      oldDelegate.bottomDockHeight != bottomDockHeight ||
+      oldDelegate.keyboardOpen != keyboardOpen;
 }
 
 /// Paints ephemeral `1px` magnetic alignment starlines, active Zip-Compress

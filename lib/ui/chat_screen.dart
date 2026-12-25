@@ -18,6 +18,7 @@ import 'sheets/branch_fanout_sheet.dart';
 import 'sheets/switch_provider_sheet.dart';
 import 'widgets/aerospace_controls.dart';
 import 'widgets/approval_sheet_card.dart';
+import 'widgets/assistant_markdown_blocks.dart';
 import 'widgets/chat_floating_header.dart';
 import 'widgets/chat_picker_sheets.dart';
 import 'widgets/chat_session_actions_sheet.dart';
@@ -53,11 +54,13 @@ final class ChatScreen extends StatefulWidget {
     required this.controller,
     required this.nodeId,
     required this.sessionId,
+    this.initialQuotedSnippet,
   });
 
   final PdaController controller;
   final String nodeId;
   final String sessionId;
+  final String? initialQuotedSnippet;
 
   @override
   State<ChatScreen> createState() => _ChatScreenState();
@@ -81,6 +84,7 @@ final class _ChatScreenState extends State<ChatScreen>
   bool _composerFocused = false;
   bool _switchingProvider = false;
   bool _branchActionInFlight = false;
+  bool _creatingWorkspaceSession = false;
   String _dispatchMode = 'normal';
   String? _replyBranchId;
   String? _quotedSnippet;
@@ -118,6 +122,10 @@ final class _ChatScreenState extends State<ChatScreen>
   @override
   void initState() {
     super.initState();
+    final initialQuote = widget.initialQuotedSnippet?.trim() ?? '';
+    if (initialQuote.isNotEmpty) {
+      _quotedSnippet = initialQuote;
+    }
     _chatListenable = _createChatListenable();
     _syncWorkspaceController();
     widget.controller.settingsListenable.addListener(
@@ -158,7 +166,8 @@ final class _ChatScreenState extends State<ChatScreen>
         unawaited(_cleanupVoiceCapture(cancelNative: true));
       }
       _chatListenable = _createChatListenable();
-      _quotedSnippet = null;
+      final nextInitialQuote = widget.initialQuotedSnippet?.trim() ?? '';
+      _quotedSnippet = nextInitialQuote.isNotEmpty ? nextInitialQuote : null;
       _markedParagraphKey = null;
       if (!identical(oldWidget.controller, widget.controller)) {
         _disposeWorkspaceController();
@@ -393,11 +402,12 @@ final class _ChatScreenState extends State<ChatScreen>
                 ),
               )
             : const <PdaAtSuggestion>[];
+        final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 80;
         final showQuickBar =
             !isRoomMode &&
             !showCompletionPopover &&
             _composerFocused &&
-            MediaQuery.viewInsetsOf(context).bottom > 80;
+            keyboardOpen;
         final scaffoldBg = surface.paperBackground;
         final roomDotColor = resolvedStatus.isAttention
             ? statusColor
@@ -497,6 +507,8 @@ final class _ChatScreenState extends State<ChatScreen>
                 workspaceStage?.updateViewport(
                   size: stageSize,
                   padding: MediaQuery.paddingOf(context),
+                  bottomDockHeight: _dockHeight,
+                  keyboardOpen: keyboardOpen,
                   nextWarmAccent: surface.accent,
                   nextFocusAccent: surface.accentSecondary,
                 );
@@ -636,67 +648,15 @@ final class _ChatScreenState extends State<ChatScreen>
                                         widget.sessionId,
                                         row.entry.id,
                                       );
-                                  return _wrapPeelableTimelineEntry(
+                                  return _buildPeelableTranscriptCard(
                                     entry: row.entry,
+                                    showSpeakerHeader: row.showSpeakerHeader,
+                                    fallbackSpeakerLabel: fallbackSpeakerLabel,
                                     sessionTitle: title,
                                     attachments: entryAttachments,
+                                    isRoomMode: isRoomMode,
+                                    roomStyle: roomStyle,
                                     surface: surface,
-                                    child: TranscriptEntryCard(
-                                      key: ValueKey(row.entry.id),
-                                      entry: row.entry,
-                                      showSpeakerHeader: row.showSpeakerHeader,
-                                      fallbackSpeakerLabel:
-                                          fallbackSpeakerLabel,
-                                      attachments: entryAttachments,
-                                      voiceRecordResolver: (att) => widget
-                                          .controller
-                                          .voiceStore
-                                          .findByAttachment(
-                                            voiceId: att.voiceId,
-                                            path: att.path,
-                                            displayName: att.displayName,
-                                          ),
-                                      voicePlaybackListenable: widget
-                                          .controller
-                                          .voicePlaybackListenable,
-                                      onToggleVoicePlay: (voiceId, path) =>
-                                          unawaited(
-                                            widget.controller
-                                                .toggleVoicePlayback(
-                                                  voiceId: voiceId,
-                                                  localPath: path,
-                                                ),
-                                          ),
-                                      onSeekVoice: (voiceId, posMs) =>
-                                          unawaited(
-                                            widget.controller.seekVoicePlayback(
-                                              voiceId,
-                                              posMs,
-                                            ),
-                                          ),
-                                      onToggleVoicePin: (voiceId) => unawaited(
-                                        widget.controller.toggleVoicePin(
-                                          voiceId,
-                                        ),
-                                      ),
-                                      isRoomMode: isRoomMode,
-                                      roomStyle: roomStyle,
-                                      markedParagraphKey: _markedParagraphKey,
-                                      onToggleMarkParagraph: (key) {
-                                        setState(
-                                          () => _markedParagraphKey = key,
-                                        );
-                                      },
-                                      onQuoteParagraph: (snippet) {
-                                        setState(() {
-                                          _quotedSnippet = snippet;
-                                          _markedParagraphKey = null;
-                                        });
-                                        _composerFocusNode.requestFocus();
-                                      },
-                                      onTapLink: (url, _) =>
-                                          unawaited(_openExternalUrl(url)),
-                                    ),
                                   );
                                 }(),
                                 _ActivityGroupTimelineItem(
@@ -773,26 +733,6 @@ final class _ChatScreenState extends State<ChatScreen>
                           ),
                   ),
                 ),
-                // Layer 1.5: Spatial Workspace (Sky Islands) physics field &
-                // floating 2D capsules (0 overhead when disabled in Settings).
-                if (workspaceStage != null)
-                  Positioned.fill(
-                    child: SkyIslandsPhysicsStageOverlay(
-                      stageController: workspaceStage,
-                      surface: surface,
-                      isDark: isDark,
-                      stageSize: stageSize,
-                      voicePlaybackListenable:
-                          widget.controller.voicePlaybackListenable,
-                      onToggleVoicePlay: (voiceId, path) => unawaited(
-                        widget.controller.toggleVoicePlayback(
-                          voiceId: voiceId,
-                          localPath: path,
-                        ),
-                      ),
-                      onQuoteCards: _handleWorkspaceQuoteCards,
-                    ),
-                  ),
                 // Layer 2: Scroll-to-bottom floating orb hovering above dock.
                 if (!_atBottom && timelineItems.isNotEmpty)
                   Positioned(
@@ -893,20 +833,6 @@ final class _ChatScreenState extends State<ChatScreen>
                     ),
                   ),
                 ),
-                // Layer 3.5: Scrollable Singularity Deck anchored above dock.
-                if (workspaceStage != null)
-                  Positioned.fill(
-                    child: SkyIslandsDeckOverlay(
-                      stageController: workspaceStage,
-                      surface: surface,
-                      isDark: isDark,
-                      currentSessionId: widget.sessionId,
-                      stageSize: stageSize,
-                      bottomClearance: _dockHeight,
-                      onQuoteAll: _handleWorkspaceQuoteAll,
-                      onQuoteCards: _handleWorkspaceQuoteCards,
-                    ),
-                  ),
                 // Layer 4: Single-surface floating Morphing Bubble Dock.
                 Positioned(
                   left: 0,
@@ -933,6 +859,51 @@ final class _ChatScreenState extends State<ChatScreen>
                     ),
                   ),
                 ),
+                // Layer 4.2: Spatial Workspace (Sky Islands) physics field &
+                // floating 2D capsules elevated above the composer dock so
+                // drags and horizon infall never slip behind the input bar
+                // (painters are 100% IgnorePointer; resting cards stay above
+                // `_dockHeight`).
+                if (workspaceStage != null)
+                  Positioned.fill(
+                    child: SkyIslandsPhysicsStageOverlay(
+                      stageController: workspaceStage,
+                      surface: surface,
+                      isDark: isDark,
+                      stageSize: stageSize,
+                      voicePlaybackListenable:
+                          widget.controller.voicePlaybackListenable,
+                      onToggleVoicePlay: (voiceId, path) => unawaited(
+                        widget.controller.toggleVoicePlayback(
+                          voiceId: voiceId,
+                          localPath: path,
+                        ),
+                      ),
+                      onQuoteCards: _handleWorkspaceQuoteCards,
+                    ),
+                  ),
+                // Layer 4.5: Scrollable Singularity Deck anchored above dock
+                // (scrim stops at `bottomClearance` so dock `◉ N` stays live).
+                if (workspaceStage != null)
+                  Positioned.fill(
+                    child: SkyIslandsDeckOverlay(
+                      stageController: workspaceStage,
+                      surface: surface,
+                      isDark: isDark,
+                      currentSessionId: widget.sessionId,
+                      stageSize: stageSize,
+                      bottomClearance: _dockHeight,
+                      onQuoteAll: _handleWorkspaceQuoteAll,
+                      onQuoteCards: (cards) => _handleWorkspaceQuoteCards(
+                        cards,
+                        consumeFromSingularity: true,
+                      ),
+                      onOpenNewSession: () =>
+                          unawaited(_handleWorkspaceNewSession()),
+                      creatingNewSession: _creatingWorkspaceSession,
+                      onCopyMarkdown: _handleWorkspaceCopyMarkdown,
+                    ),
+                  ),
                 // Layer 5: Unclipped top-level semi-fluid lamp-cord teardrop.
                 LiquidPullTeardropOverlay(
                   controller: _pullOverlayController,

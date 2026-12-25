@@ -46,17 +46,23 @@ final class SkyIslandsPhysicsStageOverlay extends StatelessWidget {
         final playback = voicePlaybackListenable.value;
         final sorted = stageController.sortedIslands();
         final sing = stageController.singularity;
+        final dockHeight = stageController.bottomDockHeight;
+        final keyboardOpen = stageController.keyboardOpen;
         return Stack(
           key: const ValueKey<String>('sky-islands-stage-overlay'),
           clipBehavior: Clip.none,
           children: [
             Positioned.fill(
-              child: GravitationalLensBackdrop(
-                program: stageController.lensProgram,
-                stageSize: stageSize,
-                fieldActivation: sing.fieldActivation,
-                phaseSec: sing.phaseSec,
-                accentColor: surface.accent,
+              child: IgnorePointer(
+                child: GravitationalLensBackdrop(
+                  program: stageController.lensProgram,
+                  stageSize: stageSize,
+                  fieldActivation: sing.fieldActivation,
+                  phaseSec: sing.phaseSec,
+                  accentColor: surface.accent,
+                  bottomDockHeight: dockHeight,
+                  keyboardOpen: keyboardOpen,
+                ),
               ),
             ),
             Positioned.fill(
@@ -70,6 +76,8 @@ final class SkyIslandsPhysicsStageOverlay extends StatelessWidget {
                     warmAccent: surface.accent,
                     coolAccent: surface.accentSecondary,
                     isDark: isDark,
+                    bottomDockHeight: dockHeight,
+                    keyboardOpen: keyboardOpen,
                   ),
                 ),
               ),
@@ -134,6 +142,10 @@ final class SkyIslandsPhysicsStageOverlay extends StatelessWidget {
         onDragCancel: () => stageController.onIslandDragCancel(island),
         onDoubleTap: () => stageController.recallIsland(island),
         onQuoteCards: onQuoteCards,
+        onPromoteToFullEntry: (!island.isGroup && card.isBlockExcerpt)
+            ? (fullCard) =>
+                  stageController.promoteBlockToFullEntry(island, fullCard)
+            : null,
         onExtractMember: (memberId, dir) =>
             stageController.onExtractMember(island, memberId, dir),
         onScatterGroup: () => stageController.onScatterGroup(island),
@@ -155,6 +167,9 @@ final class SkyIslandsDeckOverlay extends StatelessWidget {
     required this.bottomClearance,
     required this.onQuoteAll,
     required this.onQuoteCards,
+    this.onOpenNewSession,
+    this.creatingNewSession = false,
+    this.onCopyMarkdown,
   });
 
   final SkyIslandsStageController stageController;
@@ -165,6 +180,9 @@ final class SkyIslandsDeckOverlay extends StatelessWidget {
   final double bottomClearance;
   final VoidCallback onQuoteAll;
   final ValueChanged<List<WorkspaceCardItem>> onQuoteCards;
+  final VoidCallback? onOpenNewSession;
+  final bool creatingNewSession;
+  final VoidCallback? onCopyMarkdown;
 
   @override
   Widget build(BuildContext context) {
@@ -183,7 +201,11 @@ final class SkyIslandsDeckOverlay extends StatelessWidget {
             .toDouble();
         return Stack(
           children: [
-            Positioned.fill(
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              bottom: bottomClearance,
               child: GestureDetector(
                 key: const ValueKey<String>('singularity-deck-scrim'),
                 behavior: HitTestBehavior.opaque,
@@ -209,6 +231,9 @@ final class SkyIslandsDeckOverlay extends StatelessWidget {
                     stageController.ejectAllFromSingularity,
                 onQuoteAll: onQuoteAll,
                 onQuoteCards: onQuoteCards,
+                onOpenNewSession: onOpenNewSession,
+                creatingNewSession: creatingNewSession,
+                onCopyMarkdown: onCopyMarkdown,
                 onClearAll: stageController.clearSingularity,
                 onClose: stageController.closeDeck,
                 onEjectSingleMemberFromGroup:

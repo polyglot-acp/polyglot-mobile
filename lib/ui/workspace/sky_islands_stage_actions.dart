@@ -1,0 +1,257 @@
+part of 'sky_islands_stage_controller.dart';
+
+/// Block-level float, full-entry promotion, recall, group fission, and
+/// detached-badge tap handlers for [SkyIslandsStageController].
+extension SkyIslandsStageActions on SkyIslandsStageController {
+  /// One-tap floating spawn used by the paragraph/block `浮起` action bar
+  /// (ideal for wide horizontal-scroll code blocks and tables).
+  void floatCard(WorkspaceCardItem item, {Offset? originGlobalPos}) {
+    for (final existing in islands) {
+      if (existing.containsCardId(item.id)) {
+        if (existing.isAbsorbing) return;
+        existing
+          ..zOrder = ++_zCounter
+          ..scale = 1.07
+          ..scaleVelocity = 1.2;
+        _emitWave(existing.position, warmAccent, startRadius: 14, maxRadius: 42);
+        _ensureTickerRunning();
+        _notifyStageChanged();
+        return;
+      }
+    }
+    if (isCardInSingularity(item.id)) {
+      if (!singularity.deckOpen) {
+        toggleDeck();
+      }
+      return;
+    }
+    collapseOverlays();
+    final effectiveSize = stageSize.isEmpty ? const Size(390, 844) : stageSize;
+    final width = SkyIslandBody.compactWidthForViewport(effectiveSize.width);
+    final rawPos = originGlobalPos != null
+        ? _globalToStage(originGlobalPos)
+        : Offset(effectiveSize.width * 0.5, effectiveSize.height * 0.34);
+    final island = SkyIslandBody(
+      id: item.id,
+      card: item,
+      position: rawPos,
+      zOrder: ++_zCounter,
+      compactWidth: width,
+    )
+      ..scale = 0.72
+      ..scaleVelocity = 4.6;
+    final bounds = engine.islandBoundsFor(
+      island,
+      effectiveSize,
+      safePadding,
+      bottomDockHeight: bottomDockHeight,
+    );
+    var spawnPos = Offset(
+      rawPos.dx.clamp(bounds.left, bounds.right).toDouble(),
+      rawPos.dy.clamp(bounds.top, bounds.bottom).toDouble(),
+    );
+    // Avoid landing directly on top of another resting capsule.
+    for (var attempt = 0; attempt < 6; attempt++) {
+      final overlaps = islands.any(
+        (other) =>
+            !other.isAbsorbing &&
+            (other.position.dx - spawnPos.dx).abs() < width * 0.45 &&
+            (other.position.dy - spawnPos.dy).abs() <
+                SkyIslandBody.compactHeight * 0.85,
+      );
+      if (!overlaps) break;
+      final shiftedY = (spawnPos.dy + SkyIslandBody.compactHeight + 10.0)
+          .clamp(bounds.top, bounds.bottom)
+          .toDouble();
+      if ((shiftedY - spawnPos.dy).abs() < 4.0) {
+        spawnPos = Offset(
+          (spawnPos.dx + 28.0).clamp(bounds.left, bounds.right).toDouble(),
+          bounds.top,
+        );
+      } else {
+        spawnPos = Offset(spawnPos.dx, shiftedY);
+      }
+    }
+    island.position = spawnPos;
+    islands.add(island);
+    _emitWave(spawnPos, warmAccent, startRadius: 16.0, maxRadius: 48.0);
+    if (hapticsEnabled) unawaited(HapticFeedback.mediumImpact());
+    _bumpMembership();
+    _ensureTickerRunning();
+    _notifyStageChanged();
+  }
+
+  /// Replaces a floating block-excerpt capsule in-place with its full parent
+  /// message card (`取整条` fallback action).
+  void promoteBlockToFullEntry(
+    SkyIslandBody blockIsland,
+    WorkspaceCardItem fullItem,
+  ) {
+    if (blockIsland.isAbsorbing || blockIsland.isGroup) return;
+    for (final existing in islands) {
+      if (existing.containsCardId(fullItem.id)) {
+        if (!existing.isAbsorbing) {
+          existing
+            ..zOrder = ++_zCounter
+            ..scale = 1.07
+            ..scaleVelocity = 1.2;
+          _emitWave(existing.position, warmAccent, startRadius: 14, maxRadius: 42);
+          _ensureTickerRunning();
+          _notifyStageChanged();
+        }
+        return;
+      }
+    }
+    if (isCardInSingularity(fullItem.id)) {
+      if (!singularity.deckOpen) toggleDeck();
+      return;
+    }
+    blockIsland
+      ..id = fullItem.id
+      ..members.clear()
+      ..members.add(fullItem)
+      ..zOrder = ++_zCounter;
+    engine.refreshExpandedLayout(
+      stageSize: stageSize,
+      safePadding: safePadding,
+      bottomDockHeight: bottomDockHeight,
+    );
+    _emitWave(blockIsland.position, warmAccent, startRadius: 14, maxRadius: 46);
+    if (hapticsEnabled) unawaited(HapticFeedback.selectionClick());
+    _bumpMembership();
+    _ensureTickerRunning();
+    _notifyStageChanged();
+  }
+
+  Offset _resolveReturnTarget(String cardId, Offset fallbackOrigin) {
+    final slotBox = _timelineSlotKeys[cardId]?.currentContext
+        ?.findRenderObject() as RenderBox?;
+    if (slotBox != null && slotBox.attached && slotBox.hasSize) {
+      final center = _globalToStage(
+        slotBox.localToGlobal(slotBox.size.center(Offset.zero)),
+      );
+      if (center.dy >= -24.0 && center.dy <= stageSize.height + 24.0) {
+        return center;
+      }
+    }
+    final targetX = fallbackOrigin.dx
+        .clamp(56.0, math.max(56.0, stageSize.width - 56.0))
+        .toDouble();
+    return Offset(targetX, -56.0);
+  }
+
+  void recallIsland(
+    SkyIslandBody island, {
+    Offset? target,
+    double delaySec = 0.0,
+    bool emitHaptic = true,
+  }) {
+    if (island.isAbsorbing) return;
+    if (island.isExpanded) engine.collapseAllExpanded(animateRestore: true);
+    _activeJetTargets.remove(island.id);
+
+    if (island.isGroup) {
+      final origin = island.position;
+      final members = List<WorkspaceCardItem>.of(island.members);
+      islands.remove(island);
+      for (var i = 0; i < members.length; i++) {
+        final m = members[i];
+        islands.add(
+          SkyIslandBody(
+            id: m.id,
+            card: m,
+            position: origin,
+            zOrder: ++_zCounter,
+            compactWidth: island.compactWidth,
+          )
+            ..scale = 1.0
+            ..isAbsorbing = true
+            ..absorbingIntoHorizon = false
+            ..absorbDelaySec = delaySec + i * 0.045
+            ..absorbTarget = target ?? _resolveReturnTarget(m.id, origin),
+        );
+      }
+      _emitWave(origin, warmAccent, startRadius: 14, maxRadius: 44);
+      if (emitHaptic && hapticsEnabled) unawaited(HapticFeedback.mediumImpact());
+      _bumpMembership();
+      _ensureTickerRunning();
+      _notifyStageChanged();
+      return;
+    }
+
+    island
+      ..isAbsorbing = true
+      ..absorbingIntoHorizon = false
+      ..absorbDelaySec = delaySec
+      ..isExpanded = false
+      ..smoothTarget = null
+      ..absorbTarget =
+          target ?? _resolveReturnTarget(island.id, island.position);
+    _emitWave(
+      island.position,
+      warmAccent,
+      startRadius: 12.0,
+      maxRadius: 34.0,
+    );
+    if (emitHaptic && hapticsEnabled) unawaited(HapticFeedback.lightImpact());
+    _ensureTickerRunning();
+    _notifyStageChanged();
+  }
+
+  void onExtractMember(SkyIslandBody group, String memberId, double dir) {
+    if (group.isAbsorbing || group.isDragging) return;
+    if (engine.extractMemberFromGroup(
+          group: group,
+          memberId: memberId,
+          nextZOrder: ++_zCounter,
+          horizontalDirection: dir,
+          stageSize: stageSize.isEmpty ? null : stageSize,
+        ) !=
+        null) {
+      engine.refreshExpandedLayout(
+        stageSize: stageSize,
+        safePadding: safePadding,
+        bottomDockHeight: bottomDockHeight,
+      );
+      _bumpMembership();
+      _ensureTickerRunning();
+      _notifyStageChanged();
+    }
+  }
+
+  void onScatterGroup(SkyIslandBody group) {
+    if (group.isAbsorbing || group.isDragging) return;
+    engine.scatterGroup(
+      group: group,
+      allocateZOrder: () => ++_zCounter,
+      stageSize: stageSize.isEmpty ? null : stageSize,
+      safePadding: safePadding,
+      bottomDockHeight: bottomDockHeight,
+    );
+    _bumpMembership();
+    _ensureTickerRunning();
+    _notifyStageChanged();
+  }
+
+  void onTapDetachedPlaceholder(WorkspaceCardItem item) {
+    for (final island in islands) {
+      if (island.containsCardId(item.id)) {
+        if (island.isAbsorbing || island.isDragging) return;
+        if (island.isGroup) {
+          onExtractMember(island, item.id, 0.0);
+        } else {
+          recallIsland(island);
+        }
+        return;
+      }
+    }
+    for (final entry in singularity.collected) {
+      if (entry.containsCardId(item.id)) {
+        if (!singularity.deckOpen) {
+          toggleDeck();
+        }
+        return;
+      }
+    }
+  }
+}

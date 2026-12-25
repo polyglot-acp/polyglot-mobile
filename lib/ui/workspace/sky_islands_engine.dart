@@ -7,8 +7,11 @@ import 'package:material_ui/material_ui.dart';
 import 'sky_islands_docking.dart';
 import 'sky_islands_interactions.dart';
 import 'sky_islands_models.dart';
+import 'sky_islands_singularity_geometry.dart';
 
 export 'sky_islands_models.dart' show WhiteHoleJetLaunch;
+export 'sky_islands_singularity_geometry.dart'
+    show SkyIslandsSingularityGeometry;
 
 /// Callback emitting a gravitational wave or local peel ripple.
 typedef HorizonWaveEmitter = void Function(
@@ -121,30 +124,39 @@ final class SkyIslandsPhysicsEngine {
     return true;
   }
 
-  /// Off-screen giant singularity center `C` placed far outside the bottom-right
-  /// viewport corner (`(1.30*W, H + 0.32*W)`).
-  static Offset singularityCenter(Size stageSize) => Offset(
-    stageSize.width * 1.30,
-    stageSize.height + stageSize.width * 0.32,
+  static double effectiveSingularityBottom(
+    Size stageSize, {
+    double bottomDockHeight = 0.0,
+    bool keyboardOpen = false,
+  }) => SkyIslandsSingularityGeometry.effectiveBottom(
+    stageSize,
+    bottomDockHeight: bottomDockHeight,
+    keyboardOpen: keyboardOpen,
   );
 
-  /// Giant event horizon radius `R_horizon = 0.46 * W` so only an enormous
-  /// low-curvature horizon micro-arc ever grazes the outermost bottom-right edge.
-  static double horizonRadius(Size stageSize) => stageSize.width * 0.46;
+  /// Off-screen giant singularity center `C` placed far outside the bottom-right
+  /// viewport corner (`(1.30*W, effectiveBottom + 0.32*W)`).
+  static Offset singularityCenter(
+    Size stageSize, {
+    double bottomDockHeight = 0.0,
+    bool keyboardOpen = false,
+  }) => SkyIslandsSingularityGeometry.singularityCenter(
+    stageSize,
+    bottomDockHeight: bottomDockHeight,
+    keyboardOpen: keyboardOpen,
+  );
+
+  /// Giant event horizon radius `R_horizon = 0.46 * W`.
+  static double horizonRadius(Size stageSize) =>
+      SkyIslandsSingularityGeometry.horizonRadius(stageSize);
 
   /// Inner capture band radius around off-screen center `C`.
   static double captureRadius(Size stageSize, SkyPhysicsTuning tuning) =>
-      horizonRadius(stageSize) + tuning.captureBand;
+      SkyIslandsSingularityGeometry.captureRadius(stageSize, tuning);
 
   /// Outer gravitational field influence radius around off-screen center `C`.
   static double fieldRadius(Size stageSize, SkyPhysicsTuning tuning) =>
-      horizonRadius(stageSize) +
-      math.max(tuning.fieldReach, tuning.captureBand + 60.0);
-
-  static double _smoothstep(double edge0, double edge1, double x) {
-    final t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-    return t * t * (3.0 - 2.0 * t);
-  }
+      SkyIslandsSingularityGeometry.fieldRadius(stageSize, tuning);
 
   /// Evaluates the indirect bottom-right 1/4 quadrant gravitational & tidal
   /// field at arbitrary stage coordinate [position].
@@ -152,77 +164,32 @@ final class SkyIslandsPhysicsEngine {
     required Offset position,
     required Size stageSize,
     required SkyPhysicsTuning tuning,
-  }) {
-    if (stageSize.isEmpty) return TidalFieldSample.zero;
-
-    final c = singularityCenter(stageSize);
-    final toC = c - position;
-    final r = toC.distance;
-    if (r < 0.001) return TidalFieldSample.zero;
-
-    final rHorizon = horizonRadius(stageSize);
-    final rCapture = captureRadius(stageSize, tuning);
-    final rField = fieldRadius(stageSize, tuning);
-
-    final qx = _smoothstep(
-      stageSize.width * 0.42,
-      stageSize.width * 0.60,
-      position.dx,
-    );
-    final qy = _smoothstep(
-      stageSize.height * 0.48,
-      stageSize.height * 0.64,
-      position.dy,
-    );
-    final quadMask = qx * qy;
-    if (quadMask <= 0.0005 || r >= rField) {
-      return TidalFieldSample(
-        acceleration: Offset.zero,
-        quadrantMask: quadMask,
-        tidalStrength: 0.0,
-        radialAngle: math.atan2(toC.dy, toC.dx),
-        distanceToSingularity: r,
-        inCaptureBand: false,
-      );
-    }
-
-    final rHat = toC / r;
-    final gConst = tuning.gravityStrength * 100000.0;
-    final denom = r * r + _kGravitySofteningEps * _kGravitySofteningEps;
-    final radialProximity =
-        ((rField - r) / math.max(1.0, rField - rHorizon)).clamp(0.0, 1.0);
-    final accelMag =
-        quadMask *
-        (0.35 + 0.65 * radialProximity) *
-        gConst *
-        singularity.effectiveMass /
-        denom;
-
-    final tidalNorm =
-        ((rField - r) / math.max(1.0, rField - rCapture)).clamp(0.0, 1.35);
-    final tidalStrength = (quadMask * math.pow(tidalNorm, 1.25)).toDouble();
-
-    return TidalFieldSample(
-      acceleration: rHat * accelMag,
-      quadrantMask: quadMask,
-      tidalStrength: tidalStrength,
-      radialAngle: math.atan2(toC.dy, toC.dx),
-      distanceToSingularity: r,
-      inCaptureBand: r <= rCapture && quadMask > 0.25,
-    );
-  }
+    double bottomDockHeight = 0.0,
+    bool keyboardOpen = false,
+  }) => SkyIslandsSingularityGeometry.evaluateFieldAt(
+    position: position,
+    stageSize: stageSize,
+    tuning: tuning,
+    effectiveMass: singularity.effectiveMass,
+    bottomDockHeight: bottomDockHeight,
+    keyboardOpen: keyboardOpen,
+    gravitySofteningEps: _kGravitySofteningEps,
+  );
 
   /// Radial speed component (dp/s) directed toward off-screen singularity `C`.
   static double radialSpeedTowardSingularity({
     required Offset position,
     required Offset velocity,
     required Size stageSize,
-  }) {
-    final toC = singularityCenter(stageSize) - position;
-    final dist = toC.distance;
-    if (dist < 0.001) return 0.0;
-    return (velocity.dx * toC.dx + velocity.dy * toC.dy) / dist;
-  }
+    double bottomDockHeight = 0.0,
+    bool keyboardOpen = false,
+  }) => SkyIslandsSingularityGeometry.radialSpeedTowardSingularity(
+    position: position,
+    velocity: velocity,
+    stageSize: stageSize,
+    bottomDockHeight: bottomDockHeight,
+    keyboardOpen: keyboardOpen,
+  );
 
   /// Determines whether releasing a dragged capsule should capture it into the
   /// off-screen Black Hole (or let it slingshot / glide freely).
@@ -231,70 +198,37 @@ final class SkyIslandsPhysicsEngine {
     required Offset releaseVelocity,
     required Size stageSize,
     required SkyPhysicsTuning tuning,
-  }) {
-    final sample = evaluateFieldAt(
-      position: position,
-      stageSize: stageSize,
-      tuning: tuning,
-    );
-    final vRadial = radialSpeedTowardSingularity(
-      position: position,
-      velocity: releaseVelocity,
-      stageSize: stageSize,
-    );
-    if (sample.inCaptureBand && vRadial > -220.0) {
-      return true;
-    }
-    if (sample.quadrantMask > 0.45 &&
-        sample.tidalStrength > 0.58 &&
-        vRadial >= 580.0) {
-      return true;
-    }
-    return false;
-  }
+    double bottomDockHeight = 0.0,
+    bool keyboardOpen = false,
+  }) => SkyIslandsSingularityGeometry.shouldCaptureOnRelease(
+    position: position,
+    releaseVelocity: releaseVelocity,
+    stageSize: stageSize,
+    tuning: tuning,
+    effectiveMass: singularity.effectiveMass,
+    bottomDockHeight: bottomDockHeight,
+    keyboardOpen: keyboardOpen,
+  );
 
   /// Evaluates whether releasing [island] should immediately return it via the
-  /// top or left viewport edge. Strictly requires the card to already be
-  /// at/past that boundary (never hijacks mid-screen upward tosses).
+  /// top or left viewport edge.
   Offset? resolveEdgeRecallOnRelease({
     required SkyIslandBody island,
     required Offset releaseVelocity,
     required Size stageSize,
     required EdgeInsets safePadding,
-  }) {
-    if (stageSize.isEmpty) return null;
-    final bounds = islandBoundsFor(island, stageSize, safePadding);
-    final vx = releaseVelocity.dx;
-    final vy = releaseVelocity.dy;
-
-    final pushedPastTop = island.position.dy <= bounds.top - 18.0 && vy <= 120.0;
-    final flickAtTop =
-        island.position.dy <= bounds.top + 20.0 &&
-        vy < -1050.0 &&
-        vy.abs() > vx.abs() * 1.15;
-    if (pushedPastTop || flickAtTop) {
-      final exitX = (island.position.dx + vx * 0.06).clamp(
-        40.0,
-        stageSize.width - 40.0,
-      );
-      return Offset(exitX.toDouble(), -84.0);
-    }
-
-    final pushedPastLeft =
-        island.position.dx <= bounds.left - 30.0 && vx <= 120.0;
-    final flickAtLeft =
-        island.position.dx <= bounds.left + 16.0 &&
-        vx < -1150.0 &&
-        vx.abs() > vy.abs() * 1.15;
-    if (pushedPastLeft || flickAtLeft) {
-      final exitY = (island.position.dy + vy * 0.06).clamp(
-        40.0,
-        stageSize.height - 40.0,
-      );
-      return Offset(-84.0, exitY.toDouble());
-    }
-    return null;
-  }
+    double? bottomDockHeight,
+  }) => SkyIslandsSingularityGeometry.resolveEdgeRecallOnRelease(
+    island: island,
+    releaseVelocity: releaseVelocity,
+    stageSize: stageSize,
+    bounds: islandBoundsFor(
+      island,
+      stageSize,
+      safePadding,
+      bottomDockHeight: bottomDockHeight,
+    ),
+  );
 
   /// Determines whether a free-gliding capsule crossing the bottom-right
   /// quadrant locks into capture vs completes a Gravitational Slingshot escape.
@@ -302,108 +236,34 @@ final class SkyIslandsPhysicsEngine {
     required SkyIslandBody island,
     required TidalFieldSample sample,
     required Size stageSize,
-  }) {
-    if (island.gravityImmunitySec > 0.0) return false;
-    if (!sample.inCaptureBand) return false;
-    final vRadial = radialSpeedTowardSingularity(
-      position: island.position,
-      velocity: island.velocity,
-      stageSize: stageSize,
-    );
-    if (vRadial >= _kInFlightCaptureRadialSpeed) {
-      return true;
-    }
-    final brink = horizonRadius(stageSize) + 64.0;
-    return sample.distanceToSingularity <= brink && vRadial > 45.0;
-  }
+    double bottomDockHeight = 0.0,
+    bool keyboardOpen = false,
+  }) => SkyIslandsSingularityGeometry.shouldCaptureInFlight(
+    island: island,
+    sample: sample,
+    stageSize: stageSize,
+    captureRadialSpeed: _kInFlightCaptureRadialSpeed,
+    bottomDockHeight: bottomDockHeight,
+    keyboardOpen: keyboardOpen,
+  );
 
   /// Computes the bottom-right horizon launch origin & diagonal up-left
-  /// velocity vector for a White-Hole Jet ejection that auto-arranges ejected
-  /// cards into a neat vertical list first (Column 0, exact `8dp` gaps),
-  /// then wraps cleanly into a symmetric multi-column matrix using the
-  /// responsive capsule width — strictly outside the gravity quadrant.
+  /// velocity vector for a White-Hole Jet ejection.
   static WhiteHoleJetLaunch computeWhiteHoleJetLaunch({
     required Size stageSize,
     required EdgeInsets safePadding,
+    double? bottomDockHeight,
+    bool keyboardOpen = false,
     int burstIndex = 0,
     List<Offset> occupiedPositions = const <Offset>[],
-  }) {
-    final origin = Offset(
-      stageSize.width - 10.0,
-      stageSize.height - safePadding.bottom - 52.0,
-    );
-
-    final cardW = SkyIslandBody.compactWidthForViewport(stageSize.width);
-    const cardH = SkyIslandBody.compactHeight;
-    const gap = 8.0;
-    final pitchX = cardW + gap;
-    const pitchY = cardH + gap;
-    final halfW = cardW * 0.5;
-    const halfH = cardH * 0.5;
-
-    final colCount = math.max(
-      2,
-      ((stageSize.width - 8.0 + gap) / pitchX).floor(),
-    );
-    final totalColsW = colCount * cardW + (colCount - 1) * gap;
-    final sideMargin = math.max(4.0, (stageSize.width - totalColsW) * 0.5);
-    final minX = halfW + 4.0;
-    final maxX = math.max(minX, stageSize.width - halfW - 4.0);
-    final col0X = (sideMargin + halfW)
-        .clamp(minX, math.min(maxX, stageSize.width * 0.40))
-        .toDouble();
-
-    final topY = safePadding.top + 68.0 + halfH + 10.0;
-    final safeUpperBottomY = math.max(
-      topY + pitchY * 3.0,
-      stageSize.height * 0.42,
-    );
-    final rowsPerCol =
-        (((safeUpperBottomY - topY) / pitchY).floor() + 1).clamp(4, 6);
-
-    final slots = <Offset>[];
-    for (var col = 0; col < colCount; col++) {
-      final colX = (col0X + col * pitchX).clamp(minX, maxX).toDouble();
-      for (var row = 0; row < rowsPerCol; row++) {
-        slots.add(Offset(colX, topY + row * pitchY));
-      }
-    }
-    final lowerLimitY = math.max(
-      topY + rowsPerCol * pitchY,
-      stageSize.height - safePadding.bottom - 94.0 - halfH,
-    );
-    for (var y = topY + rowsPerCol * pitchY; y <= lowerLimitY; y += pitchY) {
-      slots.add(Offset(col0X, y));
-    }
-
-    Offset? chosen;
-    if (occupiedPositions.isNotEmpty) {
-      for (final slot in slots) {
-        final taken = occupiedPositions.any(
-          (occ) =>
-              (occ.dx - slot.dx).abs() < cardW * 0.46 &&
-              (occ.dy - slot.dy).abs() < cardH * 0.72,
-        );
-        if (!taken) {
-          chosen = slot;
-          break;
-        }
-      }
-    }
-    final target = chosen ?? slots[burstIndex % slots.length];
-    final displacement = target - origin;
-    const launchDragGain = 3.31;
-    final velocity = Offset(
-      displacement.dx * launchDragGain,
-      displacement.dy * launchDragGain,
-    );
-    return WhiteHoleJetLaunch(
-      origin: origin,
-      target: target,
-      velocity: velocity,
-      angleRad: math.atan2(velocity.dy, velocity.dx),
-    );
-  }
+  }) => SkyIslandsSingularityGeometry.computeWhiteHoleJetLaunch(
+    stageSize: stageSize,
+    safePadding: safePadding,
+    bottomDockHeight: bottomDockHeight,
+    keyboardOpen: keyboardOpen,
+    burstIndex: burstIndex,
+    occupiedPositions: occupiedPositions,
+  );
 
   Rect islandBoundsFor(
     SkyIslandBody island,
@@ -411,20 +271,24 @@ final class SkyIslandsPhysicsEngine {
     EdgeInsets safePadding, {
     double topInset = 68.0,
     double bottomInset = 76.0,
+    double? bottomDockHeight,
   }) {
     final sz = island.currentSize;
     final halfW = sz.width * 0.5 + 4.0;
     const pillHalfH = SkyIslandBody.compactHeight * 0.5;
     final topExtent = pillHalfH + 8.0;
-    final bottomExtent =
-        (island.isExpanded ? sz.height - pillHalfH : pillHalfH) + 8.0;
+    final cardBottomHalf =
+        island.isExpanded ? sz.height - pillHalfH : pillHalfH;
     final left = math.min(halfW, stageSize.width * 0.45);
     final right = math.max(left + 12.0, stageSize.width - halfW);
     final top = safePadding.top + topInset + topExtent;
-    final bottom = math.max(
-      top + 12.0,
-      stageSize.height - safePadding.bottom - bottomInset - bottomExtent,
-    );
+    final rawBottom = bottomDockHeight != null
+        ? stageSize.height - bottomDockHeight - 10.0 - cardBottomHalf
+        : stageSize.height -
+              safePadding.bottom -
+              bottomInset -
+              (cardBottomHalf + 8.0);
+    final bottom = math.max(top + 12.0, rawBottom);
     return Rect.fromLTRB(left, top, right, bottom);
   }
 
@@ -437,23 +301,35 @@ final class SkyIslandsPhysicsEngine {
     SkyIslandBody target, {
     required Size stageSize,
     required EdgeInsets safePadding,
+    double? bottomDockHeight,
   }) {
     cancelActiveZip();
     interactions.toggleExpandedIsland(
       target,
       stageSize: stageSize,
       safePadding: safePadding,
-      boundsFor: (b) => islandBoundsFor(b, stageSize, safePadding),
+      boundsFor: (b) => islandBoundsFor(
+        b,
+        stageSize,
+        safePadding,
+        bottomDockHeight: bottomDockHeight,
+      ),
     );
   }
 
   void refreshExpandedLayout({
     required Size stageSize,
     required EdgeInsets safePadding,
+    double? bottomDockHeight,
   }) => interactions.refreshExpandedLayout(
     stageSize: stageSize,
     safePadding: safePadding,
-    boundsFor: (b) => islandBoundsFor(b, stageSize, safePadding),
+    boundsFor: (b) => islandBoundsFor(
+      b,
+      stageSize,
+      safePadding,
+      bottomDockHeight: bottomDockHeight,
+    ),
   );
 
   bool collapseAllExpanded({bool animateRestore = true}) =>
@@ -500,11 +376,13 @@ final class SkyIslandsPhysicsEngine {
     required int Function() allocateZOrder,
     Size? stageSize,
     EdgeInsets safePadding = EdgeInsets.zero,
+    double? bottomDockHeight,
   }) => interactions.scatterGroup(
     group: group,
     allocateZOrder: allocateZOrder,
     stageSize: stageSize,
     safePadding: safePadding,
+    bottomDockHeight: bottomDockHeight,
   );
 
   void step({
@@ -512,6 +390,8 @@ final class SkyIslandsPhysicsEngine {
     required SkyPhysicsTuning tuning,
     required Size stageSize,
     required EdgeInsets safePadding,
+    double? bottomDockHeight,
+    bool keyboardOpen = false,
   }) {
     _simClockSec += dt;
     singularity.phaseSec += dt;
@@ -534,7 +414,14 @@ final class SkyIslandsPhysicsEngine {
     final subDt = dt / _kSubsteps;
     var maxActiveField = 0.0;
     for (var s = 0; s < _kSubsteps; s++) {
-      final subPeak = _stepIslands(subDt, tuning, stageSize, safePadding);
+      final subPeak = _stepIslands(
+        subDt,
+        tuning,
+        stageSize,
+        safePadding,
+        bottomDockHeight: bottomDockHeight,
+        keyboardOpen: keyboardOpen,
+      );
       if (subPeak > maxActiveField) maxActiveField = subPeak;
       docking.stepZipSweep(dt: subDt);
       if (!interactions.hasExpandedIsland) {
@@ -548,7 +435,12 @@ final class SkyIslandsPhysicsEngine {
           dt: subDt,
           tuning: tuning,
           simClockSec: _simClockSec,
-          boundsFor: (b) => islandBoundsFor(b, stageSize, safePadding),
+          boundsFor: (b) => islandBoundsFor(
+            b,
+            stageSize,
+            safePadding,
+            bottomDockHeight: bottomDockHeight,
+          ),
           isExternallyManaged: isExpandManaged,
         );
       } else {
@@ -571,7 +463,12 @@ final class SkyIslandsPhysicsEngine {
       }
     }
 
-    _updateDraggingHaptics(tuning, stageSize);
+    _updateDraggingHaptics(
+      tuning,
+      stageSize,
+      bottomDockHeight: bottomDockHeight ?? 0.0,
+      keyboardOpen: keyboardOpen,
+    );
   }
 
   void _stepSingularitySprings(
@@ -615,13 +512,25 @@ final class SkyIslandsPhysicsEngine {
     double dt,
     SkyPhysicsTuning tuning,
     Size stageSize,
-    EdgeInsets safePadding,
-  ) {
+    EdgeInsets safePadding, {
+    double? bottomDockHeight,
+    bool keyboardOpen = false,
+  }) {
     final k = tuning.stiffness;
     final c = tuning.damping;
     final completedAbsorptions = <SkyIslandBody>[];
     final edgeRecalls = <(SkyIslandBody, Offset)>[];
-    final singCenter = singularityCenter(stageSize);
+    final dockH = bottomDockHeight ?? 0.0;
+    final anchorY = effectiveSingularityBottom(
+      stageSize,
+      bottomDockHeight: dockH,
+      keyboardOpen: keyboardOpen,
+    );
+    final singCenter = singularityCenter(
+      stageSize,
+      bottomDockHeight: dockH,
+      keyboardOpen: keyboardOpen,
+    );
     final rHorizon = horizonRadius(stageSize);
     var peakField = 0.0;
 
@@ -672,7 +581,7 @@ final class SkyIslandsPhysicsEngine {
 
         final exitedBezel =
             island.position.dx > stageSize.width + 44.0 ||
-            island.position.dy > stageSize.height + 44.0 ||
+            island.position.dy > anchorY + 44.0 ||
             dist <= rHorizon * 0.92;
         if (exitedBezel) {
           completedAbsorptions.add(island);
@@ -703,6 +612,8 @@ final class SkyIslandsPhysicsEngine {
               position: island.position,
               stageSize: stageSize,
               tuning: tuning,
+              bottomDockHeight: dockH,
+              keyboardOpen: keyboardOpen,
             );
       final isMovingInField =
           island.isDragging || island.velocity.distance > 12.0;
@@ -745,7 +656,12 @@ final class SkyIslandsPhysicsEngine {
         if (island.tilt.abs() < 0.001) island.tilt = 0.0;
         island.tidalStrength *= math.exp(-14.0 * dt);
         if (island.tidalStrength < 0.002) island.tidalStrength = 0.0;
-        final expBounds = islandBoundsFor(island, stageSize, safePadding);
+        final expBounds = islandBoundsFor(
+          island,
+          stageSize,
+          safePadding,
+          bottomDockHeight: bottomDockHeight,
+        );
         final rawTarget = island.smoothTarget ?? island.position;
         final clamped = Offset(
           rawTarget.dx.clamp(expBounds.left, expBounds.right).toDouble(),
@@ -798,7 +714,12 @@ final class SkyIslandsPhysicsEngine {
 
       // 5. Free-gliding rigid body under softened inverse-square gravity +
       //    weighted matte-desk friction (viscous + Coulomb dry friction).
-      final bounds = islandBoundsFor(island, stageSize, safePadding);
+      final bounds = islandBoundsFor(
+        island,
+        stageSize,
+        safePadding,
+        bottomDockHeight: bottomDockHeight,
+      );
       final outsideWall = island.position.dx < bounds.left ||
           island.position.dx > bounds.right ||
           island.position.dy < bounds.top ||
@@ -842,6 +763,8 @@ final class SkyIslandsPhysicsEngine {
         island: island,
         sample: field,
         stageSize: stageSize,
+        bottomDockHeight: dockH,
+        keyboardOpen: keyboardOpen,
       )) {
         if (onInFlightCapture != null) {
           onInFlightCapture!(island);
@@ -857,6 +780,8 @@ final class SkyIslandsPhysicsEngine {
         position: island.position,
         velocity: island.velocity,
         stageSize: stageSize,
+        bottomDockHeight: dockH,
+        keyboardOpen: keyboardOpen,
       );
       final divingIntoThroat =
           island.gravityImmunitySec <= 0.0 &&
@@ -948,7 +873,12 @@ final class SkyIslandsPhysicsEngine {
     return (pos, vel, false);
   }
 
-  void _updateDraggingHaptics(SkyPhysicsTuning tuning, Size stageSize) {
+  void _updateDraggingHaptics(
+    SkyPhysicsTuning tuning,
+    Size stageSize, {
+    double bottomDockHeight = 0.0,
+    bool keyboardOpen = false,
+  }) {
     if (!hapticsEnabled) return;
     SkyIslandBody? dragged;
     for (final island in islands) {
@@ -966,6 +896,8 @@ final class SkyIslandsPhysicsEngine {
       position: dragged.position,
       stageSize: stageSize,
       tuning: tuning,
+      bottomDockHeight: bottomDockHeight,
+      keyboardOpen: keyboardOpen,
     );
     if (sample.inCaptureBand && !_wasInCaptureBand) {
       _wasInCaptureBand = true;
@@ -981,6 +913,8 @@ final class SkyIslandsPhysicsEngine {
       position: dragged.position,
       velocity: dragged.velocity,
       stageSize: stageSize,
+      bottomDockHeight: bottomDockHeight,
+      keyboardOpen: keyboardOpen,
     );
     if (sample.tidalStrength > 0.22 && vRadial > 35.0) {
       final t = sample.tidalStrength.clamp(0.0, 1.0);
