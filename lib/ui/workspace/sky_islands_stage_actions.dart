@@ -254,4 +254,88 @@ extension SkyIslandsStageActions on SkyIslandsStageController {
       }
     }
   }
+
+  /// Sucks all currently floating (non-absorbing) capsules on stage back into
+  /// the off-screen Black Hole in a smooth nearest-first inward swirl cascade.
+  void vacuumAllToSingularity() {
+    _salvoTimer?.cancel();
+    _salvoTimer = null;
+    if (singularity.deckOpen) {
+      singularity.deckOpen = false;
+    }
+    final targets = islands
+        .where((body) => !body.isAbsorbing)
+        .toList(growable: false);
+    if (targets.isEmpty) {
+      _notifyStageChanged();
+      return;
+    }
+
+    if (_handoffPointerId != null) {
+      _setHandoffPointer(null, null, null);
+    }
+    engine
+      ..cancelActiveZip(restoreAnchors: false)
+      ..collapseAllExpanded(animateRestore: false)
+      ..resetProximityState();
+
+    final effectiveSize =
+        stageSize.isEmpty ? const Size(390, 844) : stageSize;
+    final singCenter = SkyIslandsPhysicsEngine.singularityCenter(
+      effectiveSize,
+      bottomDockHeight: bottomDockHeight,
+      keyboardOpen: keyboardOpen,
+    );
+    final sorted = List<SkyIslandBody>.of(targets)
+      ..sort((a, b) {
+        final da = (singCenter - a.position).distanceSquared;
+        final db = (singCenter - b.position).distanceSquared;
+        return da.compareTo(db);
+      });
+
+    final total = sorted.length;
+    for (var i = 0; i < total; i++) {
+      final island = sorted[i];
+      _activeJetTargets.remove(island.id);
+      final toC = singCenter - island.position;
+      final dist = math.max(1.0, toC.distance);
+      final rHat = toC / dist;
+      final tangent = Offset(-rHat.dy, rHat.dx);
+      final isBoundaryCard = i == 0 || i == total - 1;
+      final staggerSec = total <= 1 ? 0.0 : math.min(i * 0.030, 0.36);
+
+      island
+        ..isDragging = false
+        ..isAbsorbing = true
+        ..absorbingIntoHorizon = true
+        ..absorbDelaySec = staggerSec
+        ..gravityImmunitySec = 0.0
+        ..isExpanded = false
+        ..smoothTarget = null
+        ..fusionPreheat = 0.0
+        ..velocity = rHat * 260.0 + tangent * 220.0
+        ..onAbsorbComplete = () {
+          singularity.store.collectMembers(island.members);
+          singularity
+            ..holdFieldSec = 0.44
+            ..massPulseVelocity = math.min(
+              singularity.massPulseVelocity + (isBoundaryCard ? 3.8 : 1.4),
+              8.5,
+            );
+          if (isBoundaryCard) {
+            _emitGiantHorizonWave(warmAccent);
+            if (hapticsEnabled) unawaited(HapticFeedback.heavyImpact());
+          }
+          _bumpMembership();
+          _ensureTickerRunning();
+        };
+    }
+
+    singularity.holdFieldSec = math.max(singularity.holdFieldSec, 0.45);
+    _emitGiantHorizonWave(focusAccent);
+    if (hapticsEnabled) unawaited(HapticFeedback.mediumImpact());
+    _bumpMembership();
+    _ensureTickerRunning();
+    _notifyStageChanged();
+  }
 }

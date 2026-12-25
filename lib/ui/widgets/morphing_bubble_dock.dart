@@ -672,6 +672,7 @@ final class _MorphingBubbleDockState extends State<MorphingBubbleDock>
                         .copyWith(height: 1.45),
                 decoration: InputDecoration(
                   hintText: widget.hintText,
+                  hintMaxLines: 1,
                   hintStyle: PolyglotTypography.body(
                     surface.inkMuted,
                     size: 13.5,

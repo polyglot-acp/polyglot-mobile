@@ -43,6 +43,103 @@ final RegExp _kMarkdownStripPrefixRe = RegExp(
 final RegExp _kHtmlTagRe = RegExp(r'<\/?[a-zA-Z][^>]*>');
 final RegExp _kInlineDecorRe = RegExp(r'[*_`~]+');
 final RegExp _kWhitespaceRunRe = RegExp(r'\s+');
+final RegExp _kPreviewQuotePrefixRe = RegExp(r'^\s*(?:>\s*)+');
+final RegExp _kPreviewCalloutRe = RegExp(
+  r'^\s*\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*',
+  caseSensitive: false,
+);
+final RegExp _kPreviewHeadingRe = RegExp(r'^\s*#{1,6}\s+');
+final RegExp _kPreviewBulletRe = RegExp(r'^\s*[-*+]\s+');
+final RegExp _kPreviewImageRe = RegExp(r'!\[([^\]]*)\]\([^)]+\)');
+final RegExp _kPreviewLinkRe = RegExp(r'\[([^\]]+)\]\([^)]+\)');
+final RegExp _kPreviewInlineCodeRe = RegExp(r'`+([^`\n]+?)`+');
+final RegExp _kPreviewBoldStarRe = RegExp(r'\*\*([^\n]+?)\*\*');
+final RegExp _kPreviewBoldUnderRe = RegExp(r'(?<!\w)__([^\n]+?)__(?!\w)');
+final RegExp _kPreviewStrikeRe = RegExp(r'~~([^\n]+?)~~');
+final RegExp _kPreviewItalicStarRe = RegExp(
+  r'\*([^\s*](?:[^*\n]*[^\s*])?)\*',
+);
+final RegExp _kPreviewItalicUnderRe = RegExp(
+  r'(?<!\w)_([^\s_](?:[^_\n]*[^\s_])?)_(?!\w)',
+);
+
+/// Strips lightweight Markdown formatting from a quoted snippet for clean,
+/// scannable display inside quote preview pills without mutating the
+/// underlying lossless quote payload.
+String formatQuotePreviewText(String raw) {
+  final normalized = raw
+      .replaceAll('\r\n', '\n')
+      .replaceAll('\r', '\n')
+      .trim();
+  if (normalized.isEmpty) return '';
+
+  final outLines = <String>[];
+  var inFence = false;
+  String? fenceChar;
+  var fenceLen = 0;
+
+  for (final rawLine in normalized.split('\n')) {
+    final fenceMatch = _kFenceOpenRe.firstMatch(rawLine);
+    if (fenceMatch != null) {
+      final run = fenceMatch.group(1)!;
+      final ch = run[0];
+      if (!inFence) {
+        inFence = true;
+        fenceChar = ch;
+        fenceLen = run.length;
+        continue;
+      } else if (ch == fenceChar &&
+          run.length >= fenceLen &&
+          rawLine.substring(fenceMatch.end).trim().isEmpty) {
+        inFence = false;
+        fenceChar = null;
+        fenceLen = 0;
+        continue;
+      }
+    }
+
+    if (inFence) {
+      final codeLine = rawLine.trimRight();
+      if (codeLine.isNotEmpty) {
+        outLines.add(codeLine);
+      }
+      continue;
+    }
+
+    var line = rawLine.replaceFirst(_kPreviewQuotePrefixRe, '');
+    line = line.replaceFirst(_kPreviewCalloutRe, '');
+    line = line.replaceFirst(_kPreviewHeadingRe, '');
+    final hadBullet = _kPreviewBulletRe.hasMatch(line);
+    if (hadBullet) {
+      line = line.replaceFirst(_kPreviewBulletRe, '');
+    }
+    line = line
+        .replaceAll(_kHtmlTagRe, '')
+        .replaceAllMapped(_kPreviewImageRe, (m) => m.group(1) ?? '')
+        .replaceAllMapped(_kPreviewLinkRe, (m) => m.group(1) ?? '')
+        .replaceAllMapped(_kPreviewInlineCodeRe, (m) => m.group(1) ?? '')
+        .replaceAllMapped(_kPreviewBoldStarRe, (m) => m.group(1) ?? '')
+        .replaceAllMapped(_kPreviewBoldUnderRe, (m) => m.group(1) ?? '')
+        .replaceAllMapped(_kPreviewStrikeRe, (m) => m.group(1) ?? '')
+        .replaceAllMapped(_kPreviewItalicStarRe, (m) => m.group(1) ?? '')
+        .replaceAllMapped(_kPreviewItalicUnderRe, (m) => m.group(1) ?? '')
+        .replaceAll(_kWhitespaceRunRe, ' ')
+        .trim();
+
+    if (line.isEmpty) {
+      if (outLines.isNotEmpty && outLines.last.isNotEmpty) {
+        outLines.add('');
+      }
+      continue;
+    }
+    outLines.add(hadBullet ? '• $line' : line);
+  }
+
+  while (outLines.isNotEmpty && outLines.last.isEmpty) {
+    outLines.removeLast();
+  }
+  return outLines.join('\n');
+}
 
 String _deriveQuoteTitle(String body, {String fallbackSource = ''}) {
   for (final rawLine in body.split('\n')) {

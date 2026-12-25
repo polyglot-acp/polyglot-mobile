@@ -4,10 +4,53 @@ import 'package:material_ui/material_ui.dart';
 
 import 'sky_islands_models.dart';
 
+/// Computed responsive multi-column upper-half placement grid for White-Hole
+/// Jet salvos. Serves as the single source of truth for both viewport-aware
+/// eject capacity and slot coordinates.
+@immutable
+final class SkyIslandsUpperHalfGrid {
+  const SkyIslandsUpperHalfGrid({
+    required this.columns,
+    required this.rows,
+    required this.cardWidth,
+    required this.cardHeight,
+    required this.columnGap,
+    required this.rowGap,
+    required this.sideMargin,
+    required this.usableTop,
+    required this.usableBottom,
+    required this.slots,
+  });
+
+  final int columns;
+  final int rows;
+  final double cardWidth;
+  final double cardHeight;
+  final double columnGap;
+  final double rowGap;
+  final double sideMargin;
+  final double usableTop;
+  final double usableBottom;
+  final List<Offset> slots;
+
+  int get capacity => columns * rows;
+  double get usableHeight => math.max(0.0, usableBottom - usableTop);
+}
+
 /// Pure spatial geometry helpers for the Off-Screen Giant Singularity,
 /// keyboard-adaptive event horizon elevation, and White-Hole Jet auto-matrix.
 final class SkyIslandsSingularityGeometry {
   const SkyIslandsSingularityGeometry._();
+
+  /// Target fraction of the usable physics stage height (above the composer
+  /// dock) filled by upper-half White-Hole Jet salvos (~50–55%).
+  static const double upperHalfStageRatio = 0.53;
+  static const double gridColumnGap = 8.0;
+  static const double gridRowGap = 8.0;
+  static const double minHorizontalMargin = 4.0;
+  static const double topHeaderClearance = 68.0;
+  static const double topStageMargin = 10.0;
+  static const double bottomDockMargin = 10.0;
 
   /// Effective vertical bottom anchor of the singularity field.
   ///
@@ -267,6 +310,102 @@ final class SkyIslandsSingularityGeometry {
     return (velocity.dx * toC.dx + velocity.dy * toC.dy) / dist;
   }
 
+  /// Computes the responsive multi-column grid covering the upper half
+  /// (~50–55%) of the usable physics stage above the composer dock, accounting
+  /// for actual card dimensions, horizontal margins, column gap, and row gap.
+  static SkyIslandsUpperHalfGrid computeUpperHalfGridLayout({
+    required Size stageSize,
+    required EdgeInsets safePadding,
+    double? bottomDockHeight,
+    double upperHalfRatio = upperHalfStageRatio,
+  }) {
+    final effectiveSize =
+        (stageSize.isEmpty ||
+            !stageSize.width.isFinite ||
+            !stageSize.height.isFinite)
+        ? const Size(390, 844)
+        : stageSize;
+
+    final cardW = SkyIslandBody.compactWidthForViewport(effectiveSize.width);
+    const cardH = SkyIslandBody.compactHeight;
+    final pitchX = cardW + gridColumnGap;
+    const pitchY = cardH + gridRowGap;
+    final halfW = cardW * 0.5;
+    const halfH = cardH * 0.5;
+
+    final usableWidth = math.max(
+      cardW,
+      effectiveSize.width - minHorizontalMargin * 2.0,
+    );
+    final columns = math.max(
+      1,
+      ((usableWidth + gridColumnGap) / pitchX).floor(),
+    );
+    final totalColsW = columns * cardW + (columns - 1) * gridColumnGap;
+    final sideMargin = math.max(
+      minHorizontalMargin,
+      (effectiveSize.width - totalColsW) * 0.5,
+    );
+    final minX = halfW + minHorizontalMargin;
+    final maxX = math.max(
+      minX,
+      effectiveSize.width - halfW - minHorizontalMargin,
+    );
+    final col0X = (sideMargin + halfW).clamp(minX, maxX).toDouble();
+
+    final usableTop = safePadding.top + topHeaderClearance + topStageMargin;
+    final usableBottom = bottomDockHeight != null
+        ? effectiveSize.height - bottomDockHeight - bottomDockMargin
+        : effectiveSize.height - safePadding.bottom - 94.0;
+    final usableHeight = math.max(0.0, usableBottom - usableTop);
+    final clampedRatio = upperHalfRatio.clamp(0.35, 0.70);
+    final upperHalfBudget = usableHeight * clampedRatio;
+
+    final int rows;
+    if (usableHeight < cardH) {
+      rows = 0;
+    } else {
+      final fitted = ((upperHalfBudget + gridRowGap) / pitchY).floor();
+      rows = math.max(1, fitted);
+    }
+
+    final topCenterY = usableTop + halfH;
+    final slots = <Offset>[];
+    for (var col = 0; col < columns; col++) {
+      final colX = (col0X + col * pitchX).clamp(minX, maxX).toDouble();
+      for (var row = 0; row < rows; row++) {
+        slots.add(Offset(colX, topCenterY + row * pitchY));
+      }
+    }
+
+    return SkyIslandsUpperHalfGrid(
+      columns: columns,
+      rows: rows,
+      cardWidth: cardW,
+      cardHeight: cardH,
+      columnGap: gridColumnGap,
+      rowGap: gridRowGap,
+      sideMargin: sideMargin,
+      usableTop: usableTop,
+      usableBottom: usableBottom,
+      slots: List<Offset>.unmodifiable(slots),
+    );
+  }
+
+  /// Dynamic viewport-aware capacity of floating capsules fitting cleanly
+  /// within the upper half (~50–55%) of the usable physics stage.
+  static int computeUpperHalfStageCapacity({
+    required Size stageSize,
+    required EdgeInsets safePadding,
+    double? bottomDockHeight,
+    double upperHalfRatio = upperHalfStageRatio,
+  }) => computeUpperHalfGridLayout(
+    stageSize: stageSize,
+    safePadding: safePadding,
+    bottomDockHeight: bottomDockHeight,
+    upperHalfRatio: upperHalfRatio,
+  ).capacity;
+
   /// Computes the bottom-right horizon launch origin & diagonal up-left
   /// velocity vector for a White-Hole Jet ejection that auto-arranges ejected
   /// cards into a neat vertical list first (Column 0, exact `8dp` gaps),
@@ -291,47 +430,29 @@ final class SkyIslandsSingularityGeometry {
         : math.max(72.0, stageSize.height - safePadding.bottom - 52.0);
     final origin = Offset(stageSize.width - 10.0, originY);
 
-    final cardW = SkyIslandBody.compactWidthForViewport(stageSize.width);
-    const cardH = SkyIslandBody.compactHeight;
-    const gap = 8.0;
-    final pitchX = cardW + gap;
-    const pitchY = cardH + gap;
+    final grid = computeUpperHalfGridLayout(
+      stageSize: stageSize,
+      safePadding: safePadding,
+      bottomDockHeight: bottomDockHeight,
+    );
+    final cardW = grid.cardWidth;
+    final cardH = grid.cardHeight;
+    final pitchY = cardH + grid.rowGap;
     final halfW = cardW * 0.5;
-    const halfH = cardH * 0.5;
+    final halfH = cardH * 0.5;
+    final minX = halfW + minHorizontalMargin;
+    final maxX = math.max(minX, stageSize.width - halfW - minHorizontalMargin);
+    final col0X = (grid.sideMargin + halfW).clamp(minX, maxX).toDouble();
+    final topY = grid.usableTop + halfH;
+    final dockFloorY = grid.usableBottom - halfH;
 
-    final colCount = math.max(
-      2,
-      ((stageSize.width - 8.0 + gap) / pitchX).floor(),
-    );
-    final totalColsW = colCount * cardW + (colCount - 1) * gap;
-    final sideMargin = math.max(4.0, (stageSize.width - totalColsW) * 0.5);
-    final minX = halfW + 4.0;
-    final maxX = math.max(minX, stageSize.width - halfW - 4.0);
-    final col0X = (sideMargin + halfW)
-        .clamp(minX, math.min(maxX, stageSize.width * 0.40))
-        .toDouble();
-
-    final topY = safePadding.top + 68.0 + halfH + 10.0;
-    final dockFloorY = bottomDockHeight != null
-        ? stageSize.height - bottomDockHeight - 10.0 - halfH
-        : stageSize.height - safePadding.bottom - 94.0 - halfH;
-    final safeUpperBottomY = math.min(
-      dockFloorY,
-      math.max(topY + pitchY * 2.0, stageSize.height * 0.42),
-    );
-    final rowsPerCol =
-        (((safeUpperBottomY - topY) / pitchY).floor() + 1).clamp(2, 6);
-
-    final slots = <Offset>[];
-    for (var col = 0; col < colCount; col++) {
-      final colX = (col0X + col * pitchX).clamp(minX, maxX).toDouble();
-      for (var row = 0; row < rowsPerCol; row++) {
-        slots.add(Offset(colX, topY + row * pitchY));
-      }
-    }
-    final lowerLimitY = math.max(topY + rowsPerCol * pitchY, dockFloorY);
-    for (var y = topY + rowsPerCol * pitchY; y <= lowerLimitY; y += pitchY) {
+    final slots = List<Offset>.of(grid.slots);
+    final lowerLimitY = math.max(topY + grid.rows * pitchY, dockFloorY);
+    for (var y = topY + grid.rows * pitchY; y <= lowerLimitY; y += pitchY) {
       slots.add(Offset(col0X, y));
+    }
+    if (slots.isEmpty) {
+      slots.add(Offset(col0X, topY));
     }
 
     Offset? chosen;

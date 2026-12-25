@@ -360,10 +360,12 @@ extension _ChatScreenWorkspace on _ChatScreenState {
           surface: surface,
           isDark: isDark,
           collectedCount: stage.collectedCardCount,
+          floatingCount: stage.activeFloatingCount,
           massPulse: stage.singularity.massPulse,
           deckOpen: stage.deckOpen,
           onTap: stage.toggleDeck,
           onWhiteHoleJetPop: stage.whiteHoleJetPopLatest,
+          onVacuumAllFloating: stage.vacuumAllToSingularity,
         );
       },
     );

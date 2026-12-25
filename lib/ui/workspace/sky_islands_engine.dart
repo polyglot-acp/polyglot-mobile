@@ -11,7 +11,7 @@ import 'sky_islands_singularity_geometry.dart';
 
 export 'sky_islands_models.dart' show WhiteHoleJetLaunch;
 export 'sky_islands_singularity_geometry.dart'
-    show SkyIslandsSingularityGeometry;
+    show SkyIslandsSingularityGeometry, SkyIslandsUpperHalfGrid;
 
 /// Callback emitting a gravitational wave or local peel ripple.
 typedef HorizonWaveEmitter = void Function(

@@ -7,6 +7,7 @@ import 'package:polyglot_core/polyglot_core.dart';
 
 import 'pda_attachments.dart';
 import 'pda_voice_models.dart';
+import 'quoted_prompt_parser.dart';
 import 'transcript_entry_lifecycle.dart';
 
 /// Hard cap on cards inside a single temporary fused workspace group.
@@ -182,12 +183,46 @@ final class WorkspaceCardItem {
             ? 'thought'
             : 'assistant';
 
-    final cleanTitle = _deriveConciseTitle(
-      fullText,
-      isVoice: hasVoice,
-      durationLabel: durationLabel,
-    );
-    final cleanPreview = _derivePreview(fullText);
+    final parsedUserQuote = isUser ? parseQuotedUserPrompt(fullText) : null;
+    final String cleanTitle;
+    final String cleanPreview;
+    if (parsedUserQuote != null && parsedUserQuote.hasQuotes) {
+      final userBody = parsedUserQuote.userBody.trim();
+      if (userBody.isNotEmpty) {
+        cleanTitle = _deriveConciseTitle(
+          userBody,
+          isVoice: hasVoice,
+          durationLabel: durationLabel,
+        );
+        cleanPreview = _derivePreview(userBody);
+      } else {
+        final fallbackTitle = parsedUserQuote.segments.first.title.trim();
+        cleanTitle = fallbackTitle.isNotEmpty
+            ? _truncateRunes(fallbackTitle, 36)
+            : _deriveConciseTitle(
+                fullText,
+                isVoice: hasVoice,
+                durationLabel: durationLabel,
+              );
+        final fallbackPreview = parsedUserQuote.segments
+            .map((segment) => formatQuotePreviewText(segment.body))
+            .where((part) => part.isNotEmpty)
+            .join(' · ');
+        cleanPreview = fallbackPreview.isNotEmpty
+            ? _truncateRunes(
+                fallbackPreview.replaceAll(_whitespaceRun, ' ').trim(),
+                140,
+              )
+            : _derivePreview(fullText);
+      }
+    } else {
+      cleanTitle = _deriveConciseTitle(
+        fullText,
+        isVoice: hasVoice,
+        durationLabel: durationLabel,
+      );
+      cleanPreview = _derivePreview(fullText);
+    }
     final formattedTime = _formatTimestamp(entry.timestamp);
 
     return WorkspaceCardItem(

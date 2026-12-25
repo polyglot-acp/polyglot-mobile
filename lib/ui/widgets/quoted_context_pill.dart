@@ -29,11 +29,62 @@ final class QuotedContextPill extends StatefulWidget {
 }
 
 final class _QuotedContextPillState extends State<QuotedContextPill> {
+  static const double _kMaxExpandedListHeight = 240.0;
+
   bool _expanded = false;
+  bool _hasVerticalOverflow = false;
+  bool _canScrollDown = false;
+  final ScrollController _listScrollController = ScrollController();
+
+  @override
+  void initState() {
+    super.initState();
+    _listScrollController.addListener(_syncScrollCue);
+  }
+
+  @override
+  void dispose() {
+    _listScrollController
+      ..removeListener(_syncScrollCue)
+      ..dispose();
+    super.dispose();
+  }
+
+  void _syncScrollCue() {
+    if (!mounted || !_listScrollController.hasClients) return;
+    final pos = _listScrollController.position;
+    final hasOverflow = pos.maxScrollExtent > 2.0;
+    final canScrollDown =
+        hasOverflow && pos.pixels < pos.maxScrollExtent - 2.0;
+    if (hasOverflow != _hasVerticalOverflow ||
+        canScrollDown != _canScrollDown) {
+      setState(() {
+        _hasVerticalOverflow = hasOverflow;
+        _canScrollDown = canScrollDown;
+      });
+    }
+  }
+
+  void _scheduleScrollCueCheck() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _expanded) {
+        _syncScrollCue();
+      }
+    });
+  }
 
   void _toggle() {
     HapticFeedback.selectionClick();
-    setState(() => _expanded = !_expanded);
+    setState(() {
+      _expanded = !_expanded;
+      if (!_expanded) {
+        _hasVerticalOverflow = false;
+        _canScrollDown = false;
+      }
+    });
+    if (_expanded) {
+      _scheduleScrollCueCheck();
+    }
   }
 
   @override
@@ -51,6 +102,7 @@ final class _QuotedContextPillState extends State<QuotedContextPill> {
             style.cardBg,
           )
         : colors.bgSubtle;
+    final fadeBase = isRoom ? style.userSlipBg : colors.bgUserCard;
     final border = isRoom
         ? accent.withValues(alpha: 0.28)
         : colors.borderSubtle;
@@ -74,6 +126,7 @@ final class _QuotedContextPillState extends State<QuotedContextPill> {
       segments: segments,
       accent: accent,
       pillBg: pillBg,
+      fadeBase: fadeBase,
       border: border,
       primaryInk: primaryInk,
       secondaryInk: secondaryInk,
@@ -91,6 +144,7 @@ final class _QuotedContextPillState extends State<QuotedContextPill> {
     required Color mutedInk,
   }) {
     final hasSource = segment.source.isNotEmpty;
+    final previewText = formatQuotePreviewText(segment.body);
     return GestureDetector(
       key: const ValueKey<String>('user-quote-pill-single'),
       behavior: HitTestBehavior.opaque,
@@ -173,7 +227,7 @@ final class _QuotedContextPillState extends State<QuotedContextPill> {
                         ),
                       ),
                     SelectableText(
-                      segment.body,
+                      previewText.isNotEmpty ? previewText : segment.body,
                       style: PolyglotTypography.body(
                         primaryInk,
                         size: 12.2,
@@ -193,6 +247,7 @@ final class _QuotedContextPillState extends State<QuotedContextPill> {
     required List<QuotedPromptSegment> segments,
     required Color accent,
     required Color pillBg,
+    required Color fadeBase,
     required Color border,
     required Color primaryInk,
     required Color secondaryInk,
@@ -236,79 +291,179 @@ final class _QuotedContextPillState extends State<QuotedContextPill> {
             ),
           ),
         ),
-        if (_expanded)
+        if (_expanded) ...[
           Container(
             key: const ValueKey<String>('user-quote-pill-expanded-list'),
             margin: const EdgeInsets.only(top: 7),
-            constraints: const BoxConstraints(maxHeight: 240),
-            child: SingleChildScrollView(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  for (var i = 0; i < segments.length; i++)
-                    Container(
-                      margin: EdgeInsets.only(
-                        bottom: i < segments.length - 1 ? 5 : 0,
-                      ),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 9,
-                        vertical: 6.5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: pillBg,
-                        borderRadius: BorderRadius.circular(9),
-                        border: Border.all(color: border, width: 0.75),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Row(
-                            children: [
-                              Text(
-                                '#${i + 1}',
-                                style: PolyglotTypography.mono(
-                                  mutedInk,
-                                  size: 9.8,
-                                  weight: FontWeight.w600,
-                                ),
-                              ),
-                              if (segments[i].source.isNotEmpty) ...[
-                                const SizedBox(width: 6),
-                                Expanded(
-                                  child: Text(
-                                    segments[i].source,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: PolyglotTypography.mono(
-                                      accent,
-                                      size: 10.0,
-                                      weight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ),
-                              ],
+            constraints: const BoxConstraints(
+              maxHeight: _kMaxExpandedListHeight,
+            ),
+            child: Stack(
+              children: [
+                NotificationListener<ScrollMetricsNotification>(
+                  onNotification: (notification) {
+                    final metrics = notification.metrics;
+                    final hasOverflow = metrics.maxScrollExtent > 2.0;
+                    final canScrollDown =
+                        hasOverflow &&
+                        metrics.pixels < metrics.maxScrollExtent - 2.0;
+                    if (hasOverflow != _hasVerticalOverflow ||
+                        canScrollDown != _canScrollDown) {
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (!mounted || !_expanded) return;
+                        setState(() {
+                          _hasVerticalOverflow = hasOverflow;
+                          _canScrollDown = canScrollDown;
+                        });
+                      });
+                    }
+                    return false;
+                  },
+                  child: SingleChildScrollView(
+                    controller: _listScrollController,
+                    padding: EdgeInsets.only(
+                      bottom: _canScrollDown ? 18 : 0,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (var i = 0; i < segments.length; i++)
+                          _buildMultiSegmentCard(
+                            index: i,
+                            segment: segments[i],
+                            isLast: i == segments.length - 1,
+                            accent: accent,
+                            pillBg: pillBg,
+                            border: border,
+                            secondaryInk: secondaryInk,
+                            mutedInk: mutedInk,
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+                if (_canScrollDown)
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    child: IgnorePointer(
+                      child: Container(
+                        key: const ValueKey<String>(
+                          'user-quote-pill-overflow-fade',
+                        ),
+                        height: 30,
+                        decoration: BoxDecoration(
+                          borderRadius: const BorderRadius.vertical(
+                            bottom: Radius.circular(9),
+                          ),
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: <Color>[
+                              fadeBase.withValues(alpha: 0.0),
+                              fadeBase.withValues(alpha: 0.92),
                             ],
                           ),
-                          const SizedBox(height: 3),
-                          Text(
-                            segments[i].body,
-                            maxLines: 4,
-                            overflow: TextOverflow.ellipsis,
-                            style: PolyglotTypography.body(
-                              secondaryInk,
-                              size: 11.8,
-                            ).copyWith(height: 1.42),
-                          ),
-                        ],
+                        ),
                       ),
                     ),
+                  ),
+              ],
+            ),
+          ),
+          if (_canScrollDown)
+            Padding(
+              key: const ValueKey<String>('user-quote-pill-scroll-cue'),
+              padding: const EdgeInsets.only(top: 4),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.keyboard_arrow_down_rounded,
+                    size: 13,
+                    color: mutedInk,
+                  ),
+                  const SizedBox(width: 2),
+                  Text(
+                    '下滑查看全部 ${segments.length} 段',
+                    style: PolyglotTypography.mono(
+                      mutedInk,
+                      size: 9.8,
+                      weight: FontWeight.w500,
+                    ),
+                  ),
                 ],
               ),
             ),
-          ),
+        ],
       ],
+    );
+  }
+
+  Widget _buildMultiSegmentCard({
+    required int index,
+    required QuotedPromptSegment segment,
+    required bool isLast,
+    required Color accent,
+    required Color pillBg,
+    required Color border,
+    required Color secondaryInk,
+    required Color mutedInk,
+  }) {
+    final previewText = formatQuotePreviewText(segment.body);
+    return Container(
+      margin: EdgeInsets.only(bottom: isLast ? 0 : 5),
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6.5),
+      decoration: BoxDecoration(
+        color: pillBg,
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: border, width: 0.75),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Text(
+                '#${index + 1}',
+                style: PolyglotTypography.mono(
+                  mutedInk,
+                  size: 9.8,
+                  weight: FontWeight.w600,
+                ),
+              ),
+              if (segment.source.isNotEmpty) ...[
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    segment.source,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: PolyglotTypography.mono(
+                      accent,
+                      size: 10.0,
+                      weight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 3),
+          Text(
+            previewText.isNotEmpty ? previewText : segment.body,
+            maxLines: 4,
+            overflow: TextOverflow.ellipsis,
+            style: PolyglotTypography.body(
+              secondaryInk,
+              size: 11.8,
+            ).copyWith(height: 1.42),
+          ),
+        ],
+      ),
     );
   }
 }
