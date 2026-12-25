@@ -361,8 +361,7 @@ void main() {
         expect(coord.hasActiveWork, isFalse);
         expect(bridge.calls.last, 'stop');
 
-        // 3. MCP deleteLocalSession clears mirror, CoT override, and releases L1.
-        await controller.setSessionShowChainOfThought('sess-ka-del', false);
+        // 3. MCP deleteLocalSession clears mirror and releases L1.
         controller.mirrorStore.handleSessionSnapshot(
           wireSnapshotEnvelope(
             nodeId: kLocalPhoneNodeId,
@@ -386,12 +385,6 @@ void main() {
         await controller.mcpServer.delegate.deleteLocalSession('sess-ka-del');
         await coord.reconcileIdle;
         expect(controller.mirrorFor(kLocalPhoneNodeId, 'sess-ka-del'), isNull);
-        expect(
-          store.current.sessionChainOfThoughtOverrides.containsKey(
-            'sess-ka-del',
-          ),
-          isFalse,
-        );
         expect(coord.hasActiveWork, isFalse);
         expect(bridge.calls.last, 'stop');
       },

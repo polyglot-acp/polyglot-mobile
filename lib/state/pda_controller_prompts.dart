@@ -596,56 +596,14 @@ extension PdaControllerPrompts on PdaController {
     await _settingsStore.save(_settings);
   }
 
-  /// Toggles the app-wide default display visibility of model chain-of-thought
-  /// (`thought` / `agent_thought`) blocks for sessions without an explicit
-  /// per-session override.
-  Future<void> setShowChainOfThought(bool enabled) async {
-    if (_settings.showChainOfThought == enabled &&
-        _settings.showChainOfThoughtOverride == enabled) {
-      return;
-    }
-    _settings = _settings.copyWith(showChainOfThought: enabled);
-    _notifySettingsChanged();
-    await _settingsStore.save(_settings);
-  }
-
-  /// Sets an isolated per-session chain-of-thought visibility override for
-  /// [sessionId] without modifying the global default or sibling sessions.
-  Future<void> setSessionShowChainOfThought(
-    String sessionId,
-    bool visible,
-  ) async {
-    final clean = sessionId.trim();
-    if (clean.isEmpty) return;
-    final next = _settings.withSessionChainOfThought(clean, visible);
-    if (identical(next, _settings)) return;
-    _settings = next;
-    _notifySettingsChanged();
-    await _settingsStore.save(_settings);
-  }
-
-  /// Removes any persisted per-session chain-of-thought override for
-  /// [sessionId] (for example when the session is deleted).
-  Future<void> clearSessionShowChainOfThought(String sessionId) async {
-    final clean = sessionId.trim();
-    if (clean.isEmpty) return;
-    final next = _settings.withoutSessionChainOfThought(clean);
-    if (identical(next, _settings)) return;
-    _settings = next;
-    _notifySettingsChanged();
-    await _settingsStore.save(_settings);
-  }
-
   /// Persists the unified global interface mode (`'room'` or `'studio'`).
   ///
-  /// Switching mode couples CoT visibility cleanly to the target mode default
-  /// (`'room'` -> hidden, `'studio'` -> visible) unless an explicit [showCot]
-  /// override is provided. When [isManual] is `true` (default), records a
-  /// manual override timestamp so assistant MCP calls defer unless `force` is
-  /// passed.
+  /// Serves as the sole cognitive mode switch (`room` hides CoT; `studio`
+  /// surfaces CoT and engineering traces). When [isManual] is `true`
+  /// (default), records a manual override timestamp so assistant MCP calls
+  /// defer unless `force` is passed.
   Future<void> setUiMode(
     String mode, {
-    bool? showCot,
     bool isManual = true,
   }) async {
     final clean = mode.trim().toLowerCase();
@@ -656,7 +614,7 @@ extension PdaControllerPrompts on PdaController {
       _manualUiModeAt = _clock();
       _lastManualUiMode = clean;
     }
-    final next = _settings.withUiMode(clean, showCot: showCot);
+    final next = _settings.withUiMode(clean);
     if (identical(next, _settings)) return;
     _settings = next;
     _notifySettingsChanged();
@@ -674,12 +632,10 @@ extension PdaControllerPrompts on PdaController {
   /// respect semantics.
   Future<Map<String, Object?>> setUiModeFromMcp({
     required String mode,
-    bool? showCot,
     bool force = false,
   }) async {
     final clean = mode.trim().toLowerCase();
     final previousMode = _settings.uiMode;
-    final previousCot = _settings.showChainOfThought;
     if (clean != PdaSettings.uiModeRoom && clean != PdaSettings.uiModeStudio) {
       return <String, Object?>{
         'ok': false,
@@ -687,7 +643,6 @@ extension PdaControllerPrompts on PdaController {
         'changed': false,
         'reason': 'invalid_mode',
         'currentMode': previousMode,
-        'showChainOfThought': previousCot,
       };
     }
     final manualAt = _manualUiModeAt;
@@ -702,39 +657,22 @@ extension PdaControllerPrompts on PdaController {
           'changed': false,
           'reason': 'recent_manual_override',
           'currentMode': previousMode,
-          'showChainOfThought': previousCot,
           'manualOverrideAgeSeconds': elapsed.inSeconds,
           if (_lastManualUiMode != null) 'lastManualUiMode': _lastManualUiMode,
         };
       }
     }
 
-    await setUiMode(clean, showCot: showCot, isManual: false);
+    await setUiMode(clean, isManual: false);
     final currentMode = _settings.uiMode;
-    final currentCot = _settings.showChainOfThought;
     return <String, Object?>{
       'ok': true,
       'applied': true,
-      'changed': previousMode != currentMode || previousCot != currentCot,
+      'changed': previousMode != currentMode,
       'currentMode': currentMode,
       'previousMode': previousMode,
-      'showChainOfThought': currentCot,
-      'previousShowChainOfThought': previousCot,
       if (force) 'forced': true,
     };
-  }
-
-  /// Atomically removes all persisted per-session display overrides for a
-  /// deleted session in a single settings write.
-  Future<void> clearDeletedSessionOverrides({
-    required String nodeId,
-    required String sessionId,
-  }) async {
-    final next = _settings.withoutSessionChainOfThought(sessionId);
-    if (identical(next, _settings)) return;
-    _settings = next;
-    _notifySettingsChanged();
-    await _settingsStore.save(_settings);
   }
 
   /// Silently checks the optional local `room_pack.json` overlay (following

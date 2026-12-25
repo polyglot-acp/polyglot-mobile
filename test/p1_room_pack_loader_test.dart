@@ -47,13 +47,11 @@ void main() {
 
         expect(controller.uiMode, PdaSettings.uiModeRoom);
         expect(controller.isRoomMode, isTrue);
-        expect(controller.showChainOfThought, isFalse);
 
-        // Switching to studio updates global uiMode and couples CoT default on.
+        // Switching to studio updates global uiMode.
         await controller.setUiMode(PdaSettings.uiModeStudio);
         expect(controller.uiMode, PdaSettings.uiModeStudio);
         expect(controller.isStudioMode, isTrue);
-        expect(controller.showChainOfThought, isTrue);
 
         // Persisted JSON round-trip preserves valid uiMode and falls back safely.
         final restored = PdaSettings.fromJson(store.current.toJson());
@@ -70,7 +68,6 @@ void main() {
           'sessionUiModes': <String, Object?>{'local-phone::s1': 'room'},
         });
         expect(migrated.uiMode, PdaSettings.uiModeStudio);
-        expect(migrated.showChainOfThought, isTrue);
       },
     );
   });

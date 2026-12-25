@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../../state/pda_voice_models.dart';
+import '../sky_islands/sky_island_tokens.dart';
 import 'composer_intellisense.dart';
 import 'floating_island.dart';
 import 'liquid_spring_physics.dart';
@@ -89,7 +90,6 @@ final class MorphingBubbleDock extends StatefulWidget {
     required this.isVoiceStarting,
     required this.isVoicePointerDown,
     required this.isVoiceLiveSttReady,
-    required this.onToggleUiMode,
     required this.onPickAttachment,
     required this.onSend,
     required this.onStop,
@@ -101,8 +101,8 @@ final class MorphingBubbleDock extends StatefulWidget {
     required this.onVoicePointerUp,
     required this.onVoicePointerCancel,
     this.hasContextStrips = false,
-    this.showStudioConfigBar = false,
-    this.studioConfigBar,
+    this.isDropTargetArmed = false,
+    this.dropTargetHint,
     this.singularitySlot,
     this.topAccessorySlots = const <Widget>[],
     this.onHeightChanged,
@@ -127,7 +127,6 @@ final class MorphingBubbleDock extends StatefulWidget {
   final bool isVoiceStarting;
   final bool isVoicePointerDown;
   final bool isVoiceLiveSttReady;
-  final VoidCallback onToggleUiMode;
   final VoidCallback onPickAttachment;
   final VoidCallback onSend;
   final VoidCallback onStop;
@@ -139,8 +138,8 @@ final class MorphingBubbleDock extends StatefulWidget {
   final void Function(PointerUpEvent event) onVoicePointerUp;
   final void Function(PointerCancelEvent event) onVoicePointerCancel;
   final bool hasContextStrips;
-  final bool showStudioConfigBar;
-  final Widget? studioConfigBar;
+  final bool isDropTargetArmed;
+  final String? dropTargetHint;
   final Widget? singularitySlot;
   final List<Widget> topAccessorySlots;
   final ValueChanged<double>? onHeightChanged;
@@ -273,12 +272,6 @@ final class _MorphingBubbleDockState extends State<MorphingBubbleDock>
     super.dispose();
   }
 
-  bool get _isVoiceIdle =>
-      !widget.voiceSnapshot.isRecording &&
-      !widget.voiceSnapshot.isFinalizing &&
-      !widget.isVoiceStarting &&
-      !widget.isVoicePointerDown;
-
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
@@ -338,6 +331,7 @@ final class _MorphingBubbleDockState extends State<MorphingBubbleDock>
       MorphDockState.recording => recordingAccent.withValues(
         alpha: (0.48 + rms * 0.40).clamp(0.48, 0.88),
       ),
+      _ when widget.isDropTargetArmed => surface.accent,
       MorphDockState.working => surface.accent.withValues(alpha: 0.42),
       MorphDockState.typing when widget.inShellMode => shellAccent.withValues(
         alpha: 0.82,
@@ -351,6 +345,7 @@ final class _MorphingBubbleDockState extends State<MorphingBubbleDock>
 
     final bubbleElevation = switch (dockState) {
       MorphDockState.recording => 12.0 + rms * 3.0,
+      _ when widget.isDropTargetArmed => 14.0,
       MorphDockState.typing => 11.0,
       MorphDockState.working => 10.0,
       MorphDockState.idle => 10.0,
@@ -368,6 +363,42 @@ final class _MorphingBubbleDockState extends State<MorphingBubbleDock>
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (widget.isDropTargetArmed && dockState != MorphDockState.recording)
+          Container(
+            key: const ValueKey<String>('composer-magnetic-lip-hint'),
+            margin: const EdgeInsets.fromLTRB(10, 2, 10, 4),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: surface.accent.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(color: surface.accent.withValues(alpha: 0.55)),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.south_rounded,
+                  size: 12,
+                  color: surface.accent,
+                ),
+                const SizedBox(width: 5),
+                Flexible(
+                  child: Text(
+                    widget.dropTargetHint ?? 'DROP TO ATTACH',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: SkyIslandTokens.monoStyle(
+                      surface.accent,
+                      size: SkyIslandTokens.textMicro,
+                      weight: FontWeight.w700,
+                      letterSpacing: SkyIslandTokens.letterSpacingKicker,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         if (dockState == MorphDockState.recording)
           _MorphRecordingHeader(
             key: const ValueKey<String>('morph-dock-recording-panel'),
@@ -499,39 +530,17 @@ final class _MorphingBubbleDockState extends State<MorphingBubbleDock>
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 for (final slot in widget.topAccessorySlots) slot,
-                if (widget.studioConfigBar != null)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
-                    child: widget.studioConfigBar!,
-                  ).withIslandReveal(
-                    key: const ValueKey<String>('morph-dock-studio-chips'),
-                    visible:
-                        widget.showStudioConfigBar &&
-                        dockState != MorphDockState.recording,
-                    slideOffset: const Offset(0, 0.14),
-                    alignment: Alignment.bottomCenter,
-                  ),
                 if (disableAnimations)
                   Padding(
                     padding: EdgeInsets.symmetric(horizontal: horizontalMargin),
-                    child: deformedIsland.withLiquidTug(
-                      key: const ValueKey<String>('chat-composer-tug-wrapper'),
-                      enabled: _isVoiceIdle,
-                      canStartDrag: () => _isVoiceIdle,
-                      onToggleMode: widget.onToggleUiMode,
-                    ),
+                    child: deformedIsland,
                   )
                 else
                   AnimatedPadding(
                     duration: morphDuration,
                     curve: Curves.easeOutCubic,
                     padding: EdgeInsets.symmetric(horizontal: horizontalMargin),
-                    child: deformedIsland.withLiquidTug(
-                      key: const ValueKey<String>('chat-composer-tug-wrapper'),
-                      enabled: _isVoiceIdle,
-                      canStartDrag: () => _isVoiceIdle,
-                      onToggleMode: widget.onToggleUiMode,
-                    ),
+                    child: deformedIsland,
                   ),
               ],
             ),

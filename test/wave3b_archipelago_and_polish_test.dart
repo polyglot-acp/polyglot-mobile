@@ -788,7 +788,7 @@ void main() {
 
   group('Wave 3B-E: RoomActionWhitelist accurate screen & silent UI labels', () {
     test(
-      'Hides polyglot_set_ui_mode & polyglot_set_cot_visibility across all MCP formats and labels pu_screenshot cleanly',
+      'Hides polyglot_set_ui_mode across all MCP formats and labels pu_screenshot cleanly',
       () {
         final ts = DateTime.utc(2026, 12, 24, 10, 0);
         final uiModeExec = HubRemoteTranscriptEntry(
@@ -799,11 +799,11 @@ void main() {
           status: 'completed',
           timestamp: ts,
         );
-        final cotSlash = HubRemoteTranscriptEntry(
-          id: 'tc-cot-1',
+        final uiModeSlash = HubRemoteTranscriptEntry(
+          id: 'tc-ui-2',
           type: 'tool_call',
           kind: 'execute',
-          title: 'Calling polyglot_app/polyglot_set_cot_visibility',
+          title: 'Calling polyglot_app/polyglot_set_ui_mode',
           status: 'completed',
           timestamp: ts,
         );
@@ -841,7 +841,7 @@ void main() {
         );
 
         expect(RoomActionWhitelist.classify(uiModeExec), isNull);
-        expect(RoomActionWhitelist.classify(cotSlash), isNull);
+        expect(RoomActionWhitelist.classify(uiModeSlash), isNull);
         expect(RoomActionWhitelist.classify(readPuSource), isNull);
         expect(
           RoomActionWhitelist.classify(screenshotFlat),
@@ -858,7 +858,7 @@ void main() {
             screenshotFlat,
             uiTreeSlash,
             uiModeExec,
-            cotSlash,
+            uiModeSlash,
           ],
         );
         expect(viewSummary.category, RoomActionCategory.device);
@@ -896,7 +896,7 @@ void main() {
             id: 's2',
             type: 'tool_call',
             kind: 'execute',
-            title: 'polyglot_set_cot_visibility',
+            title: 'Calling polyglot_app/polyglot_set_ui_mode',
             status: 'completed',
             timestamp: ts,
           ),

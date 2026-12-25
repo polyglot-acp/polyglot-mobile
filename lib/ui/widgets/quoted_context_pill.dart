@@ -18,11 +18,16 @@ final class QuotedContextPill extends StatefulWidget {
     required this.segments,
     required this.isRoomMode,
     required this.roomStyle,
+    this.onDismiss,
   });
 
   final List<QuotedPromptSegment> segments;
   final bool isRoomMode;
   final RoomStyle roomStyle;
+
+  /// Optional dismiss callback used when rendered as a pending quote inside
+  /// the composer dock.
+  final VoidCallback? onDismiss;
 
   @override
   State<QuotedContextPill> createState() => _QuotedContextPillState();
@@ -194,6 +199,10 @@ final class _QuotedContextPillState extends State<QuotedContextPill> {
                   size: 15,
                   color: mutedInk,
                 ),
+                if (widget.onDismiss != null) ...[
+                  const SizedBox(width: 4),
+                  _buildDismissButton(mutedInk),
+                ],
               ],
             ),
             if (_expanded) ...[
@@ -279,14 +288,22 @@ final class _QuotedContextPillState extends State<QuotedContextPill> {
                   color: accent,
                 ),
                 const SizedBox(width: 5),
-                Text(
-                  badgeLabel,
-                  style: PolyglotTypography.mono(
-                    accent,
-                    size: 11.2,
-                    weight: FontWeight.w600,
+                Flexible(
+                  child: Text(
+                    badgeLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: PolyglotTypography.mono(
+                      accent,
+                      size: 11.2,
+                      weight: FontWeight.w600,
+                    ),
                   ),
                 ),
+                if (widget.onDismiss != null) ...[
+                  const SizedBox(width: 6),
+                  _buildDismissButton(mutedInk),
+                ],
               ],
             ),
           ),
@@ -463,6 +480,32 @@ final class _QuotedContextPillState extends State<QuotedContextPill> {
             ).copyWith(height: 1.42),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildDismissButton(Color mutedInk) {
+    return Semantics(
+      button: true,
+      label: 'Clear quoted context',
+      child: GestureDetector(
+        key: const ValueKey<String>('quoted-context-pill-dismiss'),
+        behavior: HitTestBehavior.opaque,
+        onTap: () {
+          HapticFeedback.selectionClick();
+          widget.onDismiss?.call();
+        },
+        child: SizedBox(
+          width: 44,
+          height: 44,
+          child: Center(
+            child: Icon(
+              Icons.close_rounded,
+              size: 15.0,
+              color: mutedInk,
+            ),
+          ),
+        ),
       ),
     );
   }

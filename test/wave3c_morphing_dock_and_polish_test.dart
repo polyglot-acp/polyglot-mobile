@@ -1,5 +1,4 @@
 
-import 'package:flutter/semantics.dart' show SemanticsAction;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_core/polyglot_core.dart';
@@ -125,7 +124,6 @@ void main() {
 
         const isRoomMode = true;
         var isRunning = false;
-        var toggled = 0;
         var locked = 0;
         var canceled = 0;
         var sentVoice = 0;
@@ -158,7 +156,6 @@ void main() {
                   isVoiceStarting: false,
                   isVoicePointerDown: false,
                   isVoiceLiveSttReady: true,
-                  onToggleUiMode: () => toggled++,
                   onPickAttachment: () {},
                   onSend: () {},
                   onStop: () => stopped++,
@@ -193,14 +190,6 @@ void main() {
           find.byKey(const ValueKey<String>('morph-dock-send-button')),
           findsNothing,
         );
-
-        // Downward liquid tug on idle dock toggles uiMode.
-        await tester.drag(
-          find.byKey(const ValueKey<String>('chat-composer-tug-wrapper')),
-          const Offset(0, 96),
-        );
-        await tester.pumpAndSettle();
-        expect(toggled, 1);
 
         // 2. Typing state: entering draft text expands bubble in place & reveals Send orb.
         await tester.enterText(
@@ -340,7 +329,6 @@ void main() {
                     isVoiceStarting: false,
                     isVoicePointerDown: false,
                     isVoiceLiveSttReady: true,
-                    onToggleUiMode: () => toggled++,
                     onPickAttachment: () {},
                     onSend: () {},
                     onStop: () => stopped++,
@@ -440,7 +428,6 @@ void main() {
                         isVoiceStarting: false,
                         isVoicePointerDown: snap.isRecording,
                         isVoiceLiveSttReady: true,
-                        onToggleUiMode: () {},
                         onPickAttachment: () {},
                         onSend: () {},
                         onStop: () {},
@@ -577,13 +564,13 @@ void main() {
           expect(find.byType(MorphingBubbleDock), findsOneWidget);
           expect(find.byType(VoiceRecorderOverlay), findsNothing);
 
-          // Left cluster orbs present in Room mode; right Studio orbs folded away.
+          // Left Back orb & center SkyIslandTopArcDial present; legacy right 3-orb cluster & CoT button retired.
           final backBtn = find.byKey(const ValueKey<String>('chat-back-button'));
           expect(backBtn, findsOneWidget);
           expect(tester.getSize(backBtn).width, greaterThanOrEqualTo(44.0));
           expect(tester.getSize(backBtn).height, greaterThanOrEqualTo(44.0));
           expect(
-            find.byKey(const ValueKey<String>('chat-title-island')),
+            find.byKey(const ValueKey<String>('chat-top-arc-dial')),
             findsOneWidget,
           );
           expect(
@@ -598,69 +585,44 @@ void main() {
             find.byKey(const ValueKey<String>('chat-session-actions-btn')),
             findsNothing,
           );
-          expect(find.byType(RoomCurtainThread), findsOneWidget);
 
           // Timeline ListView has generous top & bottom padding clearing both floating bars.
           final listView = tester.widget<ListView>(find.byType(ListView));
           final pad = listView.padding! as EdgeInsets;
-          expect(pad.top, greaterThanOrEqualTo(80.0));
+          expect(pad.top, greaterThanOrEqualTo(60.0));
           expect(pad.bottom, greaterThanOrEqualTo(80.0));
 
-          // Pulling down on floating title island paints unclipped teardrop overlay & flips to Studio.
-          final pullCenter = tester.getCenter(
-            find.byKey(const ValueKey<String>('chat-ui-mode-pull-switch')),
+          // Stage-1 drag on Top Arc dial flips to Studio cleanly.
+          await tester.drag(
+            find.byKey(const ValueKey<String>('chat-top-arc-dial')),
+            const Offset(0, 72),
           );
-          final pullGesture = await tester.startGesture(pullCenter);
-          await pullGesture.moveBy(const Offset(0, 140));
-          await tester.pump();
-          expect(
-            find.byKey(const ValueKey<String>('liquid-lamp-cord-paint')),
-            findsOneWidget,
-          );
-          await pullGesture.up();
           await tester.pumpAndSettle();
 
           expect(controller.isStudioMode, isTrue);
-          expect(find.byType(RoomCurtainThread), findsNothing);
           expect(
             find.byKey(const ValueKey<String>('chat-toggle-cot')),
-            findsOneWidget,
+            findsNothing,
           );
-          expect(
-            find.byKey(const ValueKey<String>('chat-resync-button')),
-            findsOneWidget,
-          );
-          expect(
-            find.byKey(const ValueKey<String>('chat-session-actions-btn')),
-            findsOneWidget,
-          );
-
-          // Accessible tap targets & TalkBack labels on all floating header orbs.
-          for (final keyStr in const <String>[
-            'chat-back-button',
-            'chat-toggle-cot',
-            'chat-resync-button',
-            'chat-session-actions-btn',
-          ]) {
-            final sz = tester.getSize(find.byKey(ValueKey<String>(keyStr)));
-            expect(sz.width, greaterThanOrEqualTo(44.0));
-            expect(sz.height, greaterThanOrEqualTo(44.0));
-          }
           expect(find.bySemanticsLabel('Back'), findsOneWidget);
-          expect(find.bySemanticsLabel('Resync session'), findsOneWidget);
-          expect(find.bySemanticsLabel('Session actions'), findsOneWidget);
 
-          // Custom Semantics action toggles mode back to Room without drag.
-          final pullSem = tester.getSemantics(
-            find.byKey(const ValueKey<String>('chat-ui-mode-pull-switch')),
+          // Tapping Top Arc crown opens borderless SETTINGS constellation with Resync & More buoys.
+          await tester.tap(
+            find.byKey(const ValueKey<String>('chat-top-arc-dial')),
           );
-          final actions = pullSem.getSemanticsData().customSemanticsActionIds;
-          expect(actions, isNotNull);
-          expect(actions, isNotEmpty);
-          pullSem.owner!.performAction(
-            pullSem.id,
-            SemanticsAction.customAction,
-            actions!.first,
+          await tester.pumpAndSettle();
+          expect(
+            find.byKey(const ValueKey<String>('settings-buoy-resync')),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const ValueKey<String>('settings-buoy-more')),
+            findsOneWidget,
+          );
+
+          // Tapping ROOM/STUDIO flip tile inside SETTINGS switches back to Room.
+          await tester.tap(
+            find.byKey(const ValueKey<String>('settings-mode-flip-tile')),
           );
           await tester.pumpAndSettle();
           expect(controller.isRoomMode, isTrue);

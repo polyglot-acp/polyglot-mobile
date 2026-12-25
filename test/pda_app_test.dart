@@ -218,37 +218,12 @@ void main() {
       expect(find.text('Allow once'), findsOneWidget);
       expect(find.text('Reject'), findsOneWidget);
 
-      // Inline composer config pills (Model · Effort · Permission/Bypass).
+      // Permanent composer pill stack & CodeQuickBar are retired (TD-005).
       expect(
         find.byKey(const ValueKey<String>('composer-cfg-model')),
-        findsOneWidget,
+        findsNothing,
       );
-      expect(
-        find.byKey(const ValueKey<String>('composer-cfg-thought_level')),
-        findsOneWidget,
-      );
-      final permPill = find.byKey(const ValueKey<String>('composer-cfg-mode'));
-      expect(permPill, findsOneWidget);
-      await tester.tap(permPill);
-      await tester.pumpAndSettle();
-      expect(find.text('Bypass Permissions'), findsOneWidget);
-      Navigator.of(tester.element(find.text('Bypass Permissions'))).pop();
-      await tester.pumpAndSettle();
-
-      // Focus composer with keyboard hidden: CodeQuickBar stays hidden.
-      await tester.tap(find.byType(TextField));
-      await tester.pumpAndSettle();
       expect(find.text('/compact'), findsNothing);
-
-      // Reveal software keyboard: CodeQuickBar (/compact) appears while focused.
-      tester.view.viewInsets = FakeViewPadding(
-        bottom: 140 * tester.view.devicePixelRatio,
-      );
-      addTearDown(tester.view.resetViewInsets);
-      await tester.pumpAndSettle();
-      expect(find.text('/compact'), findsOneWidget);
-      tester.view.resetViewInsets();
-      await tester.pumpAndSettle();
 
       // Tapping an approval button while disconnected surfaces SnackBar instead of throwing.
       await tester.tap(find.text('Allow once'));
@@ -325,13 +300,23 @@ void main() {
       );
       await tester.pump();
 
+      final liveBanner = find.byKey(
+        const ValueKey<String>('chat-live-status-banner'),
+      );
+      expect(liveBanner, findsOneWidget);
       expect(
-        find.byKey(const ValueKey<String>('chat-live-status-banner')),
+        find.descendant(of: liveBanner, matching: find.text('Working · bash')),
         findsOneWidget,
       );
-      expect(find.text('Working · bash'), findsOneWidget);
       expect(find.text('+2 queued'), findsOneWidget);
 
+      // Dynamic 1D Queue Rail starts as compact anchor and expands on tap.
+      final queueAnchor = find.byKey(
+        const ValueKey<String>('sky-queue-anchor-badge'),
+      );
+      expect(queueAnchor, findsOneWidget);
+      await tester.tap(queueAnchor);
+      await tester.pump();
       expect(
         find.byKey(const ValueKey<String>('chat-prompt-queue-strip')),
         findsOneWidget,
@@ -340,9 +325,12 @@ void main() {
       expect(find.text('Then run flutter test'), findsOneWidget);
       expect(find.text('Summarize the diff'), findsOneWidget);
 
-      // Running local session exposes Queue / Steer dispatch toggle.
+      // Running local session exposes Queue / Steer toggle inside borderless SETTINGS.
+      await tester.tap(find.byKey(const ValueKey<String>('chat-top-arc-dial')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 450));
       final toggle = find.byKey(
-        const ValueKey<String>('composer-dispatch-mode-toggle'),
+        const ValueKey<String>('settings-buoy-dispatch'),
       );
       expect(toggle, findsOneWidget);
       expect(find.text('Queue'), findsOneWidget);

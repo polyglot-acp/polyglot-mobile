@@ -1,6 +1,43 @@
 import 'package:flutter/foundation.dart';
 
-/// A single extracted quote block from a user prompt or composer quote strip.
+/// Normalizes a quoted snippet for display and Markdown blockquote prefixing.
+String normalizeQuoteSnippet(String raw) {
+  final normalized = raw
+      .replaceAll('\r\n', '\n')
+      .replaceAll('\r', '\n')
+      .trim();
+  if (normalized.isEmpty) return '';
+  final lines = normalized
+      .split('\n')
+      .map((line) => line.trimRight())
+      .where((line) => line.trim().isNotEmpty)
+      .toList(growable: false);
+  return lines.join('\n').trim();
+}
+
+/// Prefixes [prompt] with a clean Markdown blockquote of [quotedSnippet].
+///
+/// Returns `prompt.trim()` unchanged when [quotedSnippet] is null or blank, or
+/// when [prompt] is an explicit shell (`!`/`!!`) or `/compact` command.
+String formatPromptWithQuote(String prompt, String? quotedSnippet) {
+  final cleanPrompt = prompt.trim();
+  if (quotedSnippet == null) return cleanPrompt;
+  final cleanQuote = normalizeQuoteSnippet(quotedSnippet);
+  if (cleanQuote.isEmpty) return cleanPrompt;
+  if (cleanPrompt.startsWith('!') ||
+      cleanPrompt == '/compact' ||
+      cleanPrompt.startsWith('/compact ')) {
+    return cleanPrompt;
+  }
+  final blockquote = cleanQuote
+      .split('\n')
+      .map((line) => '> $line')
+      .join('\n');
+  if (cleanPrompt.isEmpty) return blockquote;
+  return '$blockquote\n\n$cleanPrompt';
+}
+
+/// A single extracted quote block from a user prompt or composer quote capsule.
 @immutable
 final class QuotedPromptSegment {
   const QuotedPromptSegment({
@@ -172,8 +209,8 @@ String _extractProvenanceHeader(String line) =>
     _kBracketHeaderRe.firstMatch(line.trim())!.group(1)!.trim();
 
 /// Parses raw composer quote snippet text (before `> ` prefixing, as formatted
-/// by `SingularityWorkspaceController.formatCardsForQuote` or single-paragraph
-/// `Quote & ask`) into structured [QuotedPromptSegment]s.
+/// by `SingularityWorkspaceController.formatCardsForQuote`) into structured
+/// [QuotedPromptSegment]s.
 List<QuotedPromptSegment> parseQuotedSnippetSegments(String rawSnippet) {
   final normalized = rawSnippet
       .replaceAll('\r\n', '\n')

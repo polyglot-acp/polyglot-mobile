@@ -91,14 +91,13 @@ Map<String, Object?> _decodeToolResultJson(String rpcBody) {
 }
 
 void main() {
-  group('Wave 3A-A: Single global uiMode, migration & CoT coupling', () {
+  group('Wave 3A-A: Single global uiMode & legacy migration', () {
     test(
-      'migrates legacy homeMode/sessionUiModes JSON gracefully and couples default CoT visibility',
+      'migrates legacy homeMode/sessionUiModes JSON gracefully and ignores retired CoT fields',
       () async {
-        // 1. Fresh defaults: Room mode with CoT hidden.
+        // 1. Fresh defaults: Room mode.
         const fresh = PdaSettings();
         expect(fresh.uiMode, PdaSettings.uiModeRoom);
-        expect(fresh.showChainOfThought, isFalse);
 
         // 2. Legacy settings with homeMode='studio' & sessionUiModes migrates cleanly.
         final legacyStudio = PdaSettings.fromJson(const <String, Object?>{
@@ -110,48 +109,33 @@ void main() {
           'showChainOfThought': true,
         });
         expect(legacyStudio.uiMode, PdaSettings.uiModeStudio);
-        expect(legacyStudio.showChainOfThought, isTrue);
 
-        // 3. Legacy settings with homeMode='room' and legacy default showChainOfThought=true
-        //    adopts new Room-coupled default (hidden) because uiMode was absent.
+        // 3. Legacy settings with homeMode='room' migrates cleanly.
         final legacyRoom = PdaSettings.fromJson(const <String, Object?>{
           'homeMode': 'room',
           'showChainOfThought': true,
         });
         expect(legacyRoom.uiMode, PdaSettings.uiModeRoom);
-        expect(legacyRoom.showChainOfThought, isFalse);
 
-        // 4. Legacy explicit opt-out showChainOfThought=false is preserved even in Studio.
-        final legacyStudioHidden = PdaSettings.fromJson(const <String, Object?>{
-          'homeMode': 'studio',
-          'showChainOfThought': false,
-        });
-        expect(legacyStudioHidden.uiMode, PdaSettings.uiModeStudio);
-        expect(legacyStudioHidden.showChainOfThought, isFalse);
-
-        // 5. New uiMode field takes precedence over legacy homeMode.
+        // 4. New uiMode field takes precedence over legacy homeMode.
         final modernPrecedence = PdaSettings.fromJson(const <String, Object?>{
           'uiMode': 'room',
           'homeMode': 'studio',
-          'showChainOfThoughtOverride': true,
         });
         expect(modernPrecedence.uiMode, PdaSettings.uiModeRoom);
-        expect(modernPrecedence.showChainOfThought, isTrue);
 
-        // 6. Corrupted non-string uiMode/homeMode values degrade safely without TypeError
-        //    and do not treat legacy showChainOfThought=true as a modern override.
+        // 5. Corrupted non-string uiMode/homeMode values degrade safely without TypeError.
         final corrupted = PdaSettings.fromJson(const <String, Object?>{
           'uiMode': 42,
           'homeMode': true,
           'showChainOfThought': true,
         });
         expect(corrupted.uiMode, PdaSettings.uiModeRoom);
-        expect(corrupted.showChainOfThought, isFalse);
       },
     );
 
     test(
-      'explicit CoT override persists until uiMode switches, then resets cleanly to new mode default',
+      'uiMode switches cleanly between Room and Studio with round-trip persistence',
       () async {
         final store = MemoryPdaSettingsStore();
         final controller = PdaController(
@@ -163,23 +147,12 @@ void main() {
         await controller.init(autoConnect: false);
 
         expect(controller.uiMode, PdaSettings.uiModeRoom);
-        expect(controller.showChainOfThought, isFalse);
 
-        // Explicit CoT override in Room Mode.
-        await controller.setShowChainOfThought(true);
-        expect(controller.showChainOfThought, isTrue);
-        expect(store.current.showChainOfThoughtOverride, isTrue);
-
-        // Switching uiMode without explicit showCot resets override to Studio default (true).
         await controller.setUiMode(PdaSettings.uiModeStudio);
         expect(controller.uiMode, PdaSettings.uiModeStudio);
-        expect(controller.showChainOfThought, isTrue);
-        expect(store.current.showChainOfThoughtOverride, isNull);
 
-        // Switching back to Room resets CoT back to hidden (false).
         await controller.setUiMode(PdaSettings.uiModeRoom);
         expect(controller.uiMode, PdaSettings.uiModeRoom);
-        expect(controller.showChainOfThought, isFalse);
       },
     );
   });
@@ -243,12 +216,10 @@ void main() {
         expect(toStudio['ok'], isTrue);
         expect(toStudio['applied'], isTrue);
         expect(toStudio['currentMode'], PdaSettings.uiModeStudio);
-        expect(toStudio['showChainOfThought'], isTrue);
         expect(controller.uiMode, PdaSettings.uiModeStudio);
-        expect(controller.showChainOfThought, isTrue);
 
-        // 3. MCP switches Studio -> Room with explicit showCot=true override.
-        final toRoomOverrideResp = await _postJson(
+        // 3. MCP switches Studio -> Room cleanly (no standalone CoT override).
+        final toRoomResp = await _postJson(
           url,
           authHeader: auth,
           payload: const <String, Object?>{
@@ -259,18 +230,15 @@ void main() {
               'name': 'polyglot_set_ui_mode',
               'arguments': <String, Object?>{
                 'mode': 'room',
-                'showCot': true,
               },
             },
           },
         );
-        final toRoomOverride = _decodeToolResultJson(toRoomOverrideResp.body);
-        expect(toRoomOverride['ok'], isTrue);
-        expect(toRoomOverride['applied'], isTrue);
-        expect(toRoomOverride['currentMode'], PdaSettings.uiModeRoom);
-        expect(toRoomOverride['showChainOfThought'], isTrue);
+        final toRoom = _decodeToolResultJson(toRoomResp.body);
+        expect(toRoom['ok'], isTrue);
+        expect(toRoom['applied'], isTrue);
+        expect(toRoom['currentMode'], PdaSettings.uiModeRoom);
         expect(controller.uiMode, PdaSettings.uiModeRoom);
-        expect(controller.showChainOfThought, isTrue);
 
         // 4. User manually toggles to Studio -> MCP call within 120s without force is politely skipped.
         await controller.setUiMode(PdaSettings.uiModeStudio, isManual: true);
@@ -674,18 +642,18 @@ void main() {
         await tester.enterText(textField, '');
         await tester.pumpAndSettle();
 
-        // Gentle downward tug on idle bottom composer toggles Room -> Studio.
+        // Stage-1 drag on Top Arc dial toggles Room -> Studio.
         await tester.drag(
-          find.byKey(const ValueKey<String>('chat-composer-tug-wrapper')),
-          const Offset(0, 96),
+          find.byKey(const ValueKey<String>('chat-top-arc-dial')),
+          const Offset(0, 72),
         );
         await tester.pumpAndSettle();
         expect(controller.isStudioMode, isTrue);
 
-        // Tug again toggles Studio -> Room.
+        // Stage-1 drag again toggles Studio -> Room.
         await tester.drag(
-          find.byKey(const ValueKey<String>('chat-composer-tug-wrapper')),
-          const Offset(0, 96),
+          find.byKey(const ValueKey<String>('chat-top-arc-dial')),
+          const Offset(0, 72),
         );
         await tester.pumpAndSettle();
         expect(controller.isRoomMode, isTrue);

@@ -32,30 +32,16 @@ final class FakeMcpDelegate implements PdaMcpDelegate {
   String localWorkspacesDir = '/data/local/workspaces';
 
   @override
-  bool showChainOfThought = true;
-
-  @override
   String uiMode = 'room';
 
-  final Map<String, bool> sessionCotOverrides = <String, bool>{};
-  final List<({String mode, bool? showCot, bool force})> uiModeCalls =
-      <({String mode, bool? showCot, bool force})>[];
+  final List<({String mode, bool force})> uiModeCalls =
+      <({String mode, bool force})>[];
 
   Future<Map<String, Object?>> Function({
     required String mode,
-    bool? showCot,
     bool force,
   })?
   setUiModeHandler;
-
-  @override
-  bool showChainOfThoughtForSession(String? sessionId) {
-    final clean = sessionId?.trim() ?? '';
-    if (clean.isNotEmpty && sessionCotOverrides.containsKey(clean)) {
-      return sessionCotOverrides[clean]!;
-    }
-    return showChainOfThought;
-  }
 
   @override
   List<HubNodeInfo> allNodes;
@@ -169,40 +155,19 @@ final class FakeMcpDelegate implements PdaMcpDelegate {
   Future<void> addLocalProject({required String rootPath, String? name}) async {}
 
   @override
-  Future<void> setShowChainOfThought(bool visible) async {
-    showChainOfThought = visible;
-  }
-
-  @override
-  Future<void> setSessionShowChainOfThought(
-    String sessionId,
-    bool visible,
-  ) async {
-    sessionCotOverrides[sessionId] = visible;
-  }
-
-  @override
-  Future<void> clearSessionShowChainOfThought(String sessionId) async {
-    sessionCotOverrides.remove(sessionId);
-  }
-
-  @override
   Future<Map<String, Object?>> setUiModeFromMcp({
     required String mode,
-    bool? showCot,
     bool force = false,
   }) async {
-    uiModeCalls.add((mode: mode, showCot: showCot, force: force));
+    uiModeCalls.add((mode: mode, force: force));
     if (setUiModeHandler != null) {
-      return setUiModeHandler!(mode: mode, showCot: showCot, force: force);
+      return setUiModeHandler!(mode: mode, force: force);
     }
     uiMode = mode;
-    showChainOfThought = showCot ?? (mode == 'studio');
     return <String, Object?>{
       'ok': true,
       'applied': true,
       'currentMode': uiMode,
-      'showCot': showChainOfThought,
     };
   }
 
@@ -227,7 +192,6 @@ final class FakeMcpDelegate implements PdaMcpDelegate {
   @override
   Future<void> deleteLocalSession(String sessionId) async {
     localSessionRecords.remove(sessionId);
-    sessionCotOverrides.remove(sessionId);
   }
 
   @override

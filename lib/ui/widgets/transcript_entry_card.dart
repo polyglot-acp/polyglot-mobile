@@ -29,10 +29,6 @@ final class TranscriptEntryCard extends StatefulWidget {
     this.attachments = const <PdaEntryAttachmentSummary>[],
     this.isRoomMode = false,
     this.roomStyle,
-    this.markedParagraphKey,
-    this.onToggleMarkParagraph,
-    this.onQuoteParagraph,
-    this.onFloatBlock,
     this.blockPeelWrapper,
     this.speakerHeaderWrapper,
     this.voiceRecordResolver,
@@ -69,18 +65,6 @@ final class TranscriptEntryCard extends StatefulWidget {
   /// Resolved editorial style tokens used when [isRoomMode] is true.
   final RoomStyle? roomStyle;
 
-  /// Currently marked paragraph key across the timeline (`entryId::index`).
-  final String? markedParagraphKey;
-
-  /// Toggles paragraph mark selection for tap-to-quote.
-  final ValueChanged<String?>? onToggleMarkParagraph;
-
-  /// Invoked when the user taps "Quote & ask" on a marked paragraph.
-  final ValueChanged<String>? onQuoteParagraph;
-
-  /// Invoked when the user taps `浮起` on a marked assistant block.
-  final AssistantBlockFloatCallback? onFloatBlock;
-
   /// Optional per-block horizontal peel wrapper for multi-block assistant replies.
   final AssistantBlockPeelWrapper? blockPeelWrapper;
 
@@ -101,6 +85,37 @@ final class TranscriptEntryCard extends StatefulWidget {
 
 final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
   bool _expanded = false;
+  bool _userToggledThought = false;
+
+  bool get _isThoughtEntry =>
+      widget.entry.type == 'thought' || widget.entry.type == 'agent_thought';
+
+  @override
+  void initState() {
+    super.initState();
+    if (_isThoughtEntry) {
+      // Streaming thoughts stay visible live in Studio; settled thoughts
+      // auto-collapse to a compact 1-line pill so long turns never flood 360dp.
+      _expanded = widget.entry.isStreaming;
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant TranscriptEntryCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_isThoughtEntry) {
+      if (oldWidget.entry.isStreaming && !widget.entry.isStreaming) {
+        // Auto-collapse once settled so completed Studio reasoning collapses
+        // cleanly into its compact 1-line pill.
+        _expanded = false;
+        _userToggledThought = false;
+      } else if (!oldWidget.entry.isStreaming &&
+          widget.entry.isStreaming &&
+          !_userToggledThought) {
+        _expanded = true;
+      }
+    }
+  }
 
   Widget _buildTurnHeader(
     BuildContext context,
@@ -445,10 +460,6 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
               isStreaming: entry.isStreaming,
               isRoomMode: widget.isRoomMode,
               roomStyle: style,
-              markedParagraphKey: widget.markedParagraphKey,
-              onToggleMarkParagraph: widget.onToggleMarkParagraph,
-              onQuoteParagraph: widget.onQuoteParagraph,
-              onFloatBlock: widget.onFloatBlock,
               blockPeelWrapper: widget.blockPeelWrapper,
               onTapLink: widget.onTapLink,
             )
@@ -468,68 +479,96 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
     BuildContext context,
     HubRemoteTranscriptEntry entry,
   ) {
+    // ROOM mode never renders chain-of-thought (TD-006).
+    if (widget.isRoomMode) return const SizedBox.shrink();
     final colors = context.colors;
-    final style =
-        widget.roomStyle ??
-        (context.isDark ? RoomStyle.editorialNight : RoomStyle.editorialLight);
-    final isRoom = widget.isRoomMode;
-    final hasBody = entry.text.trim().isNotEmpty;
-    final dotColor = isRoom
-        ? (entry.isStreaming ? style.accentFocus : style.inkMuted)
-        : (entry.isStreaming ? colors.accentPrimary : colors.accentSecondary);
-    final labelColor = isRoom ? style.inkMuted : colors.textMuted;
+    final trimmed = entry.text.trim();
+    final hasBody = trimmed.isNotEmpty;
+    final singleLinePreview = hasBody
+        ? trimmed.replaceAll(RegExp(r'\s+'), ' ')
+        : '';
+    final dotColor = entry.isStreaming
+        ? colors.accentPrimary
+        : colors.accentSecondary;
+    final labelColor = colors.textMuted;
+
     return Padding(
       padding: EdgeInsets.symmetric(vertical: widget.compact ? 2 : 3),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (widget.showSpeakerHeader && !isRoom)
-            _buildTurnHeader(context, entry),
-          InkWell(
-            borderRadius: BorderRadius.circular(6),
-            onTap: hasBody ? () => setState(() => _expanded = !_expanded) : null,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 3, horizontal: 2),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  StatusDot(
-                    color: dotColor,
-                    size: 5,
-                    pulsing: entry.isStreaming,
+          if (widget.showSpeakerHeader) _buildTurnHeader(context, entry),
+          Semantics(
+            button: hasBody,
+            expanded: _expanded,
+            label: entry.isStreaming ? 'Thinking' : 'Thought',
+            child: InkWell(
+              key: ValueKey<String>('thought-pill-${entry.id}'),
+              borderRadius: BorderRadius.circular(999),
+              onTap: hasBody
+                  ? () => setState(() {
+                      _userToggledThought = true;
+                      _expanded = !_expanded;
+                    })
+                  : null,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
+                decoration: BoxDecoration(
+                  color: colors.bgSubtle.withValues(alpha: 0.72),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: entry.isStreaming
+                        ? colors.accentPrimary.withValues(alpha: 0.35)
+                        : colors.borderSubtle,
                   ),
-                  const SizedBox(width: 7),
-                  Text(
-                    entry.isStreaming ? 'Thinking…' : 'Thought',
-                    style: PolyglotTypography.uiLabel(
-                      labelColor,
-                      size: 12,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    StatusDot(color: dotColor, size: 5, pulsing: entry.isStreaming),
+                    const SizedBox(width: 6),
+                    Text(
+                      entry.isStreaming ? 'Thinking…' : 'Thought',
+                      style: PolyglotTypography.monoBadge(
+                        entry.isStreaming ? colors.accentPrimary : labelColor,
+                        size: 10.5,
+                      ),
                     ),
-                  ),
-                  if (hasBody) ...[
-                    const SizedBox(width: 3),
-                    Icon(
-                      _expanded
-                          ? Icons.keyboard_arrow_down_rounded
-                          : Icons.keyboard_arrow_right_rounded,
-                      size: 16,
-                      color: labelColor,
-                    ),
+                    if (!_expanded && singleLinePreview.isNotEmpty) ...[
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          singleLinePreview,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: PolyglotTypography.uiLabel(colors.textSecondary, size: 11.5),
+                        ),
+                      ),
+                    ],
+                    if (hasBody) ...[
+                      const SizedBox(width: 4),
+                      Icon(
+                        _expanded
+                            ? Icons.keyboard_arrow_down_rounded
+                            : Icons.keyboard_arrow_right_rounded,
+                        size: 15,
+                        color: labelColor,
+                      ),
+                    ],
                   ],
-                ],
+                ),
               ),
             ),
           ),
           if (_expanded && hasBody)
             Container(
-              margin: const EdgeInsets.only(left: 5, top: 3, bottom: 5),
+              key: ValueKey<String>('thought-body-${entry.id}'),
+              margin: const EdgeInsets.only(left: 5, top: 4, bottom: 5),
               padding: const EdgeInsets.only(left: 11, top: 2, bottom: 2),
               decoration: BoxDecoration(
                 border: Border(
                   left: BorderSide(
-                    color: isRoom
-                        ? style.accentFocus.withValues(alpha: 0.5)
-                        : colors.accentSecondary.withValues(alpha: 0.65),
+                    color: colors.accentSecondary.withValues(alpha: 0.65),
                     width: 2,
                   ),
                 ),
@@ -538,10 +577,7 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
                 data: entry.text,
                 isStreaming: entry.isStreaming,
                 onTapLink: widget.onTapLink,
-                baseTextStyle: PolyglotTypography.body(
-                  isRoom ? style.inkSecondary : colors.textSecondary,
-                  size: 12.5,
-                ),
+                baseTextStyle: PolyglotTypography.body(colors.textSecondary, size: 12.5),
               ),
             ),
         ],
@@ -840,16 +876,12 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
                   modeAccent.withValues(alpha: context.isDark ? 0.08 : 0.06),
                   PolyglotTypography.codeBlockHeader(isDark: context.isDark),
                 ),
-                borderRadius: const BorderRadius.vertical(
-                  top: Radius.circular(9),
-                ),
+                borderRadius: const BorderRadius.vertical(top: Radius.circular(9)),
               ),
               child: Row(
                 children: [
                   Icon(
-                    isLocalOnly
-                        ? Icons.visibility_off_outlined
-                        : Icons.terminal_rounded,
+                    isLocalOnly ? Icons.visibility_off_outlined : Icons.terminal_rounded,
                     size: 13.5,
                     color: failed ? colors.statusDanger : modeAccent,
                   ),
@@ -879,26 +911,15 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
                   const SizedBox(width: 6),
                   Container(
                     key: ValueKey<String>('shell-visibility-${entry.id}'),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 2,
-                    ),
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                     decoration: BoxDecoration(
-                      color: modeAccent.withValues(
-                        alpha: context.isDark ? 0.16 : 0.11,
-                      ),
+                      color: modeAccent.withValues(alpha: context.isDark ? 0.16 : 0.11),
                       borderRadius: BorderRadius.circular(5),
-                      border: Border.all(
-                        color: modeAccent.withValues(alpha: 0.35),
-                      ),
+                      border: Border.all(color: modeAccent.withValues(alpha: 0.35)),
                     ),
                     child: Text(
                       visibilityLabel,
-                      style: PolyglotTypography.monoBadge(
-                        modeAccent,
-                        size: 9.5,
-                        weight: FontWeight.w600,
-                      ),
+                      style: PolyglotTypography.monoBadge(modeAccent, size: 9.5, weight: FontWeight.w600),
                     ),
                   ),
                   if (exitCode != null) ...[
@@ -914,10 +935,7 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxHeight: 240),
                   child: SingleChildScrollView(
-                    child: AnsiText(
-                      data: combinedOutput,
-                      fontSize: 11.5,
-                    ),
+                    child: AnsiText(data: combinedOutput, fontSize: 11.5),
                   ),
                 ),
               ),
@@ -936,8 +954,7 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
     final message = entry.text.trim().isNotEmpty
         ? entry.text.trim()
         : switch (entry.type) {
-            'compaction' =>
-              'Context compaction (${entry.status ?? 'completed'})',
+            'compaction' => 'Context compaction (${entry.status ?? 'completed'})',
             'provider_handoff' =>
               'Switched provider${entry.modelLabel != null ? ' · ${entry.modelLabel}' : ''}',
             _ => entry.type,
@@ -948,13 +965,9 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
         width: double.infinity,
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
         decoration: BoxDecoration(
-          color: isError
-              ? colors.statusDanger.withValues(alpha: 0.12)
-              : colors.bgSubtle,
+          color: isError ? colors.statusDanger.withValues(alpha: 0.12) : colors.bgSubtle,
           borderRadius: BorderRadius.circular(9),
-          border: Border.all(
-            color: isError ? colors.statusDanger : colors.borderSubtle,
-          ),
+          border: Border.all(color: isError ? colors.statusDanger : colors.borderSubtle),
         ),
         child: Text(
           message,

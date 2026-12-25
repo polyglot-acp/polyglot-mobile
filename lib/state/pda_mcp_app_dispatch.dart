@@ -214,8 +214,6 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
         return _readLocalSessionDiffs(args);
       case 'polyglot_send_to_session':
         return _sendToLocalSession(args, callerSessionId: callerSessionId);
-      case 'polyglot_set_cot_visibility':
-        return _setLocalCotVisibility(args, callerSessionId: callerSessionId);
       case 'polyglot_set_reasoning_effort':
         return _handleReasoningEffort(
           args,
@@ -243,130 +241,6 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
     }
   }
 
-  Future<PdaMcpToolResult> _setLocalCotVisibility(
-    Map<String, Object?> args, {
-    String? callerSessionId,
-  }) async {
-    final rawVisible = args['visible'];
-    if (rawVisible != null && rawVisible is! bool) {
-      return PdaMcpToolResult.error(
-        HttpStatus.badRequest,
-        'Argument "visible" must be a boolean when provided.',
-      );
-    }
-
-    final rawScope = args['scope'];
-    String? scope;
-    if (rawScope != null) {
-      if (rawScope is! String) {
-        return PdaMcpToolResult.error(
-          HttpStatus.badRequest,
-          'Argument "scope" must be "session" or "global".',
-        );
-      }
-      final normalized = rawScope.trim().toLowerCase();
-      if (normalized != 'session' && normalized != 'global') {
-        return PdaMcpToolResult.error(
-          HttpStatus.badRequest,
-          'Argument "scope" must be "session" or "global".',
-        );
-      }
-      scope = normalized;
-    }
-
-    final parsedSid = _parseExplicitSessionIdArgs(args);
-    if (parsedSid.error != null) return parsedSid.error!;
-    final explicitSessionId = parsedSid.sessionId;
-
-    if (scope == 'global' && explicitSessionId != null) {
-      return PdaMcpToolResult.error(
-        HttpStatus.badRequest,
-        'Cannot specify "sessionId" when scope is "global".',
-      );
-    }
-
-    final cleanCallerSessionId =
-        (callerSessionId != null && callerSessionId.trim().isNotEmpty)
-        ? callerSessionId.trim()
-        : null;
-
-    if (scope == 'global' ||
-        (scope == null &&
-            explicitSessionId == null &&
-            cleanCallerSessionId == null)) {
-      final previous = delegate.showChainOfThought;
-      if (rawVisible == null) {
-        return PdaMcpToolResult.ok(<String, Object?>{
-          'ok': true,
-          'scope': 'global',
-          'showChainOfThought': previous,
-          'previous': previous,
-          'changed': false,
-        });
-      }
-      final next = rawVisible as bool;
-      if (next != previous) {
-        await delegate.setShowChainOfThought(next);
-      }
-      final current = delegate.showChainOfThought;
-      return PdaMcpToolResult.ok(<String, Object?>{
-        'ok': true,
-        'scope': 'global',
-        'showChainOfThought': current,
-        'previous': previous,
-        'changed': current != previous,
-      });
-    }
-
-    final String targetSessionId;
-    if (explicitSessionId != null) {
-      if (!_hasLocalSession(explicitSessionId)) {
-        return PdaMcpToolResult.error(
-          HttpStatus.notFound,
-          'Local session "$explicitSessionId" not found.',
-        );
-      }
-      targetSessionId = explicitSessionId;
-    } else if (cleanCallerSessionId != null) {
-      if (!_hasLocalSession(cleanCallerSessionId)) {
-        return PdaMcpToolResult.error(
-          HttpStatus.badRequest,
-          'Caller session "$cleanCallerSessionId" does not exist on this device. '
-          'Pass a valid local "sessionId" or set scope="global".',
-        );
-      }
-      targetSessionId = cleanCallerSessionId;
-    } else {
-      return PdaMcpToolResult.error(
-        HttpStatus.badRequest,
-        'Argument "sessionId" is required when scope is "session" without a caller session context.',
-      );
-    }
-
-    final previous = delegate.showChainOfThoughtForSession(targetSessionId);
-    if (rawVisible == null) {
-      return PdaMcpToolResult.ok(<String, Object?>{
-        'ok': true,
-        'scope': 'session',
-        'sessionId': targetSessionId,
-        'showChainOfThought': previous,
-        'previous': previous,
-        'changed': false,
-      });
-    }
-    final next = rawVisible as bool;
-    await delegate.setSessionShowChainOfThought(targetSessionId, next);
-    final current = delegate.showChainOfThoughtForSession(targetSessionId);
-    return PdaMcpToolResult.ok(<String, Object?>{
-      'ok': true,
-      'scope': 'session',
-      'sessionId': targetSessionId,
-      'showChainOfThought': current,
-      'previous': previous,
-      'changed': current != previous,
-    });
-  }
-
   Future<PdaMcpToolResult> _setLocalUiMode(Map<String, Object?> args) async {
     final rawMode = args['mode'];
     if (rawMode is! String || rawMode.trim().isEmpty) {
@@ -383,14 +257,6 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
       );
     }
 
-    final rawShowCot = args['showCot'];
-    if (rawShowCot != null && rawShowCot is! bool) {
-      return PdaMcpToolResult.error(
-        HttpStatus.badRequest,
-        'Argument "showCot" must be a boolean when provided.',
-      );
-    }
-
     final rawForce = args['force'];
     if (rawForce != null && rawForce is! bool) {
       return PdaMcpToolResult.error(
@@ -401,7 +267,6 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
 
     final payload = await delegate.setUiModeFromMcp(
       mode: normalizedMode,
-      showCot: rawShowCot as bool?,
       force: (rawForce as bool?) ?? false,
     );
     return PdaMcpToolResult.ok(payload);
@@ -513,12 +378,6 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
     );
 
     if (result.isSuccess) {
-      if (toolName == 'polyglot_delete_session') {
-        final targetSid = _extractSessionIdArg(forwardedArgs);
-        if (targetSid != null) {
-          await delegate.clearSessionShowChainOfThought(targetSid);
-        }
-      }
       return result;
     }
 

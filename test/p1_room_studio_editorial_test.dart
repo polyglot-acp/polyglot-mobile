@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -11,10 +10,11 @@ import 'package:polyglot_mobile/state/local_acpd_service.dart';
 import 'package:polyglot_mobile/state/pda_controller.dart';
 import 'package:polyglot_mobile/state/pda_room_pack_loader.dart';
 import 'package:polyglot_mobile/state/pda_settings_store.dart';
+import 'package:polyglot_mobile/state/quoted_prompt_parser.dart';
 import 'package:polyglot_mobile/ui/chat_screen.dart';
+import 'package:polyglot_mobile/ui/sky_islands/sky_island_arc_dial.dart';
 import 'package:polyglot_mobile/ui/widgets/assistant_markdown_blocks.dart';
 import 'package:polyglot_mobile/ui/widgets/inline_image_lightbox.dart';
-import 'package:polyglot_mobile/ui/widgets/room_quote_strip.dart';
 import 'package:polyglot_mobile/ui/widgets/room_style.dart';
 import 'package:polyglot_mobile/ui/widgets/transcript_entry_card.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
@@ -211,19 +211,15 @@ void main() {
         await tester.pump(const Duration(milliseconds: 350));
 
         // Room Mode active by default:
-        expect(find.byType(RoomCurtainThread), findsOneWidget);
-        expect(
-          find.byKey(const ValueKey<String>('room-curtain-thread')),
-          findsOneWidget,
-        );
-        // Studio brain toggle and old top-right mode pill are hidden in Room Mode.
+        // Standalone CoT button & legacy RoomCurtainThread are retired (TD-006).
+        expect(find.byType(SkyIslandTopArcDial), findsOneWidget);
         expect(
           find.byKey(const ValueKey<String>('chat-toggle-cot')),
           findsNothing,
         );
         expect(
-          find.byKey(const ValueKey<String>('chat-ui-mode-pull-switch')),
-          findsOneWidget,
+          find.byKey(const ValueKey<String>('room-curtain-thread')),
+          findsNothing,
         );
         // Calm placeholder from room_pack.json overlay.
         expect(find.text('Write something quiet…'), findsOneWidget);
@@ -243,9 +239,12 @@ void main() {
         expect(find.text('Gemini Neon'), findsNothing);
         expect(find.text('quiet_read_file'), findsNothing);
         expect(find.byType(ActivityStepGroupCard), findsNothing);
-        // Room Mode couples CoT off by default; RoomCurtainThread toggles it.
-        expect(controller.showChainOfThoughtForSession('sess-room-1'), isFalse);
+        // ROOM completely hides CoT (sole cognitive mode switch).
         expect(find.text('Thought'), findsNothing);
+        expect(
+          find.byKey(const ValueKey<String>('thought-pill-th-1')),
+          findsNothing,
+        );
         // SAFETY INVARIANT: pending approvals remain visible and whitelisted
         // high-impact / approval / failed actions surface via RoomActionStatusPill.
         expect(find.text('Permission Required'), findsOneWidget);
@@ -260,24 +259,6 @@ void main() {
         expect(find.text('Opaque runner step'), findsOneWidget);
         expect(find.text('camel_permission_check'), findsOneWidget);
         expect(find.text('deploy_check_failed'), findsOneWidget);
-
-        // Tap RoomCurtainThread -> reveals CoT for this session.
-        await tester.tap(
-          find.byKey(const ValueKey<String>('room-curtain-thread')),
-        );
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 350));
-        expect(controller.showChainOfThoughtForSession('sess-room-1'), isTrue);
-        expect(find.text('Thought'), findsOneWidget);
-
-        // Tap RoomCurtainThread again -> hides CoT for this session.
-        await tester.tap(
-          find.byKey(const ValueKey<String>('room-curtain-thread')),
-        );
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 350));
-        expect(controller.showChainOfThoughtForSession('sess-room-1'), isFalse);
-        expect(find.text('Thought'), findsNothing);
 
         // Live reload on app resume updates RoomStyle strings & whisper without rebuild.
         await tester.runAsync(() async {
@@ -298,42 +279,38 @@ void main() {
         expect(find.text('Updated after resume…'), findsOneWidget);
         expect(find.text('refreshed whisper'), findsOneWidget);
 
-        // Pull down AppBar lamp cord -> expands Studio chrome with ZERO snackbar toast.
+        // Stage-1 drag on SkyIslandTopArcDial switches ROOM -> STUDIO with ZERO snackbar toast.
         await tester.drag(
-          find.byKey(const ValueKey<String>('chat-ui-mode-pull-switch')),
-          const Offset(0, 140),
+          find.byKey(const ValueKey<String>('chat-top-arc-dial')),
+          const Offset(0, 72),
         );
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 450));
 
         expect(find.byType(SnackBar), findsNothing);
         expect(controller.isStudioMode, isTrue);
+        // Permanent composer pill stack is gone (TD-005); CoT button is retired (TD-006).
         expect(
           find.byKey(const ValueKey<String>('chat-toggle-cot')),
-          findsOneWidget,
+          findsNothing,
         );
         expect(
           find.byKey(const ValueKey<String>('composer-cfg-model')),
-          findsOneWidget,
+          findsNothing,
         );
         expect(find.byType(ActivityStepGroupCard), findsOneWidget);
         expect(find.text('Polyglot PDA'), findsOneWidget);
 
-        // Pull down AppBar lamp cord again -> returns to calm Room chrome with zero toast.
+        // Stage-1 drag again returns STUDIO -> ROOM with zero toast.
         await tester.drag(
-          find.byKey(const ValueKey<String>('chat-ui-mode-pull-switch')),
-          const Offset(0, 140),
+          find.byKey(const ValueKey<String>('chat-top-arc-dial')),
+          const Offset(0, 72),
         );
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 450));
 
         expect(find.byType(SnackBar), findsNothing);
         expect(controller.isRoomMode, isTrue);
-        expect(find.byType(RoomCurtainThread), findsOneWidget);
-        expect(
-          find.byKey(const ValueKey<String>('composer-cfg-model')),
-          findsNothing,
-        );
         expect(find.byType(ActivityStepGroupCard), findsNothing);
         expect(find.text('Permission Required'), findsOneWidget);
         expect(
@@ -396,7 +373,7 @@ void main() {
 
         final scaffold = tester.widget<Scaffold>(find.byType(Scaffold));
         expect(scaffold.backgroundColor, RoomStyle.editorialLight.paperBg);
-        expect(find.byType(RoomCurtainThread), findsOneWidget);
+        expect(find.byType(SkyIslandTopArcDial), findsOneWidget);
         expect(
           find.textContaining('Readable warm paper contrast in daylight.', findRichText: true),
           findsWidgets,
@@ -405,7 +382,7 @@ void main() {
     );
   });
 
-  group('Paragraph tap-to-quote', () {
+  group('Quoted prompt formatting & link taps (TD-007)', () {
     test('formatPromptWithQuote builds clean Markdown blockquotes and skips shell/compact', () {
       expect(
         formatPromptWithQuote('Can you expand on this?', 'First line\nSecond line'),
@@ -418,22 +395,10 @@ void main() {
     });
 
     testWidgets(
-      'tapping paragraph marks it, supports quote & ask prefixing on send, and preserves link taps',
+      'retires legacy tap-a-paragraph quote bar while preserving inline Markdown link taps',
       (tester) async {
-        final sentEnvelopes = <HubEnvelope>[];
-        String? copiedClipboardText;
         String? openedUrl;
 
-        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-          SystemChannels.platform,
-          (call) async {
-            if (call.method == 'Clipboard.setData') {
-              copiedClipboardText =
-                  (call.arguments as Map?)?['text'] as String?;
-            }
-            return null;
-          },
-        );
         const browserChannel = MethodChannel(
           'dev.polyglot.polyglot_mobile/browser',
         );
@@ -449,38 +414,16 @@ void main() {
         );
         addTearDown(() {
           tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-            SystemChannels.platform,
-            null,
-          );
-          tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
             browserChannel,
             null,
           );
         });
 
-        late final LocalAcpdService localAcpd;
-        localAcpd = LocalAcpdService(
-          testEnvelopeSender: (env) async {
-            sentEnvelopes.add(env);
-            scheduleMicrotask(() {
-              localAcpd.handleRawEngineEventForTesting(<String, Object?>{
-                'v': 1,
-                'id': 'ack-${env.id}',
-                'type': HubMessageType.ack,
-                'ts': DateTime.now().toUtc().toIso8601String(),
-                'nodeId': kLocalPhoneNodeId,
-                'correlationId': env.id,
-                'payload': const <String, Object?>{'ok': true},
-              });
-            });
-          },
-        );
         final controller = PdaController(
           settingsStore: MemoryPdaSettingsStore(),
-          localAcpdService: localAcpd,
           autoReconnect: false,
+          enableLocalAcpd: false,
         );
-        localAcpd.setMcpServersProvider((_) async => const []);
         addTearDown(controller.dispose);
         await tester.runAsync(() async {
           await controller.init(autoConnect: false);
@@ -525,68 +468,18 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Tap first paragraph -> reveals Quote & ask and Copy.
+        // Tapping a paragraph must NOT open the retired legacy quote bar.
         await tester.tap(
           find.byKey(const ValueKey<String>('assistant-paragraph-a-quote::0')),
         );
         await tester.pumpAndSettle();
-
-        expect(
-          find.byKey(const ValueKey<String>('room-paragraph-action-bar')),
-          findsOneWidget,
-        );
-        expect(find.text('Quote & ask'), findsOneWidget);
-        expect(find.text('Copy'), findsOneWidget);
-
-        // Tap Copy -> copies text to clipboard and dismisses action bar cleanly.
-        await tester.tap(
-          find.byKey(const ValueKey<String>('room-paragraph-copy-btn')),
-        );
-        await tester.pumpAndSettle();
-        expect(
-          copiedClipboardText,
-          'First quiet paragraph about architecture.',
-        );
         expect(
           find.byKey(const ValueKey<String>('room-paragraph-action-bar')),
           findsNothing,
         );
+        expect(find.text('Quote & ask'), findsNothing);
 
-        // Tap first paragraph again, then tap Quote & ask -> pins RoomQuoteStrip.
-        await tester.tap(
-          find.byKey(const ValueKey<String>('assistant-paragraph-a-quote::0')),
-        );
-        await tester.pumpAndSettle();
-        await tester.tap(
-          find.byKey(const ValueKey<String>('room-paragraph-quote-btn')),
-        );
-        await tester.pumpAndSettle();
-
-        expect(
-          find.byKey(const ValueKey<String>('room-quote-strip')),
-          findsOneWidget,
-        );
-
-        // Enter question and send -> prefixes with Markdown blockquote and clears strip.
-        await tester.enterText(find.byType(TextField), 'Why this design?');
-        await tester.pump();
-        await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
-        await tester.pumpAndSettle();
-
-        final promptEnv = sentEnvelopes.lastWhere(
-          (e) => e.type == HubMessageType.promptSend,
-        );
-        expect(
-          promptEnv.payload['prompt'],
-          '> First quiet paragraph about architecture.\n\nWhy this design?',
-        );
-        expect(
-          find.byKey(const ValueKey<String>('room-quote-strip')),
-          findsNothing,
-        );
-
-        // Tapping the inline Markdown link opens the URL directly and does NOT
-        // open the paragraph quote action bar.
+        // Tapping the inline Markdown link still opens the URL directly.
         final secondParagraphFinder = find.byKey(
           const ValueKey<String>('assistant-paragraph-a-quote::1'),
         );
@@ -611,10 +504,6 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(openedUrl, 'https://example.com/docs');
-        expect(
-          find.byKey(const ValueKey<String>('room-paragraph-action-bar')),
-          findsNothing,
-        );
       },
     );
   });

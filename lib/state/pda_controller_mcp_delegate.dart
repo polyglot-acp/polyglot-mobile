@@ -21,13 +21,6 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
   String get localWorkspacesDir => _controller._localAcpd?.workspacesDir ?? '';
 
   @override
-  bool get showChainOfThought => _controller.showChainOfThought;
-
-  @override
-  bool showChainOfThoughtForSession(String? sessionId) =>
-      _controller.showChainOfThoughtForSession(sessionId);
-
-  @override
   String get uiMode => _controller.uiMode;
 
   @override
@@ -103,10 +96,6 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
       kLocalPhoneNodeId,
       sessionId,
     );
-    await _controller.clearDeletedSessionOverrides(
-      nodeId: kLocalPhoneNodeId,
-      sessionId: sessionId,
-    );
     _controller._syncKeepAliveWorkload();
   }
 
@@ -122,25 +111,11 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
   );
 
   @override
-  Future<void> setShowChainOfThought(bool visible) =>
-      _controller.setShowChainOfThought(visible);
-
-  @override
-  Future<void> setSessionShowChainOfThought(String sessionId, bool visible) =>
-      _controller.setSessionShowChainOfThought(sessionId, visible);
-
-  @override
-  Future<void> clearSessionShowChainOfThought(String sessionId) =>
-      _controller.clearSessionShowChainOfThought(sessionId);
-
-  @override
   Future<Map<String, Object?>> setUiModeFromMcp({
     required String mode,
-    bool? showCot,
     bool force = false,
   }) => _controller.setUiModeFromMcp(
     mode: mode,
-    showCot: showCot,
     force: force,
   );
 

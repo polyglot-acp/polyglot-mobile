@@ -642,7 +642,7 @@ final class SingularityWorkspaceController extends ChangeNotifier {
 
   /// Formats collected entries (newest-last chronological or caller order) into
   /// a clean, source-attributed quote snippet suitable for `ChatScreen`'s
-  /// native quote pipeline (`RoomQuoteStrip` + `formatPromptWithQuote`).
+  /// native quote pipeline (`QuotedContextPill` + `formatPromptWithQuote`).
   static String formatEntriesForQuote(
     List<SingularityCollectedEntry> entries, {
     String? currentSessionId,

@@ -198,7 +198,6 @@ extension PdaControllerSessionActions on PdaController {
     _mirrors.removeMirror(nodeId, sessionId);
     _clearAckedConfigOverridesForSession(nodeId, sessionId);
     unawaited(_voiceStore.deleteForSession(sessionId));
-    await clearDeletedSessionOverrides(nodeId: nodeId, sessionId: sessionId);
     _syncKeepAliveWorkload();
     _notifyNodesChanged();
   }

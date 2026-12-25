@@ -1,12 +1,10 @@
-import 'package:flutter/services.dart'
-    show Clipboard, ClipboardData, HapticFeedback;
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
+import '../../state/quoted_prompt_parser.dart';
 import 'inline_image_lightbox.dart';
 import 'responsive_markdown_table.dart';
 import 'rich_inline_markdown.dart';
-import 'room_quote_strip.dart';
 import 'room_style.dart';
 
 /// Parsed top-level block of an assistant Markdown message.
@@ -427,21 +425,9 @@ typedef AssistantBlockPeelWrapper = Widget Function(
   required Widget child,
 });
 
-/// Invoked when the user taps the quick `浮起` button on a marked block.
-typedef AssistantBlockFloatCallback = void Function({
-  required int blockIndex,
-  required String blockMarkdown,
-  required String blockPlainText,
-  required bool isCodeBlock,
-  required bool isSingleBlockMessage,
-  Offset? originGlobalPos,
-});
-
 /// Renders an assistant Markdown message with:
-/// - Interactive paragraph & code-block tap-to-quote / `浮起` (preserving link
-///   taps, code copy, and long-press text selection);
-/// - Optional fine-grained per-block Zero-Lift peel wrapping for multi-block
-///   replies;
+/// - Fine-grained per-block Zero-Lift peel wrapping for multi-block replies
+///   (routing all block quoting through the Singularity spatial workspace);
 /// - Inline local image cards (`Image.file`) with tap-to-open lightbox.
 final class AssistantMarkdownBody extends StatelessWidget {
   const AssistantMarkdownBody({
@@ -452,10 +438,6 @@ final class AssistantMarkdownBody extends StatelessWidget {
     this.isRoomMode = false,
     this.roomStyle,
     this.baseTextStyle,
-    this.markedParagraphKey,
-    this.onToggleMarkParagraph,
-    this.onQuoteParagraph,
-    this.onFloatBlock,
     this.blockPeelWrapper,
     this.onTapLink,
   });
@@ -466,13 +448,6 @@ final class AssistantMarkdownBody extends StatelessWidget {
   final bool isRoomMode;
   final RoomStyle? roomStyle;
   final TextStyle? baseTextStyle;
-
-  /// Currently marked paragraph/block identifier across the timeline so only
-  /// one inline action bar stays open at a time.
-  final String? markedParagraphKey;
-  final ValueChanged<String?>? onToggleMarkParagraph;
-  final ValueChanged<String>? onQuoteParagraph;
-  final AssistantBlockFloatCallback? onFloatBlock;
   final AssistantBlockPeelWrapper? blockPeelWrapper;
   final void Function(String url, String title)? onTapLink;
 
@@ -495,12 +470,9 @@ final class AssistantMarkdownBody extends StatelessWidget {
               )
             : PolyglotTypography.body(colors.textPrimary));
 
-    final interactiveQuote =
-        !isStreaming &&
-        onToggleMarkParagraph != null &&
-        onQuoteParagraph != null;
     final isSingleBlock = blocks.length == 1;
-    final enableBlockPeel = !isStreaming && !isSingleBlock && blockPeelWrapper != null;
+    final enableBlockPeel =
+        !isStreaming && !isSingleBlock && blockPeelWrapper != null;
 
     Widget wrapBlock({
       required int blockIndex,
@@ -520,9 +492,6 @@ final class AssistantMarkdownBody extends StatelessWidget {
       );
     }
 
-    // Place a single SelectionArea around the message so long-press text
-    // selection works across prose while child GestureDetectors win quick taps
-    // and innermost TextSpan link recognizers still win link taps.
     return SelectionArea(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -531,35 +500,36 @@ final class AssistantMarkdownBody extends StatelessWidget {
           for (var i = 0; i < blocks.length; i++) ...[
             if (i > 0) const SizedBox(height: 8),
             switch (blocks[i]) {
-              AssistantImageBlock(:final alt, :final localPath) =>
-                wrapBlock(
-                  blockIndex: i,
-                  blockMarkdown: alt.isNotEmpty ? '![$alt]($localPath)' : localPath,
-                  blockPlainText: alt.isNotEmpty ? alt : 'Image',
-                  isCodeBlock: false,
-                  child: SelectionContainer.disabled(
-                    child: InlineLocalImageCard(
-                      localPath: localPath,
-                      alt: alt,
-                      roomStyle: style,
-                      isRoomMode: isRoomMode,
-                    ),
+              AssistantImageBlock(:final alt, :final localPath) => wrapBlock(
+                blockIndex: i,
+                blockMarkdown: alt.isNotEmpty
+                    ? '![$alt]($localPath)'
+                    : localPath,
+                blockPlainText: alt.isNotEmpty ? alt : 'Image',
+                isCodeBlock: false,
+                child: SelectionContainer.disabled(
+                  child: InlineLocalImageCard(
+                    localPath: localPath,
+                    alt: alt,
+                    roomStyle: style,
+                    isRoomMode: isRoomMode,
                   ),
                 ),
+              ),
               AssistantCodeBlock(:final rawMarkdown) => wrapBlock(
                 blockIndex: i,
                 blockMarkdown: rawMarkdown,
                 blockPlainText: rawMarkdown,
                 isCodeBlock: true,
-                child: _buildCodeBlock(
-                  context,
-                  style: style,
-                  baseTextStyle: effectiveBaseStyle,
-                  blockIndex: i,
-                  blockKey: '$entryId::code-$i',
-                  rawMarkdown: rawMarkdown,
-                  interactive: interactiveQuote,
-                  isSingleBlock: isSingleBlock,
+                child: KeyedSubtree(
+                  key: ValueKey<String>('assistant-code-block-$entryId::code-$i'),
+                  child: PolyglotSimpleMarkdown(
+                    data: rawMarkdown,
+                    isStreaming: isStreaming,
+                    selectable: false,
+                    baseTextStyle: effectiveBaseStyle,
+                    onTapLink: onTapLink,
+                  ),
                 ),
               ),
               AssistantProseBlock(
@@ -572,219 +542,25 @@ final class AssistantMarkdownBody extends StatelessWidget {
                   blockMarkdown: rawMarkdown,
                   blockPlainText: quoteText,
                   isCodeBlock: false,
-                  child: _buildProseBlock(
-                    context,
-                    style: style,
-                    colors: colors,
-                    baseTextStyle: effectiveBaseStyle,
-                    blockIndex: i,
-                    blockKey: '$entryId::$index',
-                    rawMarkdown: rawMarkdown,
-                    quoteText: quoteText,
-                    interactive: interactiveQuote,
-                    isSingleBlock: isSingleBlock,
+                  child: KeyedSubtree(
+                    key: ValueKey<String>(
+                      'assistant-paragraph-$entryId::$index',
+                    ),
+                    child: RichInlineMarkdown(
+                      data: rawMarkdown,
+                      isStreaming: isStreaming,
+                      selectable: false,
+                      isRoomMode: isRoomMode,
+                      roomStyle: style,
+                      baseTextStyle: effectiveBaseStyle,
+                      onTapLink: onTapLink,
+                    ),
                   ),
                 ),
             },
           ],
         ],
       ),
-    );
-  }
-
-  Widget _buildCodeBlock(
-    BuildContext context, {
-    required RoomStyle style,
-    required TextStyle baseTextStyle,
-    required int blockIndex,
-    required String blockKey,
-    required String rawMarkdown,
-    required bool interactive,
-    required bool isSingleBlock,
-  }) {
-    final codeWidget = PolyglotSimpleMarkdown(
-      data: rawMarkdown,
-      isStreaming: isStreaming,
-      selectable: false,
-      baseTextStyle: baseTextStyle,
-      onTapLink: onTapLink,
-    );
-    if (!interactive) return codeWidget;
-
-    final isMarked = markedParagraphKey == blockKey;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        GestureDetector(
-          key: ValueKey<String>('assistant-code-block-$blockKey'),
-          behavior: HitTestBehavior.translucent,
-          onTap: () {
-            HapticFeedback.selectionClick();
-            onToggleMarkParagraph!(isMarked ? null : blockKey);
-          },
-          child: codeWidget,
-        ),
-        AnimatedSize(
-          duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOutQuart,
-          alignment: Alignment.topLeft,
-          child: AnimatedSwitcher(
-            duration: const Duration(milliseconds: 180),
-            child: isMarked
-                ? SelectionContainer.disabled(
-                    child: Builder(
-                      builder: (barContext) => RoomParagraphQuoteBar(
-                        key: ValueKey<String>('quote-bar-$blockKey'),
-                        roomStyle: style,
-                        isRoomMode: isRoomMode,
-                        onQuoteAndAsk: () {
-                          onToggleMarkParagraph!(null);
-                          onQuoteParagraph!(rawMarkdown);
-                        },
-                        onCopy: () {
-                          Clipboard.setData(ClipboardData(text: rawMarkdown));
-                          onToggleMarkParagraph!(null);
-                        },
-                        onFloatBlock: onFloatBlock == null
-                            ? null
-                            : () {
-                                final origin = _centerOf(barContext);
-                                onToggleMarkParagraph!(null);
-                                onFloatBlock!(
-                                  blockIndex: blockIndex,
-                                  blockMarkdown: rawMarkdown,
-                                  blockPlainText: rawMarkdown,
-                                  isCodeBlock: true,
-                                  isSingleBlockMessage: isSingleBlock,
-                                  originGlobalPos: origin,
-                                );
-                              },
-                      ),
-                    ),
-                  )
-                : const SizedBox.shrink(),
-          ),
-        ),
-      ],
-    );
-  }
-
-  static Offset? _centerOf(BuildContext context) {
-    final box = context.findRenderObject() as RenderBox?;
-    if (box == null || !box.hasSize || !box.attached) return null;
-    return box.localToGlobal(box.size.center(Offset.zero));
-  }
-
-  Widget _buildProseBlock(
-    BuildContext context, {
-    required RoomStyle style,
-    required PolyglotColors colors,
-    required TextStyle baseTextStyle,
-    required int blockIndex,
-    required String blockKey,
-    required String rawMarkdown,
-    required String quoteText,
-    required bool interactive,
-    required bool isSingleBlock,
-  }) {
-    final isMarked = interactive && markedParagraphKey == blockKey;
-    final accent = isRoomMode ? style.accentWarm : colors.accentPrimary;
-    final markBg = isMarked
-        ? accent.withValues(alpha: isRoomMode ? 0.10 : 0.09)
-        : Colors.transparent;
-
-    final markdownWidget = RichInlineMarkdown(
-      data: rawMarkdown,
-      isStreaming: isStreaming,
-      selectable: false,
-      isRoomMode: isRoomMode,
-      roomStyle: style,
-      baseTextStyle: baseTextStyle,
-      onTapLink: onTapLink,
-    );
-
-    if (!interactive) {
-      return markdownWidget;
-    }
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        GestureDetector(
-          key: ValueKey<String>('assistant-paragraph-$blockKey'),
-          behavior: HitTestBehavior.translucent,
-          onTap: () {
-            HapticFeedback.selectionClick();
-            onToggleMarkParagraph!(isMarked ? null : blockKey);
-          },
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 260),
-            curve: Curves.easeOutQuart,
-            padding: EdgeInsets.symmetric(
-              horizontal: isMarked ? 8 : 0,
-              vertical: isMarked ? 5 : 1,
-            ),
-            decoration: BoxDecoration(
-              color: markBg,
-              borderRadius: BorderRadius.circular(8),
-              border: Border(
-                bottom: BorderSide(
-                  color: isMarked
-                      ? accent.withValues(alpha: 0.65)
-                      : Colors.transparent,
-                  width: 1.2,
-                ),
-              ),
-            ),
-            child: markdownWidget,
-          ),
-        ),
-        AnimatedSize(
-          duration: const Duration(milliseconds: 260),
-          curve: Curves.easeOutQuart,
-          alignment: Alignment.topLeft,
-          child: AnimatedSwitcher(
-            duration: const Duration(milliseconds: 220),
-            switchInCurve: Curves.easeOutQuart,
-            switchOutCurve: Curves.easeOutQuart,
-            child: isMarked
-                ? SelectionContainer.disabled(
-                    child: Builder(
-                      builder: (barContext) => RoomParagraphQuoteBar(
-                        key: ValueKey<String>('quote-bar-$blockKey'),
-                        roomStyle: style,
-                        isRoomMode: isRoomMode,
-                        onQuoteAndAsk: () {
-                          onToggleMarkParagraph!(null);
-                          onQuoteParagraph!(quoteText);
-                        },
-                        onCopy: () {
-                          Clipboard.setData(ClipboardData(text: quoteText));
-                          onToggleMarkParagraph!(null);
-                        },
-                        onFloatBlock: onFloatBlock == null
-                            ? null
-                            : () {
-                                final origin = _centerOf(barContext);
-                                onToggleMarkParagraph!(null);
-                                onFloatBlock!(
-                                  blockIndex: blockIndex,
-                                  blockMarkdown: rawMarkdown,
-                                  blockPlainText: quoteText,
-                                  isCodeBlock: false,
-                                  isSingleBlockMessage: isSingleBlock,
-                                  originGlobalPos: origin,
-                                );
-                              },
-                      ),
-                    ),
-                  )
-                : const SizedBox.shrink(),
-          ),
-        ),
-      ],
     );
   }
 }

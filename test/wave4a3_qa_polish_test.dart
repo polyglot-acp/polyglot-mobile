@@ -10,7 +10,6 @@ import 'package:polyglot_mobile/state/quoted_prompt_parser.dart';
 import 'package:polyglot_mobile/ui/chat_screen.dart';
 import 'package:polyglot_mobile/ui/widgets/polyglot_surface_theme.dart';
 import 'package:polyglot_mobile/ui/widgets/quoted_context_pill.dart';
-import 'package:polyglot_mobile/ui/widgets/room_quote_strip.dart';
 import 'package:polyglot_mobile/ui/widgets/room_style.dart';
 import 'package:polyglot_mobile/ui/workspace/singularity_deck_sheet.dart';
 import 'package:polyglot_mobile/ui/workspace/sky_islands_capsule_card.dart';

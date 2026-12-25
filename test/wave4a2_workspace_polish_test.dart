@@ -8,10 +8,11 @@ import 'package:polyglot_mobile/state/local_acpd_service.dart';
 import 'package:polyglot_mobile/state/pda_controller.dart';
 import 'package:polyglot_mobile/state/pda_settings_store.dart';
 import 'package:polyglot_mobile/state/pda_voice_secret_store.dart';
+import 'package:polyglot_mobile/state/quoted_prompt_parser.dart';
 import 'package:polyglot_mobile/ui/chat_screen.dart';
 import 'package:polyglot_mobile/ui/widgets/morphing_bubble_dock.dart';
 import 'package:polyglot_mobile/ui/widgets/polyglot_surface_theme.dart';
-import 'package:polyglot_mobile/ui/widgets/room_quote_strip.dart';
+import 'package:polyglot_mobile/ui/widgets/quoted_context_pill.dart';
 import 'package:polyglot_mobile/ui/widgets/room_style.dart';
 import 'package:polyglot_mobile/ui/workspace/sky_islands_capsule_card.dart';
 import 'package:polyglot_mobile/ui/workspace/sky_islands_engine.dart';
@@ -563,19 +564,35 @@ void main() {
         await tester.pump(const Duration(milliseconds: 350));
         await tester.pumpAndSettle();
 
-        // C. Tap the fenced code block -> tap `浮起` inside RoomParagraphQuoteBar.
+        // C. Legacy tap-to-quote bar (`room-paragraph-float-btn`) is retired
+        // per TD-007; peeling the fenced code block directly via Zero-Lift
+        // horizontal drag floats it into the Sky Islands stage.
         final codeBlockFinder = find.byKey(
           const ValueKey<String>('assistant-code-block-mb-1::code-2'),
         );
         expect(codeBlockFinder, findsOneWidget);
         await tester.tap(codeBlockFinder);
         await tester.pumpAndSettle();
-
-        final floatBtn = find.byKey(
-          const ValueKey<String>('room-paragraph-float-btn'),
+        expect(
+          find.byKey(const ValueKey<String>('room-paragraph-float-btn')),
+          findsNothing,
         );
-        expect(floatBtn, findsOneWidget);
-        await tester.tap(floatBtn);
+        // Clear PeelableMessageWrapper's double-tap-drag text-selection guard
+        // (360ms) before initiating the horizontal Zero-Lift peel.
+        await tester.pump(const Duration(milliseconds: 450));
+
+        // Drag from the code block's top header strip (above the horizontally
+        // scrollable code body) so horizontal code scrolling yields cleanly to
+        // Zero-Lift peel.
+        final codeHeaderPoint =
+            tester.getTopLeft(codeBlockFinder) + const Offset(48, 14);
+        final codePeel = await tester.startGesture(codeHeaderPoint);
+        await tester.pump();
+        for (var i = 0; i < 6; i++) {
+          await codePeel.moveBy(const Offset(24, 0));
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        await codePeel.up();
         await tester.pumpAndSettle();
 
         expect(
@@ -805,7 +822,7 @@ void main() {
         expect(copiedClipboardText, contains('Full context paragraph number 3'));
         expect(controller.singularityWorkspace.totalCardCount, 3);
 
-        // B. `带去引用`: transfers to compact RoomQuoteStrip & clears Black Hole!
+        // B. `带去引用`: transfers to compact QuotedContextPill & clears Black Hole!
         await tester.tap(
           find.byKey(const ValueKey<String>('deck-quote-all')),
         );
@@ -815,8 +832,11 @@ void main() {
           find.byKey(const ValueKey<String>('composer-mass-slot')),
           findsNothing,
         );
-        expect(find.byType(RoomQuoteStrip), findsOneWidget);
-        expect(find.text('引用 3 段上下文'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('composer-quoted-context-pill')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('引用 3 段上下文'), findsOneWidget);
 
         // C. Re-collect 2 items -> open deck -> tap `新会话`:
         // creates new session on current node/workspace, pushes new ChatScreen
@@ -852,7 +872,7 @@ void main() {
         );
         expect(controller.singularityWorkspace.isEmpty, isTrue);
 
-        // New ChatScreen is now top route with prefilled RoomQuoteStrip
+        // New ChatScreen is now top route with prefilled QuotedContextPill
         // preserving full provenance session titles from both sources.
         final activeChatScreens = tester
             .widgetList<ChatScreen>(find.byType(ChatScreen))
@@ -861,12 +881,18 @@ void main() {
           activeChatScreens.any((s) => s.sessionId == 'sess-created-001'),
           isTrue,
         );
-        expect(find.text('引用 2 段上下文'), findsOneWidget);
-        final quoteStrip = tester.widget<RoomQuoteStrip>(
-          find.byType(RoomQuoteStrip).last,
+        expect(find.textContaining('引用 2 段上下文'), findsOneWidget);
+        final quotePill = tester.widget<QuotedContextPill>(
+          find.descendant(
+            of: find.byKey(const ValueKey<String>('composer-quoted-context-pill')).last,
+            matching: find.byType(QuotedContextPill),
+          ),
         );
-        expect(quoteStrip.snippet, contains('Origin Session'));
-        expect(quoteStrip.snippet, contains('Other Spec'));
+        final combinedSources = quotePill.segments
+            .map((s) => s.source)
+            .join(' | ');
+        expect(combinedSources, contains('Origin Session'));
+        expect(combinedSources, contains('Other Spec'));
       },
     );
   });

@@ -53,8 +53,6 @@ abstract interface class PdaMcpDelegate {
   bool get isHubConnected;
   String get localDeviceName;
   String get localWorkspacesDir;
-  bool get showChainOfThought;
-  bool showChainOfThoughtForSession(String? sessionId);
   String get uiMode;
   List<HubNodeInfo> get allNodes;
   HubNodeInfo? get localNode;
@@ -96,23 +94,10 @@ abstract interface class PdaMcpDelegate {
     bool? pinned,
   });
 
-  /// Persists the global UI chain-of-thought visibility preference without
-  /// mutating stored transcript history.
-  Future<void> setShowChainOfThought(bool visible);
-
-  /// Persists a per-session UI chain-of-thought visibility override for
-  /// [sessionId] without affecting sibling sessions or stored transcripts.
-  Future<void> setSessionShowChainOfThought(String sessionId, bool visible);
-
-  /// Removes any persisted per-session UI chain-of-thought override for
-  /// [sessionId] (e.g. after deleting a remote session via MCP).
-  Future<void> clearSessionShowChainOfThought(String sessionId);
-
   /// Switches the global Room/Studio UI mode from MCP, respecting recent
   /// manual user toggles unless [force] is true.
   Future<Map<String, Object?>> setUiModeFromMcp({
     required String mode,
-    bool? showCot,
     bool force = false,
   });
 

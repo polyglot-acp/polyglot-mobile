@@ -64,7 +64,6 @@ final class RoomActionWhitelist {
     'polyglot_search_sessions',
     'polyglot_read_session_diffs',
     'polyglot_branch_peek',
-    'polyglot_set_cot_visibility',
     'polyglot_set_ui_mode',
     'polyglot_set_reasoning_effort',
     'update_steps',

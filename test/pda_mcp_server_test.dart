@@ -199,12 +199,13 @@ void main() {
           'polyglot_search_sessions',
           'polyglot_send_to_session',
           'polyglot_create_session',
-          'polyglot_set_cot_visibility',
           'polyglot_set_reasoning_effort',
+          'polyglot_set_ui_mode',
         ]),
       );
+      expect(toolNames, isNot(contains('polyglot_set_cot_visibility')));
 
-      final cotQuery = await _postJson(
+      final retiredCotCall = await _postJson(
         url,
         authHeader: auth,
         payload: <String, Object?>{
@@ -213,55 +214,14 @@ void main() {
           'method': 'tools/call',
           'params': <String, Object?>{
             'name': 'polyglot_set_cot_visibility',
-            'arguments': <String, Object?>{},
-          },
-        },
-      );
-      final cotQueryBody = _decodeToolResultJson(cotQuery.body);
-      expect(cotQueryBody['ok'], isTrue);
-      expect(cotQueryBody['scope'], 'global');
-      expect(cotQueryBody['showChainOfThought'], isTrue);
-      expect(cotQueryBody['changed'], isFalse);
-
-      final cotHide = await _postJson(
-        url,
-        authHeader: auth,
-        payload: <String, Object?>{
-          'jsonrpc': '2.0',
-          'id': 12,
-          'method': 'tools/call',
-          'params': <String, Object?>{
-            'name': 'polyglot_set_cot_visibility',
             'arguments': <String, Object?>{'visible': false},
           },
         },
       );
-      final cotHideBody = _decodeToolResultJson(cotHide.body);
-      expect(cotHideBody['ok'], isTrue);
-      expect(cotHideBody['scope'], 'global');
-      expect(cotHideBody['showChainOfThought'], isFalse);
-      expect(cotHideBody['previous'], isTrue);
-      expect(cotHideBody['changed'], isTrue);
-      expect(delegate.showChainOfThought, isFalse);
-
-      final cotShow = await _postJson(
-        url,
-        authHeader: auth,
-        payload: <String, Object?>{
-          'jsonrpc': '2.0',
-          'id': 13,
-          'method': 'tools/call',
-          'params': <String, Object?>{
-            'name': 'polyglot_set_cot_visibility',
-            'arguments': <String, Object?>{'visible': true},
-          },
-        },
-      );
-      final cotShowBody = _decodeToolResultJson(cotShow.body);
-      expect(cotShowBody['ok'], isTrue);
-      expect(cotShowBody['scope'], 'global');
-      expect(cotShowBody['showChainOfThought'], isTrue);
-      expect(delegate.showChainOfThought, isTrue);
+      final retiredCotRpc =
+          (jsonDecode(retiredCotCall.body) as Map<Object?, Object?>)
+              .cast<String, Object?>();
+      expect((retiredCotRpc['error']! as Map)['code'], -32602);
 
       final listNodes = await _postJson(
         url,
@@ -304,206 +264,6 @@ void main() {
       expect((sessionsBody['sessions']! as List).length, 2);
       expect(sessionsBody['remoteNodesSummary'], isA<List<Object?>>());
     });
-
-    test(
-      'polyglot_set_cot_visibility isolates caller session, supports explicit sessionId and global scope',
-      () async {
-        final s1Url = Uri.parse('http://127.0.0.1:${server.port}/mcp/local-s1');
-        final rootUrl = Uri.parse('http://127.0.0.1:${server.port}/mcp');
-        final auth = 'Bearer ${server.authTokenForTesting}';
-
-        // Hiding from /mcp/local-s1 affects ONLY local-s1.
-        final hideS1 = await _postJson(
-          s1Url,
-          authHeader: auth,
-          payload: <String, Object?>{
-            'jsonrpc': '2.0',
-            'id': 41,
-            'method': 'tools/call',
-            'params': <String, Object?>{
-              'name': 'polyglot_set_cot_visibility',
-              'arguments': <String, Object?>{'visible': false},
-            },
-          },
-        );
-        final hideS1Body = _decodeToolResultJson(hideS1.body);
-        expect(hideS1Body['ok'], isTrue);
-        expect(hideS1Body['scope'], 'session');
-        expect(hideS1Body['sessionId'], 'local-s1');
-        expect(hideS1Body['showChainOfThought'], isFalse);
-        expect(hideS1Body['changed'], isTrue);
-        expect(delegate.showChainOfThought, isTrue);
-        expect(delegate.showChainOfThoughtForSession('local-s1'), isFalse);
-        expect(delegate.showChainOfThoughtForSession('local-s2'), isTrue);
-
-        // Explicit sessionId targets local-s2 without touching local-s1 or global.
-        final hideS2 = await _postJson(
-          s1Url,
-          authHeader: auth,
-          payload: <String, Object?>{
-            'jsonrpc': '2.0',
-            'id': 42,
-            'method': 'tools/call',
-            'params': <String, Object?>{
-              'name': 'polyglot_set_cot_visibility',
-              'arguments': <String, Object?>{
-                'sessionId': 'local-s2',
-                'visible': false,
-              },
-            },
-          },
-        );
-        final hideS2Body = _decodeToolResultJson(hideS2.body);
-        expect(hideS2Body['ok'], isTrue);
-        expect(hideS2Body['scope'], 'session');
-        expect(hideS2Body['sessionId'], 'local-s2');
-        expect(delegate.showChainOfThoughtForSession('local-s2'), isFalse);
-        expect(delegate.showChainOfThought, isTrue);
-
-        // Explicit scope='global' updates app default even when called from /mcp/local-s1.
-        final globalHide = await _postJson(
-          s1Url,
-          authHeader: auth,
-          payload: <String, Object?>{
-            'jsonrpc': '2.0',
-            'id': 43,
-            'method': 'tools/call',
-            'params': <String, Object?>{
-              'name': 'polyglot_set_cot_visibility',
-              'arguments': <String, Object?>{
-                'scope': 'global',
-                'visible': false,
-              },
-            },
-          },
-        );
-        final globalBody = _decodeToolResultJson(globalHide.body);
-        expect(globalBody['ok'], isTrue);
-        expect(globalBody['scope'], 'global');
-        expect(globalBody.containsKey('sessionId'), isFalse);
-        expect(delegate.showChainOfThought, isFalse);
-
-        // scope='session' without any sessionId fails cleanly.
-        final missingSid = await _postJson(
-          rootUrl,
-          authHeader: auth,
-          payload: <String, Object?>{
-            'jsonrpc': '2.0',
-            'id': 44,
-            'method': 'tools/call',
-            'params': <String, Object?>{
-              'name': 'polyglot_set_cot_visibility',
-              'arguments': <String, Object?>{
-                'scope': 'session',
-                'visible': true,
-              },
-            },
-          },
-        );
-        final missingSidBody = _decodeToolResultJson(missingSid.body);
-        expect(missingSidBody['ok'], isFalse);
-
-        // Invalid scope value fails cleanly.
-        final badScope = await _postJson(
-          s1Url,
-          authHeader: auth,
-          payload: <String, Object?>{
-            'jsonrpc': '2.0',
-            'id': 45,
-            'method': 'tools/call',
-            'params': <String, Object?>{
-              'name': 'polyglot_set_cot_visibility',
-              'arguments': <String, Object?>{'scope': 'workspace'},
-            },
-          },
-        );
-        final badScopeBody = _decodeToolResultJson(badScope.body);
-        expect(badScopeBody['ok'], isFalse);
-
-        // Reset global default back to true before fail-closed checks.
-        delegate.showChainOfThought = true;
-        delegate.sessionCotOverrides.clear();
-
-        // Explicit empty/non-string sessionId or id must fail-closed (400).
-        for (final badArgs in <Map<String, Object?>>[
-          <String, Object?>{'sessionId': '', 'visible': false},
-          <String, Object?>{'sessionId': 123, 'visible': false},
-          <String, Object?>{'id': '   ', 'visible': false},
-          <String, Object?>{
-            'sessionId': 'local-s1',
-            'id': 'local-s2',
-            'visible': false,
-          },
-          <String, Object?>{
-            'scope': 'global',
-            'sessionId': 'local-s1',
-            'visible': false,
-          },
-        ]) {
-          final resp = await _postJson(
-            s1Url,
-            authHeader: auth,
-            payload: <String, Object?>{
-              'jsonrpc': '2.0',
-              'id': 46,
-              'method': 'tools/call',
-              'params': <String, Object?>{
-                'name': 'polyglot_set_cot_visibility',
-                'arguments': badArgs,
-              },
-            },
-          );
-          final body = _decodeToolResultJson(resp.body);
-          expect(body['ok'], isFalse, reason: 'Expected rejection for $badArgs');
-        }
-        expect(delegate.showChainOfThought, isTrue);
-        expect(delegate.sessionCotOverrides, isEmpty);
-
-        // Explicit unknown local sessionId returns 404 without writing ghost key.
-        final missingLocal = await _postJson(
-          s1Url,
-          authHeader: auth,
-          payload: <String, Object?>{
-            'jsonrpc': '2.0',
-            'id': 47,
-            'method': 'tools/call',
-            'params': <String, Object?>{
-              'name': 'polyglot_set_cot_visibility',
-              'arguments': <String, Object?>{
-                'sessionId': 'ghost-session-404',
-                'visible': false,
-              },
-            },
-          },
-        );
-        final missingLocalBody = _decodeToolResultJson(missingLocal.body);
-        expect(missingLocalBody['ok'], isFalse);
-        expect(delegate.sessionCotOverrides, isEmpty);
-
-        // Cross-node Relay callerSessionId not owned by this phone must fail-closed
-        // without polluting sessionCotOverrides or silently toggling global.
-        final remoteCallerUrl = Uri.parse(
-          'http://127.0.0.1:${server.port}/mcp/desk-remote-999',
-        );
-        final remoteCallerResp = await _postJson(
-          remoteCallerUrl,
-          authHeader: auth,
-          payload: <String, Object?>{
-            'jsonrpc': '2.0',
-            'id': 48,
-            'method': 'tools/call',
-            'params': <String, Object?>{
-              'name': 'polyglot_set_cot_visibility',
-              'arguments': <String, Object?>{'visible': false},
-            },
-          },
-        );
-        final remoteCallerBody = _decodeToolResultJson(remoteCallerResp.body);
-        expect(remoteCallerBody['ok'], isFalse);
-        expect(delegate.sessionCotOverrides, isEmpty);
-        expect(delegate.showChainOfThought, isTrue);
-      },
-    );
 
     test('reads local session with filters and auto-routes remote session', () async {
       final url = Uri.parse('http://127.0.0.1:${server.port}/mcp/local-s2');
@@ -858,7 +618,7 @@ void main() {
     });
 
     test(
-      'forwarded remote polyglot_delete_session clears local CoT override on success',
+      'forwarded remote polyglot_delete_session succeeds cleanly',
       () async {
         final delegate = FakeMcpDelegate(
           allNodes: const <HubNodeInfo>[
@@ -878,7 +638,7 @@ void main() {
               ],
             ),
           ],
-        )..sessionCotOverrides['sess-remote-del'] = false;
+        );
 
         delegate.remoteMcpHandler = (nodeId, toolName, args, callerSid) async {
           return PdaMcpToolResult.ok(<String, Object?>{
@@ -908,10 +668,9 @@ void main() {
           },
         );
         expect(res.statusCode, HttpStatus.ok);
-        expect(
-          delegate.sessionCotOverrides.containsKey('sess-remote-del'),
-          isFalse,
-        );
+        final body = _decodeToolResultJson(res.body);
+        expect(body['ok'], isTrue);
+        expect(body['deleted'], 'sess-remote-del');
       },
     );
   });
