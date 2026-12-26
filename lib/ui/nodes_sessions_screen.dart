@@ -393,24 +393,32 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen>
                       child: child,
                     );
                   },
-                  child: _buildScrollableFeed(
-                    context,
-                    surface: surface,
-                    roomStyle: roomStyle,
-                    isRoomMode: isRoomMode,
-                    localNode: localNode,
-                    aliveItems: aliveItems,
-                    editorialItems: editorialItems,
-                    isLocalOnly: isLocalOnly,
-                    connState: connState,
-                    isConnecting: isConnecting && nodes.isEmpty,
-                    isOffline: isOffline,
-                    isConnectionError: isConnectionError,
-                    queryLower: queryLower,
-                    hasActiveDeviceFilter:
-                        effectiveDeviceFilter != kHomeDeviceFilterAll,
-                    hiddenRemoteCount: hiddenRemoteCount,
-                    topClearance: topClearance,
+                  child: NotificationListener<ScrollStartNotification>(
+                    onNotification: (_) {
+                      if (_targetConstellationOpenNotifier.value) {
+                        _targetConstellationOpenNotifier.value = false;
+                      }
+                      return false;
+                    },
+                    child: _buildScrollableFeed(
+                      context,
+                      surface: surface,
+                      roomStyle: roomStyle,
+                      isRoomMode: isRoomMode,
+                      localNode: localNode,
+                      aliveItems: aliveItems,
+                      editorialItems: editorialItems,
+                      isLocalOnly: isLocalOnly,
+                      connState: connState,
+                      isConnecting: isConnecting && nodes.isEmpty,
+                      isOffline: isOffline,
+                      isConnectionError: isConnectionError,
+                      queryLower: queryLower,
+                      hasActiveDeviceFilter:
+                          effectiveDeviceFilter != kHomeDeviceFilterAll,
+                      hiddenRemoteCount: hiddenRemoteCount,
+                      topClearance: topClearance,
+                    ),
                   ),
                 ),
 

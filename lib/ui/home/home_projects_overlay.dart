@@ -43,6 +43,7 @@ final class _HomeProjectsOverlayState extends State<HomeProjectsOverlay> {
   bool _createIfMissing = true;
   bool _busy = false;
   String? _errorMessage;
+  double _crownDragDy = 0.0;
 
   @override
   void dispose() {
@@ -302,6 +303,17 @@ final class _HomeProjectsOverlayState extends State<HomeProjectsOverlay> {
           unawaited(HapticFeedback.selectionClick());
           widget.onClose();
         },
+        onVerticalDragStart: (_) => _crownDragDy = 0.0,
+        onVerticalDragUpdate: (details) => _crownDragDy += details.delta.dy,
+        onVerticalDragEnd: (details) {
+          final velocity = details.primaryVelocity ?? 0.0;
+          if (_crownDragDy >= 32.0 || velocity > 180.0) {
+            unawaited(HapticFeedback.selectionClick());
+            widget.onClose();
+          }
+          _crownDragDy = 0.0;
+        },
+        onVerticalDragCancel: () => _crownDragDy = 0.0,
         child: SkyIslandSurface(
           width: SkyIslandTokens.crownExpandedWidth,
           height: SkyIslandTokens.crownRestHeight,

@@ -28,19 +28,28 @@ extension _NodesSessionsScreenActions on _NodesSessionsScreenState {
     String sessionId, {
     String? initialQuotedSnippet,
   }) {
-    _controller.subscribeSession(nodeId, sessionId);
-    unawaited(
-      Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => ChatScreen(
-            controller: _controller,
-            nodeId: nodeId,
-            sessionId: sessionId,
-            initialQuotedSnippet: initialQuotedSnippet,
-          ),
-        ),
-      ),
+    final mirror = _controller.mirrorFor(nodeId, sessionId);
+    final hasCachedEntries = mirror != null && mirror.entries.isNotEmpty;
+    if (!hasCachedEntries) {
+      _controller.subscribeSession(nodeId, sessionId);
+    }
+    Widget buildChat(BuildContext _) => ChatScreen(
+      controller: _controller,
+      nodeId: nodeId,
+      sessionId: sessionId,
+      initialQuotedSnippet: initialQuotedSnippet,
     );
+    final PageRoute<void> route = hasCachedEntries
+        ? _DeferredSubscribeMaterialPageRoute(
+            builder: buildChat,
+            onPushCompleted: () {
+              if (mounted) {
+                _controller.subscribeSession(nodeId, sessionId);
+              }
+            },
+          )
+        : MaterialPageRoute<void>(builder: buildChat);
+    unawaited(Navigator.of(context).push(route));
   }
 
   void _showSessionActions(BuildContext context, HomeSessionItem item) {
@@ -252,5 +261,66 @@ extension _NodesSessionsScreenActions on _NodesSessionsScreenState {
     if (_searchModeNotifier.value) {
       _exitSearchMode();
     }
+  }
+}
+
+/// [MaterialPageRoute] that fires [onPushCompleted] once its underlying
+/// transition [controller] reaches [AnimationStatus.completed], immune to
+/// `HeroController`'s 1-frame `offstage = true` proxy override on [animation].
+final class _DeferredSubscribeMaterialPageRoute
+    extends MaterialPageRoute<void> {
+  _DeferredSubscribeMaterialPageRoute({
+    required super.builder,
+    required this.onPushCompleted,
+  });
+
+  final VoidCallback onPushCompleted;
+  bool _dispatched = false;
+  AnimationController? _observedController;
+  AnimationStatusListener? _statusListener;
+
+  @override
+  TickerFuture didPush() {
+    final future = super.didPush();
+    final animController = controller;
+    if (animController == null ||
+        animController.status == AnimationStatus.completed) {
+      _dispatchOnce();
+    } else if (animController.status != AnimationStatus.dismissed) {
+      void onStatus(AnimationStatus status) {
+        if (status == AnimationStatus.completed) {
+          _detachListener();
+          if (isActive) _dispatchOnce();
+        } else if (status == AnimationStatus.dismissed) {
+          _detachListener();
+        }
+      }
+
+      _observedController = animController;
+      _statusListener = onStatus;
+      animController.addStatusListener(onStatus);
+    }
+    return future;
+  }
+
+  void _detachListener() {
+    final listener = _statusListener;
+    if (listener != null) {
+      _observedController?.removeStatusListener(listener);
+      _statusListener = null;
+      _observedController = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _detachListener();
+    super.dispose();
+  }
+
+  void _dispatchOnce() {
+    if (_dispatched) return;
+    _dispatched = true;
+    onPushCompleted();
   }
 }

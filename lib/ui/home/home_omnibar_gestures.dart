@@ -132,6 +132,7 @@ extension _HomeOmnibarGestures on HomeOmnibarState {
             widget.target != null,
         allowLeftSearch: allowHorizontal && !widget.isSending,
         allowUpTarget:
+            !widget.isTargetConstellationOpen &&
             widget.nodes.isNotEmpty &&
             !widget.isSending &&
             HomeOmnibarCompassSolver.canStartUpwardTarget(
@@ -139,6 +140,9 @@ extension _HomeOmnibarGestures on HomeOmnibarState {
               maxScrollExtent: _textMaxScrollExtent,
               startedOnRim: _downStartedOnRim,
             ),
+        allowDownCloseTarget:
+            widget.isTargetConstellationOpen && !widget.isSending,
+        allowDownExitSearch: widget.isSearchMode && !widget.isSending,
       );
       if (_axis == HomeOmnibarAxis.none) return;
     }
@@ -157,6 +161,16 @@ extension _HomeOmnibarGestures on HomeOmnibarState {
       case HomeOmnibarAxis.rightExitSearch:
         final pose = HomeOmnibarCompassSolver.evaluateRightExitSearch(
           rawDx: delta.dx,
+        );
+        if (pose.searchProgress >= 1.0 && !_thresholdHapticFired) {
+          _thresholdHapticFired = true;
+          unawaited(HapticFeedback.selectionClick());
+        }
+        _poseNotifier.value = pose;
+
+      case HomeOmnibarAxis.downExitSearch:
+        final pose = HomeOmnibarCompassSolver.evaluateDownExitSearch(
+          rawDy: delta.dy,
         );
         if (pose.searchProgress >= 1.0 && !_thresholdHapticFired) {
           _thresholdHapticFired = true;
@@ -184,6 +198,16 @@ extension _HomeOmnibarGestures on HomeOmnibarState {
         }
         _poseNotifier.value = pose;
 
+      case HomeOmnibarAxis.downCloseTarget:
+        final pose = HomeOmnibarCompassSolver.evaluateDownCloseTarget(
+          rawDy: delta.dy,
+        );
+        if (pose.targetProgress >= 1.0 && !_thresholdHapticFired) {
+          _thresholdHapticFired = true;
+          unawaited(HapticFeedback.selectionClick());
+        }
+        _poseNotifier.value = pose;
+
       case HomeOmnibarAxis.none:
       case HomeOmnibarAxis.voiceHold:
       case HomeOmnibarAxis.handsFreeDrag:
@@ -199,6 +223,7 @@ extension _HomeOmnibarGestures on HomeOmnibarState {
     final committedAxis = _axis;
     final committedPose = _poseNotifier.value;
     final wasHandsFree = _isHandsFree;
+    final thresholdHapticFired = _thresholdHapticFired;
     _activePointerId = null;
     _axis = HomeOmnibarAxis.none;
     _lastHandsFreeAction = SoloComposerHandsFreeAction.none;
@@ -244,12 +269,23 @@ extension _HomeOmnibarGestures on HomeOmnibarState {
           widget.onEnterSearchMode();
         }
       case HomeOmnibarAxis.rightExitSearch:
+      case HomeOmnibarAxis.downExitSearch:
         if (committedPose.searchProgress >= 1.0) {
+          if (!thresholdHapticFired) {
+            unawaited(HapticFeedback.selectionClick());
+          }
           widget.onExitSearchMode();
         }
       case HomeOmnibarAxis.upTarget:
         if (committedPose.targetProgress >= 1.0) {
           widget.onToggleTargetConstellation(true);
+        }
+      case HomeOmnibarAxis.downCloseTarget:
+        if (committedPose.targetProgress >= 1.0) {
+          if (!thresholdHapticFired) {
+            unawaited(HapticFeedback.selectionClick());
+          }
+          widget.onToggleTargetConstellation(false);
         }
       case HomeOmnibarAxis.none:
         final isTap =
@@ -504,11 +540,13 @@ final class _HomeOmnibarDynamicRimPainter extends CustomPainter {
         }
       case HomeOmnibarAxis.leftSearch:
       case HomeOmnibarAxis.rightExitSearch:
+      case HomeOmnibarAxis.downExitSearch:
         if (pose.searchProgress > 0.15) {
           rimColor = palette.settingsAccent;
           strength = pose.searchProgress;
         }
       case HomeOmnibarAxis.upTarget:
+      case HomeOmnibarAxis.downCloseTarget:
         if (pose.targetProgress > 0.15) {
           rimColor = accentColor;
           strength = pose.targetProgress;

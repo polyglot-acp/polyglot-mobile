@@ -94,6 +94,32 @@ void main() {
         ),
         HomeOmnibarAxis.none,
       );
+
+      // Downward swipe closes Target Constellation when open in Omnibar mode.
+      expect(
+        HomeOmnibarCompassSolver.resolveDirection(
+          const Offset(2, 28),
+          isSearchMode: false,
+          allowRightSend: false,
+          allowLeftSearch: true,
+          allowUpTarget: false,
+          allowDownCloseTarget: true,
+        ),
+        HomeOmnibarAxis.downCloseTarget,
+      );
+
+      // Downward swipe exits Search mode when enabled.
+      expect(
+        HomeOmnibarCompassSolver.resolveDirection(
+          const Offset(2, 28),
+          isSearchMode: true,
+          allowRightSend: false,
+          allowLeftSearch: false,
+          allowUpTarget: false,
+          allowDownExitSearch: true,
+        ),
+        HomeOmnibarAxis.downExitSearch,
+      );
     });
 
     test('HomeOmnibarCompassSolver evaluates rubber-banded progress curves', () {
@@ -114,10 +140,23 @@ void main() {
       expect(exitSearchPose.searchProgress, 1.0);
       expect(exitSearchPose.translateX, greaterThan(0));
 
+      final downExitSearchPose =
+          HomeOmnibarCompassSolver.evaluateDownExitSearch(rawDy: 52);
+      expect(downExitSearchPose.axis, HomeOmnibarAxis.downExitSearch);
+      expect(downExitSearchPose.searchProgress, 1.0);
+      expect(downExitSearchPose.translateY, greaterThan(0));
+
       final targetPose = HomeOmnibarCompassSolver.evaluateUpTarget(rawDy: -44);
       expect(targetPose.axis, HomeOmnibarAxis.upTarget);
       expect(targetPose.targetProgress, 1.0);
       expect(targetPose.translateY, lessThan(0));
+
+      final closeTargetPose = HomeOmnibarCompassSolver.evaluateDownCloseTarget(
+        rawDy: 44,
+      );
+      expect(closeTargetPose.axis, HomeOmnibarAxis.downCloseTarget);
+      expect(closeTargetPose.targetProgress, 1.0);
+      expect(closeTargetPose.translateY, greaterThan(0));
     });
 
     test('HomeOmnibarCompassSolver.canStartUpwardTarget protects multiline text scroll while preserving rim bloom', () {

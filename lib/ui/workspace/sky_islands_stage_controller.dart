@@ -15,19 +15,10 @@ import 'sky_islands_models.dart';
 part 'sky_islands_stage_actions.dart';
 
 /// Stage-scoped controller orchestrating the Sky Islands 2D spatial workspace
-/// on top of a live `ChatScreen` while delegating cross-session Black Hole
-/// persistence to the App-scoped [SingularityWorkspaceController].
-///
-/// Key engineering invariants:
-/// - **Demand-driven Ticker**: sleeps cleanly whenever all bodies, waves,
-///   guides, and springs settle so resting CPU cost is 0% and widget tests
-///   using `pumpAndSettle()` complete immediately.
-/// - **Session isolation**: [resetSessionStage] clears floating capsules,
-///   active gestures, and salvo timers when switching sessions without ever
-///   clearing the App-scoped [SingularityWorkspaceController].
-/// - **Isolated rebuild channels**: 60/120Hz physics ticks notify only the
-///   overlay layer via [ChangeNotifier]; timeline placeholders subscribe only
-///   to [membershipListenable] (which ticks strictly on peel/swallow/recall).
+/// on top of `ChatScreen`, delegating Black Hole persistence to
+/// [SingularityWorkspaceController]. Uses a demand-driven ticker, isolates
+/// session state on [resetSessionStage], and keeps timeline rebuilds strictly
+/// on [membershipListenable].
 final class SkyIslandsStageController extends ChangeNotifier {
   SkyIslandsStageController({
     required TickerProvider vsync,
@@ -57,6 +48,20 @@ final class SkyIslandsStageController extends ChangeNotifier {
   }
 
   static const String kLensShaderAsset = 'shaders/gravity_lens.frag';
+  static Future<ui.FragmentProgram?>? _cachedLensProgramFuture;
+  static ui.FragmentProgram? _cachedLensProgram;
+  static int _lensCacheEpoch = 0;
+
+  @visibleForTesting
+  static Future<ui.FragmentProgram?> Function(String)? debugLensProgramLoader;
+
+  @visibleForTesting
+  static void resetLensProgramCacheForTesting() {
+    _lensCacheEpoch++;
+    _cachedLensProgramFuture = null;
+    _cachedLensProgram = null;
+    debugLensProgramLoader = null;
+  }
 
   final GlobalKey stageKey;
   final bool hapticsEnabled;
@@ -194,35 +199,42 @@ final class SkyIslandsStageController extends ChangeNotifier {
       }
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (_disposed) return;
-        if (islands.isNotEmpty) {
-          _ensureTickerRunning();
-        }
-        if (singularity.deckOpen) {
-          notifyListeners();
-        }
+        if (islands.isNotEmpty) _ensureTickerRunning();
+        if (singularity.deckOpen) notifyListeners();
       });
     }
   }
 
-  bool isCardFloating(String cardId) =>
-      islands.any((body) => body.containsCardId(cardId));
-
-  bool isCardInSingularity(String cardId) =>
-      singularity.store.containsCardId(cardId);
-
+  bool isCardFloating(String cardId) => islands.any((b) => b.containsCardId(cardId));
+  bool isCardInSingularity(String cardId) => singularity.store.containsCardId(cardId);
   List<SkyIslandBody> sortedIslands() =>
-      List<SkyIslandBody>.of(islands)
-        ..sort((a, b) => a.zOrder.compareTo(b.zOrder));
+      List<SkyIslandBody>.of(islands)..sort((a, b) => a.zOrder.compareTo(b.zOrder));
 
   Future<void> _loadLensShader() async {
-    if (!ui.ImageFilter.isShaderFilterSupported) return;
+    if (debugLensProgramLoader == null &&
+        !ui.ImageFilter.isShaderFilterSupported) {
+      return;
+    }
+    if (_cachedLensProgram != null) {
+      lensProgram = _cachedLensProgram;
+      return;
+    }
+    final program = await (_cachedLensProgramFuture ??= _fetchLensProgram());
+    if (_disposed || program == null) return;
+    lensProgram = program;
+    notifyListeners();
+  }
+
+  static Future<ui.FragmentProgram?> _fetchLensProgram() async {
+    final epoch = _lensCacheEpoch;
     try {
-      final program = await ui.FragmentProgram.fromAsset(kLensShaderAsset);
-      if (_disposed) return;
-      lensProgram = program;
-      notifyListeners();
+      final loader = debugLensProgramLoader ?? ui.FragmentProgram.fromAsset;
+      final program = await loader(kLensShaderAsset);
+      if (epoch == _lensCacheEpoch) _cachedLensProgram = program;
+      return program;
     } catch (_) {
-      // Safe fallback when shader asset is unavailable (e.g. headless tests).
+      if (epoch == _lensCacheEpoch) _cachedLensProgramFuture = null;
+      return null;
     }
   }
 
@@ -426,18 +438,18 @@ final class SkyIslandsStageController extends ChangeNotifier {
     _handoffIslandId = null;
     _handoffLastStagePos = null;
     _setComposerDropArmed(false, deferNotify: !notify);
-    if (!_disposed && _scrollLocked.value) {
+    void clearFlag(ValueNotifier<bool> flag, bool Function() shouldClear) {
+      if (_disposed || !flag.value) return;
       if (notify) {
-        _scrollLocked.value = false;
+        flag.value = false;
       } else {
-        // Defer scrollLock notification past didUpdateWidget build phase.
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!_disposed && _handoffPointerId == null && _scrollLocked.value) {
-            _scrollLocked.value = false;
-          }
+          if (!_disposed && shouldClear() && flag.value) flag.value = false;
         });
       }
     }
+
+    clearFlag(_scrollLocked, () => _handoffPointerId == null);
     islands.clear();
     waves.clear();
     guides.clear();
@@ -448,19 +460,7 @@ final class SkyIslandsStageController extends ChangeNotifier {
       ..fieldActivation = 0.0
       ..massPulse = 0.0
       ..massPulseVelocity = 0.0;
-    if (!_disposed && _deckOpenNotifier.value) {
-      if (notify) {
-        _deckOpenNotifier.value = false;
-      } else {
-        // Defer deckOpen notification past didUpdateWidget build phase so
-        // PopScope never stays wedged with canPop=false after session switch.
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!_disposed && !singularity.deckOpen && _deckOpenNotifier.value) {
-            _deckOpenNotifier.value = false;
-          }
-        });
-      }
-    }
+    clearFlag(_deckOpenNotifier, () => !singularity.deckOpen);
     engine
       ..cancelActiveZip(restoreAnchors: false)
       ..collapseAllExpanded(animateRestore: false)
@@ -925,23 +925,17 @@ final class SkyIslandsStageController extends ChangeNotifier {
     _salvoTimer?.cancel();
     _salvoTimer = null;
     singularity.deckOpen = false;
-    var remainingToLaunch = budget;
+    var remaining = budget;
     whiteHoleJetPopLatest();
-    remainingToLaunch--;
-    if (remainingToLaunch <= 0 || singularity.store.isEmpty) return;
+    if (--remaining <= 0 || singularity.store.isEmpty) return;
     _salvoTimer = Timer.periodic(const Duration(milliseconds: 75), (timer) {
-      if (_disposed ||
-          remainingToLaunch <= 0 ||
-          singularity.store.isEmpty) {
+      if (_disposed || remaining <= 0 || singularity.store.isEmpty) {
         timer.cancel();
         if (identical(_salvoTimer, timer)) _salvoTimer = null;
         return;
       }
       whiteHoleJetPopLatest();
-      remainingToLaunch--;
-      if (_disposed ||
-          remainingToLaunch <= 0 ||
-          singularity.store.isEmpty) {
+      if (--remaining <= 0 || _disposed || singularity.store.isEmpty) {
         timer.cancel();
         if (identical(_salvoTimer, timer)) _salvoTimer = null;
       }
@@ -965,9 +959,7 @@ final class SkyIslandsStageController extends ChangeNotifier {
   void notifyListeners() {
     if (_disposed) return;
     final open = singularity.deckOpen;
-    if (_deckOpenNotifier.value != open) {
-      _deckOpenNotifier.value = open;
-    }
+    if (_deckOpenNotifier.value != open) _deckOpenNotifier.value = open;
     super.notifyListeners();
   }
 

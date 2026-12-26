@@ -323,6 +323,10 @@ final class HomeOmnibarState extends State<HomeOmnibar>
         if (widget.isTargetConstellationOpen) {
           widget.onToggleTargetConstellation(false);
         }
+        if (widget.isSearchMode &&
+            widget.searchController.text.trim().isEmpty) {
+          widget.onExitSearchMode();
+        }
       },
       child: SkyIslandSoloComposerDockHeightReporter(
         onHeightChanged: widget.onHeightChanged,
@@ -433,7 +437,8 @@ final class HomeOmnibarState extends State<HomeOmnibar>
                           Positioned(
                             left: SkyIslandTokens.composerHorizontalMargin,
                             right: SkyIslandTokens.composerHorizontalMargin,
-                            top: -SkyIslandTokens.spaceXl,
+                            top: -(SkyIslandTokens.spaceXl +
+                                SkyIslandTokens.spaceSm),
                             child: IgnorePointer(
                               child:
                                   ValueListenableBuilder<
@@ -581,9 +586,16 @@ final class HomeOmnibarState extends State<HomeOmnibar>
     } else if (pose.axis == HomeOmnibarAxis.rightExitSearch &&
         pose.searchProgress > 0.20) {
       label = 'OMNIBAR →';
+    } else if (pose.axis == HomeOmnibarAxis.downExitSearch &&
+        pose.searchProgress > 0.20) {
+      label = '↓ OMNIBAR';
+      color = palette.settingsAccent;
     } else if (pose.axis == HomeOmnibarAxis.upTarget &&
         pose.targetProgress > 0.20) {
       label = '↑ TARGET PROJECT';
+    } else if (pose.axis == HomeOmnibarAxis.downCloseTarget &&
+        pose.targetProgress > 0.20) {
+      label = '↓ CLOSE TARGETS';
     } else if (pose.axis == HomeOmnibarAxis.handsFreeDrag) {
       switch (pose.handsFreeAction) {
         case SoloComposerHandsFreeAction.send:
@@ -607,15 +619,43 @@ final class HomeOmnibarState extends State<HomeOmnibar>
             ? const ValueKey<String>('home-omnibar-drop-hint')
             : const ValueKey<String>('home-omnibar-compass-cue'),
         padding: const EdgeInsets.only(bottom: SkyIslandTokens.spaceXs),
-        child: Text(
-          label,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: SkyIslandTokens.monoStyle(
-            color,
-            size: SkyIslandTokens.textMicro,
-            weight: FontWeight.w700,
-            letterSpacing: SkyIslandTokens.letterSpacingArmed,
+        child: DecoratedBox(
+          key: const ValueKey<String>('home-omnibar-compass-cue-pill'),
+          decoration: BoxDecoration(
+            color: palette.surfaceBase.withValues(
+              alpha: SkyIslandTokens.surfaceOpacityElevated,
+            ),
+            borderRadius: BorderRadius.circular(
+              SkyIslandTokens.composerPillRadius,
+            ),
+            border: Border.all(
+              color: palette.hairline,
+              width: SkyIslandTokens.lightGlassHairlineWidth,
+            ),
+            boxShadow: <BoxShadow>[
+              BoxShadow(
+                color: palette.shadowColor.withValues(alpha: 0.08),
+                blurRadius: SkyIslandTokens.spaceSm,
+                offset: const Offset(0.0, 2.0),
+              ),
+            ],
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: 10.0,
+              vertical: 4.0,
+            ),
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: SkyIslandTokens.monoStyle(
+                color,
+                size: SkyIslandTokens.textMicro,
+                weight: FontWeight.w700,
+                letterSpacing: SkyIslandTokens.letterSpacingArmed,
+              ),
+            ),
           ),
         ),
       ),

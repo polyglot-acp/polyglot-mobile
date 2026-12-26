@@ -128,7 +128,6 @@ final class SkyIslandSurface extends StatelessWidget {
 
     final Color topColor;
     final Color bottomShade;
-    final double bottomOpacity;
     if (palette.isDark) {
       final topBlendTarget = Color.lerp(
         palette.crestHighlight,
@@ -141,25 +140,29 @@ final class SkyIslandSurface extends StatelessWidget {
         0.045 + clampedTint * 0.035,
       )!;
       bottomShade = Color.lerp(resolvedBase, palette.shadowColor, 0.22)!;
-      bottomOpacity =
-          (clampedOpacity + SkyIslandTokens.surfaceOpacityBottomBoost)
-              .clamp(0.0, 1.0);
     } else {
       topColor = Color.lerp(resolvedBase, palette.crestHighlight, 0.36)!;
       bottomShade = resolvedBase;
-      bottomOpacity = clampedOpacity;
     }
 
-    final bodyGradient = LinearGradient(
-      begin: Alignment.topCenter,
-      end: Alignment.bottomCenter,
-      stops: const <double>[0.0, 0.42, 1.0],
-      colors: <Color>[
-        topColor.withValues(alpha: clampedOpacity),
-        resolvedBase.withValues(alpha: clampedOpacity),
-        bottomShade.withValues(alpha: bottomOpacity),
-      ],
-    );
+    LinearGradient buildBodyGradient(double surfaceOpacity) {
+      final bottomOpacity = palette.isDark
+          ? (surfaceOpacity + SkyIslandTokens.surfaceOpacityBottomBoost)
+                .clamp(0.0, 1.0)
+          : surfaceOpacity;
+      return LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        stops: const <double>[0.0, 0.42, 1.0],
+        colors: <Color>[
+          topColor.withValues(alpha: surfaceOpacity),
+          resolvedBase.withValues(alpha: surfaceOpacity),
+          bottomShade.withValues(alpha: bottomOpacity),
+        ],
+      );
+    }
+
+    final bodyGradient = buildBodyGradient(clampedOpacity);
 
     Widget inner = child;
     if (padding != null) {
@@ -187,6 +190,7 @@ final class SkyIslandSurface extends StatelessWidget {
     final shadows = _buildShadows(palette, resolvedAccent);
 
     if (resolvedBlur > 0.0) {
+      final suspendedOpacity = math.max(clampedOpacity, 0.86);
       return SizedBox(
         width: width,
         height: _resolvedHeight,
@@ -197,15 +201,11 @@ final class SkyIslandSurface extends StatelessWidget {
           ),
           child: ClipRRect(
             borderRadius: resolvedRadius,
-            child: BackdropFilter(
-              filter: ImageFilter.blur(
-                sigmaX: resolvedBlur,
-                sigmaY: resolvedBlur,
-              ),
-              child: DecoratedBox(
-                decoration: BoxDecoration(gradient: bodyGradient),
-                child: inner,
-              ),
+            child: _RouteTransitionBlurGate(
+              blurSigma: resolvedBlur,
+              frostedGradient: bodyGradient,
+              suspendedGradient: buildBodyGradient(suspendedOpacity),
+              child: inner,
             ),
           ),
         ),
@@ -223,6 +223,99 @@ final class SkyIslandSurface extends StatelessWidget {
       child: ClipRRect(
         borderRadius: resolvedRadius,
         child: inner,
+      ),
+    );
+  }
+}
+
+/// Suspends [BackdropFilter] strictly while the enclosing [ModalRoute] is
+/// actively animating (`forward` or `reverse`, on either primary or secondary
+/// transitions), listening only to status changes with zero idle tickers.
+final class _RouteTransitionBlurGate extends StatefulWidget {
+  const _RouteTransitionBlurGate({
+    required this.blurSigma,
+    required this.frostedGradient,
+    required this.suspendedGradient,
+    required this.child,
+  });
+
+  final double blurSigma;
+  final Gradient frostedGradient;
+  final Gradient suspendedGradient;
+  final Widget child;
+
+  @override
+  State<_RouteTransitionBlurGate> createState() =>
+      _RouteTransitionBlurGateState();
+}
+
+final class _RouteTransitionBlurGateState
+    extends State<_RouteTransitionBlurGate> {
+  final GlobalKey _contentKey = GlobalKey();
+  Animation<double>? _primaryAnim;
+  Animation<double>? _secondaryAnim;
+  bool _suspendBlur = false;
+
+  static bool _isInFlight(Animation<double>? animation) =>
+      animation != null &&
+      (animation.status == AnimationStatus.forward ||
+          animation.status == AnimationStatus.reverse);
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    _rebindAnimations(route?.animation, route?.secondaryAnimation);
+  }
+
+  void _rebindAnimations(
+    Animation<double>? nextPrimary,
+    Animation<double>? nextSecondary,
+  ) {
+    if (!identical(_primaryAnim, nextPrimary)) {
+      _primaryAnim?.removeStatusListener(_handleStatusChanged);
+      _primaryAnim = nextPrimary;
+      _primaryAnim?.addStatusListener(_handleStatusChanged);
+    }
+    if (!identical(_secondaryAnim, nextSecondary)) {
+      _secondaryAnim?.removeStatusListener(_handleStatusChanged);
+      _secondaryAnim = nextSecondary;
+      _secondaryAnim?.addStatusListener(_handleStatusChanged);
+    }
+    _suspendBlur = _isInFlight(_primaryAnim) || _isInFlight(_secondaryAnim);
+  }
+
+  void _handleStatusChanged(AnimationStatus _) {
+    final next = _isInFlight(_primaryAnim) || _isInFlight(_secondaryAnim);
+    if (next != _suspendBlur && mounted) {
+      setState(() => _suspendBlur = next);
+    }
+  }
+
+  @override
+  void dispose() {
+    _primaryAnim?.removeStatusListener(_handleStatusChanged);
+    _secondaryAnim?.removeStatusListener(_handleStatusChanged);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final content = KeyedSubtree(key: _contentKey, child: widget.child);
+    if (_suspendBlur) {
+      return DecoratedBox(
+        decoration: BoxDecoration(gradient: widget.suspendedGradient),
+        child: content,
+      );
+    }
+    return BackdropFilter(
+      filter: ImageFilter.blur(
+        sigmaX: widget.blurSigma,
+        sigmaY: widget.blurSigma,
+      ),
+      child: DecoratedBox(
+        decoration: BoxDecoration(gradient: widget.frostedGradient),
+        child: content,
       ),
     );
   }

@@ -8,6 +8,8 @@ import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 import '../sky_islands/sky_island_fission_solver.dart';
 import '../sky_islands/sky_island_surface.dart';
 import '../sky_islands/sky_island_tokens.dart';
+import '../widgets/liquid_spring_physics.dart';
+import 'home_omnibar_solver.dart';
 import 'home_session_models.dart';
 
 /// Open-sky **Target Constellation** bloomed above the Home Omnibar via upward
@@ -46,13 +48,104 @@ final class _HomeTargetConstellationState
     extends State<HomeTargetConstellation> {
   static const String _kGeneralOption = 'General';
 
+  final GlobalKey _gridKey = GlobalKey();
+  final ScrollController _gridScrollController = ScrollController();
+  final ValueNotifier<double> _dragDownOffset = ValueNotifier<double>(0.0);
+
   late String _selectedNodeId;
   bool _showAllProjects = false;
+  int? _activePointerId;
+  Offset _downGlobal = Offset.zero;
+  double _downGridScrollOffset = 0.0;
+  bool _downInsideGrid = false;
+  bool _draggingDown = false;
+  bool _thresholdHapticFired = false;
 
   @override
   void initState() {
     super.initState();
     _selectedNodeId = _resolveInitialNodeId();
+  }
+
+  @override
+  void dispose() {
+    _gridScrollController.dispose();
+    _dragDownOffset.dispose();
+    super.dispose();
+  }
+
+  void _onPointerDown(PointerDownEvent event) {
+    if (_activePointerId != null) return;
+    _activePointerId = event.pointer;
+    _downGlobal = event.position;
+    final gridBox = _gridKey.currentContext?.findRenderObject() as RenderBox?;
+    _downInsideGrid =
+        gridBox != null &&
+        gridBox.hasSize &&
+        (gridBox.localToGlobal(Offset.zero) & gridBox.size).contains(
+          event.position,
+        );
+    _downGridScrollOffset = _gridScrollController.hasClients
+        ? _gridScrollController.offset
+        : 0.0;
+    _draggingDown = false;
+    _thresholdHapticFired = false;
+  }
+
+  void _onPointerMove(PointerMoveEvent event) {
+    if (event.pointer != _activePointerId) return;
+    if (_downInsideGrid &&
+        (_downGridScrollOffset > 0.5 ||
+            (_gridScrollController.hasClients &&
+                _gridScrollController.offset > 0.5))) {
+      return;
+    }
+    final delta = event.position - _downGlobal;
+    if (!_draggingDown) {
+      if (delta.dy >= SkyIslandTokens.composerSwipeEngagePx &&
+          delta.dy >= delta.dx.abs() * SkyIslandTokens.composerSwipeUpRatio) {
+        _draggingDown = true;
+      } else {
+        return;
+      }
+    }
+    final downDist = delta.dy.clamp(0.0, 180.0);
+    if (downDist >= HomeOmnibarCompassSolver.targetBloomThresholdPx &&
+        !_thresholdHapticFired) {
+      _thresholdHapticFired = true;
+      unawaited(HapticFeedback.selectionClick());
+    }
+    _dragDownOffset.value = LiquidSpringPhysics.rubberBand(
+      downDist,
+      maxPull: 18.0,
+      resistance: 48.0,
+    );
+  }
+
+  void _onPointerUp(PointerUpEvent event) {
+    if (event.pointer != _activePointerId) return;
+    final wasDraggingDown = _draggingDown;
+    final alreadyTicked = _thresholdHapticFired;
+    final delta = event.position - _downGlobal;
+    _activePointerId = null;
+    _draggingDown = false;
+    _thresholdHapticFired = false;
+    _dragDownOffset.value = 0.0;
+    if (wasDraggingDown &&
+        delta.dy >= HomeOmnibarCompassSolver.targetBloomThresholdPx) {
+      if (!alreadyTicked) {
+        unawaited(HapticFeedback.selectionClick());
+      }
+      widget.onClose();
+    }
+  }
+
+  void _onPointerCancel(PointerCancelEvent event) {
+    if (event.pointer != _activePointerId) return;
+    _activePointerId = null;
+    _draggingDown = false;
+    _thresholdHapticFired = false;
+    _dragDownOffset.value = 0.0;
   }
 
   @override
@@ -119,76 +212,89 @@ final class _HomeTargetConstellationState
       progressiveThreshold: SkyIslandTokens.fissionProgressiveThreshold,
     );
 
-    return Padding(
-      key: const ValueKey<String>('home-target-constellation'),
-      padding: const EdgeInsets.fromLTRB(
-        SkyIslandTokens.composerHorizontalMargin,
-        0.0,
-        SkyIslandTokens.composerHorizontalMargin,
-        SkyIslandTokens.spaceSm,
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          // Header strip: Node selector pills + close / manage projects buoy.
-          Row(
+    return Listener(
+      key: const ValueKey<String>('home-target-constellation-gesture-listener'),
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: _onPointerDown,
+      onPointerMove: _onPointerMove,
+      onPointerUp: _onPointerUp,
+      onPointerCancel: _onPointerCancel,
+      child: ValueListenableBuilder<double>(
+        valueListenable: _dragDownOffset,
+        builder: (context, ty, child) =>
+            Transform.translate(offset: Offset(0.0, ty), child: child),
+        child: Padding(
+          key: const ValueKey<String>('home-target-constellation'),
+          padding: const EdgeInsets.fromLTRB(
+            SkyIslandTokens.composerHorizontalMargin,
+            0.0,
+            SkyIslandTokens.composerHorizontalMargin,
+            SkyIslandTokens.spaceSm,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Expanded(
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      for (var i = 0; i < widget.nodes.length; i++) ...[
-                        if (i > 0)
-                          const SizedBox(width: SkyIslandTokens.spaceXs),
-                        _buildNodePill(palette, widget.nodes[i]),
-                      ],
-                    ],
+              // Header strip: Node selector pills + close / manage projects buoy.
+              Row(
+                children: [
+                  Expanded(
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          for (var i = 0; i < widget.nodes.length; i++) ...[
+                            if (i > 0)
+                              const SizedBox(width: SkyIslandTokens.spaceXs),
+                            _buildNodePill(palette, widget.nodes[i]),
+                          ],
+                        ],
+                      ),
+                    ),
                   ),
-                ),
+                  if (widget.onManageProjects != null) ...[
+                    const SizedBox(width: SkyIslandTokens.spaceXs),
+                    Semantics(
+                      button: true,
+                      label: 'Manage projects',
+                      child: GestureDetector(
+                        key: const ValueKey<String>(
+                          'home-target-manage-projects-btn',
+                        ),
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () {
+                          unawaited(HapticFeedback.selectionClick());
+                          widget.onClose();
+                          widget.onManageProjects!();
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 4,
+                          ),
+                          child: Icon(
+                            Icons.create_new_folder_outlined,
+                            size: 16,
+                            color: palette.settingsAccent,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
               ),
-              if (widget.onManageProjects != null) ...[
-                const SizedBox(width: SkyIslandTokens.spaceXs),
-                Semantics(
-                  button: true,
-                  label: 'Manage projects',
-                  child: GestureDetector(
-                    key: const ValueKey<String>(
-                      'home-target-manage-projects-btn',
-                    ),
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () {
-                      unawaited(HapticFeedback.selectionClick());
-                      widget.onClose();
-                      widget.onManageProjects!();
-                    },
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 4,
-                      ),
-                      child: Icon(
-                        Icons.create_new_folder_outlined,
-                        size: 16,
-                        color: palette.settingsAccent,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
+              const SizedBox(height: SkyIslandTokens.spaceSm),
+              // 2x2 progressive project fission shards.
+              _buildProjectShardGrid(
+                palette: palette,
+                node: node,
+                slots: slots,
+                labelToProject: labelToProject,
+              ),
             ],
           ),
-          const SizedBox(height: SkyIslandTokens.spaceSm),
-          // 2x2 progressive project fission shards.
-          _buildProjectShardGrid(
-            palette: palette,
-            node: node,
-            slots: slots,
-            labelToProject: labelToProject,
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -278,9 +384,11 @@ final class _HomeTargetConstellationState
     );
 
     return ConstrainedBox(
+      key: _gridKey,
       constraints: BoxConstraints(maxHeight: maxGridHeight),
       child: SingleChildScrollView(
         key: const ValueKey<String>('home-target-project-grid-scroll'),
+        controller: _gridScrollController,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
