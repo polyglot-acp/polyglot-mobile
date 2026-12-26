@@ -1,4 +1,5 @@
 import 'package:flutter/semantics.dart' show SemanticsAction;
+import 'package:flutter/services.dart' show MethodCall, SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_core/polyglot_core.dart';
@@ -469,6 +470,23 @@ void main() {
         // Suction contracts scale to ~0.90 and applies perspective pitch lean.
         expect(afterTransforms.last.transform.storage[0], closeTo(0.90, 0.02));
         expect(afterTransforms.last.transform.storage[11], greaterThan(0.0));
+
+        // Disarm returns symmetrically to scale 1.0 with zero perspective pitch.
+        setHostState(() => armed = false);
+        await tester.pumpAndSettle();
+        final disarmedTransforms = tester
+            .widgetList<Transform>(
+              find.descendant(
+                of: find.byType(FreeFloatingIslandCard),
+                matching: find.byType(Transform),
+              ),
+            )
+            .toList();
+        expect(
+          disarmedTransforms.last.transform.storage[0],
+          closeTo(1.0, 0.01),
+        );
+        expect(disarmedTransforms.last.transform.storage[11], closeTo(0.0, 1e-4));
         expect(tester.takeException(), isNull);
       },
     );
@@ -1015,5 +1033,375 @@ void main() {
         },
       );
     }
+  });
+
+  group('Intake & Tear-Off Invariants & Regressions', () {
+    test('ComposerSwallowScale.evaluate matches 3-phase squash-rebound-settle curve', () {
+      final start = ComposerSwallowScale.evaluate(0.0);
+      expect(start.scaleX, 1.0);
+      expect(start.scaleY, 1.0);
+
+      final peakSquash = ComposerSwallowScale.evaluate(0.32);
+      expect(
+        peakSquash.scaleX,
+        closeTo(SkyIslandTokens.composerSwallowSquashScaleX, 0.001),
+      );
+      expect(
+        peakSquash.scaleY,
+        closeTo(SkyIslandTokens.composerSwallowSquashScaleY, 0.001),
+      );
+
+      final peakRebound = ComposerSwallowScale.evaluate(0.72);
+      expect(
+        peakRebound.scaleX,
+        closeTo(SkyIslandTokens.composerSwallowReboundScaleX, 0.001),
+      );
+      expect(
+        peakRebound.scaleY,
+        closeTo(SkyIslandTokens.composerSwallowReboundScaleY, 0.001),
+      );
+
+      final end = ComposerSwallowScale.evaluate(1.0);
+      expect(end.scaleX, 1.0);
+      expect(end.scaleY, 1.0);
+    });
+
+    testWidgets(
+      'Symmetry disarm without drop, zero spurious swallow on removal, EditableTextState continuity, and haptic feedback',
+      (tester) async {
+        useNarrowPhoneViewport(tester);
+        final haptics = <Object?>[];
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, (
+              MethodCall call,
+            ) async {
+              if (call.method == 'HapticFeedback.vibrate') {
+                haptics.add(call.arguments);
+              }
+              return null;
+            });
+        addTearDown(() {
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(SystemChannels.platform, null);
+        });
+
+        final textController = TextEditingController(text: 'keep me');
+        final focusNode = FocusNode();
+        final playback = ValueNotifier<PdaVoicePlaybackState>(
+          PdaVoicePlaybackState.idle,
+        );
+        addTearDown(() {
+          textController.dispose();
+          focusNode.dispose();
+          playback.dispose();
+        });
+
+        var isDropArmed = false;
+        var hasAttachments = true;
+        var swallowEpoch = 0;
+        late StateSetter setHostState;
+
+        await tester.pumpWidget(
+          _wrapHarness(
+            child: StatefulBuilder(
+              builder: (context, setState) {
+                setHostState = setState;
+                final roomStyle = RoomStyle.fromPack(
+                  null,
+                  brightness: Theme.of(context).brightness,
+                );
+                final surface = context.surfaceThemeFor(
+                  isRoomMode: false,
+                  roomStyle: roomStyle,
+                );
+                return Align(
+                  alignment: Alignment.bottomCenter,
+                  child: SkyIslandSoloComposer(
+                    surface: surface,
+                    roomStyle: roomStyle,
+                    isRoomMode: false,
+                    textController: textController,
+                    focusNode: focusNode,
+                    isFocused: true,
+                    isRunning: false,
+                    isSending: false,
+                    isPickingAttachment: false,
+                    hasPendingAttachments: hasAttachments,
+                    inSideBranch: false,
+                    inShellMode: false,
+                    shellMode: PdaComposerShellMode.none,
+                    hintText: 'Ask anything…',
+                    voiceSnapshot: PdaVoiceRecordingSnapshot.inactive,
+                    isVoiceStarting: false,
+                    voicePlaybackListenable: playback,
+                    isDropTargetArmed: isDropArmed,
+                    swallowPulseEpoch: swallowEpoch,
+                    onPickAttachmentSource: (_) {},
+                    onSend: ({dispatchModeOverride}) {},
+                    onStop: () {},
+                    onVoiceHoldStart: (_) {},
+                    onVoicePointerMove: (_) {},
+                    onVoicePointerUp: (_) {},
+                    onVoicePointerCancel: (_) {},
+                    onVoiceCancel: () {},
+                    onVoiceSend: () {},
+                    onVoiceStageClip: () {},
+                    onVoiceLockHandsFree: () {},
+                  ),
+                );
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final islandFinder = find.byKey(
+          const ValueKey<String>('solo-composer-island'),
+        );
+        final restingHeight = tester.getSize(islandFinder).height;
+        final editableBefore = tester.state<EditableTextState>(
+          find.byType(EditableText),
+        );
+        final intakeState = tester.state<SkyIslandComposerIntakeState>(
+          find.descendant(
+            of: find.byType(SkyIslandSoloComposer),
+            matching: find.byType(SkyIslandComposerIntake),
+          ),
+        );
+
+        // Armed -> disarmed symmetry without drop: returns to resting height,
+        // zero swallow triggers, and EditableTextState never unmounts.
+        setHostState(() => isDropArmed = true);
+        await tester.pumpAndSettle();
+        final editableArmed = tester.state<EditableTextState>(
+          find.byType(EditableText),
+        );
+        expect(identical(editableBefore, editableArmed), isTrue);
+
+        setHostState(() => isDropArmed = false);
+        await tester.pumpAndSettle();
+        expect(tester.getSize(islandFinder).height, closeTo(restingHeight, 1.0));
+        expect(intakeState.swallowTriggerCountForTesting, 0);
+        expect(intakeState.isAnyTickerActiveForTesting, isFalse);
+
+        // Removing staged attachments must NOT trigger a spurious swallow.
+        setHostState(() => hasAttachments = false);
+        await tester.pumpAndSettle();
+        expect(intakeState.swallowTriggerCountForTesting, 0);
+
+        // Explicit swallow fires HapticFeedback.mediumImpact and preserves
+        // EditableTextState identity end-to-end.
+        haptics.clear();
+        setHostState(() => swallowEpoch++);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 60));
+        expect(
+          haptics,
+          contains('HapticFeedbackType.mediumImpact'),
+        );
+        await tester.pumpAndSettle();
+        final editableAfter = tester.state<EditableTextState>(
+          find.byType(EditableText),
+        );
+        expect(identical(editableBefore, editableAfter), isTrue);
+        expect(intakeState.isAnyTickerActiveForTesting, isFalse);
+      },
+    );
+
+    testWidgets(
+      'disableAnimations snaps mouth dilation & instant tear-off dismiss with zero tickers',
+      (tester) async {
+        useNarrowPhoneViewport(tester);
+        final textController = TextEditingController();
+        final focusNode = FocusNode();
+        final playback = ValueNotifier<PdaVoicePlaybackState>(
+          PdaVoicePlaybackState.idle,
+        );
+        addTearDown(() {
+          textController.dispose();
+          focusNode.dispose();
+          playback.dispose();
+        });
+
+        var isDropArmed = false;
+        var dismissed = 0;
+        late StateSetter setHostState;
+
+        await tester.pumpWidget(
+          _wrapHarness(
+            disableAnimations: true,
+            child: StatefulBuilder(
+              builder: (context, setState) {
+                setHostState = setState;
+                final roomStyle = RoomStyle.fromPack(
+                  null,
+                  brightness: Theme.of(context).brightness,
+                );
+                final surface = context.surfaceThemeFor(
+                  isRoomMode: false,
+                  roomStyle: roomStyle,
+                );
+                return Column(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    QuotedContextPill(
+                      segments: const <QuotedPromptSegment>[
+                        QuotedPromptSegment(
+                          source: 'Assistant',
+                          title: 'Instant dismiss',
+                          body: 'Reduced motion check',
+                        ),
+                      ],
+                      isRoomMode: false,
+                      roomStyle: roomStyle,
+                      onDismiss: () => dismissed++,
+                    ),
+                    SkyIslandSoloComposer(
+                      surface: surface,
+                      roomStyle: roomStyle,
+                      isRoomMode: false,
+                      textController: textController,
+                      focusNode: focusNode,
+                      isFocused: false,
+                      isRunning: false,
+                      isSending: false,
+                      isPickingAttachment: false,
+                      hasPendingAttachments: false,
+                      inSideBranch: false,
+                      inShellMode: false,
+                      shellMode: PdaComposerShellMode.none,
+                      hintText: 'Ask anything…',
+                      voiceSnapshot: PdaVoiceRecordingSnapshot.inactive,
+                      isVoiceStarting: false,
+                      voicePlaybackListenable: playback,
+                      isDropTargetArmed: isDropArmed,
+                      onPickAttachmentSource: (_) {},
+                      onSend: ({dispatchModeOverride}) {},
+                      onStop: () {},
+                      onVoiceHoldStart: (_) {},
+                      onVoicePointerMove: (_) {},
+                      onVoicePointerUp: (_) {},
+                      onVoicePointerCancel: (_) {},
+                      onVoiceCancel: () {},
+                      onVoiceSend: () {},
+                      onVoiceStageClip: () {},
+                      onVoiceLockHandsFree: () {},
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final intakeState = tester.state<SkyIslandComposerIntakeState>(
+          find.descendant(
+            of: find.byType(SkyIslandSoloComposer),
+            matching: find.byType(SkyIslandComposerIntake),
+          ),
+        );
+        setHostState(() => isDropArmed = true);
+        await tester.pump();
+        expect(intakeState.mouthOpenProgressForTesting, 1.0);
+        expect(intakeState.isAnyTickerActiveForTesting, isFalse);
+
+        // Tear-off dismisses synchronously on release without shatter ticker.
+        final tearOff = find.byKey(
+          const ValueKey<String>('quoted-context-pill-tear-off'),
+        );
+        final gesture = await tester.startGesture(tester.getCenter(tearOff));
+        await gesture.moveBy(const Offset(0.0, -56.0));
+        await tester.pump();
+        await gesture.up();
+        await tester.pump();
+        expect(dismissed, 1);
+        final chipState = tester.state<SkyIslandTearOffChipState>(tearOff);
+        expect(chipState.isTickerActiveForTesting, isFalse);
+        expect(chipState.opacityForTesting, 0.0);
+      },
+    );
+
+    testWidgets(
+      'Edge photo chip cue stays unclipped inside 360dp viewport, downward drag ignores tear-off, child State stays mounted, and shattered chip stays opacity 0',
+      (tester) async {
+        useNarrowPhoneViewport(tester);
+        var dismissed = 0;
+
+        await tester.pumpWidget(
+          _wrapHarness(
+            child: Align(
+              alignment: Alignment.bottomLeft,
+              child: Padding(
+                padding: const EdgeInsets.only(bottom: 120.0),
+                child: ComposerAttachmentStrip(
+                  attachments: <PdaPendingAttachment>[
+                    _sampleAttachment(id: 'edge-0', name: 'first.png'),
+                    _sampleAttachment(id: 'edge-1', name: 'second.png'),
+                  ],
+                  onRemove: (_) => dismissed++,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final firstChip = find.byKey(
+          const ValueKey<String>('tear-off-attachment-edge-0'),
+        );
+        final chipState = tester.state<SkyIslandTearOffChipState>(firstChip);
+        final childKeyElement = tester.element(
+          find.descendant(of: firstChip, matching: find.byType(SizedBox)).first,
+        );
+
+        // Straight downward drag in horizontal strip must NOT engage tear-off.
+        final downGesture = await tester.startGesture(
+          tester.getCenter(firstChip),
+        );
+        await downGesture.moveBy(const Offset(0.0, 64.0));
+        await tester.pump();
+        expect(chipState.isDraggingForTesting, isFalse);
+        expect(chipState.isArmedForTesting, isFalse);
+        await downGesture.up();
+        await tester.pumpAndSettle();
+        expect(dismissed, 0);
+
+        // Pull edge chip #0 upward past 40dp -> RELEASE TO REMOVE overlay cue
+        // stays clamped cleanly inside [0, 360] with zero left-edge clipping,
+        // and child Element stays mounted mid-drag.
+        final upGesture = await tester.startGesture(
+          tester.getCenter(firstChip),
+        );
+        await upGesture.moveBy(const Offset(0.0, -56.0));
+        await tester.pump();
+        expect(chipState.isArmedForTesting, isTrue);
+        final cueFinder = find.byKey(
+          const ValueKey<String>('tear-off-release-cue'),
+        );
+        expect(cueFinder, findsOneWidget);
+        final cueRect = tester.getRect(cueFinder);
+        expect(cueRect.left, greaterThanOrEqualTo(0.0));
+        expect(cueRect.right, lessThanOrEqualTo(kNarrowPhoneViewport.width));
+        expect(
+          identical(
+            childKeyElement,
+            tester.element(
+              find
+                  .descendant(of: firstChip, matching: find.byType(SizedBox))
+                  .first,
+            ),
+          ),
+          isTrue,
+        );
+
+        // Release -> shatter completes at opacity 0.0 (no flash-back to 1.0).
+        await upGesture.up();
+        await tester.pumpAndSettle();
+        expect(dismissed, 1);
+        expect(chipState.opacityForTesting, 0.0);
+        expect(find.byKey(const ValueKey<String>('tear-off-release-cue')), findsNothing);
+      },
+    );
   });
 }

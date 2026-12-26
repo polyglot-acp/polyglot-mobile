@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/gestures.dart'
@@ -9,6 +10,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../widgets/liquid_spring_physics.dart';
 import 'sky_island_tokens.dart';
+
+part 'sky_island_tear_off_chip_parts.dart';
 
 /// Immutable 120Hz gesture pose for [SkyIslandTearOffChip].
 @immutable
@@ -118,6 +121,9 @@ final class SkyIslandTearOffChip extends StatefulWidget {
 @visibleForTesting
 final class SkyIslandTearOffChipState extends State<SkyIslandTearOffChip>
     with SingleTickerProviderStateMixin {
+  final GlobalKey _chipAnchorKey = GlobalKey();
+  final OverlayPortalController _cueOverlayController =
+      OverlayPortalController();
   final ValueNotifier<_TearOffChipPose> _poseNotifier =
       ValueNotifier<_TearOffChipPose>(_TearOffChipPose.idle);
   late final AnimationController _animController;
@@ -142,11 +148,26 @@ final class SkyIslandTearOffChipState extends State<SkyIslandTearOffChip>
   @visibleForTesting
   bool get isTickerActiveForTesting => _animController.isAnimating;
 
+  @visibleForTesting
+  double get opacityForTesting => _poseNotifier.value.opacity;
+
   @override
   void initState() {
     super.initState();
     _animController = AnimationController.unbounded(vsync: this, value: 0.0)
       ..addListener(_onAnimTick);
+  }
+
+  void _syncCueOverlay(bool visible) {
+    if (!mounted) return;
+    if (visible) {
+      if (Overlay.maybeOf(context) != null &&
+          !_cueOverlayController.isShowing) {
+        _cueOverlayController.show();
+      }
+    } else if (_cueOverlayController.isShowing) {
+      _cueOverlayController.hide();
+    }
   }
 
   @override
@@ -155,9 +176,20 @@ final class SkyIslandTearOffChipState extends State<SkyIslandTearOffChip>
     if (MediaQuery.disableAnimationsOf(context) && _animController.isAnimating) {
       _animController.stop();
       _animController.value = 0.0;
+      _syncCueOverlay(false);
       if (_shattering) {
         _shattering = false;
-        _poseNotifier.value = _TearOffChipPose.idle;
+        _poseNotifier.value = _TearOffChipPose(
+          offset: _animStartPose.offset + _shatterDrift,
+          rotation: _animStartPose.rotation,
+          scale: SkyIslandTokens.tearOffChipShatterScale,
+          opacity: 0.0,
+          tension: 1.0,
+          isActive: false,
+          isArmed: false,
+          isShattering: false,
+          shatterProgress: 1.0,
+        );
         _fireDismissOnce();
       } else if (_rebounding) {
         _rebounding = false;
@@ -190,6 +222,7 @@ final class SkyIslandTearOffChipState extends State<SkyIslandTearOffChip>
     _isArmed = false;
     _animController.stop();
     _animController.value = 0.0;
+    _syncCueOverlay(false);
     _poseNotifier.value = _TearOffChipPose.idle;
   }
 
@@ -225,7 +258,11 @@ final class SkyIslandTearOffChipState extends State<SkyIslandTearOffChip>
       _poseNotifier.value = _TearOffChipPose(
         offset: _animStartPose.offset + _shatterDrift * eased,
         rotation: _animStartPose.rotation * (1.0 + 0.35 * eased),
-        scale: lerpDouble(_animStartPose.scale, 0.64, eased)!,
+        scale: lerpDouble(
+          _animStartPose.scale,
+          SkyIslandTokens.tearOffChipShatterScale,
+          eased,
+        )!,
         opacity: (1.0 - eased).clamp(0.0, 1.0),
         tension: 1.0,
         isActive: true,
@@ -248,6 +285,7 @@ final class SkyIslandTearOffChipState extends State<SkyIslandTearOffChip>
     _lastRawDelta = Offset.zero;
     _isArmed = false;
     _dismissFired = false;
+    _syncCueOverlay(false);
   }
 
   void _handleDragUpdate(Offset globalPos) {
@@ -258,7 +296,7 @@ final class SkyIslandTearOffChipState extends State<SkyIslandTearOffChip>
     if (rawDist <= 0.001) return;
 
     final threshold = widget.tearThreshold;
-    final reattach = (threshold - 8.0).clamp(
+    final reattach = (threshold - SkyIslandTokens.spaceSm).clamp(
       widget.engageDistance,
       SkyIslandTokens.tearOffChipReattachPx,
     );
@@ -278,10 +316,11 @@ final class SkyIslandTearOffChipState extends State<SkyIslandTearOffChip>
     );
     final unit = rawDelta / rawDist;
     final visualOffset = unit * visualDist;
-    final horizontalTilt = (rawDelta.dx / 180.0).clamp(
-      -SkyIslandTokens.tearOffChipMaxTiltRad,
-      SkyIslandTokens.tearOffChipMaxTiltRad,
-    );
+    final horizontalTilt =
+        (rawDelta.dx / SkyIslandTokens.tearOffChipTiltDivisor).clamp(
+          -SkyIslandTokens.tearOffChipMaxTiltRad,
+          SkyIslandTokens.tearOffChipMaxTiltRad,
+        );
     final peelNudge = rawDelta.dx.abs() < 6.0 ? -0.03 * tension : 0.0;
     final scale = lerpDouble(1.0, SkyIslandTokens.tearOffChipMinScale, tension)!;
 
@@ -294,15 +333,27 @@ final class SkyIslandTearOffChipState extends State<SkyIslandTearOffChip>
       isActive: true,
       isArmed: _isArmed,
     );
+    _syncCueOverlay(_isArmed);
   }
 
   void _handleDragEnd() {
     if (_shattering) return;
     final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    _syncCueOverlay(false);
     if (_isArmed) {
       _isArmed = false;
       if (disableAnimations) {
-        _poseNotifier.value = _TearOffChipPose.idle;
+        _poseNotifier.value = _TearOffChipPose(
+          offset: _poseNotifier.value.offset,
+          rotation: _poseNotifier.value.rotation,
+          scale: SkyIslandTokens.tearOffChipShatterScale,
+          opacity: 0.0,
+          tension: 1.0,
+          isActive: false,
+          isArmed: false,
+          isShattering: false,
+          shatterProgress: 1.0,
+        );
         _fireDismissOnce();
         return;
       }
@@ -315,6 +366,7 @@ final class SkyIslandTearOffChipState extends State<SkyIslandTearOffChip>
   void _handleDragCancel() {
     if (_shattering) return;
     _isArmed = false;
+    _syncCueOverlay(false);
     _startRebound(disableAnimations: MediaQuery.disableAnimationsOf(context));
   }
 
@@ -324,9 +376,10 @@ final class SkyIslandTearOffChipState extends State<SkyIslandTearOffChip>
     _rebounding = false;
     _animStartPose = _poseNotifier.value;
     final dist = _lastRawDelta.distance;
+    const driftPx = SkyIslandTokens.tearOffChipShatterDriftPx;
     _shatterDrift = dist > 1.0
-        ? (_lastRawDelta / dist) * 14.0
-        : const Offset(0.0, -14.0);
+        ? (_lastRawDelta / dist) * driftPx
+        : const Offset(0.0, -driftPx);
     _animController.stop();
     _animController.value = 0.0;
     unawaited(
@@ -340,7 +393,20 @@ final class SkyIslandTearOffChipState extends State<SkyIslandTearOffChip>
             if (!mounted || seq != _animSeq) return;
             _shattering = false;
             _animController.value = 0.0;
-            _poseNotifier.value = _TearOffChipPose.idle;
+            _syncCueOverlay(false);
+            // Keep the final zero-opacity pose so outgoing AnimatedSwitcher
+            // transitions never flash the dismissed chip back to 100% opacity.
+            _poseNotifier.value = _TearOffChipPose(
+              offset: _animStartPose.offset + _shatterDrift,
+              rotation: _animStartPose.rotation,
+              scale: SkyIslandTokens.tearOffChipShatterScale,
+              opacity: 0.0,
+              tension: 1.0,
+              isActive: false,
+              isArmed: false,
+              isShattering: false,
+              shatterProgress: 1.0,
+            );
             _fireDismissOnce();
           }),
     );
@@ -375,6 +441,86 @@ final class SkyIslandTearOffChipState extends State<SkyIslandTearOffChip>
     );
   }
 
+  Widget _buildCueOverlay(BuildContext context) {
+    final palette = SkyIslandPalette.of(context);
+    final overlayBox =
+        Overlay.maybeOf(context)?.context.findRenderObject() as RenderBox?;
+    return ValueListenableBuilder<_TearOffChipPose>(
+      valueListenable: _poseNotifier,
+      builder: (context, pose, _) {
+        if (!pose.isArmed || pose.isShattering) {
+          return const SizedBox.shrink();
+        }
+        final chipBox =
+            _chipAnchorKey.currentContext?.findRenderObject() as RenderBox?;
+        if (chipBox == null || !chipBox.hasSize) {
+          return const SizedBox.shrink();
+        }
+        final chipOrigin = chipBox.localToGlobal(
+          Offset.zero,
+          ancestor: overlayBox,
+        );
+        final anchor = Offset(
+          chipOrigin.dx + chipBox.size.width * 0.5 + pose.offset.dx,
+          chipOrigin.dy + pose.offset.dy - SkyIslandTokens.tearOffCueOffsetY,
+        );
+        return IgnorePointer(
+          child: CustomSingleChildLayout(
+            delegate: _ClampedOverlayCueDelegate(
+              anchor: anchor,
+              safeMargin: SkyIslandTokens.spaceMd,
+            ),
+            child: DecoratedBox(
+              key: const ValueKey<String>('tear-off-release-cue'),
+              decoration: BoxDecoration(
+                color: palette.surfaceBase.withValues(
+                  alpha: SkyIslandTokens.surfaceOpacityElevated,
+                ),
+                borderRadius: BorderRadius.circular(
+                  SkyIslandTokens.composerPillRadius,
+                ),
+                border: Border.all(
+                  color: palette.dangerAccent.withValues(
+                    alpha: SkyIslandTokens.alphaHairlineStrong,
+                  ),
+                  width: SkyIslandTokens.lightGlassHairlineWidth,
+                ),
+                boxShadow: <BoxShadow>[
+                  BoxShadow(
+                    color: palette.shadowColor.withValues(
+                      alpha: palette.isDark
+                          ? SkyIslandTokens.tearOffCueShadowAlphaDark
+                          : SkyIslandTokens.tearOffCueShadowAlphaLight,
+                    ),
+                    blurRadius: SkyIslandTokens.spaceSm,
+                    offset: const Offset(0.0, 2.0),
+                  ),
+                ],
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: SkyIslandTokens.tearOffCuePaddingH,
+                  vertical: SkyIslandTokens.tearOffCuePaddingV,
+                ),
+                child: Text(
+                  'RELEASE TO REMOVE',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: SkyIslandTokens.monoStyle(
+                    palette.dangerAccent,
+                    size: SkyIslandTokens.textMicro,
+                    weight: FontWeight.w700,
+                    letterSpacing: SkyIslandTokens.letterSpacingArmed,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (widget.onDismiss == null) {
@@ -383,313 +529,87 @@ final class SkyIslandTearOffChipState extends State<SkyIslandTearOffChip>
 
     final palette = SkyIslandPalette.of(context);
     final borderRadius = BorderRadius.circular(widget.borderRadius);
+    final hasOverlay = Overlay.maybeOf(context) != null;
+
+    // Keep an invariant wrapper tree around widget.child across idle, drag,
+    // armed, and shatter phases so Image.file / uploading spinners never
+    // unmount or flash mid-gesture.
+    final chipBody = KeyedSubtree(
+      key: _chipAnchorKey,
+      child: RepaintBoundary(
+        child: ValueListenableBuilder<_TearOffChipPose>(
+          valueListenable: _poseNotifier,
+          child: widget.child,
+          builder: (context, pose, child) {
+            return Opacity(
+              opacity: pose.opacity.clamp(0.0, 1.0),
+              child: Transform.translate(
+                offset: pose.offset,
+                child: Transform.rotate(
+                  angle: pose.rotation,
+                  child: Transform.scale(
+                    scale: pose.scale,
+                    child: CustomPaint(
+                      foregroundPainter: _TearOffChipRimPainter(
+                        borderRadius: borderRadius,
+                        dangerColor: palette.dangerAccent,
+                        tension: pose.tension,
+                        isArmed: pose.isArmed,
+                        isShattering: pose.isShattering,
+                        shatterProgress: pose.shatterProgress,
+                      ),
+                      child: child,
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+
+    final gestureTree = RawGestureDetector(
+      behavior: HitTestBehavior.translucent,
+      gestures: <Type, GestureRecognizerFactory>{
+        _TearOffDragGestureRecognizer:
+            GestureRecognizerFactoryWithHandlers<
+              _TearOffDragGestureRecognizer
+            >(
+              () => _TearOffDragGestureRecognizer(
+                engageDistance: widget.engageDistance,
+                allowHorizontalScrollCoexistence:
+                    widget.allowHorizontalScrollCoexistence,
+              ),
+              (_TearOffDragGestureRecognizer instance) {
+                instance
+                  ..engageDistance = widget.engageDistance
+                  ..allowHorizontalScrollCoexistence =
+                      widget.allowHorizontalScrollCoexistence
+                  ..onStart = _handleDragStart
+                  ..onUpdate = _handleDragUpdate
+                  ..onEnd = _handleDragEnd
+                  ..onCancel = _handleDragCancel;
+              },
+            ),
+      },
+      child: chipBody,
+    );
+
+    final withOverlay = hasOverlay
+        ? OverlayPortal(
+            controller: _cueOverlayController,
+            overlayChildBuilder: _buildCueOverlay,
+            child: gestureTree,
+          )
+        : gestureTree;
 
     return Semantics(
       customSemanticsActions: <CustomSemanticsAction, VoidCallback>{
         CustomSemanticsAction(label: widget.dismissSemanticLabel):
             _dismissAccessible,
       },
-      child: RawGestureDetector(
-        behavior: HitTestBehavior.translucent,
-        gestures: <Type, GestureRecognizerFactory>{
-          _TearOffDragGestureRecognizer:
-              GestureRecognizerFactoryWithHandlers<
-                _TearOffDragGestureRecognizer
-              >(
-                () => _TearOffDragGestureRecognizer(
-                  engageDistance: widget.engageDistance,
-                  allowHorizontalScrollCoexistence:
-                      widget.allowHorizontalScrollCoexistence,
-                ),
-                (_TearOffDragGestureRecognizer instance) {
-                  instance
-                    ..engageDistance = widget.engageDistance
-                    ..allowHorizontalScrollCoexistence =
-                        widget.allowHorizontalScrollCoexistence
-                    ..onStart = _handleDragStart
-                    ..onUpdate = _handleDragUpdate
-                    ..onEnd = _handleDragEnd
-                    ..onCancel = _handleDragCancel;
-                },
-              ),
-        },
-        child: RepaintBoundary(
-          child: ValueListenableBuilder<_TearOffChipPose>(
-            valueListenable: _poseNotifier,
-            child: widget.child,
-            builder: (context, pose, child) {
-              if (!pose.isActive && !pose.isShattering) {
-                return child!;
-              }
-              final rimWrapped = CustomPaint(
-                foregroundPainter: _TearOffChipRimPainter(
-                  borderRadius: borderRadius,
-                  dangerColor: palette.dangerAccent,
-                  tension: pose.tension,
-                  isArmed: pose.isArmed,
-                  isShattering: pose.isShattering,
-                  shatterProgress: pose.shatterProgress,
-                ),
-                child: child,
-              );
-
-              final transformedChip = Opacity(
-                opacity: pose.opacity.clamp(0.0, 1.0),
-                child: Transform.translate(
-                  offset: pose.offset,
-                  child: Transform.rotate(
-                    angle: pose.rotation,
-                    child: Transform.scale(
-                      scale: pose.scale,
-                      child: rimWrapped,
-                    ),
-                  ),
-                ),
-              );
-
-              if (!pose.isArmed || pose.isShattering) {
-                return transformedChip;
-              }
-
-              return Stack(
-                clipBehavior: Clip.none,
-                alignment: Alignment.topCenter,
-                children: [
-                  transformedChip,
-                  Positioned(
-                    top: pose.offset.dy - 26.0,
-                    left: -64.0,
-                    right: -64.0,
-                    child: IgnorePointer(
-                      child: Center(
-                        child: DecoratedBox(
-                          key: const ValueKey<String>('tear-off-release-cue'),
-                          decoration: BoxDecoration(
-                            color: palette.surfaceBase.withValues(
-                              alpha: SkyIslandTokens.surfaceOpacityElevated,
-                            ),
-                            borderRadius: BorderRadius.circular(
-                              SkyIslandTokens.composerPillRadius,
-                            ),
-                            border: Border.all(
-                              color: palette.dangerAccent.withValues(
-                                alpha: SkyIslandTokens.alphaHairlineStrong,
-                              ),
-                              width: SkyIslandTokens.lightGlassHairlineWidth,
-                            ),
-                            boxShadow: <BoxShadow>[
-                              BoxShadow(
-                                color: palette.shadowColor.withValues(
-                                  alpha: palette.isDark ? 0.36 : 0.12,
-                                ),
-                                blurRadius: SkyIslandTokens.spaceSm,
-                                offset: const Offset(0.0, 2.0),
-                              ),
-                            ],
-                          ),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8.0,
-                              vertical: 3.0,
-                            ),
-                            child: Text(
-                              'RELEASE TO REMOVE',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: SkyIslandTokens.monoStyle(
-                                palette.dangerAccent,
-                                size: SkyIslandTokens.textMicro,
-                                weight: FontWeight.w700,
-                                letterSpacing: SkyIslandTokens.letterSpacingArmed,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              );
-            },
-          ),
-        ),
-      ),
+      child: withOverlay,
     );
   }
-}
-
-/// Gesture-arena-polite directional drag recognizer for [SkyIslandTearOffChip].
-///
-/// Leaves taps untouched for child `GestureDetector(onTap: ...)` widgets and,
-/// when [allowHorizontalScrollCoexistence] is `true`, rejects purely sideways
-/// drags so parent horizontal strips scroll seamlessly while claiming upward /
-/// diagonal-upward tear-off pulls cleanly.
-final class _TearOffDragGestureRecognizer extends OneSequenceGestureRecognizer {
-  _TearOffDragGestureRecognizer({
-    required this.engageDistance,
-    required this.allowHorizontalScrollCoexistence,
-  });
-
-  double engageDistance;
-  bool allowHorizontalScrollCoexistence;
-  void Function(Offset downGlobal)? onStart;
-  void Function(Offset globalPos)? onUpdate;
-  VoidCallback? onEnd;
-  VoidCallback? onCancel;
-
-  int? _pointer;
-  Offset _downGlobal = Offset.zero;
-  bool _engaged = false;
-
-  @override
-  String get debugDescription => 'sky_island_tear_off_chip_drag';
-
-  @override
-  void addAllowedPointer(PointerDownEvent event) {
-    if (_pointer != null) return;
-    _pointer = event.pointer;
-    _downGlobal = event.position;
-    _engaged = false;
-    startTrackingPointer(event.pointer, event.transform);
-  }
-
-  @override
-  void handleEvent(PointerEvent event) {
-    if (event.pointer != _pointer) return;
-    if (event is PointerMoveEvent) {
-      if (!_engaged) {
-        final delta = event.position - _downGlobal;
-        if (delta.distance < engageDistance) return;
-        final accepted = allowHorizontalScrollCoexistence
-            ? ((delta.dy < 0.0 && -delta.dy >= delta.dx.abs() * 0.55) ||
-                  delta.dy.abs() >= delta.dx.abs() * 0.85)
-            : (delta.dy <= 0.0 || delta.dx.abs() >= delta.dy.abs() * 0.75);
-        if (accepted) {
-          _engaged = true;
-          resolve(GestureDisposition.accepted);
-          onStart?.call(_downGlobal);
-          onUpdate?.call(event.position);
-        } else {
-          final p = _pointer!;
-          _pointer = null;
-          resolve(GestureDisposition.rejected);
-          stopTrackingPointer(p);
-        }
-        return;
-      }
-      onUpdate?.call(event.position);
-    } else if (event is PointerUpEvent) {
-      final p = _pointer!;
-      final wasEngaged = _engaged;
-      _pointer = null;
-      _engaged = false;
-      if (!wasEngaged) {
-        resolve(GestureDisposition.rejected);
-      }
-      stopTrackingPointer(p);
-      if (wasEngaged) {
-        onEnd?.call();
-      }
-    } else if (event is PointerCancelEvent) {
-      final p = _pointer!;
-      final wasEngaged = _engaged;
-      _pointer = null;
-      _engaged = false;
-      if (!wasEngaged) {
-        resolve(GestureDisposition.rejected);
-      }
-      stopTrackingPointer(p);
-      if (wasEngaged) {
-        onCancel?.call();
-      }
-    }
-  }
-
-  @override
-  void acceptGesture(int pointer) {
-    // Only engage after crossing [engageDistance] along a valid tear-off vector
-    // so simple taps on chips without child tap handlers never start a drag.
-  }
-
-  @override
-  void rejectGesture(int pointer) {
-    if (pointer != _pointer) return;
-    final wasEngaged = _engaged;
-    _pointer = null;
-    _engaged = false;
-    stopTrackingPointer(pointer);
-    if (wasEngaged) {
-      onCancel?.call();
-    }
-  }
-
-  @override
-  void didStopTrackingLastPointer(int pointer) {}
-}
-
-final class _TearOffChipRimPainter extends CustomPainter {
-  const _TearOffChipRimPainter({
-    required this.borderRadius,
-    required this.dangerColor,
-    required this.tension,
-    required this.isArmed,
-    required this.isShattering,
-    required this.shatterProgress,
-  });
-
-  final BorderRadius borderRadius;
-  final Color dangerColor;
-  final double tension;
-  final bool isArmed;
-  final bool isShattering;
-  final double shatterProgress;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    if (size.width <= 2.0 || size.height <= 2.0) return;
-    final rect = Offset.zero & size;
-    final rrect = borderRadius.toRRect(rect);
-
-    if (isShattering) {
-      final p = Curves.easeOutCubic.transform(shatterProgress.clamp(0.0, 1.0));
-      final burstAlpha = ((1.0 - p) * SkyIslandTokens.alphaActiveLabel).clamp(
-        0.0,
-        1.0,
-      );
-      canvas.drawRRect(
-        rrect.inflate(lerpDouble(1.0, 10.0, p)!),
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = lerpDouble(1.8, 0.7, p)!
-          ..color = dangerColor.withValues(alpha: burstAlpha),
-      );
-      return;
-    }
-
-    final clampedTension = tension.clamp(0.0, 1.0);
-    if (!isArmed && clampedTension <= 0.12) return;
-    final alpha = isArmed
-        ? SkyIslandTokens.alphaActiveLabel
-        : lerpDouble(0.0, SkyIslandTokens.alphaHairlineStrong, clampedTension)!;
-    final strokeW = isArmed
-        ? SkyIslandTokens.rimWidthArmed
-        : SkyIslandTokens.rimWidthDefault;
-
-    canvas.drawRRect(
-      rrect.deflate(strokeW * 0.5),
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = strokeW
-        ..color = dangerColor.withValues(alpha: alpha),
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant _TearOffChipRimPainter old) =>
-      old.borderRadius != borderRadius ||
-      old.dangerColor != dangerColor ||
-      (old.tension - tension).abs() > 0.008 ||
-      old.isArmed != isArmed ||
-      old.isShattering != isShattering ||
-      (old.shatterProgress - shatterProgress).abs() > 0.008;
 }

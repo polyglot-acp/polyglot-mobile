@@ -81,7 +81,7 @@ final class HomeOmnibar extends StatefulWidget {
     this.onToggleStagedVoicePlay,
     this.onRemoveStagedVoiceClip,
     this.isDropTargetArmed = false,
-    this.swallowPulseEpoch = 0,
+    this.swallowPulseEpoch,
     this.singularitySlot,
     this.onHeightChanged,
   });
@@ -123,7 +123,7 @@ final class HomeOmnibar extends StatefulWidget {
   final VoidCallback? onToggleStagedVoicePlay;
   final VoidCallback? onRemoveStagedVoiceClip;
   final bool isDropTargetArmed;
-  final int swallowPulseEpoch;
+  final int? swallowPulseEpoch;
   final Widget? singularitySlot;
   final ValueChanged<double>? onHeightChanged;
 
@@ -218,16 +218,22 @@ final class HomeOmnibarState extends State<HomeOmnibar>
       _springPoseBackToIdle();
     }
 
-    final stagedVoiceAdded =
-        widget.stagedVoiceClip != null &&
-        widget.stagedVoiceClip?.previewVoiceId !=
-            oldWidget.stagedVoiceClip?.previewVoiceId;
-    final refsAdded =
-        widget.attachedSessionRefs.length > oldWidget.attachedSessionRefs.length;
-    final epochChanged =
-        widget.swallowPulseEpoch != oldWidget.swallowPulseEpoch;
-    if (epochChanged || stagedVoiceAdded || refsAdded) {
-      _effectiveSwallowEpoch++;
+    if (widget.swallowPulseEpoch != null) {
+      if (oldWidget.swallowPulseEpoch != null &&
+          widget.swallowPulseEpoch! > oldWidget.swallowPulseEpoch!) {
+        _effectiveSwallowEpoch++;
+      }
+    } else {
+      final stagedVoiceAdded =
+          widget.stagedVoiceClip != null &&
+          widget.stagedVoiceClip?.previewVoiceId !=
+              oldWidget.stagedVoiceClip?.previewVoiceId;
+      final refsAdded =
+          widget.attachedSessionRefs.length >
+          oldWidget.attachedSessionRefs.length;
+      if (stagedVoiceAdded || refsAdded) {
+        _effectiveSwallowEpoch++;
+      }
     }
   }
 

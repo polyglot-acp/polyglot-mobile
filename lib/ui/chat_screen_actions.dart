@@ -767,10 +767,12 @@ extension _ChatScreenActions on _ChatScreenState {
         selection: TextSelection.collapsed(offset: nextText.length),
       );
       _settingsOpenNotifier.value = false;
-      if (quoteIncluded) {
-        _updateState(() => _quotedSnippet = null);
-      }
-      unawaited(HapticFeedback.mediumImpact());
+      _updateState(() {
+        if (quoteIncluded) {
+          _quotedSnippet = null;
+        }
+        _composerSwallowEpoch++;
+      });
       _composerFocusNode.requestFocus();
     } catch (err) {
       if (mounted) {

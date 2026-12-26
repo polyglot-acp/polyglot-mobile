@@ -124,6 +124,7 @@ extension _ChatScreenComposer on _ChatScreenState {
           duration: const Duration(milliseconds: 240),
           curve: roomStyle.transitionCurve,
           alignment: Alignment.bottomCenter,
+          clipBehavior: Clip.none,
           child: AnimatedSwitcher(
             duration: const Duration(milliseconds: 200),
             switchInCurve: roomStyle.transitionCurve,

@@ -115,6 +115,8 @@ final class SkyIslandComposerIntake extends StatefulWidget {
 final class SkyIslandComposerIntakeState extends State<SkyIslandComposerIntake>
     with TickerProviderStateMixin {
   late final AnimationController _mouthController;
+  late final CurvedAnimation _mouthScaleAnimation;
+  late final CurvedAnimation _mouthLipAnimation;
   late final AnimationController _swallowController;
   late final Listenable _combinedAnimation;
   int _swallowTriggerCount = 0;
@@ -140,6 +142,16 @@ final class SkyIslandComposerIntakeState extends State<SkyIslandComposerIntake>
       duration: SkyIslandTokens.composerMouthDilationDuration,
       reverseDuration: SkyIslandTokens.composerMouthDilationDuration,
       value: widget.isDropTargetArmed ? 1.0 : 0.0,
+    );
+    _mouthScaleAnimation = CurvedAnimation(
+      parent: _mouthController,
+      curve: Curves.easeOutBack,
+      reverseCurve: Curves.easeOutCubic,
+    );
+    _mouthLipAnimation = CurvedAnimation(
+      parent: _mouthController,
+      curve: Curves.easeOutCubic,
+      reverseCurve: Curves.easeOutCubic,
     );
     _swallowController = AnimationController(
       vsync: this,
@@ -209,19 +221,11 @@ final class SkyIslandComposerIntakeState extends State<SkyIslandComposerIntake>
 
   @override
   void dispose() {
+    _mouthScaleAnimation.dispose();
+    _mouthLipAnimation.dispose();
     _mouthController.dispose();
     _swallowController.dispose();
     super.dispose();
-  }
-
-  double _curvedMouthT() {
-    final raw = _mouthController.value;
-    if (raw <= 0.0) return 0.0;
-    if (raw >= 1.0) return 1.0;
-    if (_mouthController.status == AnimationStatus.reverse) {
-      return Curves.easeOutCubic.transform(raw);
-    }
-    return Curves.easeOutBack.transform(raw);
   }
 
   @override
@@ -229,20 +233,25 @@ final class SkyIslandComposerIntakeState extends State<SkyIslandComposerIntake>
     final disableAnimations = MediaQuery.disableAnimationsOf(context);
     final intakePainter = _ComposerIntakeLipPainter(
       repaint: _combinedAnimation,
-      mouthListenable: _mouthController,
+      mouthListenable: _mouthLipAnimation,
       swallowListenable: _swallowController,
       borderRadius: widget.borderRadius,
       accentColor: widget.accentColor,
       palette: widget.palette,
     );
-    final islandChild = widget.builder(context, _mouthController, intakePainter);
+    final islandChild = widget.builder(
+      context,
+      _mouthLipAnimation,
+      intakePainter,
+    );
 
     return AnimatedBuilder(
       animation: _combinedAnimation,
       child: islandChild,
       builder: (context, child) {
-        final mouthRaw = _mouthController.value;
-        final mouthCurved = disableAnimations ? mouthRaw : _curvedMouthT();
+        final mouthCurved = disableAnimations
+            ? _mouthController.value
+            : _mouthScaleAnimation.value;
         final mouthScaleX = lerpDouble(
           1.0,
           SkyIslandTokens.composerMouthDilationScaleX,
@@ -259,9 +268,6 @@ final class SkyIslandComposerIntakeState extends State<SkyIslandComposerIntake>
         final sx = mouthScaleX * swallowScale.scaleX;
         final sy = mouthScaleY * swallowScale.scaleY;
 
-        if ((sx - 1.0).abs() <= 0.0005 && (sy - 1.0).abs() <= 0.0005) {
-          return child!;
-        }
         return Transform(
           key: const ValueKey<String>('composer-intake-scale-transform'),
           alignment: Alignment.bottomCenter,
@@ -287,20 +293,16 @@ final class SkyIslandComposerMouthLipPadding extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final disableAnimations = MediaQuery.disableAnimationsOf(context);
     return AnimatedBuilder(
       animation: mouthAnimation,
       child: child,
       builder: (context, inner) {
-        final raw = mouthAnimation.value;
-        if (raw <= 0.001) return inner!;
-        final eased = disableAnimations
-            ? raw
-            : Curves.easeOutCubic.transform(raw.clamp(0.0, 1.0));
+        final clamped = mouthAnimation.value.clamp(0.0, 1.0);
+        final topPad = clamped <= 0.001
+            ? 0.0
+            : SkyIslandTokens.composerMouthDilationPadTop * clamped;
         return Padding(
-          padding: EdgeInsets.only(
-            top: SkyIslandTokens.composerMouthDilationPadTop * eased,
-          ),
+          padding: EdgeInsets.only(top: topPad),
           child: inner,
         );
       },
@@ -337,22 +339,36 @@ final class _ComposerIntakeLipPainter extends CustomPainter {
 
     final rect = Offset.zero & size;
     final rrect = borderRadius.toRRect(rect);
-    final warmGlowColor = Color.lerp(accentColor, palette.roomAccent, 0.35)!;
+    final warmGlowColor = Color.lerp(
+      accentColor,
+      palette.roomAccent,
+      SkyIslandTokens.composerIntakeWarmBlend,
+    )!;
     final crestGlowColor = Color.lerp(
       warmGlowColor,
       palette.crestHighlight,
-      palette.isDark ? 0.42 : 0.25,
+      palette.isDark
+          ? SkyIslandTokens.composerIntakeCrestBlendDark
+          : SkyIslandTokens.composerIntakeCrestBlendLight,
     )!;
 
     canvas.save();
     canvas.clipRRect(rrect);
 
     if (mouthT > 0.005) {
-      final eased = Curves.easeOutCubic.transform(mouthT);
-      final pocketDepth = (SkyIslandTokens.composerMouthDilationPadTop + 8.0) *
+      final eased = mouthT;
+      final pocketDepth =
+          (SkyIslandTokens.composerMouthDilationPadTop + SkyIslandTokens.spaceSm) *
           eased;
-      final glowRect = Rect.fromLTWH(0.0, 0.0, size.width, pocketDepth + 14.0);
-      final alphaScale = palette.isDark ? 1.0 : 0.78;
+      final glowRect = Rect.fromLTWH(
+        0.0,
+        0.0,
+        size.width,
+        pocketDepth + SkyIslandTokens.spaceMd,
+      );
+      final alphaScale = palette.isDark
+          ? 1.0
+          : SkyIslandTokens.composerIntakeLightAlphaScale;
 
       // Soft warm radial pocket bloom radiating inward from the top mouth lip.
       canvas.drawRect(
@@ -362,8 +378,18 @@ final class _ComposerIntakeLipPainter extends CustomPainter {
             center: const Alignment(0.0, -1.15),
             radius: 1.15,
             colors: <Color>[
-              warmGlowColor.withValues(alpha: 0.34 * eased * alphaScale),
-              warmGlowColor.withValues(alpha: 0.12 * eased * alphaScale),
+              warmGlowColor.withValues(
+                alpha:
+                    SkyIslandTokens.composerIntakeBloomAlphaPeak *
+                    eased *
+                    alphaScale,
+              ),
+              warmGlowColor.withValues(
+                alpha:
+                    SkyIslandTokens.composerIntakeBloomAlphaMid *
+                    eased *
+                    alphaScale,
+              ),
               warmGlowColor.withValues(alpha: 0.0),
             ],
             stops: const <double>[0.0, 0.52, 1.0],
@@ -382,11 +408,13 @@ final class _ComposerIntakeLipPainter extends CustomPainter {
             size.width - insetX,
             1.2,
           );
+        final arcAlpha =
+            SkyIslandTokens.composerIntakeArcAlpha * eased * alphaScale;
         final arcGradient = LinearGradient(
           colors: <Color>[
             crestGlowColor.withValues(alpha: 0.0),
-            crestGlowColor.withValues(alpha: 0.85 * eased * alphaScale),
-            crestGlowColor.withValues(alpha: 0.85 * eased * alphaScale),
+            crestGlowColor.withValues(alpha: arcAlpha),
+            crestGlowColor.withValues(alpha: arcAlpha),
             crestGlowColor.withValues(alpha: 0.0),
           ],
           stops: const <double>[0.0, 0.22, 0.78, 1.0],
@@ -420,7 +448,9 @@ final class _ComposerIntakeLipPainter extends CustomPainter {
       final left = (centerX - halfSpan).clamp(0.0, size.width);
       final right = (centerX + halfSpan).clamp(0.0, size.width);
       final waveRect = Rect.fromLTWH(left, 0.0, math.max(2.0, right - left), 14);
-      final alphaScale = palette.isDark ? 1.0 : 0.82;
+      final alphaScale = palette.isDark
+          ? 1.0
+          : SkyIslandTokens.composerIntakeWaveLightAlphaScale;
 
       // Sweeping luminous absorb wave across the top bevel on swallow.
       canvas.drawLine(
@@ -433,7 +463,12 @@ final class _ComposerIntakeLipPainter extends CustomPainter {
           ..shader = LinearGradient(
             colors: <Color>[
               crestGlowColor.withValues(alpha: 0.0),
-              crestGlowColor.withValues(alpha: 0.92 * waveEnv * alphaScale),
+              crestGlowColor.withValues(
+                alpha:
+                    SkyIslandTokens.composerIntakeWaveAlpha *
+                    waveEnv *
+                    alphaScale,
+              ),
               crestGlowColor.withValues(alpha: 0.0),
             ],
             stops: const <double>[0.0, 0.5, 1.0],
@@ -446,7 +481,12 @@ final class _ComposerIntakeLipPainter extends CustomPainter {
             center: const Alignment(0.0, -1.0),
             radius: lerpDouble(0.45, 1.25, expand)!,
             colors: <Color>[
-              warmGlowColor.withValues(alpha: 0.30 * waveEnv * alphaScale),
+              warmGlowColor.withValues(
+                alpha:
+                    SkyIslandTokens.composerIntakeWaveBloomAlpha *
+                    waveEnv *
+                    alphaScale,
+              ),
               warmGlowColor.withValues(alpha: 0.0),
             ],
           ).createShader(Rect.fromLTWH(0.0, 0.0, size.width, 20.0)),

@@ -99,7 +99,7 @@ final class SkyIslandSoloComposer extends StatefulWidget {
     this.hasContextStrips = false,
     this.isDropTargetArmed = false,
     this.dropTargetHint,
-    this.swallowPulseEpoch = 0,
+    this.swallowPulseEpoch,
     this.attachmentStripSlot,
     this.singularitySlot,
     this.topAccessorySlots = const <Widget>[],
@@ -143,7 +143,7 @@ final class SkyIslandSoloComposer extends StatefulWidget {
   final bool hasContextStrips;
   final bool isDropTargetArmed;
   final String? dropTargetHint;
-  final int swallowPulseEpoch;
+  final int? swallowPulseEpoch;
   final Widget? attachmentStripSlot;
   final Widget? singularitySlot;
   final List<Widget> topAccessorySlots;
@@ -283,21 +283,23 @@ final class SkyIslandSoloComposerState extends State<SkyIslandSoloComposer>
       _springPoseBackToIdle();
     }
 
-    final stagedVoiceAdded =
-        widget.stagedVoiceClip != null &&
-        widget.stagedVoiceClip?.previewVoiceId !=
-            oldWidget.stagedVoiceClip?.previewVoiceId;
-    final attachmentsAdded =
-        widget.hasPendingAttachments && !oldWidget.hasPendingAttachments;
-    final contextStripsAdded =
-        widget.hasContextStrips && !oldWidget.hasContextStrips;
-    final epochChanged =
-        widget.swallowPulseEpoch != oldWidget.swallowPulseEpoch;
-    if (epochChanged ||
-        stagedVoiceAdded ||
-        attachmentsAdded ||
-        contextStripsAdded) {
-      _effectiveSwallowEpoch++;
+    if (widget.swallowPulseEpoch != null) {
+      if (oldWidget.swallowPulseEpoch != null &&
+          widget.swallowPulseEpoch! > oldWidget.swallowPulseEpoch!) {
+        _effectiveSwallowEpoch++;
+      }
+    } else if (widget.inSideBranch == oldWidget.inSideBranch) {
+      final stagedVoiceAdded =
+          widget.stagedVoiceClip != null &&
+          widget.stagedVoiceClip?.previewVoiceId !=
+              oldWidget.stagedVoiceClip?.previewVoiceId;
+      final attachmentsAdded =
+          widget.hasPendingAttachments && !oldWidget.hasPendingAttachments;
+      final contextStripsAdded =
+          widget.hasContextStrips && !oldWidget.hasContextStrips;
+      if (stagedVoiceAdded || attachmentsAdded || contextStripsAdded) {
+        _effectiveSwallowEpoch++;
+      }
     }
   }
 

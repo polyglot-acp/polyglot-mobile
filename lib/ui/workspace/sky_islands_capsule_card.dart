@@ -6,6 +6,7 @@ import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
+import '../sky_islands/sky_island_tokens.dart';
 import '../widgets/polyglot_surface_theme.dart';
 import 'sky_islands_models.dart';
 
@@ -219,8 +220,10 @@ final class _FreeFloatingIslandCardState extends State<FreeFloatingIslandCard> {
     } else if (widget.isComposerDropArmed) {
       borderColor = Color.lerp(
         baseBorder,
-        surface.accent.withValues(alpha: 0.90),
-        0.78,
+        surface.accent.withValues(
+          alpha: SkyIslandTokens.floatingCardSuctionBorderAlpha,
+        ),
+        SkyIslandTokens.floatingCardSuctionBorderBlend,
       )!;
     } else if (body.isDragging) {
       borderColor = itemAccent.withValues(alpha: 0.55);
@@ -366,20 +369,31 @@ final class _FreeFloatingIslandCardState extends State<FreeFloatingIslandCard> {
       tween: Tween<double>(end: suctionTarget),
       duration: disableAnimations
           ? Duration.zero
-          : const Duration(milliseconds: 140),
+          : SkyIslandTokens.floatingCardSuctionDuration,
       curve: Curves.easeOutCubic,
       child: Opacity(opacity: opacity, child: layeredVisual),
       builder: (context, suction, child) {
-        final suctionScale = lerpDouble(1.0, 0.90, suction)!;
+        final suctionScale = lerpDouble(
+          1.0,
+          SkyIslandTokens.floatingCardSuctionScale,
+          suction,
+        )!;
         final leanTransform = Matrix4.copy(transform)
           ..multiply(Matrix4.diagonal3Values(suctionScale, suctionScale, 1.0));
         if (suction > 0.005) {
           leanTransform
-            ..setEntry(3, 2, 0.0018 * suction)
-            ..rotateX(0.16 * suction);
+            ..setEntry(
+              3,
+              2,
+              SkyIslandTokens.floatingCardSuctionPerspective * suction,
+            )
+            ..rotateX(SkyIslandTokens.floatingCardSuctionPitchRad * suction);
         }
         return Transform.translate(
-          offset: Offset(0.0, 4.5 * suction),
+          offset: Offset(
+            0.0,
+            SkyIslandTokens.floatingCardSuctionOffsetY * suction,
+          ),
           child: Transform.rotate(
             angle: body.tilt.clamp(-0.09, 0.09),
             child: Transform(
