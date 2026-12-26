@@ -126,8 +126,16 @@ extension _ChatScreenActions on _ChatScreenState {
     }
   }
 
+  void _dismissComposerAttach() {
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _composerKey.currentState?.closeAttachConstellation();
+    });
+  }
+
   void _onScroll() {
     if (!_scrollController.hasClients) return;
+    _composerKey.currentState?.closeAttachConstellation();
     // ListView is reverse: true, so offset 0 is the latest message at bottom.
     final nearBottom = _scrollController.offset < 72;
     if (nearBottom != _atBottomNotifier.value) {

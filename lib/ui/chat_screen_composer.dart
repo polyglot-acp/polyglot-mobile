@@ -167,6 +167,7 @@ extension _ChatScreenComposer on _ChatScreenState {
             : 'DROP TO ATTACH CONTEXT';
 
         return SkyIslandSoloComposer(
+          key: _composerKey,
           surface: surface,
           roomStyle: roomStyle,
           isRoomMode: isRoomMode,
