@@ -7,6 +7,8 @@ on:
       - '**/*.md'
       - 'docs/**'
       - 'LICENSE'
+      - 'test/**'
+      - '.github/workflows/ci.yml'
   workflow_dispatch:
     inputs:
       release_tag:
@@ -20,7 +22,7 @@ on:
 
 concurrency:
   group: build-apk-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 permissions:
   contents: write
@@ -155,12 +157,6 @@ jobs:
 
       - name: Install Flutter dependencies
         run: flutter pub get
-
-      - name: Static analysis
-        run: flutter analyze --fatal-infos
-
-      - name: Unit & widget tests
-        run: flutter test --timeout 15s
 
       - name: Decode Release Keystore & compute version metadata
         shell: bash
