@@ -356,14 +356,18 @@ extension _ChatScreenWorkspace on _ChatScreenState {
   }
 
   Widget _wrapScrollLockableList(
-    Widget Function(ScrollPhysics? physics) builder,
-  ) {
+    Widget Function(ScrollPhysics? physics) builder, {
+    bool alwaysScrollable = false,
+  }) {
+    final unlockedPhysics = alwaysScrollable
+        ? const AlwaysScrollableScrollPhysics()
+        : null;
     final stage = _workspaceStage;
-    if (stage == null) return builder(null);
+    if (stage == null) return builder(unlockedPhysics);
     return ValueListenableBuilder<bool>(
       valueListenable: stage.scrollLockedListenable,
       builder: (_, locked, _) => builder(
-        locked ? const NeverScrollableScrollPhysics() : null,
+        locked ? const NeverScrollableScrollPhysics() : unlockedPhysics,
       ),
     );
   }

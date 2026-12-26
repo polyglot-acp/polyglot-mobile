@@ -77,6 +77,41 @@ final class _HorizontalOnlyTearOffClipper extends CustomClipper<Rect> {
       false;
 }
 
+/// Clips vertically to the scroll viewport height while leaving horizontal sky
+/// space unclipped so [SkyIslandTearOffChip] widgets inside a vertically
+/// scrollable pre-composer tray can slide left/right cleanly without hard-edge
+/// clipping.
+final class SkyIslandVerticalTearOffClip extends StatelessWidget {
+  const SkyIslandVerticalTearOffClip({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return ClipRect(
+      clipper: const _VerticalOnlyTearOffClipper(),
+      child: child,
+    );
+  }
+}
+
+final class _VerticalOnlyTearOffClipper extends CustomClipper<Rect> {
+  const _VerticalOnlyTearOffClipper();
+
+  static const double _kHorizontalHeadroom = 240.0;
+
+  @override
+  Rect getClip(Size size) => Rect.fromLTRB(
+    -_kHorizontalHeadroom,
+    0.0,
+    size.width + _kHorizontalHeadroom,
+    size.height,
+  );
+
+  @override
+  bool shouldReclip(covariant _VerticalOnlyTearOffClipper oldClipper) => false;
+}
+
 /// Unified elastic tear-off dismiss primitive for staged chips (quotes,
 /// attachments, staged voice clips, and Home session references) — ZERO visual
 /// `×` close buttons.
@@ -101,18 +136,26 @@ final class SkyIslandTearOffChip extends StatefulWidget {
     required this.onDismiss,
     required this.dismissSemanticLabel,
     this.allowHorizontalScrollCoexistence = false,
+    this.allowVerticalScrollCoexistence = false,
     this.borderRadius = SkyIslandTokens.composerChipRadius,
     this.engageDistance = SkyIslandTokens.tearOffChipEngagePx,
-    this.tearThreshold = SkyIslandTokens.tearOffChipThresholdPx,
+    this.tearThreshold,
   });
 
   final Widget child;
   final VoidCallback? onDismiss;
   final String dismissSemanticLabel;
   final bool allowHorizontalScrollCoexistence;
+  final bool allowVerticalScrollCoexistence;
   final double borderRadius;
   final double engageDistance;
-  final double tearThreshold;
+  final double? tearThreshold;
+
+  double get resolvedTearThreshold =>
+      tearThreshold ??
+      (allowVerticalScrollCoexistence
+          ? SkyIslandTokens.tearOffChipHorizontalThresholdPx
+          : SkyIslandTokens.tearOffChipThresholdPx);
 
   @override
   State<SkyIslandTearOffChip> createState() => SkyIslandTearOffChipState();
@@ -292,13 +335,18 @@ final class SkyIslandTearOffChipState extends State<SkyIslandTearOffChip>
     if (widget.onDismiss == null || _shattering) return;
     final rawDelta = globalPos - _downGlobal;
     _lastRawDelta = rawDelta;
-    final rawDist = rawDelta.distance;
-    if (rawDist <= 0.001) return;
+    final horizontalMode = widget.allowVerticalScrollCoexistence;
+    final effectiveDelta = horizontalMode
+        ? Offset(rawDelta.dx, rawDelta.dy * 0.25)
+        : rawDelta;
+    final rawDist = horizontalMode ? rawDelta.dx.abs() : rawDelta.distance;
+    final effectiveDist = effectiveDelta.distance;
+    if (rawDist <= 0.001 || effectiveDist <= 0.001) return;
 
-    final threshold = widget.tearThreshold;
+    final threshold = widget.resolvedTearThreshold;
     final reattach = (threshold - SkyIslandTokens.spaceSm).clamp(
       widget.engageDistance,
-      SkyIslandTokens.tearOffChipReattachPx,
+      math.max(widget.engageDistance, threshold - SkyIslandTokens.spaceSm),
     );
     if (!_isArmed && rawDist >= threshold) {
       _isArmed = true;
@@ -314,14 +362,15 @@ final class SkyIslandTearOffChipState extends State<SkyIslandTearOffChip>
       maxPull: SkyIslandTokens.tearOffChipMaxPullPx,
       resistance: SkyIslandTokens.tearOffChipResistancePx,
     );
-    final unit = rawDelta / rawDist;
+    final unit = effectiveDelta / effectiveDist;
     final visualOffset = unit * visualDist;
     final horizontalTilt =
         (rawDelta.dx / SkyIslandTokens.tearOffChipTiltDivisor).clamp(
           -SkyIslandTokens.tearOffChipMaxTiltRad,
           SkyIslandTokens.tearOffChipMaxTiltRad,
         );
-    final peelNudge = rawDelta.dx.abs() < 6.0 ? -0.03 * tension : 0.0;
+    final peelNudge =
+        (!horizontalMode && rawDelta.dx.abs() < 6.0) ? -0.03 * tension : 0.0;
     final scale = lerpDouble(1.0, SkyIslandTokens.tearOffChipMinScale, tension)!;
 
     _poseNotifier.value = _TearOffChipPose(
@@ -375,11 +424,16 @@ final class SkyIslandTearOffChipState extends State<SkyIslandTearOffChip>
     _shattering = true;
     _rebounding = false;
     _animStartPose = _poseNotifier.value;
-    final dist = _lastRawDelta.distance;
     const driftPx = SkyIslandTokens.tearOffChipShatterDriftPx;
-    _shatterDrift = dist > 1.0
-        ? (_lastRawDelta / dist) * driftPx
-        : const Offset(0.0, -driftPx);
+    if (widget.allowVerticalScrollCoexistence) {
+      final dirX = _lastRawDelta.dx >= 0.0 ? 1.0 : -1.0;
+      _shatterDrift = Offset(dirX * driftPx, 0.0);
+    } else {
+      final dist = _lastRawDelta.distance;
+      _shatterDrift = dist > 1.0
+          ? (_lastRawDelta / dist) * driftPx
+          : const Offset(0.0, -driftPx);
+    }
     _animController.stop();
     _animController.value = 0.0;
     unawaited(
@@ -580,12 +634,16 @@ final class SkyIslandTearOffChipState extends State<SkyIslandTearOffChip>
                 engageDistance: widget.engageDistance,
                 allowHorizontalScrollCoexistence:
                     widget.allowHorizontalScrollCoexistence,
+                allowVerticalScrollCoexistence:
+                    widget.allowVerticalScrollCoexistence,
               ),
               (_TearOffDragGestureRecognizer instance) {
                 instance
                   ..engageDistance = widget.engageDistance
                   ..allowHorizontalScrollCoexistence =
                       widget.allowHorizontalScrollCoexistence
+                  ..allowVerticalScrollCoexistence =
+                      widget.allowVerticalScrollCoexistence
                   ..onStart = _handleDragStart
                   ..onUpdate = _handleDragUpdate
                   ..onEnd = _handleDragEnd

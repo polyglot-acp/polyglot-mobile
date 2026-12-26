@@ -76,19 +76,19 @@ final class RoomStyle {
 
   /// Default "Editorial Night" warm darkroom journal palette.
   static const RoomStyle editorialNight = RoomStyle(
-    paperBg: Color(0xFF0D0C0B),
-    userSlipBg: Color(0xFF191815),
-    cardBg: Color(0xFF151412),
+    paperBg: Color(0xFF16120E),
+    userSlipBg: Color(0xFF241E18),
+    cardBg: Color(0xFF1E1914),
     inkPrimary: Color(0xFFE4DFD7),
     inkSecondary: Color(0xFF9E988F),
     inkMuted: Color(0xFF6E6961),
     hairlineColor: Color(0x14E4DFD7),
-    accentWarm: Color(0xFFCFA97C),
+    accentWarm: Color(0xFFF0C674),
     accentFocus: Color(0xFF8EA6D8),
     curtainWarmColors: <Color>[
-      Color(0x00CFA97C),
-      Color(0xCCCFA97C),
-      Color(0x00CFA97C),
+      Color(0x00F0C674),
+      Color(0xCCF0C674),
+      Color(0x00F0C674),
     ],
     curtainFocusColors: <Color>[
       Color(0x008EA6D8),
@@ -97,21 +97,21 @@ final class RoomStyle {
     ],
   );
 
-  /// Clean warm cotton paper adaptation for Light Mode.
+  /// Clean warm literary parchment/linen adaptation for Light Mode.
   static const RoomStyle editorialLight = RoomStyle(
-    paperBg: Color(0xFFF6F2EB),
-    userSlipBg: Color(0xFFEBE4D8),
-    cardBg: Color(0xFFFBF9F5),
+    paperBg: Color(0xFFF8F2E6),
+    userSlipBg: Color(0xFFEDE4D4),
+    cardBg: Color(0xFFFCF8F0),
     inkPrimary: Color(0xFF231F1B),
     inkSecondary: Color(0xFF5C554C),
     inkMuted: Color(0xFF867E73),
     hairlineColor: Color(0x17231F1B),
-    accentWarm: Color(0xFF9C6F3F),
+    accentWarm: Color(0xFFB87D38),
     accentFocus: Color(0xFF4F6B9A),
     curtainWarmColors: <Color>[
-      Color(0x009C6F3F),
-      Color(0xCC9C6F3F),
-      Color(0x009C6F3F),
+      Color(0x00B87D38),
+      Color(0xCCB87D38),
+      Color(0x00B87D38),
     ],
     curtainFocusColors: <Color>[
       Color(0x004F6B9A),
@@ -299,6 +299,8 @@ final class RoomFooterMark extends StatefulWidget {
     this.activityPulseCount = 0,
     this.lastEntryId,
     this.enableIdlePerk = true,
+    this.padding = const EdgeInsets.only(top: 28, bottom: 20),
+    this.twitchOnMount = false,
   });
 
   final RoomStyle roomStyle;
@@ -314,6 +316,12 @@ final class RoomFooterMark extends StatefulWidget {
   /// Enables the rare deterministic 16–28s one-shot idle micro-perk when
   /// animations are permitted.
   final bool enableIdlePerk;
+
+  /// Outer padding around the footer mark.
+  final EdgeInsetsGeometry padding;
+
+  /// Fires a single subtle ear micro-twitch when revealed (e.g. overscroll peek).
+  final bool twitchOnMount;
 
   @override
   State<RoomFooterMark> createState() => _RoomFooterMarkState();
@@ -364,6 +372,12 @@ final class _RoomFooterMarkState extends State<RoomFooterMark>
   void initState() {
     super.initState();
     _twitchController = AnimationController.unbounded(vsync: this, value: 0.0);
+    if (widget.twitchOnMount && widget.roomStyle.footerStrokes.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _disableAnimations) return;
+        _triggerMicroTwitch(scale: 0.85, rescheduleIdle: false);
+      });
+    }
   }
 
   @override
@@ -491,7 +505,7 @@ final class _RoomFooterMarkState extends State<RoomFooterMark>
         : widget.roomStyle.transitionDuration;
 
     return Padding(
-      padding: const EdgeInsets.only(top: 28, bottom: 20),
+      padding: widget.padding,
       child: TweenAnimationBuilder<double>(
         tween: Tween<double>(begin: disableAnimations ? 1.0 : 0.0, end: 1.0),
         duration: animDuration,

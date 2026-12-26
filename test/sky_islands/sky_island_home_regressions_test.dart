@@ -302,6 +302,7 @@ void main() {
           ),
           findsNothing,
         );
+        // Vertical drag inside the stacked tray scrolls instead of dismissing.
         await tester.drag(
           find.byKey(
             const ValueKey<String>(
@@ -309,6 +310,18 @@ void main() {
             ),
           ),
           const Offset(0, -64),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('First Key Point'), findsOneWidget);
+
+        // Horizontal tear-off on the first chip removes ONLY the first card cleanly.
+        await tester.drag(
+          find.byKey(
+            const ValueKey<String>(
+              'home-omnibar-ref-tear-off-node-pc::sess-shared::entry-1::b0',
+            ),
+          ),
+          const Offset(72, 0),
         );
         await tester.pumpAndSettle();
         expect(find.text('First Key Point'), findsNothing);

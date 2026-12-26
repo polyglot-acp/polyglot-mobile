@@ -32,6 +32,7 @@ import 'widgets/composer_attachments.dart';
 import 'widgets/composer_intellisense.dart';
 import 'widgets/floating_island.dart';
 import 'widgets/inline_anchor_branch_strip.dart';
+import 'widgets/liquid_spring_physics.dart';
 import 'widgets/polyglot_surface_theme.dart';
 import 'widgets/quoted_context_pill.dart';
 import 'widgets/room_action_whitelist.dart';
@@ -48,6 +49,7 @@ import 'workspace/sky_islands_stage_controller.dart';
 part 'chat_screen_models.dart';
 part 'chat_screen_actions.dart';
 part 'chat_screen_composer.dart';
+part 'chat_screen_room_peek.dart';
 part 'chat_screen_timeline.dart';
 part 'chat_screen_voice.dart';
 part 'chat_screen_workspace.dart';
@@ -95,6 +97,39 @@ final class _ChatScreenState extends State<ChatScreen>
   static const String _kBypassPermissionsValue = 'bypass-permissions';
 
   final ValueNotifier<bool> _atBottomNotifier = ValueNotifier<bool>(true);
+  final ValueNotifier<double> _roomWhisperPeekNotifier = ValueNotifier<double>(
+    0.0,
+  );
+  late final AnimationController _roomWhisperRetractController;
+  double _roomWhisperOverscrollPx = 0.0;
+  bool _roomWhisperHapticFired = false;
+  bool _roomWhisperPeekEnabled = false;
+  int _roomWhisperRetractSeq = 0;
+  final Map<
+    String,
+    ({
+      Timer timer,
+      Completer<void> completer,
+      HubRemoteConfigOption opt,
+      String value,
+    })
+  >
+  _deferredConfigTimers =
+      <
+        String,
+        ({
+          Timer timer,
+          Completer<void> completer,
+          HubRemoteConfigOption opt,
+          String value,
+        })
+      >{};
+  int _voiceStoreEpoch = 0;
+  _TimelineSnapshotKey? _cachedTimelineKey;
+  List<HubRemoteTranscriptEntry> _cachedMainlineEntries =
+      const <HubRemoteTranscriptEntry>[];
+  List<_ChatTimelineItem> _cachedTimelineItems = const <_ChatTimelineItem>[];
+  Widget? _cachedTimelineViewport;
   double _dockHeight = 96.0;
   bool _sending = false;
   bool _pickingAttachment = false;
@@ -172,14 +207,29 @@ final class _ChatScreenState extends State<ChatScreen>
       _optimisticConfigNotifier,
       _settingsOpenNotifier,
     ]);
+    _roomWhisperRetractController = AnimationController.unbounded(
+      vsync: this,
+      value: 0.0,
+    )..addListener(_onRoomWhisperRetractTick);
     _syncWorkspaceController();
     widget.controller.settingsListenable.addListener(
       _onWorkspaceSettingChanged,
     );
+    widget.controller.voiceStore.addListener(_onVoiceStoreChanged);
     widget.controller.voiceCancelEpoch.addListener(_onVoiceBackgroundCancel);
     _scrollController.addListener(_onScroll);
     _composerFocusNode.addListener(_onFocusChanged);
     _composerController.addListener(_onComposerChanged);
+  }
+
+  void _onVoiceStoreChanged() => _voiceStoreEpoch++;
+
+  void _onRoomWhisperRetractTick() {
+    if (!mounted) return;
+    _roomWhisperPeekNotifier.value = _roomWhisperRetractController.value.clamp(
+      0.0,
+      1.0,
+    );
   }
 
   @override
@@ -192,6 +242,8 @@ final class _ChatScreenState extends State<ChatScreen>
       widget.controller.settingsListenable.addListener(
         _onWorkspaceSettingChanged,
       );
+      oldWidget.controller.voiceStore.removeListener(_onVoiceStoreChanged);
+      widget.controller.voiceStore.addListener(_onVoiceStoreChanged);
       oldWidget.controller.voiceCancelEpoch.removeListener(
         _onVoiceBackgroundCancel,
       );
@@ -200,6 +252,14 @@ final class _ChatScreenState extends State<ChatScreen>
     if (!identical(oldWidget.controller, widget.controller) ||
         oldWidget.nodeId != widget.nodeId ||
         oldWidget.sessionId != widget.sessionId) {
+      _flushDeferredConfigWrites(
+        controller: oldWidget.controller,
+        nodeId: oldWidget.nodeId,
+        sessionId: oldWidget.sessionId,
+      );
+      _cachedTimelineKey = null;
+      _cachedTimelineViewport = null;
+      _resetRoomWhisperPeek(immediate: true);
       _voiceGestureSeq++;
       _voicePointerDown = false;
       _voiceHoldOrigin = null;
@@ -236,9 +296,15 @@ final class _ChatScreenState extends State<ChatScreen>
 
   @override
   void dispose() {
+    _flushDeferredConfigWrites(
+      controller: widget.controller,
+      nodeId: widget.nodeId,
+      sessionId: widget.sessionId,
+    );
     widget.controller.settingsListenable.removeListener(
       _onWorkspaceSettingChanged,
     );
+    widget.controller.voiceStore.removeListener(_onVoiceStoreChanged);
     widget.controller.voiceCancelEpoch.removeListener(_onVoiceBackgroundCancel);
     _voiceGestureSeq++;
     _voicePointerDown = false;
@@ -282,6 +348,10 @@ final class _ChatScreenState extends State<ChatScreen>
     _fleetDrawerOpenNotifier.dispose();
     _arcRecedeCanvas.dispose();
     _atBottomNotifier.dispose();
+    _roomWhisperRetractController
+      ..removeListener(_onRoomWhisperRetractTick)
+      ..dispose();
+    _roomWhisperPeekNotifier.dispose();
     _queueDropArmed.dispose();
     _optimisticConfigNotifier.dispose();
     _voiceSnapshotNotifier.dispose();
@@ -391,40 +461,6 @@ final class _ChatScreenState extends State<ChatScreen>
         };
         final allEntries =
             mirror?.entries ?? const <HubRemoteTranscriptEntry>[];
-        final rawMainlineEntries = filterEntriesForBranch(
-          allEntries,
-          activeBranchId: null,
-        );
-        final mainlineEntries = rawMainlineEntries
-            .where((e) {
-              if (!showChainOfThought &&
-                  _ChatScreenTimeline._isThoughtEntry(e)) {
-                return false;
-              }
-              if (isRoomMode &&
-                  !_ChatScreenTimeline._shouldDisplayEntryInRoomMode(
-                    e,
-                    pendingApprovalToolCallIds: pendingApprovalToolCallIds,
-                    pendingApprovalNames: pendingApprovalNames,
-                  )) {
-                return false;
-              }
-              return true;
-            })
-            .toList(growable: false);
-        final rows = _ChatScreenTimeline._buildRows(
-          mainlineEntries,
-          isRoomMode: isRoomMode,
-        );
-        final timelineItems = _ChatScreenTimeline._buildTimelineItems(
-          mainlineRows: rows,
-          groupedBranches: groupedBranches,
-          childCompletions: runtimeState.childCompletions,
-          pendingApprovalToolCallIds: pendingApprovalToolCallIds,
-          pendingApprovalNames: pendingApprovalNames,
-          isRoomMode: isRoomMode,
-        );
-        ChatScreen.debugTimelineBuildCount++;
         final showRoomFooter = isRoomMode && roomStyle.hasFooterDecoration;
         final hasLoadMore = mirror?.hasMoreBefore ?? false;
         final currentAgentId = header?.agentId.trim() ?? '';
@@ -441,6 +477,113 @@ final class _ChatScreenState extends State<ChatScreen>
                 header!.currentModelLabel!.isNotEmpty)
             ? header.currentModelLabel!
             : (currentAgentLabel.isNotEmpty ? currentAgentLabel : null);
+        final topClearance = chatFloatingHeaderClearance(
+          context,
+          isRoomMode: isRoomMode,
+        );
+        // Leave a 28dp open-sky skylight cushion above the slim solo island so
+        // floating compass cues (top: -20dp) never crowd the latest message and
+        // horizontal peels of the bottom-most message stay clear of the Black Hole.
+        final bottomClearance = _dockHeight + 28.0;
+        final timelineSnapshotKey = _TimelineSnapshotKey(
+          mirrorExists: mirror != null,
+          allEntries: allEntries,
+          pendingApprovals: pendingApprovals,
+          sideBranches: sideBranches,
+          childCompletions: runtimeState.childCompletions,
+          isRoomMode: isRoomMode,
+          showChainOfThought: showChainOfThought,
+          roomStyle: roomStyle,
+          surface: surface,
+          hasLoadMore: hasLoadMore,
+          loadingMoreBefore: mirror?.loadingMoreBefore ?? false,
+          loadMoreError: mirror?.loadMoreError,
+          isSubscribed: mirror?.isSubscribed ?? false,
+          isLoadingEmpty:
+              allEntries.isEmpty &&
+              (mirror == null ||
+                  (mirror.lastSeq == 0 && (header?.entryCount ?? 0) > 0)),
+          title: title,
+          fallbackSpeakerLabel: fallbackSpeakerLabel,
+          replyBranchId: replyBranch?.branchId,
+          branchActionInFlight: _branchActionInFlight,
+          topClearance: topClearance,
+          bottomClearance: bottomClearance,
+          workspaceStage: workspaceStage,
+          voiceStoreEpoch: _voiceStoreEpoch,
+        );
+        if (_cachedTimelineKey != timelineSnapshotKey ||
+            _cachedTimelineViewport == null) {
+          final rawMainlineEntries = filterEntriesForBranch(
+            allEntries,
+            activeBranchId: null,
+          );
+          final computedMainline = rawMainlineEntries
+              .where((e) {
+                if (!showChainOfThought &&
+                    _ChatScreenTimeline._isThoughtEntry(e)) {
+                  return false;
+                }
+                if (isRoomMode &&
+                    !_ChatScreenTimeline._shouldDisplayEntryInRoomMode(
+                      e,
+                      pendingApprovalToolCallIds: pendingApprovalToolCallIds,
+                      pendingApprovalNames: pendingApprovalNames,
+                    )) {
+                  return false;
+                }
+                return true;
+              })
+              .toList(growable: false);
+          final rows = _ChatScreenTimeline._buildRows(
+            computedMainline,
+            isRoomMode: isRoomMode,
+          );
+          final computedItems = _ChatScreenTimeline._buildTimelineItems(
+            mainlineRows: rows,
+            groupedBranches: groupedBranches,
+            childCompletions: runtimeState.childCompletions,
+            pendingApprovalToolCallIds: pendingApprovalToolCallIds,
+            pendingApprovalNames: pendingApprovalNames,
+            isRoomMode: isRoomMode,
+          );
+          ChatScreen.debugTimelineBuildCount++;
+          _cachedTimelineKey = timelineSnapshotKey;
+          _cachedMainlineEntries = computedMainline;
+          _cachedTimelineItems = computedItems;
+          _cachedTimelineViewport = _buildTimelineViewport(
+            context,
+            mirror: mirror,
+            allEntries: allEntries,
+            rawMainlineEntries: rawMainlineEntries,
+            mainlineEntries: computedMainline,
+            timelineItems: computedItems,
+            pendingApprovalToolCallIds: pendingApprovalToolCallIds,
+            pendingApprovalNames: pendingApprovalNames,
+            replyBranch: replyBranch,
+            isRoomMode: isRoomMode,
+            showChainOfThought: showChainOfThought,
+            showRoomFooter: showRoomFooter,
+            hasLoadMore: hasLoadMore,
+            roomStyle: roomStyle,
+            surface: surface,
+            title: title,
+            fallbackSpeakerLabel: fallbackSpeakerLabel,
+            topClearance: topClearance,
+            bottomClearance: bottomClearance,
+            latestEntryId: computedMainline.isEmpty
+                ? null
+                : computedMainline.last.id,
+          );
+        }
+        final mainlineEntries = _cachedMainlineEntries;
+        final timelineItems = _cachedTimelineItems;
+        final timelineViewport = _cachedTimelineViewport!;
+        final nextPeekEnabled = showRoomFooter && timelineItems.isNotEmpty;
+        if (_roomWhisperPeekEnabled && !nextPeekEnabled) {
+          _resetRoomWhisperPeek(immediate: true);
+        }
+        _roomWhisperPeekEnabled = nextPeekEnabled;
 
         final showCompletionPopover =
             replyBranch == null &&
@@ -491,14 +634,6 @@ final class _ChatScreenState extends State<ChatScreen>
             : (resolvedStatus.isActive
                   ? roomStyle.accentWarm
                   : roomStyle.inkMuted.withValues(alpha: 0.72));
-        final topClearance = chatFloatingHeaderClearance(
-          context,
-          isRoomMode: isRoomMode,
-        );
-        // Leave a 28dp open-sky skylight cushion above the slim solo island so
-        // floating compass cues (top: -20dp) never crowd the latest message and
-        // horizontal peels of the bottom-most message stay clear of the Black Hole.
-        final bottomClearance = _dockHeight + 28.0;
         final latestEntryId = mainlineEntries.isEmpty
             ? null
             : mainlineEntries.last.id;
@@ -625,157 +760,19 @@ final class _ChatScreenState extends State<ChatScreen>
                             _settingsOpenNotifier.value = false;
                             _fleetDrawerOpenNotifier.value = false;
                           },
-                          child: timelineItems.isEmpty
-                        ? _buildTimelineEmptyState(
-                            context,
-                            mirror: mirror,
-                            isRoomMode: isRoomMode,
-                            roomStyle: roomStyle,
-                            topClearance: topClearance,
-                            bottomClearance: bottomClearance,
-                            hasRawEntries: rawMainlineEntries.isNotEmpty,
-                            showRoomFooter: showRoomFooter,
-                            mainlineCount: mainlineEntries.length,
-                            latestEntryId: latestEntryId,
-                          )
-                        : _wrapScrollLockableList(
-                            (scrollPhysics) => ListView.builder(
-                              controller: _scrollController,
-                              physics: scrollPhysics,
-                              reverse: true,
-                            padding: EdgeInsets.fromLTRB(
-                              14,
-                              topClearance,
-                              14,
-                              bottomClearance,
-                            ),
-                            itemCount:
-                                timelineItems.length +
-                                (hasLoadMore ? 1 : 0) +
-                                (showRoomFooter ? 1 : 0),
-                            itemBuilder: (context, reverseIndex) {
-                              if (showRoomFooter && reverseIndex == 0) {
-                                return RoomFooterMark(
-                                  roomStyle: roomStyle,
-                                  activityPulseCount: mainlineEntries.length,
-                                  lastEntryId: latestEntryId,
-                                );
-                              }
-                              final adjustedReverse = showRoomFooter
-                                  ? reverseIndex - 1
-                                  : reverseIndex;
-                              if (hasLoadMore &&
-                                  adjustedReverse == timelineItems.length) {
-                                return _buildLoadEarlierButton(
-                                  context,
-                                  mirror!,
-                                );
-                              }
-                              final item =
-                                  timelineItems[timelineItems.length -
-                                      1 -
-                                      adjustedReverse];
-                              return switch (item) {
-                                _EntryTimelineItem(:final row) => () {
-                                  final entryAttachments = widget.controller
-                                      .entryAttachments(
-                                        widget.nodeId,
-                                        widget.sessionId,
-                                        row.entry.id,
-                                      );
-                                  return _buildPeelableTranscriptCard(
-                                    entry: row.entry,
-                                    showSpeakerHeader: row.showSpeakerHeader,
-                                    fallbackSpeakerLabel: fallbackSpeakerLabel,
-                                    sessionTitle: title,
-                                    attachments: entryAttachments,
-                                    isRoomMode: isRoomMode,
-                                    roomStyle: roomStyle,
-                                    surface: surface,
-                                  );
-                                }(),
-                                _ActivityGroupTimelineItem(
-                                  :final entries,
-                                  :final showSpeakerHeader,
-                                ) =>
-                                  ActivityStepGroupCard(
-                                    key: ValueKey<String>(
-                                      'activity-group-${entries.first.id}',
-                                    ),
-                                    entries: entries,
-                                    showSpeakerHeader: showSpeakerHeader,
-                                    fallbackSpeakerLabel: fallbackSpeakerLabel,
-                                    onTapLink: (url, _) =>
-                                        unawaited(_openExternalUrl(url)),
-                                  ),
-                                _RoomActionGroupTimelineItem(:final entries) =>
-                                  RoomActionStatusPill(
-                                    key: ValueKey<String>(
-                                      'room-action-group-${entries.first.id}',
-                                    ),
-                                    entries: entries,
-                                    roomStyle: roomStyle,
-                                    pendingApprovalToolCallIds:
-                                        pendingApprovalToolCallIds,
-                                    pendingApprovalNames: pendingApprovalNames,
-                                  ),
-                                _BranchStripTimelineItem(
-                                  :final anchorEntryId,
-                                  :final branches,
-                                  :final isOrphan,
-                                ) =>
-                                  InlineAnchorBranchStrip(
-                                    key: ValueKey<String>(
-                                      'branch-strip-host-${anchorEntryId.isEmpty ? 'orphan' : anchorEntryId}',
-                                    ),
-                                    anchorEntryId: anchorEntryId,
-                                    branches: branches,
-                                    allEntries: allEntries,
-                                    replyTargetBranchId: replyBranch?.branchId,
-                                    busy: _branchActionInFlight,
-                                    isOrphan: isOrphan,
-                                    showChainOfThought: showChainOfThought,
-                                    attachmentsForEntry: (entryId) => widget
-                                        .controller
-                                        .entryAttachments(
-                                          widget.nodeId,
-                                          widget.sessionId,
-                                          entryId,
-                                        ),
-                                    onToggleReplyTarget: (branch) {
-                                      setState(() {
-                                        _replyBranchId = branch?.branchId;
-                                        if (branch != null) {
-                                          _armedFanout = null;
-                                        }
-                                      });
-                                      if (branch != null) {
-                                        _composerFocusNode.requestFocus();
-                                      }
-                                    },
-                                    onLandBranch: (b) =>
-                                        unawaited(_handleLandBranch(b)),
-                                    onPruneBranch: (b) =>
-                                        unawaited(_handlePruneBranch(b)),
-                                    onCancelBranch: (b) =>
-                                        unawaited(_handleCancelBranch(b)),
-                                    onTapLink: (url, _) =>
-                                        unawaited(_openExternalUrl(url)),
-                                  ),
-                                _ChildCompletionTimelineItem(:final notice) =>
-                                  ChildCompletionPortalChip(
-                                    notice: notice,
-                                    controller: widget.controller,
-                                    currentNodeId: widget.nodeId,
-                                    currentSessionId: widget.sessionId,
-                                  ),
-                              };
-                            },
-                          ),
-                          ),
+                          child: timelineViewport,
                         ),
                       ),
                     ),
+                  ),
+                // Layer 1.5: Tactile bottom overscroll whisper peek for active
+                // Room Mode chats (0 dp at rest, zero idle tickers).
+                if (nextPeekEnabled)
+                  _buildRoomWhisperPeekBand(
+                    roomStyle: roomStyle,
+                    mainlineCount: mainlineEntries.length,
+                    latestEntryId: latestEntryId,
+                    dockHeight: _dockHeight,
                   ),
                 // Layer 2: Scroll-to-bottom floating orb hovering above dock.
                 // Driven by _atBottomNotifier so crossing offset < 72 never

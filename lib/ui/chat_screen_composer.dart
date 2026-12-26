@@ -34,7 +34,6 @@ extension _ChatScreenComposer on _ChatScreenState {
       isRoomMode: isRoomMode,
       roomStyle: roomStyle,
     );
-    final disableAnimations = MediaQuery.disableAnimationsOf(context);
 
     final hintText = inShellMode
         ? (shellMode == PdaComposerShellMode.localOnly
@@ -82,13 +81,13 @@ extension _ChatScreenComposer on _ChatScreenState {
         : const <QuotedPromptSegment>[];
     final hasQuotedContext = pendingQuoteSegments.isNotEmpty;
 
-    Widget buildPendingQuotePill() => Padding(
+    Widget buildPendingQuotePill() => KeyedSubtree(
       key: const ValueKey<String>('composer-quoted-context-pill'),
-      padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
       child: QuotedContextPill(
         segments: pendingQuoteSegments,
         isRoomMode: isRoomMode,
         roomStyle: roomStyle,
+        allowVerticalScrollCoexistence: true,
         onDismiss: () => _updateState(() {
           _quotedSnippet = null;
         }),
@@ -117,30 +116,16 @@ extension _ChatScreenComposer on _ChatScreenState {
           padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
           child: _buildArmedFanoutStrip(colors, armedFanout, currentAgentId),
         ),
-      if (disableAnimations)
-        if (hasQuotedContext) buildPendingQuotePill() else const SizedBox.shrink()
-      else
-        AnimatedSize(
-          duration: const Duration(milliseconds: 240),
-          curve: roomStyle.transitionCurve,
-          alignment: Alignment.bottomCenter,
-          clipBehavior: Clip.none,
-          child: AnimatedSwitcher(
-            duration: const Duration(milliseconds: 200),
-            switchInCurve: roomStyle.transitionCurve,
-            switchOutCurve: roomStyle.transitionCurve,
-            child: hasQuotedContext
-                ? buildPendingQuotePill()
-                : const SizedBox.shrink(),
-          ),
-        ),
     ];
+
+    final quotedContextSlot = hasQuotedContext ? buildPendingQuotePill() : null;
 
     final attachmentStripSlot = (!inSideBranch && _pendingAttachments.isNotEmpty)
         ? ComposerAttachmentStrip(
             attachments: _pendingAttachments,
             onRemove: _removePendingAttachment,
             onRetry: isLocal ? null : _retryPendingAttachment,
+            scrollable: false,
           )
         : null;
 
@@ -195,6 +180,7 @@ extension _ChatScreenComposer on _ChatScreenState {
           isDropTargetArmed: isDropArmed,
           dropTargetHint: dropHint,
           swallowPulseEpoch: _composerSwallowEpoch,
+          quotedContextSlot: quotedContextSlot,
           attachmentStripSlot: attachmentStripSlot,
           topAccessorySlots: accessories,
           singularitySlot: singularitySlot,
@@ -414,7 +400,13 @@ extension _ChatScreenComposer on _ChatScreenState {
         final targetValue = bypass
             ? _ChatScreenState._kBypassPermissionsValue
             : (fallbackNonBypass?.value ?? 'default');
-        unawaited(_applyConfigOption(modeOption, targetValue));
+        unawaited(
+          _applyConfigOption(
+            modeOption,
+            targetValue,
+            deferDispatch: const Duration(milliseconds: 260),
+          ),
+        );
       },
       onCompact: () {
         _settingsOpenNotifier.value = false;

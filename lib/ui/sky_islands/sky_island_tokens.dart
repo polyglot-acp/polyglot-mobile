@@ -95,8 +95,8 @@ final class SkyIslandPalette {
     surfaceBase: Color(0xFF151412),
     surfaceRecessed: Color(0xFF07090D),
     surfaceBackFace: Color(0xFF0A0D12),
-    surfaceRoom: Color(0xFF1A1510),
-    surfaceStudio: Color(0xFF0E1523),
+    surfaceRoom: Color(0xFF1D1711),
+    surfaceStudio: Color(0xFF0F1624),
     surfaceSettings: Color(0xFF12161D),
     inkPrimary: Color(0xFFE4DFD7),
     inkSecondary: Color(0xFF9E988F),
@@ -117,14 +117,14 @@ final class SkyIslandPalette {
     surfaceBase: Color(0xFFFBF9F5),
     surfaceRecessed: Color(0xFFEBE4D8),
     surfaceBackFace: Color(0xFFE6DFD2),
-    surfaceRoom: Color(0xFFF8F3EA),
-    surfaceStudio: Color(0xFFEFF4FB),
+    surfaceRoom: Color(0xFFF9F2E4),
+    surfaceStudio: Color(0xFFEBF1FA),
     surfaceSettings: Color(0xFFF2F5F8),
     inkPrimary: Color(0xFF231F1B),
     inkSecondary: Color(0xFF5C554C),
     inkMuted: Color(0xFF7A7268),
     hairline: Color(0x24231F1B),
-    roomAccent: Color(0xFF9C6F3F),
+    roomAccent: Color(0xFFB87D38),
     studioAccent: Color(0xFF2F63B8),
     settingsAccent: Color(0xFF3E6F88),
     confirmAccent: Color(0xFF3E6A9A),
@@ -182,6 +182,16 @@ final class SkyIslandPalette {
   final Color shadowColor;
 
   bool get isDark => brightness == Brightness.dark;
+
+  /// Whisper-subtle mode-tinted glass base (`~5%` cool mist tint in Studio vs
+  /// `~6.5%` warm cream-amber tint in Room) preserving neutral light hairlines.
+  Color frostedIslandBase({required bool isRoomMode}) {
+    final tint = isRoomMode ? roomAccent : studioAccent;
+    final blend = isRoomMode
+        ? (isDark ? 0.07 : 0.065)
+        : (isDark ? 0.06 : 0.05);
+    return Color.lerp(surfaceBase, tint, blend) ?? surfaceBase;
+  }
 }
 
 /// Closed Visual, Geometry, Typography & Motion Token contract for Sky Islands
@@ -276,13 +286,13 @@ abstract final class SkyIslandTokens {
   static const double minInnerRadius = 4.0;
   static const double radiusShardCleaved = 6.0;
   static const double radiusShardOuter = 13.0;
-  static const double radiusStudioRest = 20.0;
+  static const double radiusStudioRest = 18.0;
   static const double radiusSettingsPreview = 18.0;
   static const double radiusPocket = 14.0;
   static const double radiusStandard = 15.0;
   static const double radiusHero = 16.0;
-  static const double radiusRoomRest = 22.0;
-  static const double radiusRoomMorph = 22.0;
+  static const double radiusRoomRest = 24.0;
+  static const double radiusRoomMorph = 24.0;
   static const double radiusMicroDot = 1.5;
 
   /// Canonical nested corner radius formula: `R_outer = R_inner + padding`.
@@ -618,8 +628,36 @@ abstract final class SkyIslandTokens {
   static const double composerHorizontalMargin = 14.0;
   static const double composerMinHeight = 48.0;
   static const double composerRoomRadius = 24.0;
-  static const double composerStudioRadius = 22.0;
+  static const double composerStudioRadius = 18.0;
   static const double composerChipRadius = 12.0;
+  static const double preComposerTrayMaxHeightFraction = 0.45;
+  static const double preComposerTrayMaxHeightCeiling = 460.0;
+
+  /// Caps vertically stacked pre-composer trays (session refs, quotes, voice
+  /// clips, attachments) at `<= 45%` of available height so 8+ attached chips
+  /// never bury the feed or push the composer offscreen.
+  static double preComposerTrayMaxHeight(double availableHeight) =>
+      (availableHeight * preComposerTrayMaxHeightFraction).clamp(
+        0.0,
+        preComposerTrayMaxHeightCeiling,
+      );
+
+  /// Computes the pre-composer tray height cap from the remaining visible
+  /// viewport above the soft keyboard (`size.height - viewInsets.bottom`).
+  ///
+  /// Reads the enclosing [Scaffold]'s ancestor [MediaQuery] when mounted inside
+  /// a [Scaffold] (since `Scaffold` removes `viewInsets.bottom` from its body's
+  /// descendant `MediaQuery` while leaving `size.height` unchanged).
+  static double preComposerTrayMaxHeightFor(BuildContext context) {
+    final scaffoldContext = Scaffold.maybeOf(context)?.context;
+    final media = MediaQuery.of(scaffoldContext ?? context);
+    final availableHeight =
+        (media.size.height - media.viewInsets.bottom).clamp(
+          0.0,
+          double.infinity,
+        );
+    return preComposerTrayMaxHeight(availableHeight);
+  }
   static const double composerPillRadius = 999.0;
   static const double composerRimTriggerBand = 12.0;
   static const double composerVoiceMaxHeight = 112.0;
@@ -702,6 +740,8 @@ abstract final class SkyIslandTokens {
 
   static const double tearOffChipEngagePx = 10.0;
   static const double tearOffChipThresholdPx = 40.0;
+  static const double tearOffChipHorizontalThresholdPx = 44.0;
+  static const double tearOffChipHorizontalDominanceRatio = 1.4;
   static const double tearOffChipReattachPx = 32.0;
   static const double tearOffChipMaxPullPx = 72.0;
   static const double tearOffChipResistancePx = 64.0;

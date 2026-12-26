@@ -403,8 +403,9 @@ extension _ChatScreenTimeline on _ChatScreenState {
 
   Future<void> _applyConfigOption(
     HubRemoteConfigOption opt,
-    String value,
-  ) async {
+    String value, {
+    Duration deferDispatch = Duration.zero,
+  }) async {
     _setNotifier(
       _optimisticConfigNotifier,
       Map<String, String>.unmodifiable(<String, String>{
@@ -412,6 +413,44 @@ extension _ChatScreenTimeline on _ChatScreenState {
         opt.id: value,
       }),
     );
+    final superseded = _deferredConfigTimers.remove(opt.id);
+    if (superseded != null) {
+      superseded.timer.cancel();
+      if (!superseded.completer.isCompleted) {
+        superseded.completer.complete();
+      }
+    }
+    if (deferDispatch > Duration.zero &&
+        mounted &&
+        !MediaQuery.disableAnimationsOf(context)) {
+      final completer = Completer<void>();
+      final timer = Timer(deferDispatch, () {
+        _deferredConfigTimers.remove(opt.id);
+        if (!mounted) {
+          if (!completer.isCompleted) completer.complete();
+          return;
+        }
+        unawaited(
+          _dispatchConfigOption(opt, value).whenComplete(() {
+            if (!completer.isCompleted) completer.complete();
+          }),
+        );
+      });
+      _deferredConfigTimers[opt.id] = (
+        timer: timer,
+        completer: completer,
+        opt: opt,
+        value: value,
+      );
+      return completer.future;
+    }
+    await _dispatchConfigOption(opt, value);
+  }
+
+  Future<void> _dispatchConfigOption(
+    HubRemoteConfigOption opt,
+    String value,
+  ) async {
     try {
       await widget.controller.setSessionConfig(
         nodeId: widget.nodeId,
@@ -433,6 +472,32 @@ extension _ChatScreenTimeline on _ChatScreenState {
           SnackBar(content: Text('Failed to update ${opt.name}: $err')),
         );
       }
+    }
+  }
+
+  void _flushDeferredConfigWrites({
+    required PdaController controller,
+    required String nodeId,
+    required String sessionId,
+  }) {
+    if (_deferredConfigTimers.isEmpty) return;
+    final pending = _deferredConfigTimers.values.toList(growable: false);
+    _deferredConfigTimers.clear();
+    for (final entry in pending) {
+      entry.timer.cancel();
+      if (!entry.completer.isCompleted) {
+        entry.completer.complete();
+      }
+      unawaited(
+        controller
+            .setSessionConfig(
+              nodeId: nodeId,
+              sessionId: sessionId,
+              configId: entry.opt.id,
+              value: entry.value,
+            )
+            .catchError((_) {}),
+      );
     }
   }
 
