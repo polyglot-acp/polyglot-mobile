@@ -85,7 +85,10 @@ final class _SkyIslandTopCrownState extends State<SkyIslandTopCrown> {
   Widget build(BuildContext context) {
     final topInset = MediaQuery.paddingOf(context).top;
     final disableAnimations = MediaQuery.disableAnimationsOf(context);
-    final scrimHeight = topInset + kSkyIslandTopCrownBaseHeight + 18.0;
+    final scrimHeight = topInset + SkyIslandTokens.headerStatusBarScrimBleed;
+    final midStop = topInset > 0.0
+        ? (topInset / scrimHeight).clamp(0.45, 0.80)
+        : 0.50;
     final sideOpacity = _arcActive ? 0.0 : 1.0;
 
     return Stack(
@@ -98,6 +101,7 @@ final class _SkyIslandTopCrownState extends State<SkyIslandTopCrown> {
           height: scrimHeight,
           child: IgnorePointer(
             child: DecoratedBox(
+              key: const ValueKey<String>('sky-top-crown-status-scrim'),
               decoration: BoxDecoration(
                 gradient: LinearGradient(
                   begin: Alignment.topCenter,
@@ -111,7 +115,7 @@ final class _SkyIslandTopCrownState extends State<SkyIslandTopCrown> {
                     ),
                     widget.surface.paperBackground.withValues(alpha: 0.0),
                   ],
-                  stops: const <double>[0.0, 0.56, 1.0],
+                  stops: <double>[0.0, midStop, 1.0],
                 ),
               ),
             ),

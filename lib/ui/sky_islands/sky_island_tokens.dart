@@ -273,13 +273,13 @@ abstract final class SkyIslandTokens {
   static const double minInnerRadius = 4.0;
   static const double radiusShardCleaved = 6.0;
   static const double radiusShardOuter = 13.0;
-  static const double radiusStudioRest = 6.0;
-  static const double radiusSettingsPreview = 12.0;
+  static const double radiusStudioRest = 20.0;
+  static const double radiusSettingsPreview = 18.0;
   static const double radiusPocket = 14.0;
   static const double radiusStandard = 15.0;
   static const double radiusHero = 16.0;
-  static const double radiusRoomRest = 16.0;
-  static const double radiusRoomMorph = 19.0;
+  static const double radiusRoomRest = 22.0;
+  static const double radiusRoomMorph = 22.0;
   static const double radiusMicroDot = 1.5;
 
   /// Canonical nested corner radius formula: `R_outer = R_inner + padding`.
@@ -341,29 +341,39 @@ abstract final class SkyIslandTokens {
   static const double surfaceOpacityElevated = 0.92;
   static const double surfaceOpacityBottomBoost = 0.05;
 
-  /// Airy translucent chrome opacities for the Top Crown & Solo Bottom Island
-  /// (Baton 1): smoked obsidian (`~0.60`) in dark mode and frosted mineral
-  /// (`~0.70`) in light mode at rest, firming smoothly to `~0.90` on focus,
-  /// active interaction, or open constellation.
-  static const double surfaceOpacityCrownDark = 0.60;
-  static const double surfaceOpacityCrownLight = 0.70;
-  static const double surfaceOpacityActive = 0.90;
+  /// Backdrop blur sigma applied strictly to the two static frosted chrome
+  /// islands (Top Crown & Bottom Composer/Omnibar). Settings tiles and feed
+  /// cards remain zero-blur (`0.0`) for 120Hz headroom.
+  static const double frostedBlurSigmaChrome = 15.0;
 
-  /// Soft scrim ceilings for the floating header & bottom composer fade.
-  static const double headerScrimAlphaTop = 0.62;
-  static const double headerScrimAlphaMid = 0.34;
+  /// Airy liquid-frosted chrome opacities for the Top Crown & Bottom Lone
+  /// Island: smoked obsidian (`0.60 -> 0.80`) in dark mode and airy mineral
+  /// glass (`0.72 -> 0.84`) in light mode.
+  static const double surfaceOpacityCrownDark = 0.60;
+  static const double surfaceOpacityCrownLight = 0.72;
+  static const double surfaceOpacityActiveDark = 0.80;
+  static const double surfaceOpacityActiveLight = 0.84;
+
+  /// Status-bar protection top scrim (`0 .. topInset + 14dp`) and bottom
+  /// composer fade ceilings.
+  static const double headerScrimAlphaTop = 0.98;
+  static const double headerScrimAlphaMid = 0.82;
+  static const double headerStatusBarScrimBleed = 14.0;
   static const double composerScrimAlphaMid = 0.38;
   static const double composerScrimAlphaBottom = 0.62;
 
-  /// Resolves translucent chrome opacity for [brightness] and [active] state.
+  /// Resolves frosted chrome opacity for [brightness] and [active] state.
   static double translucentChromeOpacity(
     Brightness brightness, {
     required bool active,
-  }) => active
-      ? surfaceOpacityActive
-      : (brightness == Brightness.dark
-            ? surfaceOpacityCrownDark
-            : surfaceOpacityCrownLight);
+  }) => brightness == Brightness.dark
+      ? (active ? surfaceOpacityActiveDark : surfaceOpacityCrownDark)
+      : (active ? surfaceOpacityActiveLight : surfaceOpacityCrownLight);
+
+  /// Light-mode modern frosted glass hairline & top specular constants.
+  static const double lightGlassHairlineWidth = 0.75;
+  static const Color lightGlassHairlineColor = Color(0x14000000);
+  static const double lightGlassTopSpecularAlpha = 0.72;
 
   static const double bevelCrestWidth = 0.85;
   static const double rimWidthSubtle = 0.85;
@@ -412,13 +422,52 @@ abstract final class SkyIslandTokens {
   static const double strokeActive = 1.4;
   static const double strokeHalo = 3.5;
 
-  /// Elevation specs for the 4 [SkyIslandAltitude] tiers, tuned for both
-  /// darkroom obsidian and warm lightroom clarity.
+  /// Elevation specs for the 4 [SkyIslandAltitude] tiers, tuned for smoked
+  /// obsidian dark mode and diffused neutral ambient shadows in light mode.
   static SkyIslandElevationSpec elevationFor(
     SkyIslandAltitude altitude, {
     Brightness brightness = Brightness.dark,
   }) {
-    final lightScale = brightness == Brightness.light ? 0.32 : 1.0;
+    if (brightness == Brightness.light) {
+      return switch (altitude) {
+        SkyIslandAltitude.canvas => const SkyIslandElevationSpec(
+          farOffsetY: 0.0,
+          farBlur: 0.0,
+          farSpread: 0.0,
+          farAlpha: 0.0,
+          nearOffsetY: 0.0,
+          nearBlur: 0.0,
+          nearAlpha: 0.0,
+        ),
+        SkyIslandAltitude.anchoredChrome => const SkyIslandElevationSpec(
+          farOffsetY: 8.0,
+          farBlur: 18.0,
+          farSpread: 0.0,
+          farAlpha: 0.06,
+          nearOffsetY: 2.0,
+          nearBlur: 6.0,
+          nearAlpha: 0.03,
+        ),
+        SkyIslandAltitude.ephemeralFocus => const SkyIslandElevationSpec(
+          farOffsetY: 10.0,
+          farBlur: 22.0,
+          farSpread: 0.0,
+          farAlpha: 0.08,
+          nearOffsetY: 3.0,
+          nearBlur: 8.0,
+          nearAlpha: 0.04,
+        ),
+        SkyIslandAltitude.orbital => const SkyIslandElevationSpec(
+          farOffsetY: 14.0,
+          farBlur: 26.0,
+          farSpread: 0.0,
+          farAlpha: 0.10,
+          nearOffsetY: 4.0,
+          nearBlur: 10.0,
+          nearAlpha: 0.05,
+        ),
+      };
+    }
     return switch (altitude) {
       SkyIslandAltitude.canvas => const SkyIslandElevationSpec(
         farOffsetY: 0.0,
@@ -429,32 +478,32 @@ abstract final class SkyIslandTokens {
         nearBlur: 0.0,
         nearAlpha: 0.0,
       ),
-      SkyIslandAltitude.anchoredChrome => SkyIslandElevationSpec(
+      SkyIslandAltitude.anchoredChrome => const SkyIslandElevationSpec(
         farOffsetY: 14.0,
         farBlur: 24.0,
         farSpread: -4.0,
-        farAlpha: 0.48 * lightScale,
+        farAlpha: 0.48,
         nearOffsetY: 4.0,
         nearBlur: 8.0,
-        nearAlpha: 0.26 * lightScale,
+        nearAlpha: 0.26,
       ),
-      SkyIslandAltitude.ephemeralFocus => SkyIslandElevationSpec(
+      SkyIslandAltitude.ephemeralFocus => const SkyIslandElevationSpec(
         farOffsetY: 18.0,
         farBlur: 32.0,
         farSpread: -4.0,
-        farAlpha: 0.56 * lightScale,
+        farAlpha: 0.56,
         nearOffsetY: 5.0,
         nearBlur: 10.0,
-        nearAlpha: 0.30 * lightScale,
+        nearAlpha: 0.30,
       ),
-      SkyIslandAltitude.orbital => SkyIslandElevationSpec(
+      SkyIslandAltitude.orbital => const SkyIslandElevationSpec(
         farOffsetY: 22.0,
         farBlur: 38.0,
         farSpread: -4.0,
-        farAlpha: 0.62 * lightScale,
+        farAlpha: 0.62,
         nearOffsetY: 6.0,
         nearBlur: 12.0,
-        nearAlpha: 0.34 * lightScale,
+        nearAlpha: 0.34,
       ),
     };
   }
@@ -566,11 +615,13 @@ abstract final class SkyIslandTokens {
   static const double composerHorizontalMargin = 14.0;
   static const double composerMinHeight = 48.0;
   static const double composerRoomRadius = 24.0;
-  static const double composerStudioRadius = 8.0;
+  static const double composerStudioRadius = 22.0;
   static const double composerChipRadius = 12.0;
   static const double composerPillRadius = 999.0;
   static const double composerRimTriggerBand = 12.0;
-  static const double composerVoiceWaveHeight = 32.0;
+  static const double composerVoiceMaxHeight = 112.0;
+  static const double composerAcousticHaloMinExpand = 2.0;
+  static const double composerAcousticHaloMaxExpand = 10.0;
   static const double composerStopPebbleSize = 36.0;
   static const double composerStopPebbleHitTarget = 44.0;
   static const double composerStopPebbleRadius = 18.0;
@@ -593,6 +644,9 @@ abstract final class SkyIslandTokens {
 
   static const Duration composerVoiceLongPressDuration = Duration(
     milliseconds: 160,
+  );
+  static const Duration composerAcousticHaloSmoothDuration = Duration(
+    milliseconds: 180,
   );
   static const Duration composerSurfaceMorphDuration = Duration(
     milliseconds: 190,

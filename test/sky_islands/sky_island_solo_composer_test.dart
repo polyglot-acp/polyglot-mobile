@@ -13,6 +13,7 @@ import 'package:polyglot_mobile/state/pda_voice_models.dart';
 import 'package:polyglot_mobile/state/pda_voice_secret_store.dart';
 import 'package:polyglot_mobile/state/pda_voice_store.dart';
 import 'package:polyglot_mobile/ui/chat_screen.dart';
+import 'package:polyglot_mobile/ui/sky_islands/sky_island_settings_constellation.dart';
 import 'package:polyglot_mobile/ui/sky_islands/sky_island_solo_composer.dart';
 import 'package:polyglot_mobile/ui/sky_islands/sky_island_surface.dart';
 import 'package:polyglot_mobile/ui/sky_islands/sky_island_tokens.dart';
@@ -233,31 +234,148 @@ void main() {
         expect(islandSurface.radius, SkyIslandTokens.composerStudioRadius);
         expect(islandSurface.opacity, SkyIslandTokens.surfaceOpacityCrownDark);
 
-        // Top Crown rests at 0.60 dark and firms to 0.90 when SETTINGS opens.
+        // Top Crown rests at 0.60 dark and firms to 0.80 dark when SETTINGS opens.
         final crownSurfaceFinder = find.descendant(
           of: find.byType(ChatFloatingHeader),
           matching: find.byType(SkyIslandSurface),
         );
+        final crownSurface = tester.widget<SkyIslandSurface>(crownSurfaceFinder);
+        expect(crownSurface.opacity, SkyIslandTokens.surfaceOpacityCrownDark);
         expect(
-          tester.widget<SkyIslandSurface>(crownSurfaceFinder).opacity,
-          SkyIslandTokens.surfaceOpacityCrownDark,
+          crownSurface.frostedBlurSigma,
+          SkyIslandTokens.frostedBlurSigmaChrome,
         );
+        expect(
+          islandSurface.frostedBlurSigma,
+          SkyIslandTokens.frostedBlurSigmaChrome,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(ChatFloatingHeader),
+            matching: find.byType(BackdropFilter),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey<String>('solo-composer-island')),
+            matching: find.byType(BackdropFilter),
+          ),
+          findsOneWidget,
+        );
+
         await tester.tap(
           find.byKey(const ValueKey<String>('chat-top-arc-dial')),
         );
         await tester.pumpAndSettle();
         expect(
           tester.widget<SkyIslandSurface>(crownSurfaceFinder).opacity,
-          SkyIslandTokens.surfaceOpacityActive,
+          SkyIslandTokens.surfaceOpacityActiveDark,
+        );
+        // Settings Constellation tiles stay zero-blur 120Hz (no BackdropFilter).
+        expect(
+          find.descendant(
+            of: find.byType(SkyIslandSettingsConstellation),
+            matching: find.byType(BackdropFilter),
+          ),
+          findsNothing,
         );
 
-        // Switch to Room mode -> capsule radius (23dp).
+        // Switch to Room mode -> capsule radius (24dp).
         await rig.controller.setUiMode(PdaSettings.uiModeRoom);
         await tester.pumpAndSettle();
         final roomIsland = tester.widget<SkyIslandSurface>(
           find.byKey(const ValueKey<String>('solo-composer-island')),
         );
         expect(roomIsland.radius, SkyIslandTokens.composerRoomRadius);
+      },
+    );
+
+    testWidgets(
+      'Light mode uses neutral frosted glass hairline, zero dark underside lip, and status-bar scrim protecting topInset + 14dp',
+      (tester) async {
+        useNarrowPhoneViewport(tester);
+        final rig = await _createSoloRig(sessionId: 'sess-light-glass');
+        addTearDown(() {
+          PaintingBinding.instance.imageCache.clear();
+          rig.controller.dispose();
+          rig.bridge.dispose();
+          rig.harness.dispose();
+          if (rig.dir.existsSync()) {
+            try {
+              rig.dir.deleteSync(recursive: true);
+            } on FileSystemException {
+              // Ignore transient Windows file lock during test temp cleanup.
+            }
+          }
+        });
+
+        await tester.pumpWidget(
+          _wrapSoloChatApp(
+            controller: rig.controller,
+            sessionId: 'sess-light-glass',
+            brightness: Brightness.light,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Inspect actual SkyIslandRimBevelPainter & exterior shadow painter on
+        // the frosted composer island (zero dark underside lip, exterior-cutout
+        // neutral diffused ambient shadows, zero accent glow behind BackdropFilter).
+        final composerCustomPaints = tester.widgetList<CustomPaint>(
+          find.descendant(
+            of: find.byKey(const ValueKey<String>('solo-composer-island')),
+            matching: find.byType(CustomPaint),
+          ),
+        );
+        final rimPainter = composerCustomPaints
+            .map((cp) => cp.foregroundPainter)
+            .whereType<SkyIslandRimBevelPainter>()
+            .single;
+        expect(rimPainter.rendersUndersideLip, isFalse);
+
+        final exteriorShadowPainter = composerCustomPaints
+            .map((cp) => cp.painter)
+            .whereType<SkyIslandFrostedExteriorShadowPainter>()
+            .single;
+        expect(exteriorShadowPainter.shadows, hasLength(2));
+        expect(
+          exteriorShadowPainter.shadows.first.blurRadius,
+          inInclusiveRange(18.0, 22.0),
+        );
+        expect(
+          exteriorShadowPainter.shadows.first.color.a,
+          inInclusiveRange(0.05, 0.09),
+        );
+        // Outer wrapper of frosted SkyIslandSurface must NOT paint a normal
+        // BoxDecoration shadow behind BackdropFilter.
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey<String>('solo-composer-island')),
+            matching: find.byWidgetPredicate(
+              (w) =>
+                  w is Container &&
+                  w.decoration is BoxDecoration &&
+                  ((w.decoration! as BoxDecoration).boxShadow?.isNotEmpty ??
+                      false),
+            ),
+          ),
+          findsNothing,
+        );
+
+        // Status-bar protection scrim covers topInset + 14dp.
+        final scrimFinder = find.byKey(
+          const ValueKey<String>('sky-top-crown-status-scrim'),
+        );
+        expect(scrimFinder, findsOneWidget);
+        final topInset = MediaQuery.paddingOf(
+          tester.element(scrimFinder),
+        ).top;
+        expect(topInset, greaterThan(0.0));
+        expect(
+          tester.getSize(scrimFinder).height,
+          closeTo(topInset + SkyIslandTokens.headerStatusBarScrimBleed, 0.5),
+        );
       },
     );
 
@@ -490,18 +608,34 @@ void main() {
           const ValueKey<String>('solo-composer-island'),
         );
 
-        // 1. Lift draft mid-air -> clears composer & parks floating workspace capsule.
+        // 1. Lift draft mid-air -> clears composer, preserves focus (keyboard stays
+        //    stable with zero transparent blink), springs composer back smoothly,
+        //    and parks floating workspace capsule.
+        await tester.tap(fieldFinder);
         await tester.enterText(fieldFinder, 'Long architectural draft to park');
         await tester.pumpAndSettle();
+        final focusNode = tester.widget<TextField>(fieldFinder).focusNode!;
+        expect(focusNode.hasFocus, isTrue);
 
+        final composerState = tester.state<SkyIslandSoloComposerState>(
+          find.byType(SkyIslandSoloComposer),
+        );
+        var sawSmoothSpringOnLift = false;
         final lift1 = await tester.startGesture(tester.getCenter(islandFinder));
         for (var i = 0; i < 8; i++) {
           await lift1.moveBy(const Offset(0, -28));
           await tester.pump(const Duration(milliseconds: 16));
+          if (composerState.isReboundAnimatingForTesting) {
+            sawSmoothSpringOnLift = true;
+          }
         }
+        // Focus MUST remain active mid-drag and after handoff!
+        expect(focusNode.hasFocus, isTrue);
+        expect(sawSmoothSpringOnLift, isTrue);
         await lift1.up();
         await tester.pumpAndSettle();
 
+        expect(focusNode.hasFocus, isTrue);
         expect(tester.widget<TextField>(fieldFinder).controller?.text, isEmpty);
         expect(find.byType(FreeFloatingIslandCard), findsOneWidget);
 
@@ -596,6 +730,19 @@ void main() {
         expect(rig.bridge.startRecordingCalls, 1);
         expect(
           find.byKey(const ValueKey<String>('solo-composer-acoustic-ribbon')),
+          findsOneWidget,
+        );
+        // Exterior acoustic halo wraps the frosted island while recording, and
+        // interior quiet status copy + timer sit cleanly inside the island.
+        final halo = tester.widget<SkyIslandAcousticHalo>(
+          find.byKey(const ValueKey<String>('solo-composer-acoustic-halo')),
+        );
+        expect(halo.active, isTrue);
+        expect(
+          find.descendant(
+            of: islandFinder,
+            matching: find.byKey(const ValueKey<String>('voice-recorder-timer')),
+          ),
           findsOneWidget,
         );
 

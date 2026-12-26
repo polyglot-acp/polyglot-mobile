@@ -26,9 +26,10 @@ part 'home_omnibar_gestures.dart';
 
 /// Solo Translucent Home Omnibar Island (Baton 2).
 ///
-/// Shares identical visual geometry, translucency (`dark ~0.60 / light ~0.70`
-/// at rest -> `~0.90` active), and Studio chamfered-rect (`8dp`) vs Room
-/// capsule (`24dp`) morphology with `SkyIslandSoloComposer`:
+/// Shares identical frosted-glass geometry (`0.60 -> 0.80` dark /
+/// `0.72 -> 0.84` light with clipped `BackdropFilter`), sleek squircle (`22dp`)
+/// vs Room capsule (`24dp`) curvature, and exterior acoustic halo + in-island
+/// voice transcript UX with `SkyIslandSoloComposer`:
 /// - Anchored to active `(Node · Project)` or `General` subtly in placeholder.
 /// - Tap + type (or `160ms` border long-press voice) + send (`→` swipe right
 ///   or minimal tap fallback) -> immediately creates a fresh session and
@@ -300,10 +301,8 @@ final class HomeOmnibarState extends State<HomeOmnibar>
         widget.attachedSessionRefs.isNotEmpty;
 
     final innerContent = isRecording
-        ? SkyIslandAcousticRibbon(
+        ? SkyIslandVoiceTranscript(
             snapshot: widget.voiceSnapshot,
-            accentColor: recordingAccent,
-            rmsLevel: rms,
             isCancelArmed: widget.voiceSnapshot.inCancelZone,
             isHandsFree: isHandsFree,
             onSendVoice: widget.onVoiceSend,
@@ -325,20 +324,12 @@ final class HomeOmnibarState extends State<HomeOmnibar>
           widget.onToggleTargetConstellation(false);
         }
       },
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (isRecording)
-            IgnorePointer(
-              child: SkyIslandOpenSkyCaption(snapshot: widget.voiceSnapshot),
-            ),
-          SkyIslandSoloComposerDockHeightReporter(
-            onHeightChanged: widget.onHeightChanged,
-            child: Stack(
-              clipBehavior: Clip.none,
-              alignment: Alignment.bottomCenter,
-              children: [
+      child: SkyIslandSoloComposerDockHeightReporter(
+        onHeightChanged: widget.onHeightChanged,
+        child: Stack(
+          clipBehavior: Clip.none,
+          alignment: Alignment.bottomCenter,
+          children: [
                 Positioned.fill(
                   child: IgnorePointer(
                     child: DecoratedBox(
@@ -423,9 +414,11 @@ final class HomeOmnibarState extends State<HomeOmnibar>
                                   child: _buildLoneIsland(
                                     palette: palette,
                                     activeAccent: activeAccent,
+                                    recordingAccent: recordingAccent,
                                     islandRadius: islandRadius,
                                     engaged: engaged,
                                     isRecording: isRecording,
+                                    isHandsFree: isHandsFree,
                                     rms: rms,
                                     disableAnimations: disableAnimations,
                                     innerContent: innerContent,
@@ -464,9 +457,7 @@ final class HomeOmnibarState extends State<HomeOmnibar>
               ],
             ),
           ),
-        ],
-      ),
-    );
+        );
   }
 
   Widget _buildAttachedSessionChips({
@@ -634,13 +625,16 @@ final class HomeOmnibarState extends State<HomeOmnibar>
   Widget _buildLoneIsland({
     required SkyIslandPalette palette,
     required Color activeAccent,
+    required Color recordingAccent,
     required double islandRadius,
     required bool engaged,
     required bool isRecording,
+    required bool isHandsFree,
     required double rms,
     required bool disableAnimations,
     required Widget innerContent,
   }) {
+    final borderRadius = BorderRadius.circular(islandRadius);
     final opacity = SkyIslandTokens.translucentChromeOpacity(
       palette.brightness,
       active: engaged,
@@ -666,37 +660,48 @@ final class HomeOmnibarState extends State<HomeOmnibar>
         ? SkyIslandTokens.glowStrengthActive
         : SkyIslandTokens.glowStrengthOff;
 
-    final surfaceWidget = SkyIslandSurface(
-      key: const ValueKey<String>('home-omnibar-island'),
-      altitude: engaged
-          ? SkyIslandAltitude.ephemeralFocus
-          : SkyIslandAltitude.anchoredChrome,
-      radius: islandRadius,
-      baseColor: palette.surfaceBase,
-      accentColor: activeAccent,
-      rimStrength: rimStrength,
-      rimWidth: engaged
-          ? SkyIslandTokens.rimWidthActive
-          : SkyIslandTokens.rimWidthDefault,
-      skylightTint: engaged
-          ? SkyIslandTokens.skylightTintHero
-          : SkyIslandTokens.skylightTintDefault,
-      glowStrength: glowStrength,
-      opacity: opacity,
-      foregroundPainter: _HomeOmnibarDynamicRimPainter(
-        poseNotifier: _poseNotifier,
-        borderRadius: BorderRadius.circular(islandRadius),
-        palette: palette,
+    final surfaceWidget = SkyIslandAcousticHalo(
+      key: const ValueKey<String>('home-omnibar-acoustic-halo'),
+      active: isRecording,
+      borderRadius: borderRadius,
+      accentColor: recordingAccent,
+      rmsLevel: rms,
+      elapsedMs: widget.voiceSnapshot.elapsedMs,
+      isCancelArmed: widget.voiceSnapshot.inCancelZone,
+      isHandsFree: isHandsFree,
+      child: SkyIslandSurface(
+        key: const ValueKey<String>('home-omnibar-island'),
+        altitude: engaged
+            ? SkyIslandAltitude.ephemeralFocus
+            : SkyIslandAltitude.anchoredChrome,
+        radius: islandRadius,
+        baseColor: palette.surfaceBase,
         accentColor: activeAccent,
+        rimStrength: rimStrength,
+        rimWidth: engaged
+            ? SkyIslandTokens.rimWidthActive
+            : SkyIslandTokens.rimWidthDefault,
+        skylightTint: engaged
+            ? SkyIslandTokens.skylightTintHero
+            : SkyIslandTokens.skylightTintDefault,
+        glowStrength: glowStrength,
+        opacity: opacity,
+        frostedBlurSigma: SkyIslandTokens.frostedBlurSigmaChrome,
+        foregroundPainter: _HomeOmnibarDynamicRimPainter(
+          poseNotifier: _poseNotifier,
+          borderRadius: borderRadius,
+          palette: palette,
+          accentColor: activeAccent,
+        ),
+        child: disableAnimations
+            ? innerContent
+            : AnimatedSize(
+                duration: SkyIslandTokens.composerSurfaceMorphDuration,
+                curve: Curves.easeOutCubic,
+                alignment: Alignment.bottomCenter,
+                child: innerContent,
+              ),
       ),
-      child: disableAnimations
-          ? innerContent
-          : AnimatedSize(
-              duration: SkyIslandTokens.composerSurfaceMorphDuration,
-              curve: Curves.easeOutCubic,
-              alignment: Alignment.bottomCenter,
-              child: innerContent,
-            ),
     );
 
     return Semantics(

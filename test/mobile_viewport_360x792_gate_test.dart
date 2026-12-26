@@ -10,6 +10,7 @@ import 'package:polyglot_mobile/state/singularity_workspace_controller.dart';
 import 'package:polyglot_mobile/ui/chat_screen.dart';
 import 'package:polyglot_mobile/ui/nodes_sessions_screen.dart';
 import 'package:polyglot_mobile/ui/sky_islands/sky_island_solo_composer.dart';
+import 'package:polyglot_mobile/ui/sky_islands/sky_island_tokens.dart';
 import 'package:polyglot_mobile/ui/sky_islands/sky_island_top_crown.dart';
 import 'package:polyglot_mobile/ui/widgets/composer_intellisense.dart';
 import 'package:polyglot_mobile/ui/widgets/polyglot_surface_theme.dart';
@@ -329,8 +330,12 @@ void main() {
                       isLocked: true,
                       elapsedMs: 12000,
                       livePeaks: <int>[12, 48, 72, 36, 64, 80, 28, 52],
-                      confirmedText: 'Streaming voice transcript on ',
-                      interimStash: '360dp narrow viewport',
+                      confirmedText:
+                          'Streaming a longer multi-line voice transcript on a '
+                          '360dp narrow viewport so we verify maxHeight clamp, '
+                          'scrollable interior ASR isolation, bottom-right '
+                          'timer spacing, and exterior acoustic halo margins ',
+                      interimStash: 'without any viewport overflow or clipping',
                       sttConnected: true,
                     ),
                     isVoiceStarting: false,
@@ -356,11 +361,31 @@ void main() {
         expect(tester.takeException(), isNull);
 
         final dockRect = tester.getRect(find.byType(SkyIslandSoloComposer));
+        final islandRect = tester.getRect(
+          find.byKey(const ValueKey<String>('solo-composer-island')),
+        );
         expect(dockRect.left, greaterThanOrEqualTo(0));
         expect(dockRect.right, lessThanOrEqualTo(kNarrowPhoneViewport.width));
         expect(
           dockRect.bottom,
           lessThanOrEqualTo(kNarrowPhoneViewport.height - 24 + 1),
+        );
+        // Interior live ASR clamps cleanly at composerVoiceMaxHeight (112dp)
+        // and leaves horizontal room for the 10dp exterior acoustic halo.
+        expect(
+          islandRect.height,
+          lessThanOrEqualTo(SkyIslandTokens.composerVoiceMaxHeight + 1.0),
+        );
+        expect(
+          islandRect.left,
+          greaterThanOrEqualTo(SkyIslandTokens.composerAcousticHaloMaxExpand),
+        );
+        expect(
+          islandRect.right,
+          lessThanOrEqualTo(
+            kNarrowPhoneViewport.width -
+                SkyIslandTokens.composerAcousticHaloMaxExpand,
+          ),
         );
       },
     );

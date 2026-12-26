@@ -84,9 +84,6 @@ extension _ChatScreenWorkspace on _ChatScreenState {
     _settingsOpenNotifier.value = false;
     _fleetDrawerOpenNotifier.value = false;
     _composerController.clear();
-    if (_composerFocusNode.hasFocus) {
-      _composerFocusNode.unfocus();
-    }
     unawaited(HapticFeedback.mediumImpact());
   }
 

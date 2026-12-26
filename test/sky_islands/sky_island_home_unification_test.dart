@@ -12,6 +12,7 @@ import 'package:polyglot_mobile/state/pda_voice_store.dart';
 import 'package:polyglot_mobile/state/singularity_workspace_controller.dart';
 import 'package:polyglot_mobile/ui/chat_screen.dart';
 import 'package:polyglot_mobile/ui/nodes_sessions_screen.dart';
+import 'package:polyglot_mobile/ui/sky_islands/sky_island_solo_composer.dart';
 import 'package:polyglot_mobile/ui/sky_islands/sky_island_surface.dart';
 import 'package:polyglot_mobile/ui/sky_islands/sky_island_tokens.dart';
 import 'package:polyglot_mobile/ui/sky_islands/sky_island_top_crown.dart';
@@ -249,8 +250,30 @@ void main() {
           find.byKey(const ValueKey<String>('home-omnibar-island')),
         );
         expect(crownSurface.opacity, SkyIslandTokens.surfaceOpacityCrownDark);
+        expect(
+          crownSurface.frostedBlurSigma,
+          SkyIslandTokens.frostedBlurSigmaChrome,
+        );
         expect(omnibarSurface.opacity, SkyIslandTokens.surfaceOpacityCrownDark);
+        expect(
+          omnibarSurface.frostedBlurSigma,
+          SkyIslandTokens.frostedBlurSigmaChrome,
+        );
         expect(omnibarSurface.radius, SkyIslandTokens.composerStudioRadius);
+        expect(
+          find.descendant(
+            of: find.byType(SkyIslandTopCrown),
+            matching: find.byType(BackdropFilter),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey<String>('home-omnibar-island')),
+            matching: find.byType(BackdropFilter),
+          ),
+          findsOneWidget,
+        );
 
         // Only Alive sessions (Needs-Approval / Pinned) elevate into SkyIslandSurface; regular history stays frameless.
         expect(
@@ -321,6 +344,16 @@ void main() {
         expect(
           find.byKey(const ValueKey<String>('home-buoy-app-update')),
           findsOneWidget,
+        );
+        // Home Settings Constellation tiles remain zero-blur 120Hz.
+        expect(
+          find.descendant(
+            of: find.byKey(
+              const ValueKey<String>('home-settings-constellation-overlay'),
+            ),
+            matching: find.byType(BackdropFilter),
+          ),
+          findsNothing,
         );
 
         // Open Projects overlay -> Phone local is add-only (no rename/remove buttons), Desktop exposes rename/remove.
@@ -501,14 +534,30 @@ void main() {
           findsNothing,
         );
 
-        // 3. Border long-press activates acoustic ribbon; slide left cancels cleanly without creating a session.
-        final islandRect = tester.getRect(
-          find.byKey(const ValueKey<String>('home-omnibar-island')),
+        // 3. Border long-press activates exterior acoustic halo + interior voice transcript; slide left cancels cleanly without creating a session.
+        final omnibarIslandFinder = find.byKey(
+          const ValueKey<String>('home-omnibar-island'),
         );
+        final islandRect = tester.getRect(omnibarIslandFinder);
         final borderStart = Offset(islandRect.center.dx, islandRect.top + 4.0);
         final voiceGesture = await tester.startGesture(borderStart);
         await tester.pump(const Duration(milliseconds: 220));
         expect(rig.bridge.startRecordingCalls, 1);
+        expect(
+          tester
+              .widget<SkyIslandAcousticHalo>(
+                find.byKey(const ValueKey<String>('home-omnibar-acoustic-halo')),
+              )
+              .active,
+          isTrue,
+        );
+        expect(
+          find.descendant(
+            of: omnibarIslandFinder,
+            matching: find.byKey(const ValueKey<String>('voice-recorder-timer')),
+          ),
+          findsOneWidget,
+        );
         await voiceGesture.moveBy(const Offset(-110, 0));
         await tester.pump(const Duration(milliseconds: 80));
         await voiceGesture.up();

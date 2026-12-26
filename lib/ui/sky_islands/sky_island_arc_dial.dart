@@ -574,6 +574,7 @@ final class SkyIslandTopArcDialState extends State<SkyIslandTopArcDial>
                       palette.brightness,
                       active: _dialActive || widget.isSettingsOpen,
                     ),
+                    frostedBlurSigma: SkyIslandTokens.frostedBlurSigmaChrome,
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [

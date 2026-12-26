@@ -210,7 +210,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(
           tester.widget<SkyIslandSurface>(islandFinder).opacity,
-          SkyIslandTokens.surfaceOpacityActive,
+          SkyIslandTokens.surfaceOpacityActiveDark,
         );
         expect(
           find.byKey(const ValueKey<String>('solo-composer-send-glyph')),
@@ -231,13 +231,14 @@ void main() {
         await tester.tap(stopPebble);
         expect(stopped, 1);
 
-        // 4. Recording state: acoustic ribbon replaces typing row cleanly in place.
+        // 4. Recording state: exterior acoustic halo + interior live ASR replace
+        //    typing row cleanly inside the frosted island (zero floating caption).
         isRunning = false;
         snapshot = const PdaVoiceRecordingSnapshot(
           isRecording: true,
           elapsedMs: 4000,
           confirmedText: 'Checking live ',
-          interimStash: 'waveform',
+          interimStash: 'transcript',
           sttConnected: true,
           livePeaks: <int>[25, 65, 85, 72],
         );
@@ -248,13 +249,48 @@ void main() {
           find.byKey(const ValueKey<String>('solo-composer-acoustic-ribbon')),
           findsOneWidget,
         );
+        expect(
+          tester
+              .widget<SkyIslandAcousticHalo>(
+                find.byKey(
+                  const ValueKey<String>('solo-composer-acoustic-halo'),
+                ),
+              )
+              .active,
+          isTrue,
+        );
         expect(find.text('00:04'), findsOneWidget);
+        // Live ASR caption lives strictly INSIDE the frosted composer island!
+        expect(
+          find.descendant(
+            of: islandFinder,
+            matching: find.byKey(
+              const ValueKey<String>('voice-recorder-live-caption'),
+            ),
+          ),
+          findsOneWidget,
+        );
         expect(
           find.byKey(const ValueKey<String>('voice-recorder-live-caption')),
           findsOneWidget,
         );
         expect(find.byType(OutlinedButton), findsNothing);
         expect(find.byType(FilledButton), findsNothing);
+
+        // Empty-transcript recording shows quiet minimal status copy inside island.
+        snapshot = const PdaVoiceRecordingSnapshot(
+          isRecording: true,
+          elapsedMs: 2000,
+          sttConnected: false,
+          livePeaks: <int>[18, 30],
+        );
+        await tester.pumpWidget(buildHarness());
+        await tester.pump(const Duration(milliseconds: 60));
+        expect(find.text('Direct audio…'), findsOneWidget);
+        snapshot = snapshot.copyWith(sttConnected: true);
+        await tester.pumpWidget(buildHarness());
+        await tester.pump(const Duration(milliseconds: 60));
+        expect(find.text('Listening…'), findsOneWidget);
 
         // Locked hands-free gestures: swipe right sends, swipe left cancels, tap stages clip.
         snapshot = snapshot.copyWith(isLocked: true);
