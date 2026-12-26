@@ -551,14 +551,16 @@ void main() {
     );
 
     await tester.drag(
-      find.byKey(const ValueKey<String>('home-pull-switch')),
-      const Offset(0, 140),
+      find.byKey(const ValueKey<String>('home-top-arc-dial')),
+      const Offset(0, 72),
     );
     await tester.pumpAndSettle();
 
     expect(controller.isStudioMode, isTrue);
-    expect(find.text('This Phone'), findsOneWidget);
-    expect(find.textContaining('Studio · Local'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey<String>('home-omnibar-island')),
+      findsOneWidget,
+    );
     expect(find.text('Providers'), findsNothing);
 
     controller.dispose();
@@ -598,13 +600,21 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('This Phone'), findsOneWidget);
-    expect(find.textContaining('Studio ·'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey<String>('home-top-arc-dial')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('home-omnibar-island')),
+      findsOneWidget,
+    );
     expect(find.text('FFI v1'), findsNothing);
     expect(find.textContaining('aarch64'), findsNothing);
     expect(find.text('Providers'), findsNothing);
 
-    await tester.tap(find.byTooltip('Settings'));
+    await tester.tap(find.byKey(const ValueKey<String>('home-top-arc-dial')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey<String>('home-buoy-settings')));
     await tester.pumpAndSettle();
 
     await tester.scrollUntilVisible(

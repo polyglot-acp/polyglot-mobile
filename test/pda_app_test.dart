@@ -53,7 +53,14 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Polyglot'), findsOneWidget);
-    expect(find.textContaining('Studio ·'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey<String>('home-top-arc-dial')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('home-omnibar-island')),
+      findsOneWidget,
+    );
     expect(find.text('Offline'), findsOneWidget);
     expect(find.text('Reconnect'), findsWidgets);
 

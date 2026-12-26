@@ -12,7 +12,6 @@ import '../sky_islands/sky_island_settings_constellation.dart';
 import '../sky_islands/sky_island_surface.dart';
 import '../sky_islands/sky_island_tear_off_action.dart';
 import '../sky_islands/sky_island_tokens.dart';
-import 'liquid_spring_physics.dart';
 
 /// Borderless Altitude-2 (`ephemeralFocus`) **Settings Constellation** overlay
 /// for `ChatScreen` (ADR 0014 / `TD-005` + `TD-006` + `TD-008a`).
@@ -103,42 +102,8 @@ final class ChatSettingsConstellationOverlay extends StatefulWidget {
 }
 
 final class _ChatSettingsConstellationOverlayState
-    extends State<ChatSettingsConstellationOverlay>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _bloomController;
+    extends State<ChatSettingsConstellationOverlay> {
   String? _engagedItemId;
-  bool _bloomStarted = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _bloomController = AnimationController.unbounded(vsync: this, value: 0.0);
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (_bloomStarted) return;
-    _bloomStarted = true;
-    if (MediaQuery.disableAnimationsOf(context)) {
-      _bloomController.value = 1.0;
-    } else {
-      final sim = LiquidSpringPhysics.createReboundSimulation(
-        start: 0.0,
-        end: 1.0,
-        velocity: 0.4,
-        spring: SkyIslandTokens.springBuoyantSettle,
-        tolerance: SkyIslandTokens.unitTolerance,
-      );
-      unawaited(_bloomController.animateWith(sim));
-    }
-  }
-
-  @override
-  void dispose() {
-    _bloomController.dispose();
-    super.dispose();
-  }
 
   List<SkyConstellationItem> _buildHeroItems(SkyIslandPalette palette) {
     final modelOpt = widget.modelOption;
@@ -388,70 +353,18 @@ final class _ChatSettingsConstellationOverlayState
   @override
   Widget build(BuildContext context) {
     final palette = SkyIslandPalette.of(context);
-    final topInset = MediaQuery.paddingOf(context).top;
-    final bottomInset = MediaQuery.paddingOf(context).bottom;
-    final disableAnimations = MediaQuery.disableAnimationsOf(context);
-    final scrimBaseColor = palette.isDark
-        ? palette.shadowColor
-        : palette.surfaceRecessed;
-    final scrimMaxAlpha = palette.isDark
-        ? SkyIslandTokens.settingsScrimAlphaDark
-        : SkyIslandTokens.settingsScrimAlphaLight;
-
-    return Positioned.fill(
-      child: Stack(
-        key: const ValueKey<String>('chat-settings-constellation-overlay'),
-        children: [
-          Positioned.fill(
-            child: GestureDetector(
-              key: const ValueKey<String>('chat-settings-scrim'),
-              behavior: HitTestBehavior.opaque,
-              onTap: widget.onClose,
-              child: AnimatedBuilder(
-                animation: _bloomController,
-                builder: (context, _) {
-                  final bloom = disableAnimations
-                      ? 1.0
-                      : _bloomController.value.clamp(0.0, 1.0);
-                  final scrimAlpha =
-                      scrimMaxAlpha * Curves.easeOutCubic.transform(bloom);
-                  return ColoredBox(
-                    color: scrimBaseColor.withValues(alpha: scrimAlpha),
-                  );
-                },
-              ),
-            ),
-          ),
-          Align(
-            alignment: Alignment.topCenter,
-            child: Padding(
-              padding: EdgeInsets.fromLTRB(
-                SkyIslandTokens.androidEdgeExclusionMargin + 4.0,
-                topInset + 10.0,
-                SkyIslandTokens.androidEdgeExclusionMargin + 4.0,
-                bottomInset + 28.0,
-              ),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 420.0),
-                child: SingleChildScrollView(
-                  child: SkyIslandSettingsConstellation(
-                    crownTitle: 'SETTINGS',
-                    crownBadge: widget.isRoomMode ? 'ROOM' : 'STUDIO',
-                    crownAccent: palette.settingsAccent,
-                    onCollapse: widget.onClose,
-                    heroItems: _buildHeroItems(palette),
-                    standardRows: _buildStandardRows(palette),
-                    buoys: _buildBuoys(palette),
-                    engagedItemId: _engagedItemId,
-                    bloomAnimation: _bloomController,
-                    originOffset: widget.originOffset,
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
+    return SkyIslandSettingsConstellationShell(
+      overlayKey: const ValueKey<String>('chat-settings-constellation-overlay'),
+      scrimKey: const ValueKey<String>('chat-settings-scrim'),
+      crownTitle: 'SETTINGS',
+      crownBadge: widget.isRoomMode ? 'ROOM' : 'STUDIO',
+      crownAccent: palette.settingsAccent,
+      onCollapse: widget.onClose,
+      heroItems: _buildHeroItems(palette),
+      standardRows: _buildStandardRows(palette),
+      buoys: _buildBuoys(palette),
+      engagedItemId: _engagedItemId,
+      originOffset: widget.originOffset,
     );
   }
 }

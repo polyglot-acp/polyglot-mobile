@@ -113,9 +113,13 @@ void main() {
         await tester.pumpWidget(PdaApp(controller: controller));
         await tester.pumpAndSettle();
 
-        // Open full-screen SettingsScreen via Home AppBar button.
+        // Open full-screen SettingsScreen via Home Settings Constellation.
         await tester.tap(
-          find.byKey(const ValueKey<String>('home-settings-button')),
+          find.byKey(const ValueKey<String>('home-top-arc-dial')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('home-buoy-settings')),
         );
         await tester.pumpAndSettle();
         expect(find.byType(SettingsScreen), findsOneWidget);
@@ -315,58 +319,69 @@ void main() {
           );
           await tester.pumpAndSettle();
 
-          // 1. This Phone (Local) filter chip precedes remote Desktop node chip.
-          final localX = tester
-              .getTopLeft(find.byKey(const ValueKey<String>('home-filter-local')))
-              .dx;
-          final remoteX = tester
-              .getTopLeft(
-                find.byKey(
-                  const ValueKey<String>('home-filter-node-node-desktop-1'),
-                ),
-              )
-              .dx;
-          expect(localX, lessThan(remoteX));
+          // 1. Top Crown matches canonical crown geometry, This Phone (Local) precedes remote Desktop in DEVICE fission, & Settings buoy is reachable.
+          final crownSize = tester.getSize(
+            find.byKey(const ValueKey<String>('home-top-arc-dial')),
+          );
+          expect(crownSize.width, greaterThanOrEqualTo(44));
+          expect(crownSize.height, greaterThanOrEqualTo(34));
+
+          await tester.tap(
+            find.byKey(const ValueKey<String>('home-top-arc-dial')),
+          );
+          await tester.pumpAndSettle();
+          final settingsBuoy = find.byKey(
+            const ValueKey<String>('home-buoy-settings'),
+          );
+          expect(settingsBuoy, findsOneWidget);
+
+          await tester.tap(
+            find.byKey(const ValueKey<String>('sky-fission-mother-hub')),
+          );
+          await tester.pumpAndSettle();
+          final localPos = tester.getTopLeft(find.text('PHONE'));
+          final remotePos = tester.getTopLeft(find.text('WORKSTATION'));
+          expect(
+            localPos.dy < remotePos.dy ||
+                (localPos.dy == remotePos.dy && localPos.dx < remotePos.dx),
+            isTrue,
+          );
+          await tester.tap(
+            find.byKey(
+              const ValueKey<String>('sky-constellation-crown-collapse'),
+            ),
+          );
+          await tester.pumpAndSettle();
 
           // 2. Engineering jargon stripped from Home.
           expect(find.text('FFI v1'), findsNothing);
           expect(find.textContaining('aarch64'), findsNothing);
           expect(find.text('EmptySandbox'), findsNothing);
 
-          // 3. Settings orb uses standard settings_outlined icon & >=48dp target.
-          final settingsBtn = find.byKey(
-            const ValueKey<String>('home-settings-button'),
-          );
-          expect(
-            find.descendant(
-              of: settingsBtn,
-              matching: find.byIcon(Icons.settings_outlined),
-            ),
-            findsOneWidget,
-          );
-          final settingsSize = tester.getSize(settingsBtn);
-          expect(settingsSize.width, greaterThanOrEqualTo(48));
-          expect(settingsSize.height, greaterThanOrEqualTo(48));
-
-          // 4. Floating compose orb replaces bottom-right Material FAB.
+          // 3. Translucent Home Omnibar replaces bottom-right Material FAB & legacy + orb.
           expect(find.byType(FloatingActionButton), findsNothing);
           expect(
-            find.byKey(const ValueKey<String>('home-new-chat-button')),
+            find.byKey(const ValueKey<String>('home-omnibar-island')),
             findsOneWidget,
           );
-          expect(find.bySemanticsLabel('New chat'), findsWidgets);
 
-          // 5. Search island filters sessions live and clear restores them.
-          final searchField = find.byKey(
-            const ValueKey<String>('home-search-field'),
+          // 4. Swipe Left on Home Omnibar morphs inline into Search, filters live, and clear restores.
+          await tester.drag(
+            find.byKey(const ValueKey<String>('home-omnibar-island')),
+            const Offset(-110, 0),
           );
+          await tester.pumpAndSettle();
+          final searchField = find.byKey(
+            const ValueKey<String>('home-omnibar-search-field'),
+          );
+          expect(searchField, findsOneWidget);
           await tester.enterText(searchField, 'Telemetry');
           await tester.pumpAndSettle();
           expect(find.text('Refactor Telemetry Pipeline'), findsOneWidget);
           expect(find.text('On-Device Notes Draft'), findsNothing);
 
           await tester.tap(
-            find.byKey(const ValueKey<String>('home-search-clear')),
+            find.byKey(const ValueKey<String>('home-omnibar-search-clear')),
           );
           await tester.pumpAndSettle();
           expect(find.text('On-Device Notes Draft'), findsOneWidget);

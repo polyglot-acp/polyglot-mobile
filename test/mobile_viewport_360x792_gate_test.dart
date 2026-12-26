@@ -10,6 +10,7 @@ import 'package:polyglot_mobile/state/singularity_workspace_controller.dart';
 import 'package:polyglot_mobile/ui/chat_screen.dart';
 import 'package:polyglot_mobile/ui/nodes_sessions_screen.dart';
 import 'package:polyglot_mobile/ui/sky_islands/sky_island_solo_composer.dart';
+import 'package:polyglot_mobile/ui/sky_islands/sky_island_top_crown.dart';
 import 'package:polyglot_mobile/ui/widgets/composer_intellisense.dart';
 import 'package:polyglot_mobile/ui/widgets/polyglot_surface_theme.dart';
 import 'package:polyglot_mobile/ui/widgets/room_style.dart';
@@ -233,14 +234,47 @@ void main() {
         expect(screenRect.width, kNarrowPhoneViewport.width);
         expect(screenRect.height, kNarrowPhoneViewport.height);
 
+        // SkyIslandTopCrown, single-line HomeOmnibar (<= 64dp), and SingularityMassSlot stay bounded on 360x792.
+        expect(find.byType(SkyIslandTopCrown), findsOneWidget);
+        final crownDialRect = tester.getRect(
+          find.byKey(const ValueKey<String>('home-top-arc-dial')),
+        );
+        final omnibarFinder = find.byKey(
+          const ValueKey<String>('home-omnibar-island'),
+        );
+        final omnibarRect = tester.getRect(omnibarFinder);
+        final slotRect = tester.getRect(find.byType(SingularityMassSlot));
+        expect(crownDialRect.left, greaterThanOrEqualTo(0.0));
+        expect(crownDialRect.right, lessThanOrEqualTo(kNarrowPhoneViewport.width));
+        expect(omnibarRect.left, greaterThanOrEqualTo(0.0));
+        expect(omnibarRect.right, lessThanOrEqualTo(kNarrowPhoneViewport.width));
+        expect(omnibarRect.height, lessThanOrEqualTo(64.0));
+        expect(slotRect.right, lessThanOrEqualTo(kNarrowPhoneViewport.width));
+        expect(slotRect.left, greaterThanOrEqualTo(omnibarRect.right - 1.0));
+
         // Switch Room -> Studio -> Room symmetrically on 360x792 with zero overflow.
         await controller.setUiMode(PdaSettings.uiModeStudio);
         await tester.pump(const Duration(milliseconds: 250));
         expect(tester.takeException(), isNull);
+        expect(tester.getRect(omnibarFinder).height, lessThanOrEqualTo(64.0));
 
         await controller.setUiMode(PdaSettings.uiModeRoom);
         await tester.pump(const Duration(milliseconds: 250));
         expect(tester.takeException(), isNull);
+
+        // IME keyboard lift keeps HomeOmnibar cleanly above 300dp keyboard.
+        await tester.pumpWidget(
+          _wrapNarrowPhoneApp(
+            NodesSessionsScreen(controller: controller),
+            viewInsets: const EdgeInsets.only(bottom: 300),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(tester.takeException(), isNull);
+        expect(
+          tester.getRect(omnibarFinder).bottom,
+          lessThanOrEqualTo(kNarrowPhoneViewport.height - 300 + 2),
+        );
       },
     );
 

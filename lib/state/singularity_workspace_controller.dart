@@ -13,7 +13,8 @@ import 'transcript_entry_lifecycle.dart';
 /// Hard cap on cards inside a single temporary fused workspace group.
 const int kMaxFusionGroupSize = 6;
 
-/// Semantic card category mapped from a live [HubRemoteTranscriptEntry].
+/// Semantic card category mapped from a live [HubRemoteTranscriptEntry]
+/// or a peeled Home session reference.
 enum WorkspaceCardKind {
   assistant,
   user,
@@ -21,6 +22,7 @@ enum WorkspaceCardKind {
   thought,
   quote,
   note,
+  session,
 }
 
 /// Domain adapter mapping a real transcript entry into a lightweight spatial
@@ -39,6 +41,7 @@ final class WorkspaceCardItem {
     required this.preview,
     required this.fullText,
     this.nodeId = '',
+    this.nodeName = '',
     this.timestamp = '',
     this.blockIndex,
     this.fullEntryText,
@@ -118,6 +121,69 @@ final class WorkspaceCardItem {
       fullEntryText: entry.text.trim(),
       blockIndex: blockIndex,
       timestamp: _formatTimestamp(entry.timestamp),
+    );
+  }
+
+  /// Creates a floating cross-page Session Reference card peeled directly from
+  /// a Home session row (`NodesSessionsScreen`).
+  ///
+  /// Carries `(nodeId, sessionId, title, excerpt/nodeName)` and formats cleanly
+  /// as an `@session:<id>` reference when dropped onto Home's Omnibar or
+  /// quoted inside any `ChatScreen`.
+  static WorkspaceCardItem fromHomeSession({
+    required String nodeId,
+    required String nodeName,
+    required String sessionId,
+    required String title,
+    String? excerpt,
+    String? workspaceLabel,
+    DateTime? updatedAt,
+  }) {
+    final cleanNodeId = nodeId.trim();
+    final cleanNodeName = nodeName.trim();
+    final cleanSessionId = sessionId.trim();
+    final cleanTitle = title.trim().isNotEmpty
+        ? title.trim()
+        : 'Untitled conversation';
+    final cleanExcerpt = excerpt?.trim() ?? '';
+    final cleanWorkspace = workspaceLabel?.trim() ?? '';
+
+    final metaParts = <String>[
+      if (cleanNodeName.isNotEmpty) cleanNodeName,
+      if (cleanWorkspace.isNotEmpty) cleanWorkspace,
+      if (cleanExcerpt.isNotEmpty) cleanExcerpt,
+    ];
+    final previewText = metaParts.isNotEmpty
+        ? _truncateRunes(metaParts.join(' · '), 140)
+        : '@session:$cleanSessionId';
+
+    final bodyLines = <String>[
+      '@session:$cleanSessionId — $cleanTitle',
+      if (cleanNodeName.isNotEmpty || cleanWorkspace.isNotEmpty)
+        <String>[
+          if (cleanNodeName.isNotEmpty) 'Node: $cleanNodeName',
+          if (cleanWorkspace.isNotEmpty) 'Project: $cleanWorkspace',
+        ].join(' · '),
+      if (cleanExcerpt.isNotEmpty) cleanExcerpt,
+    ];
+
+    return WorkspaceCardItem(
+      id: buildCardId(
+        nodeId: cleanNodeId,
+        sessionId: cleanSessionId,
+        entryId: 'session_ref',
+      ),
+      nodeId: cleanNodeId,
+      nodeName: cleanNodeName,
+      sessionId: cleanSessionId,
+      sessionTitle: cleanTitle,
+      entryId: 'session_ref',
+      role: 'session',
+      kind: WorkspaceCardKind.session,
+      title: _truncateRunes(cleanTitle, 36),
+      preview: previewText,
+      fullText: bodyLines.join('\n'),
+      timestamp: _formatTimestamp(updatedAt),
     );
   }
 
@@ -287,6 +353,7 @@ final class WorkspaceCardItem {
 
   final String id;
   final String nodeId;
+  final String nodeName;
   final String sessionId;
   final String sessionTitle;
   final String entryId;
@@ -305,8 +372,12 @@ final class WorkspaceCardItem {
 
   bool get isUser => role == 'user';
   bool get isVoice => kind == WorkspaceCardKind.voice;
+  bool get isSessionReference => kind == WorkspaceCardKind.session;
   bool get isBlockExcerpt => blockIndex != null;
   bool get isComposerDraft => entryId.startsWith('draft_');
+
+  /// Canonical `@session:<id>` reference token for peeled Home sessions.
+  String get sessionReferenceToken => '@session:$sessionId';
 
   /// Promotes a block-level excerpt back into its full parent message card
   /// when [fullEntryText] is present (used by the expanded `取整条` action).
@@ -336,6 +407,7 @@ final class WorkspaceCardItem {
   String get roleLabel => switch (role) {
     'user' => 'You',
     'thought' => 'Reasoning',
+    'session' => 'Session',
     _ => 'Assistant',
   };
 
@@ -661,6 +733,17 @@ final class SingularityWorkspaceController extends ChangeNotifier {
     WorkspaceCardItem card, {
     String? currentSessionId,
   }) {
+    if (card.isSessionReference) {
+      final label = card.title.trim().isNotEmpty
+          ? card.title.trim()
+          : card.sessionTitle.trim();
+      final parts = <String>[
+        card.sessionReferenceToken,
+        if (label.isNotEmpty) label,
+        if (card.nodeName.trim().isNotEmpty) card.nodeName.trim(),
+      ];
+      return parts.join(' · ');
+    }
     final isCrossSession =
         currentSessionId == null ||
         currentSessionId.isEmpty ||
@@ -701,19 +784,7 @@ final class SingularityWorkspaceController extends ChangeNotifier {
           ? card.fullText.trim()
           : card.preview.trim();
       if (body.isEmpty) continue;
-      final isCrossSession =
-          currentSessionId == null ||
-          currentSessionId.isEmpty ||
-          (card.sessionId.isNotEmpty && card.sessionId != currentSessionId);
-      final sourceParts = <String>[
-        if (isCrossSession && card.sessionTitle.trim().isNotEmpty)
-          card.sessionTitle.trim(),
-        card.roleLabel,
-        if (card.isVoice && (card.voiceDurationLabel?.isNotEmpty ?? false))
-          '语音 ${card.voiceDurationLabel}',
-        if (card.timestamp.isNotEmpty) card.timestamp,
-      ];
-      final header = '[${sourceParts.join(' · ')}]';
+      final header = '[${_buildSourceHeaderLabel(card, currentSessionId: currentSessionId)}]';
       blocks.add('$header\n$body');
     }
     return blocks.join('\n\n');

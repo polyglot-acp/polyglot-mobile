@@ -1,0 +1,256 @@
+part of 'nodes_sessions_screen.dart';
+
+/// Omnibar create-and-send dispatch, session navigation/actions, search mode,
+/// and overlay/back-navigation orchestration for [_NodesSessionsScreenState]
+/// (Baton 2).
+extension _NodesSessionsScreenActions on _NodesSessionsScreenState {
+  int _compareHomeItems(HomeSessionItem a, HomeSessionItem b) {
+    if (a.needsApproval != b.needsApproval) return a.needsApproval ? -1 : 1;
+    if (a.isActive != b.isActive) return a.isActive ? -1 : 1;
+    if (a.isPinned != b.isPinned) return a.isPinned ? -1 : 1;
+    final aTime = a.updatedAt?.millisecondsSinceEpoch ?? -1;
+    final bTime = b.updatedAt?.millisecondsSinceEpoch ?? -1;
+    if (aTime != bTime) return bTime.compareTo(aTime);
+    if (a.isLocal != b.isLocal) return a.isLocal ? -1 : 1;
+    return a.title.toLowerCase().compareTo(b.title.toLowerCase());
+  }
+
+  HomeOmnibarTarget? _resolveActiveTarget(List<HubNodeInfo> nodes) =>
+      HomeOmnibarTarget.resolve(
+        nodes: nodes,
+        selected: _selectedTarget,
+        preferredNodeFilter: _selectedDeviceFilter,
+      );
+
+  void _openSession(
+    BuildContext context,
+    String nodeId,
+    String sessionId, {
+    String? initialQuotedSnippet,
+  }) {
+    _controller.subscribeSession(nodeId, sessionId);
+    unawaited(
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => ChatScreen(
+            controller: _controller,
+            nodeId: nodeId,
+            sessionId: sessionId,
+            initialQuotedSnippet: initialQuotedSnippet,
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showSessionActions(BuildContext context, HomeSessionItem item) {
+    unawaited(
+      showHomeSessionActionsSheet(
+        context,
+        controller: _controller,
+        node: item.node,
+        session: item.session,
+        currentTitle: item.title,
+      ),
+    );
+  }
+
+  Future<void> _handleRefresh() async {
+    if (!_controller.isPaired) {
+      await _controller.refreshNodes();
+    } else if (!_controller.isConnected) {
+      await _controller.connect();
+    } else {
+      await _controller.refreshNodes();
+    }
+  }
+
+  void _enterSearchMode() {
+    _workspaceStage?.closeDeck();
+    _targetConstellationOpenNotifier.value = false;
+    _settingsOpenNotifier.value = false;
+    _projectsOpenNotifier.value = false;
+    _searchModeNotifier.value = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _searchModeNotifier.value) {
+        _searchFocusNode.requestFocus();
+      }
+    });
+  }
+
+  void _exitSearchMode() {
+    _searchController.clear();
+    if (_searchQuery.isNotEmpty) {
+      _updateState(() => _searchQuery = '');
+    }
+    _searchFocusNode.unfocus();
+    _searchModeNotifier.value = false;
+  }
+
+  /// Preserves an unsent inline voice clip into [_stagedVoiceClip] so retries
+  /// stay lossless, or deletes the temp `.m4a` cleanly if the screen already
+  /// unmounted.
+  void _stageOrDiscardInlineVoiceClip(PdaStagedVoiceClip? inlineVoiceClip) {
+    if (inlineVoiceClip == null) return;
+    if (!mounted) {
+      _deleteOrphanVoiceFileQuietly(inlineVoiceClip.artifact.localPath);
+      return;
+    }
+    final prev = _stagedVoiceClip;
+    _updateState(() => _stagedVoiceClip = inlineVoiceClip);
+    if (prev != null &&
+        prev.artifact.localPath != inlineVoiceClip.artifact.localPath) {
+      _deleteOrphanVoiceFileQuietly(prev.artifact.localPath);
+    }
+  }
+
+  Future<void> _dispatchOmnibarCreateAndSend({
+    PdaStagedVoiceClip? inlineVoiceClip,
+  }) async {
+    if (_sending) {
+      _stageOrDiscardInlineVoiceClip(inlineVoiceClip);
+      return;
+    }
+    final rawText = _omnibarController.text.trim();
+    final voiceClip = inlineVoiceClip ?? _stagedVoiceClip;
+    if (rawText.isEmpty && voiceClip == null) return;
+
+    final target = _resolveActiveTarget(_controller.nodes);
+    if (target == null) {
+      _stageOrDiscardInlineVoiceClip(inlineVoiceClip);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('No online device available yet.')),
+        );
+      }
+      return;
+    }
+
+    final targetNode = _controller.nodeById(target.nodeId);
+    if (targetNode != null &&
+        isHomeLocalNode(targetNode) &&
+        targetNode.agents.isEmpty) {
+      _stageOrDiscardInlineVoiceClip(inlineVoiceClip);
+      if (mounted) {
+        showLocalProvidersSheet(context, _controller);
+      }
+      return;
+    }
+
+    final refSnippet = _attachedSessionRefs.isEmpty
+        ? null
+        : SingularityWorkspaceController.formatCardsForQuote(
+            _attachedSessionRefs,
+          );
+    final outboundPrompt = formatPromptWithQuote(rawText, refSnippet);
+
+    _updateState(() => _sending = true);
+    try {
+      final agents = _controller.agentsForNode(target.nodeId);
+      final created = await _controller.createRemoteSession(
+        nodeId: target.nodeId,
+        agentId: agents.isNotEmpty ? agents.first.id : null,
+        projectId: target.projectId,
+        workspacePath: target.workspacePath,
+      );
+
+      if (voiceClip != null) {
+        await _controller.stopVoicePlayback();
+        await _controller.sendVoiceMessage(
+          nodeId: target.nodeId,
+          sessionId: created.id,
+          artifact: voiceClip.artifact,
+          transcript: voiceClip.transcript,
+          transcriptSource: voiceClip.transcriptSource,
+          companionText: outboundPrompt,
+          deleteArtifactOnFailure: false,
+        );
+      } else if (outboundPrompt.isNotEmpty) {
+        await _controller.sendMessage(
+          nodeId: target.nodeId,
+          sessionId: created.id,
+          rawInput: outboundPrompt,
+        );
+      }
+
+      if (!mounted) return;
+      _omnibarController.clear();
+      _omnibarFocusNode.unfocus();
+      _targetConstellationOpenNotifier.value = false;
+      _updateState(() {
+        _attachedSessionRefs.clear();
+        if (inlineVoiceClip == null) {
+          _stagedVoiceClip = null;
+        }
+      });
+      _openSession(context, target.nodeId, created.id);
+    } catch (err) {
+      _stageOrDiscardInlineVoiceClip(inlineVoiceClip);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not start session: $err')),
+      );
+    } finally {
+      if (mounted) {
+        _updateState(() => _sending = false);
+      }
+    }
+  }
+
+  void _openPairingScreen() {
+    unawaited(
+      Navigator.of(context).push<void>(
+        MaterialPageRoute<void>(
+          builder: (_) => PairingScreen(controller: _controller),
+        ),
+      ),
+    );
+  }
+
+  void _showAppUpdateDialog() {
+    unawaited(
+      showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        backgroundColor: Colors.transparent,
+        builder: (sheetContext) {
+          final bottomInset = MediaQuery.paddingOf(sheetContext).bottom;
+          return SafeArea(
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(16, 0, 16, bottomInset + 16),
+              child: ListenableBuilder(
+                listenable: _controller.selfUpdater,
+                builder: (context, _) => SettingsAboutUpdateCard(
+                  key: const ValueKey<String>('home-app-update-sheet'),
+                  updater: _controller.selfUpdater,
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  void _handlePopIntercept() {
+    if (_projectsOpenNotifier.value) {
+      _projectsOpenNotifier.value = false;
+      return;
+    }
+    if (_settingsOpenNotifier.value) {
+      _settingsOpenNotifier.value = false;
+      return;
+    }
+    if (_workspaceStage?.deckOpen ?? false) {
+      _workspaceStage!.closeDeck();
+      return;
+    }
+    if (_targetConstellationOpenNotifier.value) {
+      _targetConstellationOpenNotifier.value = false;
+      return;
+    }
+    if (_searchModeNotifier.value) {
+      _exitSearchMode();
+    }
+  }
+}
