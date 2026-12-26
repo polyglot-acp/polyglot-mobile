@@ -672,38 +672,44 @@ extension _ChatScreenTimeline on _ChatScreenState {
   }) => Positioned(
     right: 14,
     bottom: bottomClearance + 4,
-    child: Semantics(
-      button: true,
-      label: 'Scroll to latest message',
-      child: FloatingIsland(
-        borderRadius: BorderRadius.circular(999),
-        padding: EdgeInsets.zero,
-        elevation: 8.0,
-        backgroundColor: surface.cardSurface,
-        borderColor: surface.hairlineBorder,
-        child: Material(
-          color: Colors.transparent,
-          shape: const CircleBorder(),
-          child: InkWell(
-            customBorder: const CircleBorder(),
-            onTap: () {
-              _updateState(() => _atBottom = true);
-              _scrollToBottom();
-            },
-            child: SizedBox(
-              width: 44,
-              height: 44,
-              child: Center(
-                child: Icon(
-                  Icons.arrow_downward_rounded,
-                  size: 18,
-                  color: surface.inkPrimary,
+    child: ValueListenableBuilder<bool>(
+      valueListenable: _atBottomNotifier,
+      builder: (context, atBottom, _) => atBottom
+          ? const SizedBox.shrink()
+          : Semantics(
+              button: true,
+              label: 'Scroll to latest message',
+              child: FloatingIsland(
+                key: const ValueKey<String>('chat-scroll-to-bottom-orb'),
+                borderRadius: BorderRadius.circular(999),
+                padding: EdgeInsets.zero,
+                elevation: 8.0,
+                backgroundColor: surface.cardSurface,
+                borderColor: surface.hairlineBorder,
+                child: Material(
+                  color: Colors.transparent,
+                  shape: const CircleBorder(),
+                  child: InkWell(
+                    customBorder: const CircleBorder(),
+                    onTap: () {
+                      _atBottomNotifier.value = true;
+                      _scrollToBottom();
+                    },
+                    child: SizedBox(
+                      width: 44,
+                      height: 44,
+                      child: Center(
+                        child: Icon(
+                          Icons.arrow_downward_rounded,
+                          size: 18,
+                          color: surface.inkPrimary,
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
               ),
             ),
-          ),
-        ),
-      ),
     ),
   );
 

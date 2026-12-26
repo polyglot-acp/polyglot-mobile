@@ -93,7 +93,7 @@ final class _ChatScreenState extends State<ChatScreen>
 
   static const String _kBypassPermissionsValue = 'bypass-permissions';
 
-  bool _atBottom = true;
+  final ValueNotifier<bool> _atBottomNotifier = ValueNotifier<bool>(true);
   double _dockHeight = 96.0;
   bool _sending = false;
   bool _pickingAttachment = false;
@@ -219,6 +219,7 @@ final class _ChatScreenState extends State<ChatScreen>
       _setNotifier(_settingsOpenNotifier, false);
       _setNotifier(_fleetDrawerOpenNotifier, false);
       _setNotifier(_arcRecedeCanvas, false);
+      _setNotifier(_atBottomNotifier, true);
       _setQueueDropArmed(false);
       _setNotifier(_optimisticConfigNotifier, const <String, String>{});
       if (!identical(oldWidget.controller, widget.controller)) {
@@ -277,6 +278,7 @@ final class _ChatScreenState extends State<ChatScreen>
     _settingsOpenNotifier.dispose();
     _fleetDrawerOpenNotifier.dispose();
     _arcRecedeCanvas.dispose();
+    _atBottomNotifier.dispose();
     _queueDropArmed.dispose();
     _optimisticConfigNotifier.dispose();
     _voiceSnapshotNotifier.dispose();
@@ -773,7 +775,9 @@ final class _ChatScreenState extends State<ChatScreen>
                     ),
                   ),
                 // Layer 2: Scroll-to-bottom floating orb hovering above dock.
-                if (!_atBottom && timelineItems.isNotEmpty)
+                // Driven by _atBottomNotifier so crossing offset < 72 never
+                // calls setState or rebuilds ChatFloatingHeader / BackdropFilter.
+                if (timelineItems.isNotEmpty)
                   _buildScrollToBottomOrb(
                     surface: surface,
                     bottomClearance: bottomClearance,

@@ -33,6 +33,7 @@ final class SkyIslandTopArcDial extends StatefulWidget {
     required this.onModeChanged,
     required this.onOpenSettings,
     this.isSettingsOpen = false,
+    this.hasTrailingStatus = false,
     this.badgeText,
     this.settingsPreviewSummary,
     this.onPreviewChanged,
@@ -42,6 +43,7 @@ final class SkyIslandTopArcDial extends StatefulWidget {
 
   final bool isStudioMode;
   final bool isSettingsOpen;
+  final bool hasTrailingStatus;
   final String title;
   final ValueChanged<SkyIslandMode> onModeChanged;
   final ValueChanged<Offset> onOpenSettings;
@@ -58,6 +60,7 @@ final class SkyIslandTopArcDial extends StatefulWidget {
 @visibleForTesting
 final class SkyIslandTopArcDialState extends State<SkyIslandTopArcDial>
     with SingleTickerProviderStateMixin {
+  final GlobalKey _crownSurfaceKey = GlobalKey();
   late final AnimationController _unfoldController;
 
   int? _activePointerId;
@@ -69,6 +72,7 @@ final class SkyIslandTopArcDialState extends State<SkyIslandTopArcDial>
   bool _dialActive = false;
   SkyArcTrack? _lockedTrack;
   SkyArcSample? _sample;
+  double? _morphSeedRestWidth;
   bool _showTransientModeBadge = false;
   Timer? _transientModeBadgeTimer;
 
@@ -81,13 +85,45 @@ final class SkyIslandTopArcDialState extends State<SkyIslandTopArcDial>
   SkyIslandMode get _currentMode =>
       widget.isStudioMode ? SkyIslandMode.studio : SkyIslandMode.room;
 
-  double _resolvedRestWidth(double stageWidth, double maxWidth) {
-    final target = SkyIslandTokens.adaptiveCrownRestWidth(stageWidth);
+  double _resolvedMaxRestWidth(double stageWidth, double maxWidth) {
+    final hasTrailing =
+        widget.hasTrailingStatus || widget.trailingAccessory != null;
+    final paneStage =
+        maxWidth + SkyIslandTokens.crownHeaderHorizontalPadding * 2.0;
+    final effectiveStage = maxWidth.isFinite && paneStage < stageWidth
+        ? paneStage
+        : stageWidth;
+    final target = SkyIslandTokens.adaptiveCrownRestWidth(
+      effectiveStage,
+      hasTrailingSlot: hasTrailing,
+    );
     if (!maxWidth.isFinite) return target;
     return target.clamp(
       SkyIslandTokens.crownRestMinWidth.clamp(0.0, maxWidth),
       maxWidth,
     );
+  }
+
+  double _resolvedMorphRestWidth(double maxRestWidth) {
+    final minRestWidth = SkyIslandTokens.crownRestMinWidth.clamp(
+      0.0,
+      maxRestWidth,
+    );
+    return (_morphSeedRestWidth ?? maxRestWidth).clamp(
+      minRestWidth,
+      maxRestWidth,
+    );
+  }
+
+  void _captureRestWidthForMorph() {
+    if (_unfoldController.value > 0.01 && _morphSeedRestWidth != null) {
+      return;
+    }
+    final box =
+        _crownSurfaceKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box != null && box.hasSize && box.size.width > 0.0) {
+      _morphSeedRestWidth = box.size.width;
+    }
   }
 
   void _triggerTransientModeBadge() {
@@ -145,12 +181,13 @@ final class SkyIslandTopArcDialState extends State<SkyIslandTopArcDial>
     }
     if (sample == null) return;
     final stageWidth = mounted ? MediaQuery.sizeOf(context).width : 360.0;
+    final maxRestWidth = _resolvedMaxRestWidth(stageWidth, stageWidth);
     final pose = SkyArcDialSolver.solve(
       sample: sample,
       unfold: u,
       stageWidth: stageWidth,
       isCurrentlyStudio: widget.isStudioMode,
-      restWidth: _resolvedRestWidth(stageWidth, stageWidth),
+      restWidth: _resolvedMorphRestWidth(maxRestWidth),
     );
     cb(
       SkyArcLivePreview(
@@ -171,6 +208,7 @@ final class SkyIslandTopArcDialState extends State<SkyIslandTopArcDial>
         _settledDir = null;
         _lockedTrack = null;
         _sample = null;
+        _morphSeedRestWidth = null;
         _publishPreview();
       }
       setState(() {});
@@ -191,6 +229,7 @@ final class SkyIslandTopArcDialState extends State<SkyIslandTopArcDial>
           _settledDir = null;
           _lockedTrack = null;
           _sample = null;
+          _morphSeedRestWidth = null;
           _publishPreview();
           setState(() {});
         }
@@ -219,8 +258,7 @@ final class SkyIslandTopArcDialState extends State<SkyIslandTopArcDial>
         (event.timeStamp - _prevMoveTimeStamp).inMicroseconds / 1000000.0;
     if (dtSec > 0.001 && dtSec < 0.25) {
       final instSpeed = (event.position - _prevMoveGlobalPos).distance / dtSec;
-      _smoothedSpeedPxPerSec =
-          _smoothedSpeedPxPerSec * 0.55 + instSpeed * 0.45;
+      _smoothedSpeedPxPerSec = _smoothedSpeedPxPerSec * 0.55 + instSpeed * 0.45;
     }
     _prevMoveGlobalPos = event.position;
     _prevMoveTimeStamp = event.timeStamp;
@@ -231,6 +269,7 @@ final class SkyIslandTopArcDialState extends State<SkyIslandTopArcDial>
 
     if (!_dialActive) {
       if (dist < _kArcEngageDragThreshold) return;
+      _captureRestWidthForMorph();
       _dialActive = true;
       _settledDir = SkyArcDialSolver.settleDirection(
         previousDir: _settledDir,
@@ -319,18 +358,20 @@ final class SkyIslandTopArcDialState extends State<SkyIslandTopArcDial>
     if (committedMode == SkyIslandMode.settings) {
       unawaited(HapticFeedback.mediumImpact());
       final stageWidth = MediaQuery.sizeOf(context).width;
+      final maxRestWidth = _resolvedMaxRestWidth(stageWidth, stageWidth);
       final originOffset = sample != null
           ? SkyArcDialSolver.solve(
               sample: sample,
               unfold: _unfoldController.value.clamp(0.0, 1.0),
               stageWidth: stageWidth,
               isCurrentlyStudio: widget.isStudioMode,
-              restWidth: _resolvedRestWidth(stageWidth, stageWidth),
+              restWidth: _resolvedMorphRestWidth(maxRestWidth),
             ).translate
           : Offset.zero;
       _unfoldController.value = 0.0;
       _settledDir = null;
       _sample = null;
+      _morphSeedRestWidth = null;
       _publishPreview();
       widget.onOpenSettings(originOffset);
       if (mounted) setState(() {});
@@ -367,8 +408,7 @@ final class SkyIslandTopArcDialState extends State<SkyIslandTopArcDial>
         ? SkyIslandMode.room
         : SkyIslandMode.studio;
     final explicitBadge = widget.badgeText?.trim();
-    final effectiveBadge =
-        (explicitBadge != null && explicitBadge.isNotEmpty)
+    final effectiveBadge = (explicitBadge != null && explicitBadge.isNotEmpty)
         ? explicitBadge
         : (_showTransientModeBadge ? _currentMode.label : null);
 
@@ -387,14 +427,19 @@ final class SkyIslandTopArcDialState extends State<SkyIslandTopArcDial>
           final anchorWidth = constraints.maxWidth.isFinite
               ? constraints.maxWidth
               : stageWidth;
-          final restWidth = _resolvedRestWidth(stageWidth, anchorWidth);
+          final maxRestWidth = _resolvedMaxRestWidth(stageWidth, anchorWidth);
+          final minRestWidth = SkyIslandTokens.crownRestMinWidth.clamp(
+            0.0,
+            maxRestWidth,
+          );
+          final morphSeedWidth = _resolvedMorphRestWidth(maxRestWidth);
           final pose = isMorphing
               ? SkyArcDialSolver.solve(
                   sample: sample,
                   unfold: unfold,
                   stageWidth: stageWidth,
                   isCurrentlyStudio: widget.isStudioMode,
-                  restWidth: restWidth,
+                  restWidth: morphSeedWidth,
                 )
               : null;
 
@@ -405,7 +450,7 @@ final class SkyIslandTopArcDialState extends State<SkyIslandTopArcDial>
               ? SkyIslandTokens.radiusStudioRest
               : SkyIslandTokens.radiusRoomRest;
 
-          final liveW = pose?.width ?? restWidth;
+          final liveW = pose?.width ?? maxRestWidth;
           final liveH = pose?.height ?? SkyIslandTokens.crownRestHeight;
           final liveR = pose?.borderRadius ?? restRadius;
           final liveTranslate = pose?.translate ?? Offset.zero;
@@ -494,7 +539,8 @@ final class SkyIslandTopArcDialState extends State<SkyIslandTopArcDial>
               SizedBox(
                 width: anchorWidth,
                 height: SkyIslandTokens.crownRestHeight,
-                child: (widget.leadingAccessory != null ||
+                child:
+                    (widget.leadingAccessory != null ||
                         widget.trailingAccessory != null)
                     ? Row(
                         children: [
@@ -546,7 +592,8 @@ final class SkyIslandTopArcDialState extends State<SkyIslandTopArcDial>
                   alignment: Alignment.center,
                   transform: matrix,
                   child: SkyIslandSurface(
-                    width: liveW,
+                    key: _crownSurfaceKey,
+                    width: isMorphing ? liveW : null,
                     height: liveH,
                     radius: liveR,
                     baseColor: bodySurface,
@@ -575,120 +622,131 @@ final class SkyIslandTopArcDialState extends State<SkyIslandTopArcDial>
                       active: _dialActive || widget.isSettingsOpen,
                     ),
                     frostedBlurSigma: SkyIslandTokens.frostedBlurSigmaChrome,
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: SkyIslandTokens.spaceMd,
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              AnimatedContainer(
-                                duration: disableAnimations
-                                    ? Duration.zero
-                                    : SkyIslandTokens.chromeMorphDuration,
-                                width: SkyIslandTokens.statusDotMd,
-                                height: SkyIslandTokens.statusDotMd,
-                                decoration: BoxDecoration(
-                                  color: activeAccent,
-                                  borderRadius: BorderRadius.circular(
-                                    isStudioShape
-                                        ? SkyIslandTokens.radiusMicroDot
-                                        : SkyIslandTokens.statusDotMd * 0.5,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: SkyIslandTokens.spaceXs),
-                              Flexible(
-                                child: Text(
-                                  hubLabel,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: SkyIslandTokens.monoStyle(
-                                    _dialActive
-                                        ? activeAccent
-                                        : palette.inkPrimary,
-                                    size: SkyIslandTokens.textLabel,
-                                    weight: FontWeight.w600,
-                                    letterSpacing:
-                                        SkyIslandTokens.letterSpacingKicker,
-                                  ),
-                                ),
-                              ),
-                              if (badgeWidget != null)
-                                Flexible(
-                                  flex: 0,
-                                  child: disableAnimations
-                                      ? badgeWidget
-                                      : TweenAnimationBuilder<double>(
-                                          tween: Tween<double>(
-                                            begin: 0.0,
-                                            end: 1.0,
-                                          ),
-                                          duration: SkyIslandTokens
-                                              .chromeMorphDuration,
-                                          curve: Curves.easeOutCubic,
-                                          child: badgeWidget,
-                                          builder: (context, factor, child) =>
-                                              ClipRect(
-                                                child: Align(
-                                                  alignment:
-                                                      Alignment.centerLeft,
-                                                  widthFactor: factor.clamp(
-                                                    0.0,
-                                                    1.0,
-                                                  ),
-                                                  heightFactor: 1.0,
-                                                  child: child,
-                                                ),
-                                              ),
-                                        ),
-                                ),
-                            ],
-                          ),
-                        ),
-                        if (settingsReveal > 0.28 &&
-                            liveH >= SkyIslandTokens.heroCollapsedHeight &&
-                            widget.settingsPreviewSummary != null)
-                          Opacity(
-                            opacity: ((settingsReveal - 0.28) / 0.72)
-                                .clamp(0.0, 1.0),
-                            child: Padding(
-                              padding: const EdgeInsets.fromLTRB(
-                                SkyIslandTokens.spaceMd,
-                                SkyIslandTokens.spaceXs,
-                                SkyIslandTokens.spaceMd,
-                                0.0,
-                              ),
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Container(
-                                    height: SkyIslandTokens.dividerThickness,
-                                    color: palette.settingsAccent.withValues(
-                                      alpha:
-                                          SkyIslandTokens.alphaHairlineDefault,
+                    child: ConstrainedBox(
+                      constraints: isMorphing
+                          ? const BoxConstraints()
+                          : BoxConstraints(
+                              minWidth: minRestWidth,
+                              maxWidth: maxRestWidth,
+                            ),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: SkyIslandTokens.spaceMd,
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                AnimatedContainer(
+                                  duration: disableAnimations
+                                      ? Duration.zero
+                                      : SkyIslandTokens.chromeMorphDuration,
+                                  width: SkyIslandTokens.statusDotMd,
+                                  height: SkyIslandTokens.statusDotMd,
+                                  decoration: BoxDecoration(
+                                    color: activeAccent,
+                                    borderRadius: BorderRadius.circular(
+                                      isStudioShape
+                                          ? SkyIslandTokens.radiusMicroDot
+                                          : SkyIslandTokens.statusDotMd * 0.5,
                                     ),
                                   ),
-                                  const SizedBox(
-                                    height: SkyIslandTokens.spaceXxs,
-                                  ),
-                                  Text(
-                                    widget.settingsPreviewSummary!,
+                                ),
+                                const SizedBox(width: SkyIslandTokens.spaceXs),
+                                Flexible(
+                                  child: Text(
+                                    hubLabel,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: SkyIslandTokens.monoStyle(
-                                      palette.inkSecondary,
-                                      size: SkyIslandTokens.textMicro,
+                                      _dialActive
+                                          ? activeAccent
+                                          : palette.inkPrimary,
+                                      size: SkyIslandTokens.textLabel,
+                                      weight: FontWeight.w600,
+                                      letterSpacing:
+                                          SkyIslandTokens.letterSpacingKicker,
                                     ),
                                   ),
-                                ],
-                              ),
+                                ),
+                                if (badgeWidget != null)
+                                  Flexible(
+                                    flex: 0,
+                                    child: disableAnimations
+                                        ? badgeWidget
+                                        : TweenAnimationBuilder<double>(
+                                            tween: Tween<double>(
+                                              begin: 0.0,
+                                              end: 1.0,
+                                            ),
+                                            duration: SkyIslandTokens
+                                                .chromeMorphDuration,
+                                            curve: Curves.easeOutCubic,
+                                            child: badgeWidget,
+                                            builder: (context, factor, child) =>
+                                                ClipRect(
+                                                  child: Align(
+                                                    alignment:
+                                                        Alignment.centerLeft,
+                                                    widthFactor: factor.clamp(
+                                                      0.0,
+                                                      1.0,
+                                                    ),
+                                                    heightFactor: 1.0,
+                                                    child: child,
+                                                  ),
+                                                ),
+                                          ),
+                                  ),
+                              ],
                             ),
                           ),
-                      ],
+                          if (settingsReveal > 0.28 &&
+                              liveH >= SkyIslandTokens.heroCollapsedHeight &&
+                              widget.settingsPreviewSummary != null)
+                            Opacity(
+                              opacity: ((settingsReveal - 0.28) / 0.72).clamp(
+                                0.0,
+                                1.0,
+                              ),
+                              child: Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  SkyIslandTokens.spaceMd,
+                                  SkyIslandTokens.spaceXs,
+                                  SkyIslandTokens.spaceMd,
+                                  0.0,
+                                ),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Container(
+                                      height: SkyIslandTokens.dividerThickness,
+                                      color: palette.settingsAccent.withValues(
+                                        alpha: SkyIslandTokens
+                                            .alphaHairlineDefault,
+                                      ),
+                                    ),
+                                    const SizedBox(
+                                      height: SkyIslandTokens.spaceXxs,
+                                    ),
+                                    Text(
+                                      widget.settingsPreviewSummary!,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: SkyIslandTokens.monoStyle(
+                                        palette.inkSecondary,
+                                        size: SkyIslandTokens.textMicro,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
                     ),
                   ),
                 ),

@@ -130,8 +130,8 @@ extension _ChatScreenActions on _ChatScreenState {
     if (!_scrollController.hasClients) return;
     // ListView is reverse: true, so offset 0 is the latest message at bottom.
     final nearBottom = _scrollController.offset < 72;
-    if (nearBottom != _atBottom) {
-      _updateState(() => _atBottom = nearBottom);
+    if (nearBottom != _atBottomNotifier.value) {
+      _atBottomNotifier.value = nearBottom;
     }
   }
 

@@ -68,7 +68,7 @@ final class _SkyIslandTopCrownState extends State<SkyIslandTopCrown> {
       return const SizedBox.shrink();
     }
     return SizedBox(
-      width: SkyIslandTokens.crownSideSlotExtent,
+      width: SkyIslandTokens.crownTrailingDotSlotWidth,
       height: SkyIslandTokens.crownSideSlotExtent,
       child: Center(
         child: StatusDot(
@@ -90,6 +90,7 @@ final class _SkyIslandTopCrownState extends State<SkyIslandTopCrown> {
         ? (topInset / scrimHeight).clamp(0.45, 0.80)
         : 0.50;
     final sideOpacity = _arcActive ? 0.0 : 1.0;
+    final hasTrailingStatus = widget.statusPulsing || widget.statusAttention;
 
     return Stack(
       clipBehavior: Clip.none,
@@ -155,6 +156,7 @@ final class _SkyIslandTopCrownState extends State<SkyIslandTopCrown> {
                 key: widget.dialKey,
                 isStudioMode: !widget.isRoomMode,
                 isSettingsOpen: widget.isSettingsOpen,
+                hasTrailingStatus: hasTrailingStatus,
                 title: widget.title,
                 badgeText: widget.badgeText,
                 settingsPreviewSummary: widget.settingsPreviewSummary,

@@ -153,20 +153,24 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('Sky Islands QA Polish · Pure contracts', () {
-    test('adaptiveCrownRestWidth spans 232-244dp on 360dp phone and caps on tablet', () {
-      expect(
-        SkyIslandTokens.adaptiveCrownRestWidth(360.0),
-        inInclusiveRange(232.0, 244.0),
-      );
-      expect(
-        SkyIslandTokens.adaptiveCrownRestWidth(768.0),
-        SkyIslandTokens.crownRestMaxWidth,
-      );
-      expect(
-        SkyIslandTokens.adaptiveCrownRestWidth(240.0),
-        SkyIslandTokens.crownRestMinWidth,
-      );
-    });
+    test(
+      'adaptiveCrownRestWidth leaves clean edge margins on 360dp phone and caps on tablet',
+      () {
+        expect(SkyIslandTokens.adaptiveCrownRestWidth(360.0), 304.0);
+        expect(
+          SkyIslandTokens.adaptiveCrownRestWidth(360.0, hasTrailingSlot: true),
+          296.0,
+        );
+        expect(
+          SkyIslandTokens.adaptiveCrownRestWidth(768.0),
+          SkyIslandTokens.crownRestMaxWidth,
+        );
+        expect(
+          SkyIslandTokens.adaptiveCrownRestWidth(160.0),
+          SkyIslandTokens.crownRestMinWidth,
+        );
+      },
+    );
 
     test('formatShardLabel prevents identical truncation across sibling models', () {
       final orchNeon = SkyFissionGeometrySolver.formatShardLabel(
@@ -211,13 +215,16 @@ void main() {
           );
           await tester.pumpAndSettle();
 
-          // 1. Adaptive crown width (232..244dp on 360dp) + hidden ROOM/STUDIO badge at rest.
+          // 1. Content-hugging crown width (bounded by 120..304dp on 360dp) + hidden ROOM/STUDIO badge at rest.
           final hubFinder = find.byKey(
             const ValueKey<String>('sky-top-arc-dial-hub'),
           );
           expect(
             tester.getSize(hubFinder).width,
-            inInclusiveRange(232.0, 244.0),
+            inInclusiveRange(
+              SkyIslandTokens.crownRestMinWidth,
+              SkyIslandTokens.adaptiveCrownRestWidth(360.0),
+            ),
           );
           expect(find.text('ROOM'), findsNothing);
           expect(find.text('STUDIO'), findsNothing);

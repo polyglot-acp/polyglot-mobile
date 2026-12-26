@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_core/polyglot_core.dart';
@@ -11,6 +12,8 @@ import 'package:polyglot_mobile/state/pda_voice_store.dart';
 import 'package:polyglot_mobile/state/singularity_workspace_controller.dart';
 import 'package:polyglot_mobile/ui/chat_screen.dart';
 import 'package:polyglot_mobile/ui/nodes_sessions_screen.dart';
+import 'package:polyglot_mobile/ui/sky_islands/sky_island_surface.dart';
+import 'package:polyglot_mobile/ui/sky_islands/sky_island_tokens.dart';
 import 'package:polyglot_mobile/ui/widgets/chat_floating_header.dart';
 import 'package:polyglot_mobile/ui/workspace/singularity_mass_slot.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
@@ -31,10 +34,7 @@ Widget _wrapApp({
     fileIconThemeId: 'catppuccin',
     accentId: 'supernova',
     child: MaterialApp(
-      theme: buildPolyglotTheme(
-        brightness: brightness,
-        accentId: 'supernova',
-      ),
+      theme: buildPolyglotTheme(brightness: brightness, accentId: 'supernova'),
       builder: (context, child) => MediaQuery(
         data: MediaQuery.of(context).copyWith(
           size: kNarrowPhoneViewport,
@@ -232,7 +232,10 @@ void main() {
         final islandRect = tester.getRect(islandFinder);
         final stopRect = tester.getRect(stopFinder);
         expect(stopRect.left, greaterThanOrEqualTo(islandRect.right));
-        expect((stopRect.center.dy - islandRect.center.dy).abs(), lessThanOrEqualTo(3.0));
+        expect(
+          (stopRect.center.dy - islandRect.center.dy).abs(),
+          lessThanOrEqualTo(3.0),
+        );
 
         // 6. Opening [PHOTOS][CAMERA][FILES] places it snugly (~8dp) directly above the composer island with ZERO 44dp vertical gap!
         await tester.enterText(
@@ -434,17 +437,19 @@ void main() {
         addTearDown(() => _disposeRig(rig));
 
         await tester.pumpWidget(
-          _wrapApp(
-            home: NodesSessionsScreen(controller: rig.controller),
-          ),
+          _wrapApp(home: NodesSessionsScreen(controller: rig.controller)),
         );
         await tester.pumpAndSettle();
 
         final row0 = find.byKey(
-          const ValueKey<String>('home-session-row-$kLocalPhoneNodeId-sess-feed-0'),
+          const ValueKey<String>(
+            'home-session-row-$kLocalPhoneNodeId-sess-feed-0',
+          ),
         );
         final row1 = find.byKey(
-          const ValueKey<String>('home-session-row-$kLocalPhoneNodeId-sess-feed-1'),
+          const ValueKey<String>(
+            'home-session-row-$kLocalPhoneNodeId-sess-feed-1',
+          ),
         );
         final listFinder = find.byKey(
           const ValueKey<String>('home-archipelago-list'),
@@ -524,6 +529,232 @@ void main() {
         await tester.tap(row1);
         await tester.pumpAndSettle();
         expect(find.byType(ChatScreen), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  });
+
+  group('Zero-rebuild scroll & content-hugging Top Crown width', () {
+    testWidgets(
+      'Scrolling past and back below offset 72 triggers zero ChatScreen or Top Crown surface rebuilds',
+      (tester) async {
+        useNarrowPhoneViewport(tester);
+        const sessionId = 'sess-scroll-perf';
+        final entries = <Map<String, Object?>>[
+          for (var i = 0; i < 24; i++) ...[
+            wireUserEntry(id: 'u-$i', text: 'Question turn #$i with context.'),
+            wireAssistantEntry(
+              id: 'a-$i',
+              text:
+                  'Detailed engineering response #$i explaining layout isolation and zero-rebuild ValueNotifier boundaries across several lines of prose.',
+            ),
+          ],
+        ];
+        final rig = await _createRig();
+        addTearDown(() => _disposeRig(rig));
+        rig.controller.mirrorStore.handleSessionSnapshot(
+          wireSnapshotEnvelope(
+            nodeId: kLocalPhoneNodeId,
+            sessionId: sessionId,
+            seq: 1,
+            title: 'General Conversation',
+            status: 'idle',
+            entries: entries,
+          ),
+        );
+
+        await tester.pumpWidget(
+          _wrapApp(
+            home: ChatScreen(
+              controller: rig.controller,
+              nodeId: kLocalPhoneNodeId,
+              sessionId: sessionId,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final orbFinder = find.byKey(
+          const ValueKey<String>('chat-scroll-to-bottom-orb'),
+        );
+        expect(orbFinder, findsNothing);
+
+        final scrollableFinder = find.byType(Scrollable).first;
+        final scrollState = tester.state<ScrollableState>(scrollableFinder);
+
+        ChatScreen.debugTimelineBuildCount = 0;
+        SkyIslandSurface.debugBuildCount = 0;
+
+        // Scroll up past offset 72 -> jump-to-bottom orb appears with ZERO ChatScreen/Crown rebuilds.
+        scrollState.position.jumpTo(260.0);
+        await tester.pump();
+        expect(orbFinder, findsOneWidget);
+        expect(ChatScreen.debugTimelineBuildCount, 0);
+        expect(SkyIslandSurface.debugBuildCount, 0);
+
+        // Scroll back below offset 72 -> jump-to-bottom orb hides with ZERO ChatScreen/Crown rebuilds.
+        scrollState.position.jumpTo(20.0);
+        await tester.pump();
+        expect(orbFinder, findsNothing);
+        expect(ChatScreen.debugTimelineBuildCount, 0);
+        expect(SkyIslandSurface.debugBuildCount, 0);
+
+        // Scroll up again and tap the jump-to-bottom orb -> still ZERO ChatScreen/Crown rebuilds.
+        scrollState.position.jumpTo(280.0);
+        await tester.pump();
+        expect(orbFinder, findsOneWidget);
+        await tester.tap(orbFinder);
+        await tester.pumpAndSettle();
+        expect(orbFinder, findsNothing);
+        expect(scrollState.position.pixels, closeTo(0.0, 1.0));
+        expect(ChatScreen.debugTimelineBuildCount, 0);
+        expect(SkyIslandSurface.debugBuildCount, 0);
+      },
+    );
+
+    testWidgets(
+      'Top Crown hugs short titles compactly, renders General Conversation & 24-char titles untruncated on 360x792, and morphs cleanly without width jump',
+      (tester) async {
+        useNarrowPhoneViewport(tester);
+        const sessionId = 'sess-crown-width';
+        final rig = await _createRig();
+        addTearDown(() => _disposeRig(rig));
+
+        void pushTitle(
+          String title, {
+          String status = 'idle',
+          required int seq,
+        }) {
+          rig.controller.mirrorStore.handleSessionSnapshot(
+            wireSnapshotEnvelope(
+              nodeId: kLocalPhoneNodeId,
+              sessionId: sessionId,
+              seq: seq,
+              title: title,
+              status: status,
+              entries: <Map<String, Object?>>[
+                wireUserEntry(id: 'u1', text: 'Hello'),
+              ],
+            ),
+          );
+        }
+
+        final hubFinder = find.byKey(
+          const ValueKey<String>('sky-top-arc-dial-hub'),
+        );
+
+        // 1. Short title ("Polyglot") stays sleek and compact near crownRestMinWidth (120dp).
+        pushTitle('Polyglot', seq: 1);
+        await tester.pumpWidget(
+          _wrapApp(
+            home: ChatScreen(
+              controller: rig.controller,
+              nodeId: kLocalPhoneNodeId,
+              sessionId: sessionId,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final shortWidth = tester.getSize(hubFinder).width;
+        expect(
+          shortWidth,
+          inInclusiveRange(SkyIslandTokens.crownRestMinWidth, 168.0),
+        );
+
+        // 2. "General Conversation" renders 100% untruncated on 360x792.
+        pushTitle('General Conversation', seq: 2);
+        await tester.pumpAndSettle();
+        final generalTitleFinder = find.descendant(
+          of: hubFinder,
+          matching: find.text('General Conversation'),
+        );
+        expect(generalTitleFinder, findsOneWidget);
+        final generalParagraph = tester.renderObject<RenderParagraph>(
+          generalTitleFinder,
+        );
+        expect(generalParagraph.didExceedMaxLines, isFalse);
+        final generalWidth = tester.getSize(hubFinder).width;
+        expect(generalWidth, greaterThan(shortWidth));
+        expect(
+          generalWidth,
+          lessThanOrEqualTo(SkyIslandTokens.adaptiveCrownRestWidth(360.0)),
+        );
+
+        // 3. 24-char title expands cleanly to the widened crown budget on 360x792.
+        // Note: Flutter's headless Ahem font draws square 1:1 glyphs (~1.6x wider
+        // than real monospace), so verify budget expansion at 1.0x Ahem and
+        // untruncated rendering at realistic monospace glyph aspect (0.7x).
+        const title24 = 'Architecture Review Plan';
+        expect(title24.length, 24);
+        pushTitle(title24, seq: 3);
+        await tester.pumpAndSettle();
+        final title24Finder = find.descendant(
+          of: hubFinder,
+          matching: find.text(title24),
+        );
+        expect(title24Finder, findsOneWidget);
+        final idle24Width = tester.getSize(hubFinder).width;
+        expect(
+          idle24Width,
+          closeTo(SkyIslandTokens.adaptiveCrownRestWidth(360.0), 1.0),
+        );
+
+        // Active running state shows trailing status dot while clamping cleanly.
+        pushTitle(title24, status: 'running', seq: 4);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 60));
+        expect(
+          tester.getSize(hubFinder).width,
+          closeTo(
+            SkyIslandTokens.adaptiveCrownRestWidth(
+              360.0,
+              hasTrailingSlot: true,
+            ),
+            1.0,
+          ),
+        );
+
+        // 4. Starting an arc drag on a short content-hugging title ('Polyglot' ~126dp,
+        // far below maxRestWidth 304dp) seeds morph width from actual rendered width
+        // with zero jump toward 304dp.
+        pushTitle('Polyglot', status: 'idle', seq: 5);
+        await tester.pumpAndSettle();
+        final restWidthBeforeDrag = tester.getSize(hubFinder).width;
+        expect(restWidthBeforeDrag, lessThan(180.0));
+        final drag = await tester.startGesture(tester.getCenter(hubFinder));
+        await drag.moveBy(const Offset(0.0, 10.0));
+        await tester.pump();
+        final firstMorphWidth = tester.getSize(hubFinder).width;
+        expect((firstMorphWidth - restWidthBeforeDrag).abs(), lessThan(12.0));
+        await drag.up();
+        await tester.pumpAndSettle();
+
+        // 5. Realistic monospace glyph aspect (~0.85x of square Ahem puts 24-char
+        // title at ~269dp, strictly above the legacy 236dp cap and cleanly within
+        // the widened 304dp idle / 296dp running crown budgets without truncation).
+        pushTitle(title24, status: 'idle', seq: 6);
+        await tester.pumpWidget(
+          _wrapApp(
+            textScale: 0.85,
+            home: ChatScreen(
+              controller: rig.controller,
+              nodeId: kLocalPhoneNodeId,
+              sessionId: sessionId,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          tester.renderObject<RenderParagraph>(title24Finder).didExceedMaxLines,
+          isFalse,
+        );
+        pushTitle(title24, status: 'running', seq: 7);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 60));
+        expect(
+          tester.renderObject<RenderParagraph>(title24Finder).didExceedMaxLines,
+          isFalse,
+        );
         expect(tester.takeException(), isNull);
       },
     );

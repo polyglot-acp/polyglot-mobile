@@ -220,25 +220,28 @@ abstract final class SkyIslandTokens {
 
   /// Resting top crown island dimensions & adaptive width bounds.
   static const double crownRestWidth = 152.0;
-  static const double crownRestMinWidth = crownRestWidth;
-  static const double crownRestMaxWidth = 300.0;
+  static const double crownRestMinWidth = 120.0;
+  static const double crownRestMaxWidth = 360.0;
   static const double crownHeaderHorizontalPadding = 12.0;
   static const double crownSideSlotExtent = 44.0;
-  static const double crownSideClearance = 6.0;
+  static const double crownTrailingDotSlotWidth = 20.0;
+  static const double crownRestEdgeMargin = 28.0;
+  static const double crownRestTrailingEdgeMargin = 32.0;
   static const double crownRestHeight = 34.0;
   static const double crownExpandedWidth = 224.0;
 
-  /// Adaptive resting crown width spanning the open space between the left
-  /// `[<-]` Back orb (`44dp`) and right status slot (`44dp`) with clean
-  /// horizontal breathing margins (`236dp` on a `360dp` phone viewport, capped
-  /// sensibly at `300dp` on tablets).
-  static double adaptiveCrownRestWidth(double stageWidth) {
-    final usable =
-        stageWidth -
-        (crownHeaderHorizontalPadding +
-                crownSideSlotExtent +
-                crownSideClearance) *
-            2.0;
+  /// Maximum resting crown width leaving generous symmetric edge breathing
+  /// margins (`stageWidth - 56dp` at rest = `304dp` on a `360dp` phone;
+  /// `stageWidth - 64dp` = `296dp` when the compact trailing status dot is
+  /// visible), clamped to `[crownRestMinWidth, crownRestMaxWidth]`.
+  static double adaptiveCrownRestWidth(
+    double stageWidth, {
+    bool hasTrailingSlot = false,
+  }) {
+    final margin = hasTrailingSlot
+        ? crownRestTrailingEdgeMargin
+        : crownRestEdgeMargin;
+    final usable = stageWidth - margin * 2.0;
     return usable.clamp(crownRestMinWidth, crownRestMaxWidth);
   }
 
