@@ -36,6 +36,7 @@ final class SkyIslandsStageController extends ChangeNotifier {
     this.hapticsEnabled = true,
     this.warmAccent = const Color(0xFFCFA97C),
     this.focusAccent = const Color(0xFF8EA6D8),
+    this.onDropCardToComposer,
   }) : singularity = SingularityStageState(store: singularityStore) {
     engine = SkyIslandsPhysicsEngine(
       singularity: singularity,
@@ -61,6 +62,7 @@ final class SkyIslandsStageController extends ChangeNotifier {
   final bool hapticsEnabled;
   Color warmAccent;
   Color focusAccent;
+  ValueChanged<List<WorkspaceCardItem>>? onDropCardToComposer;
 
   final SingularityStageState singularity;
   final List<SkyIslandBody> islands = <SkyIslandBody>[];
@@ -73,6 +75,10 @@ final class SkyIslandsStageController extends ChangeNotifier {
   ValueListenable<int> get membershipListenable => _membershipVersion;
   final ValueNotifier<bool> _scrollLocked = ValueNotifier<bool>(false);
   ValueListenable<bool> get scrollLockedListenable => _scrollLocked;
+  final ValueNotifier<bool> _composerDropArmed = ValueNotifier<bool>(false);
+  ValueListenable<bool> get composerDropArmedListenable => _composerDropArmed;
+  final ValueNotifier<bool> _deckOpenNotifier = ValueNotifier<bool>(false);
+  ValueListenable<bool> get deckOpenListenable => _deckOpenNotifier;
 
   final Map<String, GlobalKey> _timelineSlotKeys = <String, GlobalKey>{};
   final Map<String, Offset> _activeJetTargets = <String, Offset>{};
@@ -147,6 +153,7 @@ final class SkyIslandsStageController extends ChangeNotifier {
             safePadding != padding ||
             (this.bottomDockHeight - nextDock).abs() > 0.5 ||
             this.keyboardOpen != nextKeyboard);
+    final prevKeyboardOpen = this.keyboardOpen;
     stageSize = size;
     safePadding = padding;
     this.bottomDockHeight = nextDock;
@@ -160,6 +167,30 @@ final class SkyIslandsStageController extends ChangeNotifier {
       final responsiveW = SkyIslandBody.compactWidthForViewport(size.width);
       for (final island in islands) {
         island.compactWidth = responsiveW;
+        // ADR 0014 §6.2: opening the soft keyboard tucks active 2D floating
+        // cards cleanly into the upper half of the visible stage.
+        if (nextKeyboard && !island.isAbsorbing && !island.isDragging) {
+          final bounds = engine.islandBoundsFor(
+            island,
+            size,
+            padding,
+            bottomDockHeight: nextDock,
+          );
+          final upperHalfMaxY = math.max(
+            bounds.top,
+            math.min(bounds.bottom, size.height * 0.50),
+          );
+          final clamped = Offset(
+            island.position.dx.clamp(bounds.left, bounds.right).toDouble(),
+            island.position.dy.clamp(bounds.top, upperHalfMaxY).toDouble(),
+          );
+          if (clamped != island.position || !prevKeyboardOpen) {
+            island
+              ..isExpanded = false
+              ..smoothTarget = clamped
+              ..velocity = Offset.zero;
+          }
+        }
       }
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (_disposed) return;
@@ -212,6 +243,45 @@ final class SkyIslandsStageController extends ChangeNotifier {
     _handoffLastStagePos = pos;
     if (!_disposed && _scrollLocked.value != (pointerId != null)) {
       _scrollLocked.value = pointerId != null;
+    }
+  }
+
+  /// Returns `true` when [stagePos] hovers over the Composer Dock magnetic top
+  /// lip while staying clear of the bottom-right Singularity Black Hole band.
+  bool isOverComposerDropLip(Offset stagePos) {
+    if (onDropCardToComposer == null || stageSize.isEmpty) return false;
+    // Trigger strictly over the composer dock surface (plus an 8dp magnetic
+    // rim), never inside the timeline region above the dock where bottom-most
+    // messages are horizontally peeled.
+    final lipTop = (stageSize.height - bottomDockHeight - 8.0)
+        .clamp(stageSize.height * 0.52, stageSize.height)
+        .toDouble();
+    if (stagePos.dy < lipTop) return false;
+    // Reserve the right corner for the Singularity (`◉ N`) capture orb.
+    if (stagePos.dx > stageSize.width * 0.78) return false;
+    final sample = engine.evaluateFieldAt(
+      position: stagePos,
+      stageSize: stageSize,
+      tuning: tuning,
+      bottomDockHeight: bottomDockHeight,
+      keyboardOpen: keyboardOpen,
+    );
+    return !sample.inCaptureBand;
+  }
+
+  void _setComposerDropArmed(bool armed, {bool deferNotify = false}) {
+    if (_disposed || _composerDropArmed.value == armed) return;
+    if (armed && hapticsEnabled) {
+      unawaited(HapticFeedback.selectionClick());
+    }
+    if (deferNotify) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!_disposed && _composerDropArmed.value != armed) {
+          _composerDropArmed.value = armed;
+        }
+      });
+    } else {
+      _composerDropArmed.value = armed;
     }
   }
 
@@ -355,6 +425,7 @@ final class SkyIslandsStageController extends ChangeNotifier {
     _handoffPointerId = null;
     _handoffIslandId = null;
     _handoffLastStagePos = null;
+    _setComposerDropArmed(false, deferNotify: !notify);
     if (!_disposed && _scrollLocked.value) {
       if (notify) {
         _scrollLocked.value = false;
@@ -377,6 +448,19 @@ final class SkyIslandsStageController extends ChangeNotifier {
       ..fieldActivation = 0.0
       ..massPulse = 0.0
       ..massPulseVelocity = 0.0;
+    if (!_disposed && _deckOpenNotifier.value) {
+      if (notify) {
+        _deckOpenNotifier.value = false;
+      } else {
+        // Defer deckOpen notification past didUpdateWidget build phase so
+        // PopScope never stays wedged with canPop=false after session switch.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!_disposed && !singularity.deckOpen && _deckOpenNotifier.value) {
+            _deckOpenNotifier.value = false;
+          }
+        });
+      }
+    }
     engine
       ..cancelActiveZip(restoreAnchors: false)
       ..collapseAllExpanded(animateRestore: false)
@@ -466,6 +550,7 @@ final class SkyIslandsStageController extends ChangeNotifier {
     _handoffLastStagePos = stagePos;
     island.position = stagePos;
     island.velocity = delta * 60.0;
+    _setComposerDropArmed(isOverComposerDropLip(stagePos));
     _ensureTickerRunning();
   }
 
@@ -566,6 +651,7 @@ final class SkyIslandsStageController extends ChangeNotifier {
     if (island.isAbsorbing) return;
     island.position += delta;
     island.velocity = delta * 60.0;
+    _setComposerDropArmed(isOverComposerDropLip(island.position));
     _ensureTickerRunning();
   }
 
@@ -577,6 +663,7 @@ final class SkyIslandsStageController extends ChangeNotifier {
   /// lands to pinch-split a fused group) without committing capture or fusion.
   void onIslandDragCancel(SkyIslandBody island) {
     if (island.isAbsorbing) return;
+    _setComposerDropArmed(false);
     island
       ..isDragging = false
       ..velocity = Offset.zero;
@@ -605,6 +692,7 @@ final class SkyIslandsStageController extends ChangeNotifier {
   }
 
   void _finishIslandDrag(SkyIslandBody island, Offset releaseVelocity) {
+    _setComposerDropArmed(false);
     if (island.isAbsorbing || !island.isDragging) return;
     island.isDragging = false;
     _ensureTickerRunning();
@@ -642,6 +730,20 @@ final class SkyIslandsStageController extends ChangeNotifier {
         releaseVelocity.dy.clamp(-1800.0, 1800.0),
       );
       swallowIntoSingularity(island);
+      return;
+    }
+
+    // TD-005: Direct 2D floating card -> Composer Dock magnetic lip attach.
+    if (onDropCardToComposer != null && isOverComposerDropLip(island.position)) {
+      final members = List<WorkspaceCardItem>.of(island.members);
+      final dropPos = island.position;
+      _activeJetTargets.remove(island.id);
+      islands.remove(island);
+      _emitWave(dropPos, warmAccent, startRadius: 18.0, maxRadius: 56.0);
+      if (hapticsEnabled) unawaited(HapticFeedback.mediumImpact());
+      _bumpMembership();
+      notifyListeners();
+      onDropCardToComposer!(members);
       return;
     }
 
@@ -817,6 +919,16 @@ final class SkyIslandsStageController extends ChangeNotifier {
   }
 
   @override
+  void notifyListeners() {
+    if (_disposed) return;
+    final open = singularity.deckOpen;
+    if (_deckOpenNotifier.value != open) {
+      _deckOpenNotifier.value = open;
+    }
+    super.notifyListeners();
+  }
+
+  @override
   void dispose() {
     _disposed = true;
     _salvoTimer?.cancel();
@@ -828,6 +940,8 @@ final class SkyIslandsStageController extends ChangeNotifier {
     _ticker.dispose();
     _membershipVersion.dispose();
     _scrollLocked.dispose();
+    _composerDropArmed.dispose();
+    _deckOpenNotifier.dispose();
     super.dispose();
   }
 }

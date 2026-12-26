@@ -187,8 +187,6 @@ final class PdaSettings {
     this.phoneUseEnabled = false,
     this.shareAsRelayNode = false,
     this.modelCompactionPolicies = const <String, ModelCompactionPolicy>{},
-    bool? showChainOfThought,
-    this.sessionChainOfThoughtOverrides = const <String, bool>{},
     this.uiMode = uiModeRoom,
     this.voiceLiveTranscriptEnabled = true,
     this.voiceDirectAudioOnly = false,
@@ -197,14 +195,10 @@ final class PdaSettings {
     this.voiceSttCustomEndpoint = '',
     this.voiceCacheMaxMb = kDefaultVoiceCacheMaxMb,
     this.spatialWorkspaceEnabled = true,
-  }) : showChainOfThoughtOverride = showChainOfThought;
+  });
 
   static const String uiModeRoom = 'room';
   static const String uiModeStudio = 'studio';
-
-  /// Default CoT visibility coupled to [uiMode]: hidden in Room, visible in
-  /// Studio.
-  static bool defaultCotForUiMode(String uiMode) => uiMode == uiModeStudio;
 
   factory PdaSettings.fromJson(Map<String, Object?> json) {
     final policies = <String, ModelCompactionPolicy>{};
@@ -223,18 +217,7 @@ final class PdaSettings {
       }
     }
 
-    final cotOverrides = <String, bool>{};
-    final rawCotOverrides = json['sessionChainOfThoughtOverrides'];
-    if (rawCotOverrides is Map<Object?, Object?>) {
-      for (final entry in rawCotOverrides.entries) {
-        final key = entry.key?.toString().trim() ?? '';
-        final val = entry.value;
-        if (key.isEmpty || val is! bool) continue;
-        cotOverrides[key] = val;
-      }
-    }
-
-    // Migrate cleanly from legacy `homeMode` / `sessionUiModes` JSON payloads:
+    // Migrate cleanly from legacy `homeMode` JSON payloads:
     // prefer `uiMode` when valid, else fall back to `homeMode`, else `'room'`.
     final rawUiMode = json['uiMode'] is String
         ? (json['uiMode']! as String).trim().toLowerCase()
@@ -247,27 +230,6 @@ final class PdaSettings {
       uiModeStudio => uiModeStudio,
       _ => rawHomeMode == uiModeStudio ? uiModeStudio : uiModeRoom,
     };
-
-    // Resolve explicit CoT override:
-    // - Explicit `showChainOfThoughtOverride` bool always wins.
-    // - When `uiMode` is present in JSON and `showChainOfThought` is a bool,
-    //   honor it as an explicit override only if it differs from the mode
-    //   default (or preserve explicit override field).
-    // - Legacy JSON (no `uiMode` key) previously defaulted `showChainOfThought`
-    //   to `true`; preserve an explicit legacy `false` opt-out, while letting
-    //   untouched legacy `true` adopt the new mode-coupled default cleanly.
-    final hasValidUiMode =
-        rawUiMode == uiModeRoom || rawUiMode == uiModeStudio;
-    final bool? resolvedCotOverride;
-    if (json['showChainOfThoughtOverride'] is bool) {
-      resolvedCotOverride = json['showChainOfThoughtOverride']! as bool;
-    } else if (hasValidUiMode && json['showChainOfThought'] is bool) {
-      resolvedCotOverride = json['showChainOfThought']! as bool;
-    } else if (!hasValidUiMode && json['showChainOfThought'] == false) {
-      resolvedCotOverride = false;
-    } else {
-      resolvedCotOverride = null;
-    }
 
     return PdaSettings(
       serverUrl: (json['serverUrl'] as String?)?.trim() ?? '',
@@ -294,10 +256,6 @@ final class PdaSettings {
       shareAsRelayNode: json['shareAsRelayNode'] == true,
       modelCompactionPolicies:
           Map<String, ModelCompactionPolicy>.unmodifiable(policies),
-      showChainOfThought: resolvedCotOverride,
-      sessionChainOfThoughtOverrides: Map<String, bool>.unmodifiable(
-        cotOverrides,
-      ),
       uiMode: resolvedUiMode,
       voiceLiveTranscriptEnabled: json['voiceLiveTranscriptEnabled'] is bool
           ? json['voiceLiveTranscriptEnabled']! as bool
@@ -355,22 +313,13 @@ final class PdaSettings {
   /// (`ADR 0009 v2`).
   final Map<String, ModelCompactionPolicy> modelCompactionPolicies;
 
-  /// Optional explicit app-wide CoT visibility override (`null` follows the
-  /// active [uiMode] default: hidden in Room, visible in Studio).
-  final bool? showChainOfThoughtOverride;
-
-  /// Effective app-wide CoT visibility for sessions without an explicit
-  /// per-session override.
-  bool get showChainOfThought =>
-      showChainOfThoughtOverride ?? defaultCotForUiMode(uiMode);
-
-  /// Per-session CoT visibility overrides keyed by `sessionId`, isolating
-  /// individual chats from the global [showChainOfThought] default.
-  final Map<String, bool> sessionChainOfThoughtOverrides;
-
   /// Single unified global interface mode (`'room'` default on phone, or
-  /// `'studio'` mission control).
+  /// `'studio'` mission control). Also serves as the sole cognitive mode
+  /// switch (`room` hides CoT; `studio` shows CoT, ADR 0014 / TD-006).
   final String uiMode;
+
+  bool get isRoomMode => uiMode == uiModeRoom;
+  bool get isStudioMode => uiMode == uiModeStudio;
 
   /// Enables live streaming BYOK STT captions while recording (ADR 0013).
   final bool voiceLiveTranscriptEnabled;
@@ -396,66 +345,15 @@ final class PdaSettings {
   final bool spatialWorkspaceEnabled;
 
   /// Returns a copy switched to global [mode] (`'room'` or `'studio'`).
-  ///
-  /// Resets any prior global or per-session CoT overrides so CoT visibility
-  /// couples cleanly to the new mode default (`room` -> hidden, `studio` ->
-  /// visible), unless an explicit [showCot] override is provided alongside the
-  /// switch.
-  PdaSettings withUiMode(String mode, {bool? showCot}) {
+  PdaSettings withUiMode(String mode) {
     final cleanMode = mode.trim().toLowerCase();
     if (cleanMode != uiModeRoom && cleanMode != uiModeStudio) {
       return this;
     }
-    final nextOverride = showCot;
-    if (uiMode == cleanMode &&
-        showChainOfThoughtOverride == nextOverride &&
-        sessionChainOfThoughtOverrides.isEmpty) {
+    if (uiMode == cleanMode) {
       return this;
     }
-    return copyWith(
-      uiMode: cleanMode,
-      showChainOfThought: nextOverride,
-      clearShowChainOfThoughtOverride: nextOverride == null,
-      sessionChainOfThoughtOverrides: const <String, bool>{},
-    );
-  }
-
-  /// Resolves the effective CoT visibility for [sessionId], falling back to
-  /// the global [showChainOfThought] default when unset or empty.
-  bool showChainOfThoughtForSession(String? sessionId) {
-    final clean = sessionId?.trim() ?? '';
-    if (clean.isEmpty) return showChainOfThought;
-    return sessionChainOfThoughtOverrides[clean] ?? showChainOfThought;
-  }
-
-  /// Returns a copy with an explicit per-session CoT visibility override set
-  /// for [sessionId].
-  PdaSettings withSessionChainOfThought(String sessionId, bool visible) {
-    final clean = sessionId.trim();
-    if (clean.isEmpty) return this;
-    if (sessionChainOfThoughtOverrides.containsKey(clean) &&
-        sessionChainOfThoughtOverrides[clean] == visible) {
-      return this;
-    }
-    final next = Map<String, bool>.from(sessionChainOfThoughtOverrides)
-      ..[clean] = visible;
-    return copyWith(
-      sessionChainOfThoughtOverrides: Map<String, bool>.unmodifiable(next),
-    );
-  }
-
-  /// Returns a copy with any stored per-session CoT override removed for
-  /// [sessionId].
-  PdaSettings withoutSessionChainOfThought(String sessionId) {
-    final clean = sessionId.trim();
-    if (clean.isEmpty || !sessionChainOfThoughtOverrides.containsKey(clean)) {
-      return this;
-    }
-    final next = Map<String, bool>.from(sessionChainOfThoughtOverrides)
-      ..remove(clean);
-    return copyWith(
-      sessionChainOfThoughtOverrides: Map<String, bool>.unmodifiable(next),
-    );
+    return copyWith(uiMode: cleanMode);
   }
 
   bool get isPaired => serverUrl.trim().isNotEmpty && token.trim().isNotEmpty;
@@ -576,9 +474,6 @@ final class PdaSettings {
     bool? phoneUseEnabled,
     bool? shareAsRelayNode,
     Map<String, ModelCompactionPolicy>? modelCompactionPolicies,
-    bool? showChainOfThought,
-    bool clearShowChainOfThoughtOverride = false,
-    Map<String, bool>? sessionChainOfThoughtOverrides,
     String? uiMode,
     bool? voiceLiveTranscriptEnabled,
     bool? voiceDirectAudioOnly,
@@ -599,11 +494,6 @@ final class PdaSettings {
     shareAsRelayNode: shareAsRelayNode ?? this.shareAsRelayNode,
     modelCompactionPolicies:
         modelCompactionPolicies ?? this.modelCompactionPolicies,
-    showChainOfThought: clearShowChainOfThoughtOverride
-        ? null
-        : (showChainOfThought ?? showChainOfThoughtOverride),
-    sessionChainOfThoughtOverrides:
-        sessionChainOfThoughtOverrides ?? this.sessionChainOfThoughtOverrides,
     uiMode: uiMode ?? this.uiMode,
     voiceLiveTranscriptEnabled:
         voiceLiveTranscriptEnabled ?? this.voiceLiveTranscriptEnabled,
@@ -638,10 +528,6 @@ final class PdaSettings {
           entry.key: entry.value.toJson(),
       },
     'uiMode': uiMode,
-    if (showChainOfThoughtOverride != null)
-      'showChainOfThoughtOverride': showChainOfThoughtOverride,
-    if (sessionChainOfThoughtOverrides.isNotEmpty)
-      'sessionChainOfThoughtOverrides': sessionChainOfThoughtOverrides,
     'voiceLiveTranscriptEnabled': voiceLiveTranscriptEnabled,
     'voiceDirectAudioOnly': voiceDirectAudioOnly,
     'voiceSttProvider': voiceSttProvider,

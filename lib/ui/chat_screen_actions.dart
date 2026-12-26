@@ -117,8 +117,14 @@ extension _ChatScreenActions on _ChatScreenState {
   }
 
   void _onFocusChanged() {
-    if (_composerFocusNode.hasFocus != _composerFocused) {
-      _updateState(() => _composerFocused = _composerFocusNode.hasFocus);
+    final focused = _composerFocusNode.hasFocus;
+    if (focused != _composerFocused || (focused && _settingsOpen)) {
+      _updateState(() {
+        _composerFocused = focused;
+        if (focused && _settingsOpen) {
+          _settingsOpen = false;
+        }
+      });
     }
   }
 
@@ -432,7 +438,6 @@ extension _ChatScreenActions on _ChatScreenState {
           if (consumedQuote) {
             _quotedSnippet = null;
           }
-          _markedParagraphKey = null;
           if (_dispatchMode != 'normal') {
             _dispatchMode = 'normal';
           }
@@ -614,6 +619,137 @@ extension _ChatScreenActions on _ChatScreenState {
     }
   }
 
+  /// Atomic 1D Queue -> Composer Dock swap (`TD-005`, zero confirmation
+  /// dialog, zero lost draft text):
+  /// 1. Guard against active attachments or side-branch reply context that
+  ///    cannot be represented as a plain-text mainline queue entry.
+  /// 2. If the composer holds an existing draft/quote, enqueue it to the tail
+  ///    of the 1D FIFO queue FIRST so a paused single-item queue cannot
+  ///    auto-unpause before enqueueing.
+  /// 3. Remove the dragged [item] from the queue. If removal fails after the
+  ///    draft was already enqueued, clear only the already-enqueued draft (and
+  ///    consumed quote) so retrying never creates a duplicate queued prompt.
+  /// 4. Populate the composer with [item.text] while preserving any unconsumed
+  ///    quote (e.g., on `!cmd` / `/compact`) and any concurrent user edits.
+  Future<void> _handleQueueAtomicSwap(PdaQueuedPrompt item) async {
+    if (_queueSwapInFlight || _sending) return;
+    if (_pendingAttachments.isNotEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Send or clear attachments before swapping a queued prompt.',
+            ),
+          ),
+        );
+      }
+      return;
+    }
+    if (_replyBranchId != null) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Exit side-branch reply before swapping a queued prompt.',
+            ),
+          ),
+        );
+      }
+      return;
+    }
+
+    final existingText = _composerController.text.trim();
+    final existingQuote = _quotedSnippet;
+    final existingDraft = formatPromptWithQuote(existingText, existingQuote);
+    final quoteIncluded =
+        existingQuote != null &&
+        existingQuote.trim().isNotEmpty &&
+        existingDraft != existingText;
+
+    var enqueuedDraft = false;
+    _updateState(() => _queueSwapInFlight = true);
+    try {
+      if (existingDraft.isNotEmpty) {
+        await widget.controller.sendMessage(
+          nodeId: widget.nodeId,
+          sessionId: widget.sessionId,
+          rawInput: existingDraft,
+          dispatchMode: 'normal',
+        );
+        enqueuedDraft = true;
+      }
+      await widget.controller.controlPromptQueue(
+        nodeId: widget.nodeId,
+        sessionId: widget.sessionId,
+        action: 'remove',
+        itemId: item.id,
+      );
+      if (!mounted) return;
+      final currentText = _composerController.text.trim();
+      final nextText =
+          (currentText.isNotEmpty && currentText != existingText)
+          ? '${item.text}\n$currentText'
+          : item.text;
+      _composerController.value = TextEditingValue(
+        text: nextText,
+        selection: TextSelection.collapsed(offset: nextText.length),
+      );
+      _updateState(() {
+        if (quoteIncluded) {
+          _quotedSnippet = null;
+        }
+        _settingsOpen = false;
+      });
+      unawaited(HapticFeedback.mediumImpact());
+      _composerFocusNode.requestFocus();
+    } catch (err) {
+      if (mounted) {
+        if (enqueuedDraft) {
+          // Draft is already safely stored at the tail of the FIFO queue;
+          // clear it locally (only if unchanged) so retrying never duplicates.
+          if (_composerController.text.trim() == existingText) {
+            _composerController.clear();
+          }
+          if (quoteIncluded && _quotedSnippet == existingQuote) {
+            _updateState(() => _quotedSnippet = null);
+          }
+        }
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              enqueuedDraft
+                  ? 'Draft moved to queue; failed to pull queued item: $err'
+                  : 'Queue swap failed: $err',
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        _updateState(() => _queueSwapInFlight = false);
+      }
+    }
+  }
+
+  Future<void> _handleDeleteCurrentSession() async {
+    try {
+      await widget.controller.deleteSession(
+        nodeId: widget.nodeId,
+        sessionId: widget.sessionId,
+      );
+      if (mounted) {
+        _updateState(() => _settingsOpen = false);
+        Navigator.of(context).pop();
+      }
+    } catch (err) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Delete failed: $err')),
+        );
+      }
+    }
+  }
+
   static Color _statusColor(PolyglotColors colors, PdaRunPhase phase) =>
       switch (phase) {
         PdaRunPhase.error || PdaRunPhase.disconnected => colors.statusDanger,
@@ -643,23 +779,4 @@ extension _ChatScreenActions on _ChatScreenState {
       }
     }
   }
-
-  void _insertToken(String token) {
-    final value = _composerController.value;
-    final sel = value.selection;
-    final start = sel.isValid ? sel.start : value.text.length;
-    final end = sel.isValid ? sel.end : value.text.length;
-    final nextText = value.text.replaceRange(start, end, token);
-    final caretOffset = token == '{}' || token == '[]'
-        ? start + 1
-        : token == '```\n\n```'
-        ? start + 4
-        : start + token.length;
-    _composerController.value = TextEditingValue(
-      text: nextText,
-      selection: TextSelection.collapsed(offset: caretOffset),
-    );
-    _composerFocusNode.requestFocus();
-  }
-
 }

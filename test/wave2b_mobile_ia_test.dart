@@ -12,7 +12,6 @@ import 'package:polyglot_mobile/ui/nodes_sessions_screen.dart';
 import 'package:polyglot_mobile/ui/pda_app.dart';
 import 'package:polyglot_mobile/ui/settings/developer_diagnostics_screen.dart';
 import 'package:polyglot_mobile/ui/settings/settings_screen.dart';
-import 'package:polyglot_mobile/ui/widgets/aerospace_controls.dart';
 import 'package:polyglot_mobile/ui/widgets/aerospace_sheet.dart';
 import 'package:polyglot_mobile/ui/widgets/chat_session_actions_sheet.dart';
 import 'package:polyglot_mobile/ui/widgets/transcript_entry_card.dart';
@@ -557,20 +556,20 @@ void main() {
           expect(find.text('Read a.dart'), findsOneWidget);
           expect(find.text('Read b.dart'), findsOneWidget);
 
-          // 2. Composer strip uses HorizontalFadeStrip and >=44dp pill targets.
-          expect(find.byType(HorizontalFadeStrip), findsOneWidget);
-          final permPill = find.byKey(
-            const ValueKey<String>('composer-cfg-mode'),
+          // 2. Permanent composer pill strip is retired (TD-005); key Chat Semantics exist.
+          expect(
+            find.byKey(const ValueKey<String>('composer-cfg-mode')),
+            findsNothing,
           );
-          expect(tester.getSize(permPill).height, greaterThanOrEqualTo(44));
-
-          // 3. Key Chat Semantics labels exist.
-          expect(find.bySemanticsLabel('Session actions'), findsWidgets);
           expect(find.bySemanticsLabel('Send message'), findsWidgets);
 
-          // 4. Open Session Actions & Info sheet from AppBar menu.
+          // 3. Open borderless SETTINGS via Top Arc dial -> tap More -> Session Actions & Info.
           await tester.tap(
-            find.byKey(const ValueKey<String>('chat-session-actions-btn')),
+            find.byKey(const ValueKey<String>('chat-top-arc-dial')),
+          );
+          await tester.pumpAndSettle();
+          await tester.tap(
+            find.byKey(const ValueKey<String>('settings-buoy-more')),
           );
           await tester.pumpAndSettle();
 

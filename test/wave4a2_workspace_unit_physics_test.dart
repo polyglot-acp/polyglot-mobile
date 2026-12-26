@@ -2,7 +2,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_mobile/state/local_acpd_service.dart';
 import 'package:polyglot_mobile/state/quoted_prompt_parser.dart';
-import 'package:polyglot_mobile/ui/widgets/room_quote_strip.dart';
 import 'package:polyglot_mobile/ui/workspace/sky_islands_engine.dart';
 import 'package:polyglot_mobile/ui/workspace/sky_islands_models.dart';
 

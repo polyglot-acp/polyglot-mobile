@@ -402,9 +402,6 @@ final class PdaController extends ChangeNotifier {
       _singularityWorkspace;
   DateTime? get manualUiModeAt => _manualUiModeAt;
   String? get lastManualUiMode => _lastManualUiMode;
-  bool get showChainOfThought => _settings.showChainOfThought;
-  bool showChainOfThoughtForSession(String? sessionId) =>
-      _settings.showChainOfThoughtForSession(sessionId);
   PdaDiagnosticsLog get diagnosticsLog => _diagnosticsLog;
   PdaAttachmentPicker get attachmentPicker => _attachmentPicker;
   PdaVoiceStore get voiceStore => _voiceStore;

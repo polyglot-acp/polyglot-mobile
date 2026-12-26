@@ -447,17 +447,16 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // 1. Cold session immediately shows Model & Reasoning pills from cache.
-        expect(find.byKey(const ValueKey('composer-cfg-model')), findsOneWidget);
-        expect(
-          find.byKey(const ValueKey('composer-cfg-thought_level')),
-          findsOneWidget,
-        );
-        expect(find.byKey(const ValueKey('composer-provider-pill')), findsOneWidget);
-        expect(find.byKey(const ValueKey('composer-fanout-pill')), findsOneWidget);
+        // 1. Cold session opens borderless SETTINGS with cached Model, Effort, Provider & Fanout.
+        await tester.tap(find.byKey(const ValueKey('chat-top-arc-dial')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('settings-model-fission')), findsOneWidget);
+        expect(find.byKey(const ValueKey('settings-effort-lever')), findsOneWidget);
+        expect(find.byKey(const ValueKey('settings-buoy-provider')), findsOneWidget);
+        expect(find.byKey(const ValueKey('settings-buoy-fanout')), findsOneWidget);
 
         // 2. Switch Provider sheet dispatches session.switch_provider to codex.
-        await tester.tap(find.byKey(const ValueKey('composer-provider-pill')));
+        await tester.tap(find.byKey(const ValueKey('settings-buoy-provider')));
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('switch-provider-item-codex')));
         await tester.pumpAndSettle();
@@ -470,8 +469,10 @@ void main() {
         expect(switchEnv.payload['sessionId'], created.id);
         expect(switchEnv.payload['targetAgentId'], 'codex');
 
-        // 3. Arm Parallel Fanout & broadcast prompt.
-        await tester.tap(find.byKey(const ValueKey('composer-fanout-pill')));
+        // 3. Re-open SETTINGS -> Arm Parallel Fanout & broadcast prompt.
+        await tester.tap(find.byKey(const ValueKey('chat-top-arc-dial')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('settings-buoy-fanout')));
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('fanout-arm-button')));
         await tester.pumpAndSettle();

@@ -2,7 +2,7 @@ part of 'pda_mcp_server.dart';
 
 /// Session-scoped `polyglot_set_reasoning_effort` MCP resolution, safe
 /// lower-bound enforcement, and dispatch helpers for [PdaMcpServer].
-extension _PdaMcpReasoningEffort on PdaMcpServer {
+extension PdaMcpReasoningEffort on PdaMcpServer {
   static const Set<String> _disablingExactValues = <String>{
     'none', 'off', 'disabled', 'disable', 'zero', 'false', 'no', '0', '0k',
     'nothink', 'no_think', 'nothinking', 'no_thinking',

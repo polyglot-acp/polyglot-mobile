@@ -428,7 +428,12 @@ void main() {
         await tester.pump(const Duration(milliseconds: 250));
         expect(tester.takeException(), isNull);
 
-        // Remote paused queue exposes Resume (banner + strip), Clear, and per-item Remove.
+        // Remote paused queue starts as dynamic 1D anchor and expands on tap
+        // to expose Resume, Clear, and per-item Remove.
+        final anchor = find.byKey(const ValueKey<String>('sky-queue-anchor-badge'));
+        expect(anchor, findsOneWidget);
+        await tester.tap(anchor);
+        await tester.pump(const Duration(milliseconds: 100));
         expect(find.byKey(const ValueKey<String>('chat-prompt-queue-strip')), findsOneWidget);
         expect(find.text('Resume'), findsAtLeastNWidgets(1));
         expect(find.text('Clear'), findsOneWidget);

@@ -498,38 +498,6 @@ const List<Map<String, Object?>> _baseAppToolDefinitions =
         },
       },
       <String, Object?>{
-        'name': 'polyglot_set_cot_visibility',
-        'description':
-            'Show or hide agent chain-of-thought (CoT) reasoning cards in the Polyglot UI locally or on a remote desktop node (stored transcript history is never mutated). Defaults to session-scoped isolation for args.sessionId or the calling session so concurrent sessions stay independent; pass scope="global" (or omit session context) to change the app-wide default. Omit "visible" to query the current state.',
-        'annotations': <String, Object?>{
-          'readOnlyHint': false,
-          'destructiveHint': false,
-          'idempotentHint': true,
-          'openWorldHint': false,
-        },
-        'inputSchema': <String, Object?>{
-          'type': 'object',
-          'properties': <String, Object?>{
-            'visible': <String, Object?>{
-              'type': 'boolean',
-              'description':
-                  'When true, show agent thought cards; when false, hide them for the target session (or global default when scope="global"). Omit to query the current setting.',
-            },
-            'sessionId': <String, Object?>{
-              'type': 'string',
-              'description':
-                  'Optional target session ID. Defaults to the calling session when invoked from a session-scoped MCP endpoint.',
-            },
-            'scope': <String, Object?>{
-              'type': 'string',
-              'enum': <String>['session', 'global'],
-              'description':
-                  'Visibility scope: "session" (default whenever sessionId or caller session context is present) or "global" (app-wide default).',
-            },
-          },
-        },
-      },
-      <String, Object?>{
         'name': 'polyglot_set_reasoning_effort',
         'description':
             'Query or update the live reasoning / thought-level effort config option for a Polyglot session locally or on a remote desktop node (Last-Write-Wins). Pass a canonical tier ("low", "medium", "high", "xhigh") or an exact value advertised by the session\'s reasoning config option. Omit "effort" to query the current effort and allowed values without mutating state. Disabling / zero-reasoning values ("none", "off", "disabled", "0", budget 0) are rejected.',
@@ -558,7 +526,7 @@ const List<Map<String, Object?>> _baseAppToolDefinitions =
       <String, Object?>{
         'name': 'polyglot_set_ui_mode',
         'description':
-            'Switch the unified global Polyglot PDA interface mode between "room" (calm editorial conversation with CoT hidden by default) and "studio" (full engineering cockpit with CoT visible by default). Respects recent manual user toggles unless force=true.',
+            'Switch the unified global Polyglot PDA interface mode between "room" (calm editorial conversation with CoT hidden) and "studio" (full engineering cockpit with CoT visible, auto-collapsed once settled). Respects recent manual user toggles unless force=true.',
         'annotations': <String, Object?>{
           'readOnlyHint': false,
           'destructiveHint': false,
@@ -574,11 +542,6 @@ const List<Map<String, Object?>> _baseAppToolDefinitions =
               'enum': <String>['room', 'studio'],
               'description':
                   'Target global interface mode ("room" or "studio").',
-            },
-            'showCot': <String, Object?>{
-              'type': 'boolean',
-              'description':
-                  'Optional explicit chain-of-thought visibility override alongside the mode switch. Defaults to true in "studio" and false in "room" when omitted.',
             },
             'force': <String, Object?>{
               'type': 'boolean',

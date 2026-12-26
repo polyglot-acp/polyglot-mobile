@@ -80,7 +80,6 @@ void main() {
       () async {
         const settings = PdaSettings();
         expect(settings.uiMode, PdaSettings.uiModeRoom);
-        expect(settings.showChainOfThought, isFalse);
 
         final controller = await _makeController();
         addTearDown(controller.dispose);
@@ -90,7 +89,6 @@ void main() {
         await controller.setUiMode(PdaSettings.uiModeStudio);
         expect(controller.uiMode, PdaSettings.uiModeStudio);
         expect(controller.isStudioMode, isTrue);
-        expect(controller.showChainOfThought, isTrue);
       },
     );
 
@@ -171,17 +169,17 @@ void main() {
         await tester.pumpAndSettle();
 
         // Starts in Room mode despite non-empty workspacePath.
-        expect(find.byType(RoomCurtainThread), findsOneWidget);
         expect(controller.uiMode, PdaSettings.uiModeRoom);
+        expect(find.text('ROOM'), findsOneWidget);
 
-        // Pull down AppBar lamp cord to switch to Studio mode.
+        // Stage-1 drag on Top Arc dial switches ROOM -> STUDIO.
         await tester.drag(
-          find.byKey(const ValueKey<String>('chat-ui-mode-pull-switch')),
-          const Offset(0, 140),
+          find.byKey(const ValueKey<String>('chat-top-arc-dial')),
+          const Offset(0, 72),
         );
         await tester.pumpAndSettle();
         expect(controller.uiMode, PdaSettings.uiModeStudio);
-        expect(find.byType(RoomCurtainThread), findsNothing);
+        expect(find.text('STUDIO'), findsOneWidget);
 
         // Simulate navigating back and re-entering a fresh ChatScreen mount.
         await tester.pumpWidget(_wrapApp(const SizedBox.shrink()));
@@ -200,15 +198,15 @@ void main() {
 
         // Global Studio mode survives navigation/remount.
         expect(controller.uiMode, PdaSettings.uiModeStudio);
-        expect(find.byType(RoomCurtainThread), findsNothing);
+        expect(find.text('STUDIO'), findsOneWidget);
 
-        // Pull down AppBar again to return to Room mode and verify persistence.
+        // Stage-1 drag again returns to Room mode and verifies persistence.
         await tester.drag(
-          find.byKey(const ValueKey<String>('chat-ui-mode-pull-switch')),
-          const Offset(0, 140),
+          find.byKey(const ValueKey<String>('chat-top-arc-dial')),
+          const Offset(0, 72),
         );
         await tester.pumpAndSettle();
-        expect(find.byType(RoomCurtainThread), findsOneWidget);
+        expect(controller.uiMode, PdaSettings.uiModeRoom);
         final saved = await store.load();
         expect(saved.uiMode, PdaSettings.uiModeRoom);
       },

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 import 'package:flutter/services.dart'
     show Clipboard, ClipboardData, HapticFeedback, MethodChannel;
 import 'package:material_ui/material_ui.dart';
@@ -14,25 +15,27 @@ import '../state/pda_session_mirror.dart';
 import '../state/pda_voice_audio_bridge.dart';
 import '../state/pda_voice_models.dart';
 import '../state/pda_voice_stt.dart';
+import '../state/quoted_prompt_parser.dart';
 import 'sheets/branch_fanout_sheet.dart';
 import 'sheets/switch_provider_sheet.dart';
-import 'widgets/aerospace_controls.dart';
+import 'sky_islands/sky_island_arc_dial.dart';
+import 'sky_islands/sky_island_tokens.dart';
 import 'widgets/approval_sheet_card.dart';
 import 'widgets/assistant_markdown_blocks.dart';
 import 'widgets/chat_floating_header.dart';
 import 'widgets/chat_picker_sheets.dart';
 import 'widgets/chat_session_actions_sheet.dart';
-import 'widgets/code_quick_bar.dart';
+import 'widgets/chat_settings_constellation_overlay.dart';
 import 'widgets/composer_attachments.dart';
 import 'widgets/composer_intellisense.dart';
 import 'widgets/floating_island.dart';
 import 'widgets/inline_anchor_branch_strip.dart';
-import 'widgets/liquid_spring_physics.dart';
 import 'widgets/morphing_bubble_dock.dart';
 import 'widgets/polyglot_surface_theme.dart';
+import 'widgets/quoted_context_pill.dart';
 import 'widgets/room_action_whitelist.dart';
-import 'widgets/room_quote_strip.dart';
 import 'widgets/room_style.dart';
+import 'widgets/sky_queue_rail_island.dart';
 import 'widgets/transcript_entry_card.dart';
 import 'workspace/peelable_message_wrapper.dart';
 import 'workspace/singularity_mass_slot.dart';
@@ -72,8 +75,7 @@ final class _ChatScreenState extends State<ChatScreen>
   final ScrollController _scrollController = ScrollController();
   final FocusNode _composerFocusNode = FocusNode();
   final GlobalKey _stackKey = GlobalKey();
-  final LiquidPullOverlayController _pullOverlayController =
-      LiquidPullOverlayController();
+  final ValueNotifier<bool> _queueDropArmed = ValueNotifier<bool>(false);
 
   static const String _kBypassPermissionsValue = 'bypass-permissions';
 
@@ -85,10 +87,14 @@ final class _ChatScreenState extends State<ChatScreen>
   bool _switchingProvider = false;
   bool _branchActionInFlight = false;
   bool _creatingWorkspaceSession = false;
+  bool _queueSwapInFlight = false;
+  bool _settingsOpen = false;
+  bool _wasKeyboardOpen = false;
+  Offset _settingsOriginOffset = Offset.zero;
+  SkyArcLivePreview _arcPreview = SkyArcLivePreview.idle;
   String _dispatchMode = 'normal';
   String? _replyBranchId;
   String? _quotedSnippet;
-  String? _markedParagraphKey;
   PdaFanoutConfig? _armedFanout;
   PdaComposerShellMode _shellMode = PdaComposerShellMode.none;
   ComposerTrigger? _activeTrigger;
@@ -168,7 +174,9 @@ final class _ChatScreenState extends State<ChatScreen>
       _chatListenable = _createChatListenable();
       final nextInitialQuote = widget.initialQuotedSnippet?.trim() ?? '';
       _quotedSnippet = nextInitialQuote.isNotEmpty ? nextInitialQuote : null;
-      _markedParagraphKey = null;
+      _settingsOpen = false;
+      _arcPreview = SkyArcLivePreview.idle;
+      _setQueueDropArmed(false);
       if (!identical(oldWidget.controller, widget.controller)) {
         _disposeWorkspaceController();
         _syncWorkspaceController();
@@ -217,11 +225,29 @@ final class _ChatScreenState extends State<ChatScreen>
     _composerFocusNode.removeListener(_onFocusChanged);
     _scrollController.removeListener(_onScroll);
     _disposeWorkspaceController();
-    _pullOverlayController.dispose();
+    _queueDropArmed.dispose();
     _scrollController.dispose();
     _composerController.dispose();
     _composerFocusNode.dispose();
     super.dispose();
+  }
+
+  static final ValueNotifier<bool> _kAlwaysFalseDeckOpen = ValueNotifier<bool>(
+    false,
+  );
+
+  void _setQueueDropArmed(bool armed) {
+    if (!mounted || _queueDropArmed.value == armed) return;
+    if (SchedulerBinding.instance.schedulerPhase != SchedulerPhase.idle) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (_queueDropArmed.value != armed) {
+          _queueDropArmed.value = armed;
+        }
+      });
+      return;
+    }
+    _queueDropArmed.value = armed;
   }
 
   void _updateState(VoidCallback fn) => setState(fn);
@@ -273,9 +299,11 @@ final class _ChatScreenState extends State<ChatScreen>
             if (replyBranch != null) break;
           }
         }
-        final showChainOfThought = widget.controller
-            .showChainOfThoughtForSession(widget.sessionId);
+        // TD-006: ROOM <-> STUDIO is the sole cognitive mode switch.
+        // ROOM hides CoT completely; STUDIO shows CoT (auto-collapsed once
+        // settled into a compact 1-line pill).
         final isRoomMode = widget.controller.isRoomMode;
+        final showChainOfThought = !isRoomMode;
         final roomStyle = RoomStyle.fromPack(
           widget.controller.roomPack,
           brightness: Theme.of(context).brightness,
@@ -336,6 +364,16 @@ final class _ChatScreenState extends State<ChatScreen>
         final showRoomFooter = isRoomMode && roomStyle.hasFooterDecoration;
         final hasLoadMore = mirror?.hasMoreBefore ?? false;
         final effectiveOptions = _effectiveConfigOptions(mirror);
+        final modelOption = effectiveOptions
+            .where(_ChatScreenTimeline._isModelOption)
+            .firstOrNull;
+        final effortOption = effectiveOptions
+            .where(_ChatScreenTimeline._isThoughtOption)
+            .firstOrNull;
+        final modeOption = effectiveOptions
+            .where(_ChatScreenTimeline._isModeOption)
+            .firstOrNull;
+        final isBypassPermissions = _isSessionBypassPermissions(mirror);
         final extraConfigOptions = effectiveOptions
             .where(
               (opt) =>
@@ -358,18 +396,6 @@ final class _ChatScreenState extends State<ChatScreen>
                 header!.currentModelLabel!.isNotEmpty)
             ? header.currentModelLabel!
             : (currentAgentLabel.isNotEmpty ? currentAgentLabel : null);
-
-        // Surface live non-idle phase first so narrow mobile AppBars always show
-        // what the agent is doing right now, followed by model and node name.
-        final subtitleParts = <String>[
-          if (resolvedStatus.phase != PdaRunPhase.idle) resolvedStatus.label,
-          if (header?.currentModelLabel != null &&
-              header!.currentModelLabel!.isNotEmpty)
-            header.currentModelLabel!
-          else if (header?.agentId.isNotEmpty ?? false)
-            header!.agentId,
-          if (node != null && node.name.isNotEmpty) node.name,
-        ];
 
         final showCompletionPopover =
             replyBranch == null &&
@@ -403,20 +429,27 @@ final class _ChatScreenState extends State<ChatScreen>
               )
             : const <PdaAtSuggestion>[];
         final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 80;
-        final showQuickBar =
-            !isRoomMode &&
-            !showCompletionPopover &&
-            _composerFocused &&
-            keyboardOpen;
+        // ADR 0014 §6.2 & Altitude-2 Priority: soft keyboard rising or a
+        // high-priority Approval card immediately auto-collapses SETTINGS.
+        if (_settingsOpen &&
+            ((keyboardOpen && !_wasKeyboardOpen) ||
+                pendingApprovals.isNotEmpty)) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && _settingsOpen) {
+              setState(() => _settingsOpen = false);
+            }
+          });
+        }
+        _wasKeyboardOpen = keyboardOpen;
+        final showSettings =
+            _settingsOpen && !keyboardOpen && pendingApprovals.isEmpty;
+        final disableAnimations = MediaQuery.disableAnimationsOf(context);
         final scaffoldBg = surface.paperBackground;
         final roomDotColor = resolvedStatus.isAttention
             ? statusColor
             : (resolvedStatus.isActive
                   ? roomStyle.accentWarm
                   : roomStyle.inkMuted.withValues(alpha: 0.72));
-        final headerSubtitle = subtitleParts.isEmpty
-            ? resolvedStatus.label
-            : subtitleParts.join(' · ');
         final topClearance = chatFloatingHeaderClearance(
           context,
           isRoomMode: isRoomMode,
@@ -426,10 +459,30 @@ final class _ChatScreenState extends State<ChatScreen>
             ? null
             : mainlineEntries.last.id;
 
+        final effortChoices =
+            ChatSettingsConstellationOverlay.allowedEffortChoices(effortOption);
+        String? effortSummary;
+        if (effortOption != null && effortChoices.isNotEmpty) {
+          final activeChoice = effortChoices
+              .where((c) => c.value == effortOption.currentValue)
+              .firstOrNull;
+          effortSummary =
+              (activeChoice?.name.trim().isNotEmpty ?? false)
+              ? activeChoice!.name.trim()
+              : effortChoices.first.name.trim();
+        }
+        final settingsPreviewParts = <String>[
+          if (fallbackSpeakerLabel != null && fallbackSpeakerLabel.isNotEmpty)
+            fallbackSpeakerLabel,
+          if (effortSummary != null && effortSummary.isNotEmpty) effortSummary,
+          if (isBypassPermissions) 'Bypass',
+        ];
+        final settingsPreviewSummary = settingsPreviewParts.isEmpty
+            ? null
+            : settingsPreviewParts.join(' · ');
+
         final approvalMedia = MediaQuery.of(context);
-        final approvalDockReserve = isRoomMode
-            ? 120.0
-            : (showQuickBar ? 204.0 : 160.0);
+        final approvalDockReserve = isRoomMode ? 120.0 : 148.0;
         final approvalMaxHeight =
             (approvalMedia.size.height -
                     approvalMedia.viewInsets.bottom -
@@ -452,23 +505,21 @@ final class _ChatScreenState extends State<ChatScreen>
         final topAccessorySlots = <Widget>[
           if (pendingApprovals.isNotEmpty)
             Padding(
+              key: const ValueKey<String>('chat-approval-sheet-slot'),
               padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
               child: ApprovalSheetCard(
                 request: pendingApprovals.first,
                 pendingCount: pendingApprovals.length,
                 maxHeight: approvalMaxHeight,
                 onDecide: submitApproval,
-                onEnableBypassAndDecide: _isSessionBypassPermissions(mirror)
+                onEnableBypassAndDecide: isBypassPermissions
                     ? null
                     : (outcome) {
                         if (!submitApproval(outcome)) return;
-                        final modeOpt = effectiveOptions
-                            .where(_ChatScreenTimeline._isModeOption)
-                            .firstOrNull;
-                        if (modeOpt != null) {
+                        if (modeOption != null) {
                           unawaited(
                             _applyConfigOption(
-                              modeOpt,
+                              modeOption,
                               _ChatScreenState._kBypassPermissionsValue,
                             ),
                           );
@@ -479,22 +530,28 @@ final class _ChatScreenState extends State<ChatScreen>
           if (pendingApprovals.isEmpty &&
               _shouldShowLiveStatusBanner(resolvedStatus))
             Padding(
+              key: const ValueKey<String>('chat-live-status-banner-slot'),
               padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
               child: _buildLiveStatusBanner(
                 context,
                 resolvedStatus: resolvedStatus,
               ),
             ),
-          if (runtimeState.hasQueuedWork)
+          if (pendingApprovals.isEmpty && runtimeState.hasQueuedWork)
             Padding(
+              key: const ValueKey<String>('chat-sky-queue-rail-slot'),
               padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
-              child: _buildPromptQueueStrip(
-                context,
+              child: SkyQueueRailIsland(
                 runtimeState: runtimeState,
+                swapInFlight: _queueSwapInFlight,
+                onQueueAction: _handleQueueAction,
+                onAtomicSwap: _handleQueueAtomicSwap,
+                onDropArmedChanged: _setQueueDropArmed,
               ),
             ),
           if (showCompletionPopover)
             Padding(
+              key: const ValueKey<String>('chat-completion-popover-slot'),
               padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
               child: PdaComposerCompletionPopover(
                 kind: _activeTrigger!.kind,
@@ -509,127 +566,81 @@ final class _ChatScreenState extends State<ChatScreen>
                 onDismiss: _dismissPopover,
               ),
             ),
-          Padding(
-            padding: const EdgeInsets.only(bottom: 4),
-            child: CodeQuickBar(
-              onInsertToken: _insertToken,
-              onCompact: () => unawaited(_handleCompact()),
-            ),
-          ).withIslandReveal(
-            visible: showQuickBar,
-            slideOffset: const Offset(0, 0.14),
-            alignment: Alignment.bottomCenter,
-          ),
         ];
 
-        return Scaffold(
-          backgroundColor: scaffoldBg,
-          body: ColoredBox(
-            color: scaffoldBg,
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final stageSize = Size(
-                  constraints.maxWidth,
-                  constraints.maxHeight,
-                );
-                workspaceStage?.updateViewport(
-                  size: stageSize,
-                  padding: MediaQuery.paddingOf(context),
-                  bottomDockHeight: _dockHeight,
-                  keyboardOpen: keyboardOpen,
-                  nextWarmAccent: surface.accent,
-                  nextFocusAccent: surface.accentSecondary,
-                );
-                final stack = Stack(
-                  key: _stackKey,
-                  clipBehavior: Clip.none,
-                  children: [
-                // Layer 1: Full-bleed scrollable timeline flowing cleanly
-                // beneath the decoupled floating header and floating dock.
-                Positioned.fill(
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.translucent,
-                    onTap: () {
-                      FocusScope.of(context).unfocus();
-                      workspaceStage?.collapseOverlays();
-                      if (_markedParagraphKey != null) {
-                        setState(() => _markedParagraphKey = null);
-                      }
-                    },
+        final recedeCanvas =
+            showSettings || _arcPreview.canvasDepthT > 0.15;
+
+        return ValueListenableBuilder<bool>(
+          valueListenable:
+              workspaceStage?.deckOpenListenable ?? _kAlwaysFalseDeckOpen,
+          builder: (context, deckOpen, child) => PopScope(
+            canPop: !showSettings && !deckOpen,
+            onPopInvokedWithResult: (didPop, _) {
+              if (didPop) return;
+              if (_settingsOpen) {
+                setState(() => _settingsOpen = false);
+              } else if (workspaceStage?.deckOpen ?? false) {
+                workspaceStage!.closeDeck();
+              }
+            },
+            child: child!,
+          ),
+          child: Scaffold(
+            backgroundColor: scaffoldBg,
+            body: ColoredBox(
+              color: scaffoldBg,
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final stageSize = Size(
+                    constraints.maxWidth,
+                    constraints.maxHeight,
+                  );
+                  workspaceStage?.updateViewport(
+                    size: stageSize,
+                    padding: MediaQuery.paddingOf(context),
+                    bottomDockHeight: _dockHeight,
+                    keyboardOpen: keyboardOpen,
+                    nextWarmAccent: surface.accent,
+                    nextFocusAccent: surface.accentSecondary,
+                  );
+                  final stack = Stack(
+                    key: _stackKey,
+                    clipBehavior: Clip.none,
+                    children: [
+                  // Layer 1 (Altitude 0): Full-bleed scrollable timeline
+                  // receding gently (`0.985`) when Altitude-2 overlays open.
+                  Positioned.fill(
+                    child: AnimatedScale(
+                      key: const ValueKey<String>('chat-canvas-recede-scale'),
+                      scale: recedeCanvas
+                          ? SkyIslandTokens.canvasRecedeScale
+                          : 1.0,
+                      duration: disableAnimations
+                          ? Duration.zero
+                          : SkyIslandTokens.coFieldDuration,
+                      curve: Curves.easeOutCubic,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.translucent,
+                        onTap: () {
+                          FocusScope.of(context).unfocus();
+                          workspaceStage?.collapseOverlays();
+                          if (_settingsOpen) {
+                            setState(() => _settingsOpen = false);
+                          }
+                        },
                     child: timelineItems.isEmpty
-                        ? Center(
-                            child: Padding(
-                              padding: EdgeInsets.fromLTRB(
-                                24,
-                                topClearance,
-                                24,
-                                bottomClearance,
-                              ),
-                              child: (mirror == null ||
-                                      (mirror.lastSeq == 0 &&
-                                          (mirror.header?.entryCount ?? 0) > 0))
-                                  ? Column(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        SizedBox(
-                                          width: 20,
-                                          height: 20,
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 2,
-                                            color: isRoomMode
-                                                ? roomStyle.accentWarm
-                                                : colors.accentPrimary,
-                                          ),
-                                        ),
-                                        const SizedBox(height: 12),
-                                        Text(
-                                          'Loading transcript…',
-                                          style: PolyglotTypography.uiLabel(
-                                            isRoomMode
-                                                ? roomStyle.inkMuted
-                                                : colors.textMuted,
-                                            size: 12.5,
-                                          ),
-                                        ),
-                                      ],
-                                    )
-                                  : Column(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Text(
-                                          mirror.isSubscribed
-                                              ? (rawMainlineEntries.isNotEmpty
-                                                    ? roomStyle.text(
-                                                        'room.filtered_empty',
-                                                        fallback:
-                                                            'Background activity hidden.',
-                                                      )
-                                                    : (isRoomMode
-                                                          ? roomStyle.text(
-                                                              'room.empty_prompt',
-                                                              fallback:
-                                                                  'Begin a quiet conversation.',
-                                                            )
-                                                          : 'Choose model, effort, or permissions below and start typing.'))
-                                              : 'Subscribing to remote session…',
-                                          textAlign: TextAlign.center,
-                                          style: PolyglotTypography.body(
-                                            isRoomMode
-                                                ? roomStyle.inkMuted
-                                                : colors.textMuted,
-                                            size: 14,
-                                          ),
-                                        ),
-                                        if (showRoomFooter)
-                                          RoomFooterMark(
-                                            roomStyle: roomStyle,
-                                            activityPulseCount:
-                                                mainlineEntries.length,
-                                            lastEntryId: latestEntryId,
-                                          ),
-                                      ],
-                                    ),
-                            ),
+                        ? _buildTimelineEmptyState(
+                            context,
+                            mirror: mirror,
+                            isRoomMode: isRoomMode,
+                            roomStyle: roomStyle,
+                            topClearance: topClearance,
+                            bottomClearance: bottomClearance,
+                            hasRawEntries: rawMainlineEntries.isNotEmpty,
+                            showRoomFooter: showRoomFooter,
+                            mainlineCount: mainlineEntries.length,
+                            latestEntryId: latestEntryId,
                           )
                         : _wrapScrollLockableList(
                             (scrollPhysics) => ListView.builder(
@@ -759,8 +770,9 @@ final class _ChatScreenState extends State<ChatScreen>
                             },
                           ),
                           ),
+                      ),
+                    ),
                   ),
-                ),
                 // Layer 2: Scroll-to-bottom floating orb hovering above dock.
                 if (!_atBottom && timelineItems.isNotEmpty)
                   Positioned(
@@ -800,68 +812,51 @@ final class _ChatScreenState extends State<ChatScreen>
                       ),
                     ),
                   ),
-                // Layer 3: Decoupled floating top archipelago header.
+                // Layer 3 (Altitude 1): Spatial Adaptive Top Arc Header.
                 Positioned(
                   left: 0,
                   right: 0,
                   top: 0,
                   child: ChatFloatingHeader(
                     surface: surface,
-                    roomStyle: roomStyle,
                     isRoomMode: isRoomMode,
                     title: title,
-                    subtitle: headerSubtitle,
+                    badgeText: resolvedStatus.phase != PdaRunPhase.idle
+                        ? resolvedStatus.label
+                        : (isRoomMode ? 'ROOM' : 'STUDIO'),
+                    settingsPreviewSummary: settingsPreviewSummary,
                     statusDotColor: isRoomMode ? roomDotColor : statusColor,
                     statusPulsing:
                         resolvedStatus.isActive ||
                         resolvedStatus.isSyncing ||
                         resolvedStatus.phase == PdaRunPhase.needsApproval,
                     statusAttention: resolvedStatus.isAttention,
-                    showChainOfThought: showChainOfThought,
-                    pullOverlayController: _pullOverlayController,
-                    stackKey: _stackKey,
                     onBack: () => unawaited(Navigator.of(context).maybePop()),
-                    onToggleMode: () =>
-                        unawaited(widget.controller.toggleUiMode()),
-                    onToggleChainOfThought: () => unawaited(
-                      widget.controller.setSessionShowChainOfThought(
-                        widget.sessionId,
-                        !showChainOfThought,
+                    onModeChanged: (mode) => unawaited(
+                      widget.controller.setUiMode(
+                        mode == SkyIslandMode.room ? 'room' : 'studio',
                       ),
                     ),
-                    onResync: () => unawaited(
-                      widget.controller.forceResyncSession(
-                        widget.nodeId,
-                        widget.sessionId,
-                      ),
-                    ),
-                    onOpenSessionActions: () => unawaited(
-                      showChatSessionActionsSheet(
-                        context,
-                        controller: widget.controller,
-                        nodeId: widget.nodeId,
-                        sessionId: widget.sessionId,
-                        title: title,
-                        nodeName: node?.name ?? widget.nodeId,
-                        workspacePath: header?.workspacePath ?? '',
-                        modelLabel: fallbackSpeakerLabel,
-                        entryCount:
-                            header?.entryCount ?? mainlineEntries.length,
-                        statusLabel: resolvedStatus.label,
-                        entries: mainlineEntries,
-                        onCompact: _handleCompact,
-                        onDeleted: () {
-                          if (mounted) {
-                            Navigator.of(context).pop();
-                          }
-                        },
-                        advancedOptions: extraConfigOptions,
-                        onApplyConfigOption: _applyConfigOption,
-                      ),
-                    ),
+                    onOpenSettings: (originOffset) {
+                      FocusScope.of(context).unfocus();
+                      workspaceStage?.collapseOverlays();
+                      setState(() {
+                        _settingsOriginOffset = originOffset;
+                        _settingsOpen = !_settingsOpen;
+                      });
+                    },
+                    onPreviewChanged: (preview) {
+                      if (!mounted) return;
+                      if ((preview.canvasDepthT - _arcPreview.canvasDepthT)
+                              .abs() >
+                          0.05 ||
+                          preview.active != _arcPreview.active) {
+                        setState(() => _arcPreview = preview);
+                      }
+                    },
                   ),
                 ),
-                // Layer 4: Single-surface floating Morphing Bubble Dock.
+                // Layer 4 (Altitude 1): Single-capsule darkroom composer dock.
                 Positioned(
                   left: 0,
                   right: 0,
@@ -873,10 +868,7 @@ final class _ChatScreenState extends State<ChatScreen>
                         : isRunning,
                     isLocal: isLocal,
                     remoteNodeName: isLocal ? null : node?.name,
-                    configOptions: effectiveOptions,
                     currentAgentId: currentAgentId,
-                    currentAgentLabel: currentAgentLabel,
-                    hasNodeAgents: nodeAgents.isNotEmpty,
                     replyBranch: replyBranch,
                     isRoomMode: isRoomMode,
                     roomStyle: roomStyle,
@@ -888,10 +880,7 @@ final class _ChatScreenState extends State<ChatScreen>
                   ),
                 ),
                 // Layer 4.2: Spatial Workspace (Sky Islands) physics field &
-                // floating 2D capsules elevated above the composer dock so
-                // drags and horizon infall never slip behind the input bar
-                // (painters are 100% IgnorePointer; resting cards stay above
-                // `_dockHeight`).
+                // floating 2D capsules elevated above the composer dock.
                 if (workspaceStage != null)
                   Positioned.fill(
                     child: SkyIslandsPhysicsStageOverlay(
@@ -910,8 +899,7 @@ final class _ChatScreenState extends State<ChatScreen>
                       onQuoteCards: _handleWorkspaceQuoteCards,
                     ),
                   ),
-                // Layer 4.5: Scrollable Singularity Deck anchored above dock
-                // (scrim stops at `bottomClearance` so dock `◉ N` stays live).
+                // Layer 4.5 (Altitude 2): Scrollable Singularity Deck.
                 if (workspaceStage != null)
                   Positioned.fill(
                     child: SkyIslandsDeckOverlay(
@@ -932,15 +920,29 @@ final class _ChatScreenState extends State<ChatScreen>
                       onCopyMarkdown: _handleWorkspaceCopyMarkdown,
                     ),
                   ),
-                // Layer 5: Unclipped top-level semi-fluid lamp-cord teardrop.
-                LiquidPullTeardropOverlay(
-                  controller: _pullOverlayController,
-                  idleColor: isRoomMode ? roomStyle.inkMuted : colors.textMuted,
-                  armedColor: isRoomMode
-                      ? colors.accentPrimary
-                      : roomStyle.accentWarm,
-                  beadHighlightColor: scaffoldBg,
-                ),
+                // Layer 5 (Altitude 2): Borderless SETTINGS Constellation.
+                if (showSettings)
+                  _buildSettingsOverlay(
+                    context,
+                    isRoomMode: isRoomMode,
+                    isBypassPermissions: isBypassPermissions,
+                    isRunning: isRunning,
+                    isLocal: isLocal,
+                    modelOption: modelOption,
+                    effortOption: effortOption,
+                    modeOption: modeOption,
+                    extraConfigOptions: extraConfigOptions,
+                    hasNodeAgents: nodeAgents.isNotEmpty,
+                    currentAgentId: currentAgentId,
+                    currentAgentLabel: currentAgentLabel,
+                    title: title,
+                    nodeName: node?.name ?? widget.nodeId,
+                    workspacePath: header?.workspacePath ?? '',
+                    entryCount: header?.entryCount ?? mainlineEntries.length,
+                    fallbackSpeakerLabel: fallbackSpeakerLabel,
+                    mainlineEntries: mainlineEntries,
+                    statusLabel: resolvedStatus.label,
+                  ),
               ],
             );
                 if (workspaceStage == null) {
@@ -957,6 +959,7 @@ final class _ChatScreenState extends State<ChatScreen>
               },
             ),
           ),
+        ),
         );
       },
     );

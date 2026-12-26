@@ -342,21 +342,20 @@ void main() {
           findsNothing,
         );
 
-        // Focused with keyboard hidden (viewInsets.bottom == 0): quick bar hidden.
+        // Focused with keyboard hidden or visible: retired CodeQuickBar stays absent (TD-005).
         await tester.tap(find.byType(TextField));
         await tester.pump(const Duration(milliseconds: 300));
         expect(find.text('/compact'), findsNothing);
 
-        // Focused with keyboard visible (viewInsets.bottom > 80): quick bar visible.
         tester.view.viewInsets = FakeViewPadding(
           bottom: 200 * tester.view.devicePixelRatio,
         );
         addTearDown(tester.view.resetViewInsets);
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));
-        expect(find.text('/compact'), findsOneWidget);
+        expect(find.text('/compact'), findsNothing);
 
-        // Dismiss keyboard while still focused: quick bar hides again.
+        // Dismiss keyboard while still focused: still clean single-capsule composer.
         tester.view.viewInsets = FakeViewPadding.zero;
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));

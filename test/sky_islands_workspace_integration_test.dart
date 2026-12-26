@@ -6,10 +6,11 @@ import 'package:polyglot_mobile/state/local_acpd_service.dart';
 import 'package:polyglot_mobile/state/pda_controller.dart';
 import 'package:polyglot_mobile/state/pda_settings_store.dart';
 import 'package:polyglot_mobile/state/pda_voice_secret_store.dart';
+import 'package:polyglot_mobile/state/quoted_prompt_parser.dart';
 import 'package:polyglot_mobile/ui/chat_screen.dart';
 import 'package:polyglot_mobile/ui/settings/settings_screen.dart';
 import 'package:polyglot_mobile/ui/widgets/polyglot_surface_theme.dart';
-import 'package:polyglot_mobile/ui/widgets/room_quote_strip.dart';
+import 'package:polyglot_mobile/ui/widgets/quoted_context_pill.dart';
 import 'package:polyglot_mobile/ui/widgets/room_style.dart';
 import 'package:polyglot_mobile/ui/workspace/peelable_message_wrapper.dart';
 import 'package:polyglot_mobile/ui/workspace/singularity_deck_sheet.dart';
@@ -421,17 +422,23 @@ void main() {
         await tester.tap(find.byKey(const ValueKey<String>('deck-quote-all')));
         await tester.pumpAndSettle();
 
-        // Deck closes and native RoomQuoteStrip appears with real source-attributed context!
+        // Deck closes and native collapsible QuotedContextPill appears with real source-attributed context!
         expect(find.byType(SingularityDeckSheet), findsNothing);
-        final quoteStripFinder = find.byKey(
-          const ValueKey<String>('room-quote-strip'),
+        final quotePillFinder = find.byKey(
+          const ValueKey<String>('composer-quoted-context-pill'),
         );
-        expect(quoteStripFinder, findsOneWidget);
-        final strip = tester.widget<RoomQuoteStrip>(find.byType(RoomQuoteStrip));
-        expect(strip.snippet, contains('Origin Spec'));
-        expect(strip.snippet, contains('Important context note #1'));
+        expect(quotePillFinder, findsOneWidget);
+        final pill = tester.widget<QuotedContextPill>(
+          find.byType(QuotedContextPill),
+        );
+        expect(pill.segments, hasLength(1));
+        expect(pill.segments.single.source, contains('Origin Spec'));
+        expect(pill.segments.single.body, contains('Important context note #1'));
 
-        final outgoing = formatPromptWithQuote('Compare this plan', strip.snippet);
+        final outgoing = formatPromptWithQuote(
+          'Compare this plan',
+          '[来自 Origin Spec] Important context note #1',
+        );
         expect(outgoing, startsWith('> '));
         expect(outgoing, contains('Compare this plan'));
       },

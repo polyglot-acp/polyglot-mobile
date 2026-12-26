@@ -194,10 +194,11 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byType(FreeFloatingIslandCard), findsNothing);
 
-        // 3. Quick tap on paragraph still marks it for tap-to-quote cleanly!
+        // 3. Quick tap on paragraph does NOT peel or open retired tap-to-quote bar (TD-007).
         await tester.tap(find.byKey(const ValueKey<String>('assistant-paragraph-o-5::0')));
         await tester.pumpAndSettle();
-        expect(find.text('Quote & ask'), findsOneWidget);
+        expect(find.text('Quote & ask'), findsNothing);
+        expect(find.byType(FreeFloatingIslandCard), findsNothing);
 
         // 4. Stationary 500ms long-press followed by >= 24px horizontal drag
         //    must NEVER peel (yields cleanly to long-press text selection).

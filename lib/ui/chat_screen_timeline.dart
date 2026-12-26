@@ -339,33 +339,6 @@ extension _ChatScreenTimeline on _ChatScreenState {
     }
   }
 
-  String _pillLabelForOption(HubRemoteConfigOption opt) {
-    if (_isModeOption(opt) && opt.currentValue == _ChatScreenState._kBypassPermissionsValue) {
-      return 'Bypass';
-    }
-    for (final choice in opt.options) {
-      if (choice.value == opt.currentValue) {
-        if (_isModeOption(opt) && choice.value == 'default') {
-          return 'Ask';
-        }
-        return choice.name;
-      }
-    }
-    return opt.currentValue.isNotEmpty ? opt.currentValue : opt.name;
-  }
-
-  IconData _pillIconForOption(HubRemoteConfigOption opt) {
-    if (_isModelOption(opt)) return Icons.auto_awesome_outlined;
-    if (_isThoughtOption(opt)) return Icons.psychology_alt_outlined;
-    if (_isModeOption(opt)) {
-      return opt.currentValue == _ChatScreenState._kBypassPermissionsValue
-          ? Icons.bolt_rounded
-          : Icons.shield_outlined;
-    }
-    return Icons.tune_rounded;
-  }
-
-
   Widget _buildLoadEarlierButton(
     BuildContext context,
     RemoteSessionMirror mirror,
@@ -608,166 +581,82 @@ extension _ChatScreenTimeline on _ChatScreenState {
     );
   }
 
-  Widget _buildPromptQueueStrip(
+  Widget _buildTimelineEmptyState(
     BuildContext context, {
-    required PdaSessionRuntimeState runtimeState,
+    required RemoteSessionMirror? mirror,
+    required bool isRoomMode,
+    required RoomStyle roomStyle,
+    required double topClearance,
+    required double bottomClearance,
+    required bool hasRawEntries,
+    required bool showRoomFooter,
+    required int mainlineCount,
+    required String? latestEntryId,
   }) {
     final colors = context.colors;
-    final queued = runtimeState.queuedPrompts;
-    final steerBuffered = runtimeState.steerBufferedPrompts;
-    final isPaused = runtimeState.isQueuePaused;
-    final headerColor = isPaused ? colors.accentPrimary : colors.textSecondary;
-    final headerTitle = isPaused
-        ? 'Queue Paused (${queued.length})'
-        : queued.isNotEmpty
-        ? 'Queued (${queued.length})'
-        : 'Steering Next (${steerBuffered.length})';
-
-    return Container(
-      key: const ValueKey<String>('chat-prompt-queue-strip'),
-      padding: const EdgeInsets.fromLTRB(12, 7, 12, 7),
-      decoration: BoxDecoration(
-        color: colors.bgElevated,
-        border: Border(top: BorderSide(color: colors.borderSubtle)),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Icon(
-                isPaused
-                    ? Icons.pause_circle_outline_rounded
-                    : Icons.queue_play_next_rounded,
-                size: 14,
-                color: headerColor,
+    final isLoading =
+        mirror == null ||
+        (mirror.lastSeq == 0 && (mirror.header?.entryCount ?? 0) > 0);
+    return Center(
+      child: SingleChildScrollView(
+        physics: const ClampingScrollPhysics(),
+        padding: EdgeInsets.fromLTRB(24, topClearance, 24, bottomClearance),
+        child: isLoading
+            ? Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: isRoomMode
+                          ? roomStyle.accentWarm
+                          : colors.accentPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    'Loading transcript…',
+                    style: PolyglotTypography.uiLabel(
+                      isRoomMode ? roomStyle.inkMuted : colors.textMuted,
+                      size: 12.5,
+                    ),
+                  ),
+                ],
+              )
+            : Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    mirror.isSubscribed
+                        ? (hasRawEntries
+                              ? roomStyle.text(
+                                  'room.filtered_empty',
+                                  fallback: 'Background activity hidden.',
+                                )
+                              : (isRoomMode
+                                    ? roomStyle.text(
+                                        'room.empty_prompt',
+                                        fallback: 'Begin a quiet conversation.',
+                                      )
+                                    : 'Tap the top dial for model, effort, or permissions and start typing.'))
+                        : 'Subscribing to remote session…',
+                    textAlign: TextAlign.center,
+                    style: PolyglotTypography.body(
+                      isRoomMode ? roomStyle.inkMuted : colors.textMuted,
+                      size: 14,
+                    ),
+                  ),
+                  if (showRoomFooter)
+                    RoomFooterMark(
+                      roomStyle: roomStyle,
+                      activityPulseCount: mainlineCount,
+                      lastEntryId: latestEntryId,
+                    ),
+                ],
               ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  headerTitle,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: PolyglotTypography.monoBadge(headerColor, size: 10.5),
-                ),
-              ),
-              if (isPaused)
-                _buildBannerAction(
-                  label: 'Resume',
-                  color: colors.accentPrimary,
-                  onTap: () => unawaited(_handleQueueAction('resume')),
-                )
-              else if (queued.isNotEmpty)
-                _buildBannerAction(
-                  label: 'Pause',
-                  color: colors.textSecondary,
-                  onTap: () => unawaited(_handleQueueAction('pause')),
-                ),
-              if (queued.isNotEmpty)
-                _buildBannerAction(
-                  label: 'Clear',
-                  color: colors.statusDanger,
-                  onTap: () => unawaited(_handleQueueAction('clear')),
-                ),
-            ],
-          ),
-          if (isPaused &&
-              (runtimeState.queuePauseReason?.trim().isNotEmpty ?? false))
-            Padding(
-              padding: const EdgeInsets.only(top: 2),
-              child: Text(
-                runtimeState.queuePauseReason!.trim(),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: PolyglotTypography.uiLabel(colors.textMuted, size: 11),
-              ),
-            ),
-          if (steerBuffered.isNotEmpty || queued.isNotEmpty)
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 116),
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.only(top: 5),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    for (final item in steerBuffered)
-                      _buildQueuedPromptRow(
-                        colors,
-                        badge: 'STEER',
-                        badgeColor: colors.accentPrimary,
-                        text: item.text,
-                      ),
-                    for (var i = 0; i < queued.length; i++)
-                      _buildQueuedPromptRow(
-                        colors,
-                        badge: '#${i + 1}',
-                        badgeColor: colors.textMuted,
-                        text: queued[i].text,
-                        onRemove: () => unawaited(
-                          _handleQueueAction(
-                            'remove',
-                            itemId: queued[i].id,
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            ),
-        ],
       ),
     );
   }
-
-  Widget _buildQueuedPromptRow(
-    PolyglotColors colors, {
-    required String badge,
-    required Color badgeColor,
-    required String text,
-    VoidCallback? onRemove,
-  }) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 4),
-      child: Row(
-        children: [
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
-            decoration: BoxDecoration(
-              color: colors.bgSubtle,
-              borderRadius: BorderRadius.circular(5),
-              border: Border.all(color: colors.borderSubtle),
-            ),
-            child: Text(
-              badge,
-              style: PolyglotTypography.monoBadge(badgeColor, size: 9.5),
-            ),
-          ),
-          const SizedBox(width: 7),
-          Expanded(
-            child: Text(
-              text.replaceAll(RegExp(r'\s+'), ' ').trim(),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: PolyglotTypography.uiLabel(colors.textPrimary, size: 12),
-            ),
-          ),
-          if (onRemove != null)
-            InkWell(
-              borderRadius: BorderRadius.circular(999),
-              onTap: onRemove,
-              child: Padding(
-                padding: const EdgeInsets.all(3),
-                child: Icon(
-                  Icons.close_rounded,
-                  size: 14,
-                  color: colors.textMuted,
-                ),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-
 }

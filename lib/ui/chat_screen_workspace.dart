@@ -22,6 +22,7 @@ extension _ChatScreenWorkspace on _ChatScreenState {
         vsync: this,
         singularityStore: widget.controller.singularityWorkspace,
         stageKey: _stackKey,
+        onDropCardToComposer: _handleWorkspaceQuoteCards,
       );
     } else if (!enabled && _workspaceStage != null) {
       _workspaceStage!.dispose();
@@ -42,7 +43,7 @@ extension _ChatScreenWorkspace on _ChatScreenState {
       } else if (!existing.contains(snippet)) {
         _quotedSnippet = '$existing\n\n$snippet';
       }
-      _markedParagraphKey = null;
+      _settingsOpen = false;
     });
     _composerFocusNode.requestFocus();
   }
@@ -212,36 +213,6 @@ extension _ChatScreenWorkspace on _ChatScreenState {
             voiceRecord: voiceRecord,
           );
 
-    final AssistantBlockFloatCallback? onFloatBlock =
-        (stage != null && isAssistant && !entry.isStreaming)
-        ? ({
-            required int blockIndex,
-            required String blockMarkdown,
-            required String blockPlainText,
-            required bool isCodeBlock,
-            required bool isSingleBlockMessage,
-            Offset? originGlobalPos,
-          }) {
-            final item = isSingleBlockMessage
-                ? wholeCard
-                : WorkspaceCardItem.fromAssistantBlock(
-                    nodeId: widget.nodeId,
-                    sessionId: widget.sessionId,
-                    sessionTitle: sessionTitle,
-                    entry: entry,
-                    blockIndex: blockIndex,
-                    blockMarkdown: blockMarkdown,
-                    blockPlainText: blockPlainText,
-                    isCodeBlock: isCodeBlock,
-                  );
-            if (item == null) return;
-            if (_markedParagraphKey != null) {
-              _updateState(() => _markedParagraphKey = null);
-            }
-            stage.floatCard(item, originGlobalPos: originGlobalPos);
-          }
-        : null;
-
     final AssistantBlockPeelWrapper? blockPeelWrapper = isMultiBlockAssistant
         ? (
             BuildContext blockContext, {
@@ -306,18 +277,6 @@ extension _ChatScreenWorkspace on _ChatScreenState {
           unawaited(widget.controller.toggleVoicePin(voiceId)),
       isRoomMode: isRoomMode,
       roomStyle: roomStyle,
-      markedParagraphKey: _markedParagraphKey,
-      onToggleMarkParagraph: (key) => _updateState(() {
-        _markedParagraphKey = key;
-      }),
-      onQuoteParagraph: (snippet) {
-        _updateState(() {
-          _quotedSnippet = snippet;
-          _markedParagraphKey = null;
-        });
-        _composerFocusNode.requestFocus();
-      },
-      onFloatBlock: onFloatBlock,
       blockPeelWrapper: blockPeelWrapper,
       speakerHeaderWrapper: speakerHeaderWrapper,
       onTapLink: (url, _) => unawaited(_openExternalUrl(url)),

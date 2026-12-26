@@ -751,7 +751,6 @@ void main() {
               isVoiceStarting: false,
               isVoicePointerDown: false,
               isVoiceLiveSttReady: false,
-              onToggleUiMode: () {},
               onPickAttachment: () {},
               onSend: () {},
               onStop: () => stopClicks++,

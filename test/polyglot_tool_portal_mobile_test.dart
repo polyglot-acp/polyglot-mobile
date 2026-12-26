@@ -79,7 +79,6 @@ Future<PdaController> _makeController({required String uiMode}) async {
         deviceId: 'dev_mobile_example0001',
         deviceName: 'Test PDA',
         uiMode: uiMode,
-        showChainOfThought: uiMode == PdaSettings.uiModeStudio,
       ),
     ),
     autoReconnect: false,

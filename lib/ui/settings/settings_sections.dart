@@ -142,64 +142,6 @@ final class SettingsNavigationTileCard extends StatelessWidget {
   }
 }
 
-/// Toggle controlling whether model reasoning steps render in conversations.
-final class SettingsReasoningToggleRow extends StatelessWidget {
-  const SettingsReasoningToggleRow({super.key, required this.controller});
-
-  final PdaController controller;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.colors;
-    final enabled = controller.showChainOfThought;
-    return Container(
-      key: const ValueKey<String>('settings-show-cot-card'),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(
-                Icons.psychology_outlined,
-                size: 16,
-                color: enabled ? c.accentPrimary : c.textSecondary,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'Show Reasoning',
-                  style: PolyglotTypography.uiLabel(
-                    c.textPrimary,
-                    size: 13.5,
-                    weight: FontWeight.w600,
-                  ),
-                ),
-              ),
-              Semantics(
-                label: 'Show Reasoning',
-                toggled: enabled,
-                child: Switch(
-                  key: const ValueKey<String>('settings-show-cot-switch'),
-                  value: enabled,
-                  onChanged: (v) =>
-                      unawaited(controller.setShowChainOfThought(v)),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 4),
-          Text(
-            enabled
-                ? 'Default on for conversations and side branches. Each chat top bar can override independently.'
-                : 'Default off for conversations. Individual chats can still toggle reasoning on without mutating history.',
-            style: PolyglotTypography.uiLabel(c.textMuted, size: 11.5),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 /// Relay Hub pairing, device name, online node summary, and reconnect/unpair.
 final class SettingsConnectionNodesCard extends StatelessWidget {
   const SettingsConnectionNodesCard({

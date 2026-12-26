@@ -88,11 +88,6 @@ void main() {
           title: 'MCP Tool polyglot_set_ui_mode',
           status: 'completed',
         );
-        final setCot = mcpTool(
-          id: 'tc-5',
-          title: 'MCP Tool polyglot_set_cot_visibility',
-          status: 'completed',
-        );
         final colonTool = mcpTool(
           id: 'tc-6',
           title: 'Tool: pu_screenshot',
@@ -124,8 +119,6 @@ void main() {
         // Silent ambient UI tools stay hidden in Room Mode.
         expect(RoomActionWhitelist.classify(setUiMode), isNull);
         expect(RoomActionWhitelist.shouldDisplayInRoomMode(setUiMode), isFalse);
-        expect(RoomActionWhitelist.classify(setCot), isNull);
-        expect(RoomActionWhitelist.shouldDisplayInRoomMode(setCot), isFalse);
       },
     );
 

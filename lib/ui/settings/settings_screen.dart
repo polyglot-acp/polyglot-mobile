@@ -16,7 +16,7 @@ import 'voice_settings_section.dart';
 /// User-first full-screen Settings route (ADR 0012 Wave 2B & Wave 3A).
 ///
 /// Ordered from everyday preferences to advanced tooling:
-/// 1. Appearance (Interface Mode, Theme, Accent, Show Reasoning)
+/// 1. Appearance (Interface Mode, Theme, Accent)
 /// 2. Connection & Nodes
 /// 3. AI & Automation (Auto-Compact, Background Keep-Alive, Android Phone Use,
 ///    Voice Input)
@@ -122,7 +122,7 @@ final class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                       const SizedBox(height: 6),
                       Text(
-                        'Pull down the top bar or gently tug the idle composer downward to switch modes anytime.',
+                        'Drag down the top arc or open Settings in chat to switch between Room and Studio anytime.',
                         style: PolyglotTypography.uiLabel(
                           c.textMuted,
                           size: 11.5,
@@ -189,10 +189,6 @@ final class _SettingsScreenState extends State<SettingsScreen> {
                             ),
                         ],
                       ),
-                      const SizedBox(height: 14),
-                      Divider(height: 1, color: c.borderSubtle),
-                      const SizedBox(height: 12),
-                      SettingsReasoningToggleRow(controller: ctrl),
                     ],
                   ),
                 ),
