@@ -12,6 +12,7 @@ import 'package:polyglot_mobile/state/pda_settings_store.dart';
 import 'package:polyglot_mobile/ui/settings/settings_automation_cards.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
+import 'support/async_test_helpers.dart';
 import 'support/fake_keep_alive_bridge.dart';
 import 'support/fake_local_engine.dart';
 import 'support/wire_fixtures.dart';
@@ -390,10 +391,10 @@ void main() {
       },
     );
 
-    test(
+    testWidgets(
       'LocalAcpdService suppresses idle disconnect for backgroundTasks/steerBuffer/sideBranches/connecting '
       'and arms disconnect once authoritative snapshot or disconnectSession clears them',
-      () async {
+      (tester) async {
         final tmpDir = Directory.systemTemp.createTempSync('ka_idle_guard_');
         addTearDown(() {
           if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
@@ -403,64 +404,91 @@ void main() {
           idleDisconnectTimeout: const Duration(milliseconds: 80),
         );
         addTearDown(harness.dispose);
-        await harness.service.init();
+        await tester.runAsync(() => harness.service.init());
 
-        final created = await harness.service.createSession(
-          agentId: 'demo-acp',
-        );
-        final sid = created.id;
-        await harness.service.sendPrompt(sessionId: sid, prompt: 'Start');
+        try {
+          final createFuture = harness.service.createSession(
+            agentId: 'demo-acp',
+          );
+          await tester.pump();
+          final created = await createFuture;
+          final sid = created.id;
+          final promptFuture = harness.service.sendPrompt(
+            sessionId: sid,
+            prompt: 'Start',
+          );
+          await tester.pump();
+          await promptFuture;
 
-        // Running background task suppresses idle disconnect.
-        harness.emitSnapshot(
-          sessionId: sid,
-          seq: 1,
-          extraPayload: const <String, Object?>{
-            'backgroundTasks': <Object?>[
-              <String, Object?>{
-                'id': 'bg-idle-1',
-                'title': 'Long task',
-                'kind': 'timer',
-                'status': 'running',
-              },
-            ],
-          },
-        );
-        await Future<void>.delayed(const Duration(milliseconds: 140));
-        expect(
-          harness.sent.where((e) => e.type == LocalHubMessageType.sessionDisconnect),
-          isEmpty,
-        );
+          // Running background task suppresses idle disconnect.
+          harness.emitSnapshot(
+            sessionId: sid,
+            seq: 1,
+            extraPayload: const <String, Object?>{
+              'backgroundTasks': <Object?>[
+                <String, Object?>{
+                  'id': 'bg-idle-1',
+                  'title': 'Long task',
+                  'kind': 'timer',
+                  'status': 'running',
+                },
+              ],
+            },
+          );
+          await tester.pump(const Duration(milliseconds: 140));
+          expect(
+            harness.sent.where(
+              (e) => e.type == LocalHubMessageType.sessionDisconnect,
+            ),
+            isEmpty,
+          );
 
-        // steerBuffer alias and running sideBranches also protect session.
-        harness.emitSnapshot(
-          sessionId: sid,
-          seq: 2,
-          extraPayload: const <String, Object?>{
-            'sideBranches': <Object?>[
-              <String, Object?>{
-                'branchId': 'br-live',
-                'anchorEntryId': 'u-1',
-                'agentProfileId': 'demo-acp',
-                'status': 'active',
-                'turnStatus': 'running',
-              },
-            ],
-          },
-        );
-        await Future<void>.delayed(const Duration(milliseconds: 140));
-        expect(
-          harness.sent.where((e) => e.type == LocalHubMessageType.sessionDisconnect),
-          isEmpty,
-        );
+          // steerBuffer alias and running sideBranches also protect session.
+          harness.emitSnapshot(
+            sessionId: sid,
+            seq: 2,
+            extraPayload: const <String, Object?>{
+              'sideBranches': <Object?>[
+                <String, Object?>{
+                  'branchId': 'br-live',
+                  'anchorEntryId': 'u-1',
+                  'agentProfileId': 'demo-acp',
+                  'status': 'active',
+                  'turnStatus': 'running',
+                },
+              ],
+            },
+          );
+          await tester.pump(const Duration(milliseconds: 140));
+          expect(
+            harness.sent.where(
+              (e) => e.type == LocalHubMessageType.sessionDisconnect,
+            ),
+            isEmpty,
+          );
 
-        // Authoritative snapshot omitting empty lists clears tracking & arms idle timer.
-        harness.emitSnapshot(sessionId: sid, seq: 3);
-        await Future<void>.delayed(const Duration(milliseconds: 150));
-        expect(
-          harness.sent.where((e) => e.type == LocalHubMessageType.sessionDisconnect),
-          hasLength(1),
-        );
+          // Authoritative snapshot omitting empty lists clears tracking & arms idle timer.
+          harness.emitSnapshot(sessionId: sid, seq: 3);
+          await tester.pump(const Duration(milliseconds: 150));
+          expect(
+            harness.sent.where(
+              (e) => e.type == LocalHubMessageType.sessionDisconnect,
+            ),
+            hasLength(1),
+          );
+        } finally {
+          var flushed = false;
+          unawaited(
+            harness.service.flushPersistedSessions().whenComplete(() {
+              flushed = true;
+            }),
+          );
+          await pumpUntil(
+            tester,
+            () => flushed,
+            reason: 'local session writes did not flush before teardown',
+          );
+        }
       },
     );
 

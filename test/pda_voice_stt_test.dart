@@ -7,16 +7,28 @@ import 'package:polyglot_mobile/state/pda_voice_models.dart';
 import 'package:polyglot_mobile/state/pda_voice_secret_store.dart';
 import 'package:polyglot_mobile/state/pda_voice_stt.dart';
 
+import 'support/async_test_helpers.dart';
+
 final class _FakeVoiceWebSocket implements PdaVoiceWebSocket {
   final StreamController<Object?> incoming = StreamController<Object?>();
   final List<Object> sent = <Object>[];
+  final TestSignal _sentSignal = TestSignal();
   bool closed = false;
 
   @override
   Stream<Object?> get stream => incoming.stream;
 
   @override
-  void add(Object data) => sent.add(data);
+  void add(Object data) {
+    sent.add(data);
+    _sentSignal.emit();
+  }
+
+  Future<void> waitForSentCount(int count) => waitForListenable(
+    _sentSignal,
+    () => sent.length >= count,
+    reason: 'Timed out waiting for $count WebSocket frames (got ${sent.length})',
+  );
 
   @override
   Future<void> close([int? code, String? reason]) async {
@@ -24,6 +36,7 @@ final class _FakeVoiceWebSocket implements PdaVoiceWebSocket {
     if (!incoming.isClosed) {
       await incoming.close();
     }
+    _sentSignal.dispose();
   }
 
   List<Map<String, Object?>> get sentJsonMaps => sent
@@ -152,17 +165,20 @@ void main() {
 
         // Even after session.created, audio stays buffered until session.updated.
         fakeWs.incoming.add(jsonEncode(<String, Object?>{'type': 'session.created'}));
-        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await flushEventQueue();
         expect(fakeWs.sentJsonMaps, hasLength(1));
 
         // Once session.updated arrives, buffered PCM flushes cleanly.
         fakeWs.incoming.add(jsonEncode(<String, Object?>{'type': 'session.updated'}));
-        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await fakeWs.waitForSentCount(2);
         expect(fakeWs.sentJsonMaps, hasLength(2));
         expect(fakeWs.sentJsonMaps[1]['type'], 'input_audio_buffer.append');
         expect(fakeWs.sentJsonMaps[1]['audio'], base64Encode(const <int>[1, 2, 3, 4]));
 
         // Server streams solid confirmed text + mutable stash.
+        final textUpdate = session.updates.firstWhere(
+          (u) => u.confirmedText.isNotEmpty,
+        );
         fakeWs.incoming.add(
           jsonEncode(<String, Object?>{
             'type': 'conversation.item.input_audio_transcription.text',
@@ -170,7 +186,7 @@ void main() {
             'stash': 'MediaCodec',
           }),
         );
-        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await textUpdate;
         expect(session.confirmedText, '帮我检查一下');
         expect(session.interimStash, 'MediaCodec');
         expect(updates.last.confirmedText, '帮我检查一下');
@@ -178,7 +194,7 @@ void main() {
 
         // Commit on release and receive final completed transcript.
         final finishFuture = session.finishAndGetTranscript();
-        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await fakeWs.waitForSentCount(3);
         expect(fakeWs.sentJsonMaps.last['type'], 'input_audio_buffer.commit');
 
         fakeWs.incoming.add(
@@ -219,7 +235,7 @@ void main() {
             },
           }),
         );
-        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await fakeWs.waitForSentCount(2);
 
         // Retry sent without corpus; PCM is STILL buffered until session.updated.
         expect(fakeWs.sentJsonMaps, hasLength(2));
@@ -231,7 +247,7 @@ void main() {
 
         // Once retried session.updated arrives, buffered PCM flushes with zero loss.
         fakeWs.incoming.add(jsonEncode(<String, Object?>{'type': 'session.updated'}));
-        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await fakeWs.waitForSentCount(3);
         expect(fakeWs.sentJsonMaps, hasLength(3));
         expect(fakeWs.sentJsonMaps[2]['type'], 'input_audio_buffer.append');
         expect(fakeWs.sentJsonMaps[2]['audio'], base64Encode(const <int>[9, 8, 7, 6]));
@@ -245,11 +261,14 @@ void main() {
         final fakeWs = _FakeVoiceWebSocket();
         final session = PdaVoiceSttSession(
           apiKey: 'sk-example0001',
-          commitTimeout: const Duration(milliseconds: 60),
+          commitTimeout: Duration.zero,
           webSocketConnector: (url, {headers}) async => fakeWs,
         );
 
         await session.start();
+        final textUpdate = session.updates.firstWhere(
+          (u) => u.confirmedText.isNotEmpty,
+        );
         fakeWs.incoming.add(
           jsonEncode(<String, Object?>{
             'type': 'conversation.item.input_audio_transcription.text',
@@ -257,7 +276,7 @@ void main() {
             'stash': '超时兜底',
           }),
         );
-        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await textUpdate;
 
         final result = await session.finishAndGetTranscript();
         expect(result, '测试语音消息超时兜底');
@@ -303,11 +322,14 @@ void main() {
             'header': <String, Object?>{'event': 'task-started', 'task_id': taskId},
           }),
         );
-        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await fakeWs.waitForSentCount(2);
         expect(fakeWs.sent, hasLength(2));
         expect(fakeWs.sent[1], isA<Uint8List>());
         expect(fakeWs.sent[1], pcm);
 
+        final sentenceUpdate = session.updates.firstWhere(
+          (u) => u.confirmedText.isNotEmpty,
+        );
         fakeWs.incoming.add(
           jsonEncode(<String, Object?>{
             'header': <String, Object?>{'event': 'result-generated'},
@@ -321,10 +343,10 @@ void main() {
             },
           }),
         );
-        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await sentenceUpdate;
 
         final finishFuture = session.finishAndGetTranscript();
-        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await fakeWs.waitForSentCount(3);
         final finishMsg = fakeWs.sentJsonMaps.last;
         expect((finishMsg['header']! as Map<String, Object?>)['action'], 'finish-task');
         expect((finishMsg['header']! as Map<String, Object?>)['task_id'], taskId);
@@ -401,7 +423,7 @@ void main() {
         expect(customHeaders?['X-Api-Key'], 'demo-key');
 
         final fin = customSession.finishAndGetTranscript();
-        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await customWs.waitForSentCount(2);
         customWs.incoming.add('FINAL:pluggable provider ok');
         expect(await fin, 'pluggable provider ok');
       },
@@ -502,6 +524,9 @@ void main() {
           webSocketConnector: (url, {headers}) async => fakeWs,
         );
         await session.start();
+        final collapseUpdate = session.updates.firstWhere(
+          (u) => u.confirmedText.isNotEmpty,
+        );
         fakeWs.incoming.add(
           jsonEncode(<String, Object?>{
             'type': 'conversation.item.input_audio_transcription.text',
@@ -509,12 +534,12 @@ void main() {
             'stash': 'abc abc abc abc',
           }),
         );
-        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await collapseUpdate;
         expect(session.confirmedText, '测试：给它呀');
         expect(session.interimStash, 'abc');
 
         final finishFuture = session.finishAndGetTranscript();
-        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await fakeWs.waitForSentCount(2);
         fakeWs.incoming.add(
           jsonEncode(<String, Object?>{
             'type': 'conversation.item.input_audio_transcription.completed',

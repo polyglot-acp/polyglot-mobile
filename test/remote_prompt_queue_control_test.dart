@@ -8,11 +8,13 @@ import 'package:polyglot_mobile/state/local_acpd_service.dart';
 import 'package:polyglot_mobile/state/pda_controller.dart';
 import 'package:polyglot_mobile/state/pda_mcp_server.dart';
 import 'package:polyglot_mobile/state/pda_relay_host_bridge.dart';
+import 'package:polyglot_mobile/state/pda_session_mirror.dart';
 import 'package:polyglot_mobile/state/pda_settings_store.dart';
 import 'package:polyglot_mobile/state/pda_voice_secret_store.dart';
 import 'package:polyglot_mobile/ui/chat_screen.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
+import 'support/async_test_helpers.dart';
 import 'support/fake_audio_bridge.dart';
 import 'support/fake_local_engine.dart';
 import 'support/fake_mcp_delegate.dart';
@@ -248,17 +250,23 @@ void main() {
             throwsA(isA<HubRelayException>()),
           );
 
+        PdaSessionRuntimeState currentRt() => controller.mirrorStore.runtimeStateFor(
+          _QueueControlLoopbackHub.remoteNodeId,
+          _QueueControlLoopbackHub.remoteSessionId,
+        );
+
         await controller.connect();
         controller.subscribeSession(
           _QueueControlLoopbackHub.remoteNodeId,
           _QueueControlLoopbackHub.remoteSessionId,
         );
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-
-        final initialRt = controller.mirrorStore.runtimeStateFor(
-          _QueueControlLoopbackHub.remoteNodeId,
-          _QueueControlLoopbackHub.remoteSessionId,
+        await waitForListenable(
+          controller,
+          () => currentRt().queuedPrompts.length == 2 && currentRt().isQueuePaused,
+          reason: 'initial remote paused queue snapshot did not arrive',
         );
+
+        final initialRt = currentRt();
         expect(initialRt.isQueuePaused, isTrue);
         expect(initialRt.queuedPrompts.length, 2);
 
@@ -268,16 +276,12 @@ void main() {
           sessionId: _QueueControlLoopbackHub.remoteSessionId,
           action: 'resume',
         );
-        await Future<void>.delayed(const Duration(milliseconds: 30));
-        expect(
-          controller.mirrorStore
-              .runtimeStateFor(
-                _QueueControlLoopbackHub.remoteNodeId,
-                _QueueControlLoopbackHub.remoteSessionId,
-              )
-              .isQueuePaused,
-          isFalse,
+        await waitForListenable(
+          controller,
+          () => !currentRt().isQueuePaused,
+          reason: 'queue resume delta did not update mirror',
         );
+        expect(currentRt().isQueuePaused, isFalse);
 
         // 2. Pause with pauseReason.
         await controller.controlPromptQueue(
@@ -286,11 +290,14 @@ void main() {
           action: 'pause',
           pauseReason: 'Reviewing plan',
         );
-        await Future<void>.delayed(const Duration(milliseconds: 30));
-        final pausedRt = controller.mirrorStore.runtimeStateFor(
-          _QueueControlLoopbackHub.remoteNodeId,
-          _QueueControlLoopbackHub.remoteSessionId,
+        await waitForListenable(
+          controller,
+          () =>
+              currentRt().isQueuePaused &&
+              currentRt().queuePauseReason == 'Reviewing plan',
+          reason: 'queue pause delta did not update mirror',
         );
+        final pausedRt = currentRt();
         expect(pausedRt.isQueuePaused, isTrue);
         expect(pausedRt.queuePauseReason, 'Reviewing plan');
 
@@ -308,11 +315,14 @@ void main() {
           action: 'remove',
           itemId: 'q-1',
         );
-        await Future<void>.delayed(const Duration(milliseconds: 30));
-        final afterRemove = controller.mirrorStore.runtimeStateFor(
-          _QueueControlLoopbackHub.remoteNodeId,
-          _QueueControlLoopbackHub.remoteSessionId,
+        await waitForListenable(
+          controller,
+          () =>
+              currentRt().queuedPrompts.length == 1 &&
+              currentRt().queuedPrompts.single.text == 'Edited follow-up two',
+          reason: 'queue update/remove delta did not update mirror',
         );
+        final afterRemove = currentRt();
         expect(afterRemove.queuedPrompts.map((e) => e.id), <String>['q-2']);
         expect(afterRemove.queuedPrompts.single.text, 'Edited follow-up two');
 
@@ -322,11 +332,12 @@ void main() {
           sessionId: _QueueControlLoopbackHub.remoteSessionId,
           action: 'clear',
         );
-        await Future<void>.delayed(const Duration(milliseconds: 30));
-        final cleared = controller.mirrorStore.runtimeStateFor(
-          _QueueControlLoopbackHub.remoteNodeId,
-          _QueueControlLoopbackHub.remoteSessionId,
+        await waitForListenable(
+          controller,
+          () => currentRt().queuedPrompts.isEmpty && !currentRt().isQueuePaused,
+          reason: 'queue clear delta did not update mirror',
         );
+        final cleared = currentRt();
         expect(cleared.queuedPrompts, isEmpty);
         expect(cleared.isQueuePaused, isFalse);
 
@@ -393,6 +404,11 @@ void main() {
         );
         addTearDown(controller.dispose);
 
+        PdaSessionRuntimeState currentRt() => controller.mirrorStore.runtimeStateFor(
+          _QueueControlLoopbackHub.remoteNodeId,
+          _QueueControlLoopbackHub.remoteSessionId,
+        );
+
         await tester.runAsync(() async {
           await controller.init(autoConnect: false);
           await controller.connect();
@@ -400,7 +416,11 @@ void main() {
             _QueueControlLoopbackHub.remoteNodeId,
             _QueueControlLoopbackHub.remoteSessionId,
           );
-          await Future<void>.delayed(const Duration(milliseconds: 80));
+          await waitForListenable(
+            controller,
+            () => currentRt().queuedPrompts.length == 2 && currentRt().isQueuePaused,
+            reason: 'initial remote paused queue snapshot did not arrive',
+          );
         });
 
         await tester.pumpWidget(
@@ -422,9 +442,7 @@ void main() {
             ),
           ),
         );
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 60)),
-        );
+        await tester.runAsync(flushEventQueue);
         await tester.pump(const Duration(milliseconds: 250));
         expect(tester.takeException(), isNull);
 
@@ -443,7 +461,11 @@ void main() {
         final strip = find.byKey(const ValueKey<String>('chat-prompt-queue-strip'));
         await tester.tap(find.descendant(of: strip, matching: find.text('Resume')));
         await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 60)),
+          () => waitForListenable(
+            controller,
+            () => !currentRt().isQueuePaused,
+            reason: 'queue resume delta did not arrive after tapping Resume',
+          ),
         );
         await tester.pump(const Duration(milliseconds: 100));
         expect(tester.takeException(), isNull);
@@ -454,7 +476,11 @@ void main() {
           find.descendant(of: strip, matching: find.byIcon(Icons.close_rounded)).first,
         );
         await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 60)),
+          () => waitForListenable(
+            controller,
+            () => currentRt().queuedPrompts.length == 1,
+            reason: 'queue remove delta did not arrive after tapping Remove',
+          ),
         );
         await tester.pump(const Duration(milliseconds: 100));
         expect(
@@ -465,7 +491,11 @@ void main() {
         // Tap Clear -> empties remote queue and dismisses strip.
         await tester.tap(find.descendant(of: strip, matching: find.text('Clear')));
         await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 60)),
+          () => waitForListenable(
+            controller,
+            () => currentRt().queuedPrompts.isEmpty,
+            reason: 'queue clear delta did not arrive after tapping Clear',
+          ),
         );
         await tester.pump(const Duration(milliseconds: 100));
         expect(tester.takeException(), isNull);
@@ -490,10 +520,13 @@ void main() {
 
         final harness = FakeLocalEngineHarness(supportDir: tmpDir);
         addTearDown(harness.dispose);
+        addTearDown(harness.service.flushPersistedSessions);
         await harness.service.init();
 
         final mcp = PdaMcpServer(delegate: FakeMcpDelegate());
         final hubOut = <HubEnvelope>[];
+        final hubOutSignal = TestSignal();
+        addTearDown(hubOutSignal.dispose);
         final bridge = PdaRelayHostBridge(
           getLocalAcpd: () => harness.service,
           getMcpServer: () => mcp,
@@ -504,7 +537,10 @@ void main() {
           getLocalDeviceName: () => 'Pixel Host',
           getAppVersion: () => '0.1.0+1',
           isPhoneUseExposed: () => false,
-          sendEnvelope: hubOut.add,
+          sendEnvelope: (env) {
+            hubOut.add(env);
+            hubOutSignal.emit();
+          },
           sendCorrelatedRpc:
               (env, {Duration? timeout, String? timeoutMessage}) async =>
                   const <String, Object?>{'ok': true},
@@ -573,7 +609,13 @@ void main() {
           ),
         );
         expect(handledOk, isTrue);
-        await Future<void>.delayed(const Duration(milliseconds: 30));
+        await waitForListenable(
+          hubOutSignal,
+          () =>
+              hubOut.any((e) => e.type == HubMessageType.ack) &&
+              hubOut.any((e) => e.type == HubMessageType.sessionDelta),
+          reason: 'bridge did not relay ack and queue_replace delta',
+        );
 
         final forwarded = harness.sent
             .where((e) => e.type == HubMessageType.promptQueueControl)
