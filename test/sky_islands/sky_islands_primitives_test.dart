@@ -338,10 +338,13 @@ void main() {
       await gesture.moveBy(const Offset(52.0, 0.0));
       await tester.pump();
       expect(key.currentState!.hasOverlayForTesting, isTrue);
-      expect(index, greaterThanOrEqualTo(2));
+      // Commit-on-release: preview updates mid-drag without invoking onChanged.
+      expect(index, 1);
+      expect(find.text('3/4'), findsOneWidget);
 
       await gesture.up();
       await tester.pumpAndSettle();
+      expect(index, greaterThanOrEqualTo(2));
       expect(key.currentState!.hasOverlayForTesting, isFalse);
       expect(key.currentState!.isTickerActiveForTesting, isFalse);
     });
@@ -691,7 +694,8 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(find.text('AUTO'), findsOneWidget);
 
-      // R4: multiple pointer moves within one frame emit onChanged once per tier.
+      // R4: dragging across tiers commits on release (zero mid-drag spam and
+      // zero emission on cancel).
       final key = GlobalKey<SkyIslandEffortLeverState>();
       final emitted = <int>[];
       await tester.pumpWidget(
@@ -719,10 +723,20 @@ void main() {
       await gesture.moveBy(const Offset(4.0, 0.0));
       await gesture.moveBy(const Offset(4.0, 0.0));
       await tester.pump();
-      expect(emitted, const <int>[1]);
+      expect(emitted, isEmpty);
       await gesture.cancel();
       await tester.pumpAndSettle();
+      expect(emitted, isEmpty);
       expect(key.currentState!.hasOverlayForTesting, isFalse);
+
+      // Release commit emits exactly once with final tier.
+      final commitDrag = await tester.startGesture(center);
+      await commitDrag.moveBy(const Offset(96.0, 0.0));
+      await tester.pump();
+      expect(emitted, isEmpty);
+      await commitDrag.up();
+      await tester.pumpAndSettle();
+      expect(emitted, const <int>[2]);
     });
 
     testWidgets('fission N=1 ignores pan & N=5 supports zero-lift press-glide-release + cancel', (
@@ -991,5 +1005,298 @@ void main() {
         },
       );
     });
+  });
+
+  group('Sky Islands 120Hz zero-per-frame-rebuild regressions', () {
+    testWidgets(
+      'effort lever commits once on release with zero per-frame SkyIslandSurface rebuilds across 12+ drag frames',
+      (tester) async {
+        tester.view.physicalSize = _kNarrowViewport;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final key = GlobalKey<SkyIslandEffortLeverState>();
+        var selectedIdx = 0;
+        final emitted = <int>[];
+
+        await tester.pumpWidget(
+          _wrapViewport(
+            child: Center(
+              child: SizedBox(
+                width: 160.0,
+                child: StatefulBuilder(
+                  builder: (context, setState) => SkyIslandEffortLever(
+                    key: key,
+                    label: 'EFFORT',
+                    tiers: const <String>['LOW', 'MED', 'HIGH', 'MAX'],
+                    selectedIndex: selectedIdx,
+                    onChanged: (i) {
+                      emitted.add(i);
+                      setState(() => selectedIdx = i);
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final leverFinder = find.byKey(
+          const ValueKey<String>('sky-effort-lever'),
+        );
+        final center = tester.getCenter(leverFinder);
+        final gesture = await tester.startGesture(center);
+        await tester.pump();
+
+        // Reset counter after pointer-down elevation transition.
+        SkyIslandSurface.debugBuildCount = 0;
+
+        // 15 continuous 8dp drag frames (~120dp total, crossing tiers 0 -> 1 -> 2 -> 3).
+        for (var frame = 0; frame < 15; frame++) {
+          await gesture.moveBy(const Offset(8.0, 0.0));
+          await tester.pump(const Duration(milliseconds: 8));
+        }
+
+        // Zero mid-drag commits; overlay mounted; discrete surface rebuilds
+        // strictly bounded to detent crossings (<= 3), never per-frame (15).
+        expect(emitted, isEmpty);
+        expect(key.currentState!.hasOverlayForTesting, isTrue);
+        expect(
+          find.byKey(const ValueKey<String>('sky-effort-thumb-arc-overlay')),
+          findsOneWidget,
+        );
+        expect(SkyIslandSurface.debugBuildCount, lessThanOrEqualTo(3));
+
+        // 10 continuous micro-moves within the SAME detent must produce ZERO
+        // SkyIslandSurface rebuilds.
+        SkyIslandSurface.debugBuildCount = 0;
+        for (var frame = 0; frame < 10; frame++) {
+          await gesture.moveBy(
+            Offset(frame.isEven ? 1.5 : -1.5, 0.0),
+          );
+          await tester.pump(const Duration(milliseconds: 8));
+        }
+        expect(SkyIslandSurface.debugBuildCount, 0);
+
+        // Release commits final tier exactly once and settles without per-frame
+        // SkyIslandSurface rebuilds.
+        await gesture.up();
+        await tester.pump();
+        expect(emitted.length, 1);
+        expect(emitted.single, greaterThanOrEqualTo(2));
+        expect(selectedIdx, emitted.single);
+
+        SkyIslandSurface.debugBuildCount = 0;
+        await tester.pumpAndSettle();
+        expect(SkyIslandSurface.debugBuildCount, 0);
+        expect(key.currentState!.hasOverlayForTesting, isFalse);
+        expect(key.currentState!.isTickerActiveForTesting, isFalse);
+      },
+    );
+
+    testWidgets(
+      'flip tile scrubs & settles across 12+ frames with zero per-frame SkyIslandSurface rebuilds',
+      (tester) async {
+        tester.view.physicalSize = _kNarrowViewport;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final key = GlobalKey<SkyIslandFlipTileState>();
+        var value = false;
+        var changeCalls = 0;
+
+        await tester.pumpWidget(
+          _wrapViewport(
+            child: Center(
+              child: SizedBox(
+                width: 160.0,
+                child: StatefulBuilder(
+                  builder: (context, setState) => SkyIslandFlipTile(
+                    key: key,
+                    label: 'BYPASS',
+                    value: value,
+                    onTitle: 'ON',
+                    offTitle: 'OFF',
+                    onChanged: (v) {
+                      changeCalls++;
+                      setState(() => value = v);
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final tileFinder = find.byKey(const ValueKey<String>('sky-flip-tile'));
+        final center = tester.getCenter(tileFinder);
+        final gesture = await tester.startGesture(center);
+        await tester.pump();
+
+        // Reset counter after pointer-down elevation change.
+        SkyIslandSurface.debugBuildCount = 0;
+
+        // 12 continuous scrub frames across the 90-degree midpoint (~72dp).
+        for (var frame = 0; frame < 12; frame++) {
+          await gesture.moveBy(const Offset(6.0, 0.0));
+          await tester.pump(const Duration(milliseconds: 8));
+        }
+
+        // At most 1 face-swap surface build (0 -> 1 when crossing 90 deg),
+        // never 12 per-frame rebuilds.
+        expect(SkyIslandSurface.debugBuildCount, lessThanOrEqualTo(1));
+
+        await gesture.up();
+        await tester.pump();
+        expect(changeCalls, 1);
+        expect(value, isTrue);
+
+        // Zero SkyIslandSurface rebuilds during the entire spring settle.
+        SkyIslandSurface.debugBuildCount = 0;
+        await tester.pumpAndSettle();
+        expect(SkyIslandSurface.debugBuildCount, 0);
+        expect(key.currentState!.isTickerActiveForTesting, isFalse);
+      },
+    );
+
+    testWidgets(
+      'settings constellation places RepaintBoundary inside co-field recoil Transform',
+      (tester) async {
+        tester.view.physicalSize = _kNarrowViewport;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        var effortIdx = 0;
+        var bypass = false;
+
+        await tester.pumpWidget(
+          _wrapViewport(
+            child: StatefulBuilder(
+              builder: (context, setState) => SkyIslandSettingsConstellation(
+                crownTitle: 'SETTINGS',
+                onCollapse: () {},
+                standardRows: <List<SkyConstellationItem>>[
+                  <SkyConstellationItem>[
+                    SkyConstellationItem(
+                      id: 'bypass',
+                      child: SkyIslandFlipTile(
+                        label: 'BYPASS',
+                        value: bypass,
+                        onTitle: 'ON',
+                        offTitle: 'OFF',
+                        onChanged: (v) => setState(() => bypass = v),
+                      ),
+                    ),
+                    SkyConstellationItem(
+                      id: 'effort',
+                      child: SkyIslandEffortLever(
+                        label: 'EFFORT',
+                        tiers: const <String>['LOW', 'MED', 'HIGH'],
+                        selectedIndex: effortIdx,
+                        onChanged: (i) => setState(() => effortIdx = i),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final bypassFinder = find.byKey(
+          const ValueKey<String>('sky-flip-tile'),
+        );
+        final innerBoundary = find
+            .ancestor(
+              of: bypassFinder,
+              matching: find.byType(RepaintBoundary),
+            )
+            .first;
+        // Verify the co-field recoil TweenAnimationBuilder is an ANCESTOR of
+        // the slot's RepaintBoundary (not nested inside it).
+        expect(
+          find.ancestor(
+            of: innerBoundary,
+            matching: find.byType(TweenAnimationBuilder<double>),
+          ),
+          findsOneWidget,
+        );
+
+        // Pressing EFFORT recoils sibling BYPASS across multiple animation
+        // frames without rebuilding BYPASS's SkyIslandSurface.
+        final leverCenter = tester.getCenter(
+          find.byKey(const ValueKey<String>('sky-effort-lever')),
+        );
+        final press = await tester.startGesture(leverCenter);
+        await tester.pump();
+
+        SkyIslandSurface.debugBuildCount = 0;
+        for (var i = 0; i < 10; i++) {
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        expect(SkyIslandSurface.debugBuildCount, 0);
+
+        await press.up();
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'effort lever unmounting mid-drag while root overlay is active never throws use-after-dispose',
+      (tester) async {
+        tester.view.physicalSize = _kNarrowViewport;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final key = GlobalKey<SkyIslandEffortLeverState>();
+        await tester.pumpWidget(
+          _wrapViewport(
+            child: Center(
+              child: SizedBox(
+                width: 160.0,
+                child: SkyIslandEffortLever(
+                  key: key,
+                  label: 'EFFORT',
+                  tiers: const <String>['LOW', 'MED', 'HIGH', 'MAX'],
+                  selectedIndex: 0,
+                  onChanged: (_) {},
+                ),
+              ),
+            ),
+          ),
+        );
+
+        final center = tester.getCenter(
+          find.byKey(const ValueKey<String>('sky-effort-lever')),
+        );
+        final drag = await tester.startGesture(center);
+        await drag.moveBy(const Offset(52.0, 0.0));
+        await tester.pump();
+        expect(key.currentState!.hasOverlayForTesting, isTrue);
+
+        // Unmount the lever during a build frame while pointer is still down
+        // and root OverlayEntry is mounted (simulates approval interruption).
+        await tester.pumpWidget(
+          _wrapViewport(child: const SizedBox.shrink()),
+        );
+        await tester.pump();
+        await drag.up();
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey<String>('sky-effort-thumb-arc-overlay')),
+          findsNothing,
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 }

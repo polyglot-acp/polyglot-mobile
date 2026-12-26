@@ -117,7 +117,8 @@ final class _ChatScreenState extends State<ChatScreen>
       <PdaPendingAttachment>[];
   final Map<String, HubRelayCancellationToken> _uploadCancelTokens =
       <String, HubRelayCancellationToken>{};
-  final Map<String, String> _optimisticConfigValues = <String, String>{};
+  final ValueNotifier<Map<String, String>> _optimisticConfigNotifier =
+      ValueNotifier<Map<String, String>>(const <String, String>{});
   PdaVoiceRecordingSnapshot _voiceSnapshot = PdaVoiceRecordingSnapshot.inactive;
   PdaVoiceSttSession? _voiceSttSession;
   StreamSubscription<VoicePcmFrame>? _voicePcmSub;
@@ -194,10 +195,11 @@ final class _ChatScreenState extends State<ChatScreen>
       _chatListenable = _createChatListenable();
       final nextInitialQuote = widget.initialQuotedSnippet?.trim() ?? '';
       _quotedSnippet = nextInitialQuote.isNotEmpty ? nextInitialQuote : null;
-      _setBoolNotifier(_settingsOpenNotifier, false);
-      _setBoolNotifier(_fleetDrawerOpenNotifier, false);
-      _setBoolNotifier(_arcRecedeCanvas, false);
+      _setNotifier(_settingsOpenNotifier, false);
+      _setNotifier(_fleetDrawerOpenNotifier, false);
+      _setNotifier(_arcRecedeCanvas, false);
       _setQueueDropArmed(false);
+      _setNotifier(_optimisticConfigNotifier, const <String, String>{});
       if (!identical(oldWidget.controller, widget.controller)) {
         _disposeWorkspaceController();
         _syncWorkspaceController();
@@ -250,6 +252,7 @@ final class _ChatScreenState extends State<ChatScreen>
     _fleetDrawerOpenNotifier.dispose();
     _arcRecedeCanvas.dispose();
     _queueDropArmed.dispose();
+    _optimisticConfigNotifier.dispose();
     _scrollController.dispose();
     _composerController.dispose();
     _composerFocusNode.dispose();
@@ -260,7 +263,7 @@ final class _ChatScreenState extends State<ChatScreen>
     false,
   );
 
-  void _setBoolNotifier(ValueNotifier<bool> notifier, bool value) {
+  void _setNotifier<T>(ValueNotifier<T> notifier, T value) {
     if (!mounted || notifier.value == value) return;
     if (SchedulerBinding.instance.schedulerPhase != SchedulerPhase.idle) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -275,7 +278,7 @@ final class _ChatScreenState extends State<ChatScreen>
   }
 
   void _setQueueDropArmed(bool armed) =>
-      _setBoolNotifier(_queueDropArmed, armed);
+      _setNotifier(_queueDropArmed, armed);
 
   void _updateState(VoidCallback fn) => setState(fn);
 
@@ -392,25 +395,6 @@ final class _ChatScreenState extends State<ChatScreen>
         ChatScreen.debugTimelineBuildCount++;
         final showRoomFooter = isRoomMode && roomStyle.hasFooterDecoration;
         final hasLoadMore = mirror?.hasMoreBefore ?? false;
-        final effectiveOptions = _effectiveConfigOptions(mirror);
-        final modelOption = effectiveOptions
-            .where(_ChatScreenTimeline._isModelOption)
-            .firstOrNull;
-        final effortOption = effectiveOptions
-            .where(_ChatScreenTimeline._isThoughtOption)
-            .firstOrNull;
-        final modeOption = effectiveOptions
-            .where(_ChatScreenTimeline._isModeOption)
-            .firstOrNull;
-        final isBypassPermissions = _isSessionBypassPermissions(mirror);
-        final extraConfigOptions = effectiveOptions
-            .where(
-              (opt) =>
-                  !_ChatScreenTimeline._isModelOption(opt) &&
-                  !_ChatScreenTimeline._isThoughtOption(opt) &&
-                  !_ChatScreenTimeline._isModeOption(opt),
-            )
-            .toList(growable: false);
         final currentAgentId = header?.agentId.trim() ?? '';
         final nodeAgents = widget.controller.agentsForNode(widget.nodeId);
         String currentAgentLabel = currentAgentId;
@@ -464,8 +448,8 @@ final class _ChatScreenState extends State<ChatScreen>
         if ((_settingsOpenNotifier.value || _fleetDrawerOpenNotifier.value) &&
             ((keyboardOpen && !_wasKeyboardOpen) ||
                 pendingApprovals.isNotEmpty)) {
-          _setBoolNotifier(_settingsOpenNotifier, false);
-          _setBoolNotifier(_fleetDrawerOpenNotifier, false);
+          _setNotifier(_settingsOpenNotifier, false);
+          _setNotifier(_fleetDrawerOpenNotifier, false);
         }
         _wasKeyboardOpen = keyboardOpen;
         final disableAnimations = MediaQuery.disableAnimationsOf(context);
@@ -483,28 +467,6 @@ final class _ChatScreenState extends State<ChatScreen>
         final latestEntryId = mainlineEntries.isEmpty
             ? null
             : mainlineEntries.last.id;
-
-        final effortChoices =
-            ChatSettingsConstellationOverlay.allowedEffortChoices(effortOption);
-        String? effortSummary;
-        if (effortOption != null && effortChoices.isNotEmpty) {
-          final activeChoice = effortChoices
-              .where((c) => c.value == effortOption.currentValue)
-              .firstOrNull;
-          effortSummary =
-              (activeChoice?.name.trim().isNotEmpty ?? false)
-              ? activeChoice!.name.trim()
-              : effortChoices.first.name.trim();
-        }
-        final settingsPreviewParts = <String>[
-          if (fallbackSpeakerLabel != null && fallbackSpeakerLabel.isNotEmpty)
-            fallbackSpeakerLabel,
-          if (effortSummary != null && effortSummary.isNotEmpty) effortSummary,
-          if (isBypassPermissions) 'Bypass',
-        ];
-        final settingsPreviewSummary = settingsPreviewParts.isEmpty
-            ? null
-            : settingsPreviewParts.join(' · ');
 
         final approvalMedia = MediaQuery.of(context);
         final approvalDockReserve = isRoomMode ? 120.0 : 148.0;
@@ -529,10 +491,9 @@ final class _ChatScreenState extends State<ChatScreen>
 
         final topAccessorySlots = _buildTopAccessorySlots(
           context,
+          mirror: mirror,
           pendingApprovals: pendingApprovals,
           approvalMaxHeight: approvalMaxHeight,
-          isBypassPermissions: isBypassPermissions,
-          modeOption: modeOption,
           submitApproval: submitApproval,
           resolvedStatus: resolvedStatus,
           runtimeState: runtimeState,
@@ -792,45 +753,54 @@ final class _ChatScreenState extends State<ChatScreen>
                   left: 0,
                   right: 0,
                   top: 0,
-                  child: ChatFloatingHeader(
-                    surface: surface,
-                    isRoomMode: isRoomMode,
-                    title: title,
-                    badgeText: resolvedStatus.phase != PdaRunPhase.idle
-                        ? resolvedStatus.label
-                        : null,
-                    settingsPreviewSummary: settingsPreviewSummary,
-                    statusDotColor: isRoomMode ? roomDotColor : statusColor,
-                    statusPulsing:
-                        resolvedStatus.isActive ||
-                        resolvedStatus.isSyncing ||
-                        resolvedStatus.phase == PdaRunPhase.needsApproval,
-                    statusAttention: resolvedStatus.isAttention,
-                    onBack: () => unawaited(Navigator.of(context).maybePop()),
-                    onModeChanged: (mode) => unawaited(
-                      widget.controller.setUiMode(
-                        mode == SkyIslandMode.room ? 'room' : 'studio',
-                      ),
-                    ),
-                    onOpenSettings: (originOffset) {
-                      FocusScope.of(context).unfocus();
-                      workspaceStage?.collapseOverlays();
-                      if (pendingApprovals.isNotEmpty) {
-                        _settingsOpenNotifier.value = false;
-                        _fleetDrawerOpenNotifier.value = false;
-                        return;
-                      }
-                      _settingsOriginOffset = originOffset;
-                      _fleetDrawerOpenNotifier.value = false;
-                      _settingsOpenNotifier.value =
-                          !_settingsOpenNotifier.value;
-                    },
-                    onPreviewChanged: (preview) {
-                      if (!mounted) return;
-                      final shouldRecede = preview.canvasDepthT > 0.15;
-                      if (_arcRecedeCanvas.value != shouldRecede) {
-                        _arcRecedeCanvas.value = shouldRecede;
-                      }
+                  child: ValueListenableBuilder<Map<String, String>>(
+                    valueListenable: _optimisticConfigNotifier,
+                    builder: (context, _, _) {
+                      final settingsPreviewSummary =
+                          _buildSettingsPreviewSummary(
+                            mirror,
+                            fallbackSpeakerLabel: fallbackSpeakerLabel,
+                          );
+                      return ChatFloatingHeader(
+                        surface: surface,
+                        isRoomMode: isRoomMode,
+                        title: title,
+                        badgeText: resolvedStatus.phase != PdaRunPhase.idle
+                            ? resolvedStatus.label
+                            : null,
+                        settingsPreviewSummary: settingsPreviewSummary,
+                        statusDotColor: isRoomMode ? roomDotColor : statusColor,
+                        statusPulsing:
+                            resolvedStatus.isActive ||
+                            resolvedStatus.isSyncing ||
+                            resolvedStatus.phase == PdaRunPhase.needsApproval,
+                        statusAttention: resolvedStatus.isAttention,
+                        onModeChanged: (mode) => unawaited(
+                          widget.controller.setUiMode(
+                            mode == SkyIslandMode.room ? 'room' : 'studio',
+                          ),
+                        ),
+                        onOpenSettings: (originOffset) {
+                          FocusScope.of(context).unfocus();
+                          workspaceStage?.collapseOverlays();
+                          if (pendingApprovals.isNotEmpty) {
+                            _settingsOpenNotifier.value = false;
+                            _fleetDrawerOpenNotifier.value = false;
+                            return;
+                          }
+                          _settingsOriginOffset = originOffset;
+                          _fleetDrawerOpenNotifier.value = false;
+                          _settingsOpenNotifier.value =
+                              !_settingsOpenNotifier.value;
+                        },
+                        onPreviewChanged: (preview) {
+                          if (!mounted) return;
+                          final shouldRecede = preview.canvasDepthT > 0.15;
+                          if (_arcRecedeCanvas.value != shouldRecede) {
+                            _arcRecedeCanvas.value = shouldRecede;
+                          }
+                        },
+                      );
                     },
                   ),
                 ),
@@ -928,28 +898,38 @@ final class _ChatScreenState extends State<ChatScreen>
                                 bottomClearance: _dockHeight + 8.0,
                               ),
                             if (settingsOpen)
-                              _buildSettingsOverlay(
-                                context,
-                                isRoomMode: isRoomMode,
-                                isBypassPermissions: isBypassPermissions,
-                                isRunning: isRunning,
-                                isLocal: isLocal,
-                                modelOption: modelOption,
-                                effortOption: effortOption,
-                                modeOption: modeOption,
-                                extraConfigOptions: extraConfigOptions,
-                                hasNodeAgents: nodeAgents.isNotEmpty,
-                                currentAgentId: currentAgentId,
-                                currentAgentLabel: currentAgentLabel,
-                                title: title,
-                                nodeName: node?.name ?? widget.nodeId,
-                                workspacePath: header?.workspacePath ?? '',
-                                entryCount:
-                                    header?.entryCount ??
-                                    mainlineEntries.length,
-                                fallbackSpeakerLabel: fallbackSpeakerLabel,
-                                mainlineEntries: mainlineEntries,
-                                statusLabel: resolvedStatus.label,
+                              ValueListenableBuilder<Map<String, String>>(
+                                valueListenable: _optimisticConfigNotifier,
+                                builder: (context, _, _) {
+                                  final resolvedConfig = _resolveSettingsConfig(
+                                    mirror,
+                                  );
+                                  return _buildSettingsOverlay(
+                                    context,
+                                    isRoomMode: isRoomMode,
+                                    isBypassPermissions:
+                                        resolvedConfig.isBypassPermissions,
+                                    isRunning: isRunning,
+                                    isLocal: isLocal,
+                                    modelOption: resolvedConfig.modelOption,
+                                    effortOption: resolvedConfig.effortOption,
+                                    modeOption: resolvedConfig.modeOption,
+                                    extraConfigOptions:
+                                        resolvedConfig.extraConfigOptions,
+                                    hasNodeAgents: nodeAgents.isNotEmpty,
+                                    currentAgentId: currentAgentId,
+                                    currentAgentLabel: currentAgentLabel,
+                                    title: title,
+                                    nodeName: node?.name ?? widget.nodeId,
+                                    workspacePath: header?.workspacePath ?? '',
+                                    entryCount:
+                                        header?.entryCount ??
+                                        mainlineEntries.length,
+                                    fallbackSpeakerLabel: fallbackSpeakerLabel,
+                                    mainlineEntries: mainlineEntries,
+                                    statusLabel: resolvedStatus.label,
+                                  );
+                                },
                               ),
                           ],
                         );

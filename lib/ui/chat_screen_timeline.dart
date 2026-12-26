@@ -249,6 +249,7 @@ extension _ChatScreenTimeline on _ChatScreenState {
   List<HubRemoteConfigOption> _effectiveConfigOptions(
     RemoteSessionMirror? mirror,
   ) {
+    final overrides = _optimisticConfigNotifier.value;
     final mirrorOpts = mirror?.configOptions ?? const <HubRemoteConfigOption>[];
     final agentId = mirror?.header?.agentId.trim() ?? '';
     final raw = mirrorOpts.isNotEmpty
@@ -265,7 +266,7 @@ extension _ChatScreenTimeline on _ChatScreenState {
     var hasMode = false;
 
     for (final opt in raw) {
-      final optimistic = _optimisticConfigValues[opt.id];
+      final optimistic = overrides[opt.id];
       if (_isModeOption(opt)) {
         hasMode = true;
         final hasBypassChoice = opt.options.any(
@@ -311,7 +312,7 @@ extension _ChatScreenTimeline on _ChatScreenState {
     }
 
     if (!hasMode) {
-      final modeValue = _optimisticConfigValues['mode'] ??
+      final modeValue = overrides['mode'] ??
           (headerIsBypass ? _ChatScreenState._kBypassPermissionsValue : 'default');
       result.add(
         HubRemoteConfigOption(
@@ -340,20 +341,77 @@ extension _ChatScreenTimeline on _ChatScreenState {
     return result;
   }
 
-  bool _isSessionBypassPermissions(RemoteSessionMirror? mirror) {
-    for (final opt in _effectiveConfigOptions(mirror)) {
-      if (_isModeOption(opt) && opt.currentValue == _ChatScreenState._kBypassPermissionsValue) {
-        return true;
-      }
-    }
-    return mirror?.header?.currentModeId == _ChatScreenState._kBypassPermissionsValue;
+  ({
+    HubRemoteConfigOption? modelOption,
+    HubRemoteConfigOption? effortOption,
+    HubRemoteConfigOption? modeOption,
+    bool isBypassPermissions,
+    List<HubRemoteConfigOption> extraConfigOptions,
+  })
+  _resolveSettingsConfig(RemoteSessionMirror? mirror) {
+    final effectiveOptions = _effectiveConfigOptions(mirror);
+    final modelOption = effectiveOptions.where(_isModelOption).firstOrNull;
+    final effortOption = effectiveOptions.where(_isThoughtOption).firstOrNull;
+    final modeOption = effectiveOptions.where(_isModeOption).firstOrNull;
+    final isBypassPermissions =
+        modeOption?.currentValue == _ChatScreenState._kBypassPermissionsValue;
+    final extraConfigOptions = effectiveOptions
+        .where(
+          (opt) =>
+              !_isModelOption(opt) &&
+              !_isThoughtOption(opt) &&
+              !_isModeOption(opt),
+        )
+        .toList(growable: false);
+    return (
+      modelOption: modelOption,
+      effortOption: effortOption,
+      modeOption: modeOption,
+      isBypassPermissions: isBypassPermissions,
+      extraConfigOptions: extraConfigOptions,
+    );
   }
+
+  String? _buildSettingsPreviewSummary(
+    RemoteSessionMirror? mirror, {
+    required String? fallbackSpeakerLabel,
+  }) {
+    final config = _resolveSettingsConfig(mirror);
+    final effortOption = config.effortOption;
+    final effortChoices =
+        ChatSettingsConstellationOverlay.allowedEffortChoices(effortOption);
+    String? effortSummary;
+    if (effortOption != null && effortChoices.isNotEmpty) {
+      final activeChoice = effortChoices
+          .where((c) => c.value == effortOption.currentValue)
+          .firstOrNull;
+      effortSummary = (activeChoice?.name.trim().isNotEmpty ?? false)
+          ? activeChoice!.name.trim()
+          : effortChoices.first.name.trim();
+    }
+    final parts = <String>[
+      if (fallbackSpeakerLabel != null && fallbackSpeakerLabel.isNotEmpty)
+        fallbackSpeakerLabel,
+      if (effortSummary != null && effortSummary.isNotEmpty) effortSummary,
+      if (config.isBypassPermissions) 'Bypass',
+    ];
+    return parts.isEmpty ? null : parts.join(' · ');
+  }
+
+  bool _isSessionBypassPermissions(RemoteSessionMirror? mirror) =>
+      _resolveSettingsConfig(mirror).isBypassPermissions;
 
   Future<void> _applyConfigOption(
     HubRemoteConfigOption opt,
     String value,
   ) async {
-    _updateState(() => _optimisticConfigValues[opt.id] = value);
+    _setNotifier(
+      _optimisticConfigNotifier,
+      Map<String, String>.unmodifiable(<String, String>{
+        ..._optimisticConfigNotifier.value,
+        opt.id: value,
+      }),
+    );
     try {
       await widget.controller.setSessionConfig(
         nodeId: widget.nodeId,
@@ -363,7 +421,14 @@ extension _ChatScreenTimeline on _ChatScreenState {
       );
     } catch (err) {
       if (mounted) {
-        _updateState(() => _optimisticConfigValues.remove(opt.id));
+        if (_optimisticConfigNotifier.value[opt.id] == value) {
+          final next = Map<String, String>.of(_optimisticConfigNotifier.value)
+            ..remove(opt.id);
+          _setNotifier(
+            _optimisticConfigNotifier,
+            Map<String, String>.unmodifiable(next),
+          );
+        }
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Failed to update ${opt.name}: $err')),
         );

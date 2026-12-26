@@ -53,6 +53,9 @@ final class SkyIslandSurface extends StatelessWidget {
   final CustomPainter? foregroundPainter;
   final bool showUndersideLip;
 
+  @visibleForTesting
+  static int debugBuildCount = 0;
+
   double get _resolvedRadius =>
       radius ??
       switch (sizeClass) {
@@ -107,6 +110,7 @@ final class SkyIslandSurface extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    debugBuildCount++;
     final palette = SkyIslandPalette.of(context);
     final resolvedBase = baseColor ?? palette.surfaceBase;
     final resolvedAccent = accentColor ?? palette.settingsAccent;

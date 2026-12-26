@@ -306,8 +306,8 @@ void main() {
         expect(find.text('Welcome to Target Child Session.'), findsOneWidget);
         expect(controller.mirrorStore.mirrorFor(kLocalPhoneNodeId, 'sess_target')?.isSubscribed, isTrue);
 
-        // Return to parent, expand Studio group: dead remote portal chip is suppressed.
-        await tester.pageBack();
+        // Return to parent via system back, expand Studio group: dead remote portal chip is suppressed.
+        await Navigator.of(tester.element(find.byType(ChatScreen))).maybePop();
         await tester.pumpAndSettle();
         await tester.tap(find.text('2 tool calls'));
         await tester.pumpAndSettle();

@@ -564,15 +564,19 @@ void main() {
           expect(find.byType(MorphingBubbleDock), findsOneWidget);
           expect(find.byType(VoiceRecorderOverlay), findsNothing);
 
-          // Left Back orb & center SkyIslandTopArcDial present; legacy right 3-orb cluster & CoT button retired.
-          final backBtn = find.byKey(const ValueKey<String>('chat-back-button'));
-          expect(backBtn, findsOneWidget);
-          expect(tester.getSize(backBtn).width, greaterThanOrEqualTo(44.0));
-          expect(tester.getSize(backBtn).height, greaterThanOrEqualTo(44.0));
+          // Zero floating Back orb; SkyIslandTopArcDial sits dead-center as a lone crown.
           expect(
-            find.byKey(const ValueKey<String>('chat-top-arc-dial')),
-            findsOneWidget,
+            find.byKey(const ValueKey<String>('chat-back-button')),
+            findsNothing,
           );
+          expect(find.bySemanticsLabel('Back'), findsNothing);
+          final topArcDial = find.byKey(
+            const ValueKey<String>('chat-top-arc-dial'),
+          );
+          expect(topArcDial, findsOneWidget);
+          final headerRect = tester.getRect(find.byType(ChatFloatingHeader));
+          final dialRect = tester.getRect(topArcDial);
+          expect(dialRect.center.dx, closeTo(headerRect.center.dx, 0.5));
           expect(
             find.byKey(const ValueKey<String>('chat-toggle-cot')),
             findsNothing,
@@ -593,10 +597,7 @@ void main() {
           expect(pad.bottom, greaterThanOrEqualTo(80.0));
 
           // Stage-1 drag on Top Arc dial flips to Studio cleanly.
-          await tester.drag(
-            find.byKey(const ValueKey<String>('chat-top-arc-dial')),
-            const Offset(0, 72),
-          );
+          await tester.drag(topArcDial, const Offset(0, 72));
           await tester.pumpAndSettle();
 
           expect(controller.isStudioMode, isTrue);
@@ -604,12 +605,10 @@ void main() {
             find.byKey(const ValueKey<String>('chat-toggle-cot')),
             findsNothing,
           );
-          expect(find.bySemanticsLabel('Back'), findsOneWidget);
+          expect(find.bySemanticsLabel('Back'), findsNothing);
 
           // Tapping Top Arc crown opens borderless SETTINGS constellation with Resync & More buoys.
-          await tester.tap(
-            find.byKey(const ValueKey<String>('chat-top-arc-dial')),
-          );
+          await tester.tap(topArcDial);
           await tester.pumpAndSettle();
           expect(
             find.byKey(const ValueKey<String>('settings-buoy-resync')),
@@ -629,6 +628,112 @@ void main() {
         } finally {
           semanticsHandle.dispose();
         }
+      },
+    );
+
+    testWidgets(
+      'System back via Navigator/PopScope dismisses SETTINGS first and then pops ChatScreen cleanly',
+      (tester) async {
+        final bridge = FakeVoiceAudioBridge();
+        final store = MemoryPdaSettingsStore(
+          const PdaSettings(uiMode: PdaSettings.uiModeRoom),
+        );
+        final controller = PdaController(
+          settingsStore: store,
+          voiceAudioBridge: bridge,
+          voiceSecretStore: MemoryPdaVoiceSecretStore(),
+          autoReconnect: false,
+          enableLocalAcpd: false,
+        );
+        addTearDown(() {
+          controller.dispose();
+          bridge.dispose();
+        });
+        await controller.init(autoConnect: false);
+
+        controller.mirrorStore.handleSessionSnapshot(
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'sessionId': 'sess-w3c-pop',
+              'seq': 1,
+              'header': <String, Object?>{
+                'id': 'sess-w3c-pop',
+                'nodeId': kLocalPhoneNodeId,
+                'title': 'PopScope Chat',
+                'agentId': 'agy',
+                'currentModelLabel': 'Gemini',
+                'status': 'idle',
+              },
+              'entries': <Object?>[
+                <String, Object?>{
+                  'id': 'e1',
+                  'type': kWireAssistantMessage,
+                  'text': 'Ready to pop via system back.',
+                  'timestamp': '2026-12-24T12:00:05Z',
+                },
+              ],
+            },
+          ),
+        );
+
+        final navKey = GlobalKey<NavigatorState>();
+        await tester.pumpWidget(
+          _wrapApp(
+            Navigator(
+              key: navKey,
+              onGenerateRoute: (_) => MaterialPageRoute<void>(
+                builder: (_) => const Scaffold(
+                  body: Center(child: Text('Home Route')),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final routeFuture = navKey.currentState!.push<void>(
+          MaterialPageRoute<void>(
+            builder: (_) => ChatScreen(
+              controller: controller,
+              nodeId: kLocalPhoneNodeId,
+              sessionId: 'sess-w3c-pop',
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(ChatScreen), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('chat-back-button')),
+          findsNothing,
+        );
+
+        // Open SETTINGS, then trigger system back — PopScope dismisses SETTINGS without popping route.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('chat-top-arc-dial')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('settings-buoy-resync')),
+          findsOneWidget,
+        );
+
+        await navKey.currentState!.maybePop();
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('settings-buoy-resync')),
+          findsNothing,
+        );
+        expect(find.byType(ChatScreen), findsOneWidget);
+
+        // Next system back pops ChatScreen cleanly back to Home Route.
+        await navKey.currentState!.maybePop();
+        await tester.pumpAndSettle();
+        await routeFuture;
+        expect(find.byType(ChatScreen), findsNothing);
+        expect(find.text('Home Route'), findsOneWidget);
       },
     );
   });
