@@ -14,6 +14,8 @@ import 'package:polyglot_mobile/ui/sheets/settings_sheet.dart';
 import 'package:polyglot_mobile/ui/widgets/composer_intellisense.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
+import 'support/async_test_helpers.dart';
+
 Widget _wrapApp(Widget home) {
   return PolyglotWindowScope(
     isWindowFocused: true,
@@ -421,7 +423,7 @@ void main() {
             forwardNativeEnv: true,
           ),
         );
-        await Future<void>.delayed(Duration.zero);
+        await flushEventQueue();
 
         final selectiveUpdates = sent
             .where((e) => e.type == LocalHubMessageType.sessionUpdate)
@@ -462,7 +464,7 @@ void main() {
         // Removing the model policy reverts both live sessions back to Native.
         sent.clear();
         await controller.removeModelCompactionPolicy('demo-acp::model-1m');
-        await Future<void>.delayed(Duration.zero);
+        await flushEventQueue();
         final revertUpdates = sent
             .where((e) => e.type == LocalHubMessageType.sessionUpdate)
             .toList();

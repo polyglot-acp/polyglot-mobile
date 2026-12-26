@@ -15,6 +15,7 @@ import 'package:polyglot_mobile/state/pda_voice_stt.dart';
 import 'package:polyglot_mobile/ui/chat_screen.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 import 'support/fake_audio_bridge.dart';
+import 'support/fake_local_engine.dart';
 
 final class _FakeVoiceSttWebSocket implements PdaVoiceWebSocket {
   final StreamController<Object?> incoming = StreamController<Object?>();
@@ -392,12 +393,9 @@ void main() {
         tempDir = await Directory.systemTemp.createTemp('pda_voice_send_test_');
       });
 
-      tearDown(() async {
-        await Future<void>.delayed(const Duration(milliseconds: 20));
+      tearDown(() {
         if (tempDir.existsSync()) {
-          try {
-            await tempDir.delete(recursive: true);
-          } catch (_) {}
+          tempDir.deleteSync(recursive: true);
         }
       });
 
@@ -429,73 +427,37 @@ void main() {
             ),
           );
 
-          final events = StreamController<Map<String, Object?>>.broadcast();
-          final sentEnvelopes = <HubEnvelope>[];
           bool fileExistedDuringSend = false;
 
           final freshFile = File(p.join(tempDir.path, 'fresh_send.m4a'));
           await freshFile.writeAsBytes(List<int>.filled(900, 9), flush: true);
 
-          final localAcpd = LocalAcpdService(
-            supportDirProvider: () async => tempDir,
-            testEnvelopeSender: (env) {
-              sentEnvelopes.add(env);
+          late final FakeLocalEngineHarness harness;
+          harness = FakeLocalEngineHarness(
+            supportDir: tempDir,
+            customHandler: (env) {
               if (env.type == HubMessageType.promptSend) {
                 fileExistedDuringSend = freshFile.existsSync();
               }
-              events.add(<String, Object?>{
-                'version': 1,
-                'id': 'ack_${env.id}',
-                'type': HubMessageType.ack,
-                'timestamp': DateTime.now().toUtc().toIso8601String(),
-                'nodeId': kLocalPhoneNodeId,
-                'correlationId': env.id,
-                'payload': const <String, Object?>{'ok': true},
-              });
+              harness.emitAck(env.id);
             },
-            testEngineEvents: events.stream,
-            initialLocalNode: const HubNodeInfo(
-              nodeId: kLocalPhoneNodeId,
-              name: kLocalPhoneNodeName,
-              kind: 'local',
-              platform: 'android',
-              arch: 'aarch64',
-              online: true,
-              agents: <HubRemoteAgent>[
-                HubRemoteAgent(
-                  id: 'demo-acp',
-                  name: 'Demo ACP',
-                  installed: true,
-                  authStatus: 'signed_in',
-                  version: '1.0.0',
-                ),
-              ],
-            ),
-            initialDiagnostics: LocalRuntimeDiagnostics(
-              ffiLoaded: true,
-              protocolVersion: 1,
-              platform: 'android',
-              arch: 'aarch64',
-              runtimeDir: p.join(tempDir.path, 'runtime'),
-              workspacesDir: p.join(tempDir.path, 'workspaces'),
-              execProbeState: LocalExecProbeState.passed,
-            ),
           );
 
           final bridge = FakeVoiceAudioBridge();
           final controller = PdaController(
             settingsStore: MemoryPdaSettingsStore(),
-            localAcpdService: localAcpd,
+            localAcpdService: harness.service,
             voiceStore: store,
             voiceSecretStore: MemoryPdaVoiceSecretStore(),
             voiceAudioBridge: bridge,
             autoReconnect: false,
           );
-          addTearDown(() {
+          addTearDown(() async {
+            await harness.service.flushPersistedSessions();
             controller.dispose();
-            localAcpd.dispose();
+            harness.dispose();
             bridge.dispose();
-            unawaited(events.close());
+            store.dispose();
           });
           await controller.init(autoConnect: false);
 
@@ -523,7 +485,7 @@ void main() {
             store.findByVoiceId(saved.voiceId)!.storageState,
             VoiceStorageState.hot,
           );
-          final promptSend = sentEnvelopes.firstWhere(
+          final promptSend = harness.sent.firstWhere(
             (e) => e.type == HubMessageType.promptSend,
           );
           final wireAttachments =

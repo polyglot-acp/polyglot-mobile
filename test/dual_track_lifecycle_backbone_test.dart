@@ -8,6 +8,7 @@ import 'package:polyglot_mobile/state/pda_controller.dart';
 import 'package:polyglot_mobile/state/pda_keep_alive_coordinator.dart';
 import 'package:polyglot_mobile/state/pda_settings_store.dart';
 
+import 'support/async_test_helpers.dart';
 import 'support/fake_keep_alive_bridge.dart';
 import 'support/fake_local_engine.dart';
 import 'support/wire_fixtures.dart';
@@ -21,9 +22,18 @@ final class _DirectHttpOverrides extends HttpOverrides {}
 final class _LoopbackHubServer {
   late final HttpServer server;
   final List<HubEnvelope> received = <HubEnvelope>[];
+  final TestSignal _receivedSignal = TestSignal();
   WebSocket? activeSocket;
   bool dropPromptCancel = false;
+  bool _closed = false;
   int wsConnectCount = 0;
+
+  Future<void> waitForEnvelopeCount(String type, int count) =>
+      waitForListenable(
+        _receivedSignal,
+        () => received.where((e) => e.type == type).length >= count,
+        reason: 'Timed out waiting for $count "$type" envelopes on loopback hub',
+      );
 
   static const String remoteNodeId = 'node-relay-1';
   static const String remoteSessionId = 'sess-remote-1';
@@ -83,12 +93,13 @@ final class _LoopbackHubServer {
       wsConnectCount++;
       activeSocket = ws;
       ws.listen((raw) {
-        if (raw is! String) return;
+        if (_closed || raw is! String) return;
         final decoded = (jsonDecode(raw) as Map<Object?, Object?>)
             .cast<String, Object?>();
         final env = HubEnvelope.fromJson(decoded);
         received.add(env);
         _onEnvelope(ws, env);
+        _receivedSignal.emit();
       });
       return;
     }
@@ -167,8 +178,13 @@ final class _LoopbackHubServer {
   }
 
   void sendEnvelope(WebSocket ws, HubEnvelope env) {
-    if (ws.readyState == WebSocket.open) {
+    if (_closed || ws.readyState != WebSocket.open || ws.closeCode != null) {
+      return;
+    }
+    try {
       ws.add(jsonEncode(env.toJson()));
+    } on StateError {
+      // Ignore concurrent sink close during forced drop or teardown.
     }
   }
 
@@ -181,8 +197,10 @@ final class _LoopbackHubServer {
   }
 
   Future<void> close() async {
+    _closed = true;
     await forceDropSocket();
     await server.close(force: true);
+    _receivedSignal.dispose();
   }
 }
 
@@ -206,6 +224,7 @@ void main() {
 
         final localHarness = FakeLocalEngineHarness(supportDir: tmpDir);
         addTearDown(localHarness.dispose);
+        addTearDown(localHarness.service.flushPersistedSessions);
 
         final keepAliveBridge = FakeKeepAliveBridge();
         final keepAlive = PdaKeepAliveCoordinator(
@@ -268,7 +287,17 @@ void main() {
             },
           ],
         );
-        await Future<void>.delayed(const Duration(milliseconds: 30));
+        await waitForListenable(
+          controller,
+          () =>
+              controller.resolveRunStatus(kLocalPhoneNodeId, localSid).isActive &&
+              controller
+                      .runtimeStateFor(kLocalPhoneNodeId, localSid)
+                      .queuedPrompts
+                      .length ==
+                  1,
+          reason: 'local FFI delta did not activate session and populate queue',
+        );
         expect(
           controller.resolveRunStatus(kLocalPhoneNodeId, localSid).isActive,
           isTrue,
@@ -283,7 +312,19 @@ void main() {
           _LoopbackHubServer.remoteNodeId,
           _LoopbackHubServer.remoteSessionId,
         );
-        await Future<void>.delayed(const Duration(milliseconds: 40));
+        await waitForListenable(
+          controller,
+          () =>
+              controller
+                  .mirrorFor(
+                    _LoopbackHubServer.remoteNodeId,
+                    _LoopbackHubServer.remoteSessionId,
+                  )
+                  ?.entries
+                  .any((e) => e.id == 'ra-0') ??
+              false,
+          reason: 'remote session baseline snapshot did not arrive',
+        );
         expect(
           controller
               .mirrorFor(
@@ -300,7 +341,16 @@ void main() {
           sessionId: _LoopbackHubServer.remoteSessionId,
           rawInput: 'Run remote task',
         );
-        await Future<void>.delayed(const Duration(milliseconds: 40));
+        await waitForListenable(
+          controller,
+          () => controller
+              .resolveRunStatus(
+                _LoopbackHubServer.remoteNodeId,
+                _LoopbackHubServer.remoteSessionId,
+              )
+              .isActive,
+          reason: 'remote session did not transition to active after sendMessage',
+        );
         expect(
           controller
               .resolveRunStatus(
@@ -317,7 +367,16 @@ void main() {
           _LoopbackHubServer.remoteNodeId,
           _LoopbackHubServer.remoteSessionId,
         );
-        await Future<void>.delayed(const Duration(milliseconds: 140));
+        await waitForListenable(
+          controller,
+          () => !controller
+              .resolveRunStatus(
+                _LoopbackHubServer.remoteNodeId,
+                _LoopbackHubServer.remoteSessionId,
+              )
+              .isActive,
+          reason: 'bounded cancel watchdog did not settle unresponsive remote session',
+        );
         expect(
           controller
               .resolveRunStatus(
@@ -348,7 +407,13 @@ void main() {
             },
           ],
         );
-        await Future<void>.delayed(const Duration(milliseconds: 25));
+        await waitForListenable(
+          controller,
+          () => controller
+              .runtimeStateFor(kLocalPhoneNodeId, localSid)
+              .compactionInProgress,
+          reason: 'local compactionInProgress delta did not apply',
+        );
         expect(
           controller
               .runtimeStateFor(kLocalPhoneNodeId, localSid)
@@ -368,7 +433,15 @@ void main() {
             <String, Object?>{'op': 'status_update', 'status': 'idle'},
           ],
         );
-        await Future<void>.delayed(const Duration(milliseconds: 25));
+        await waitForListenable(
+          controller,
+          () =>
+              !controller
+                  .runtimeStateFor(kLocalPhoneNodeId, localSid)
+                  .compactionInProgress &&
+              !controller.resolveRunStatus(kLocalPhoneNodeId, localSid).isActive,
+          reason: 'local compaction finalize delta did not settle session',
+        );
         expect(
           controller
               .runtimeStateFor(kLocalPhoneNodeId, localSid)
@@ -383,15 +456,33 @@ void main() {
         // 6. Reconnect / hydrate continuity: unexpected Relay drop marks remote resync
         // without tainting local mirror; reconnect automatically re-subscribes remote.
         await hub.forceDropSocket();
-        await Future<void>.delayed(const Duration(milliseconds: 40));
+        await waitForListenable(
+          controller,
+          () => !controller.isConnected,
+          reason: 'controller did not observe forced Relay WS disconnect',
+        );
         expect(controller.isConnected, isFalse);
         expect(
           controller.mirrorStore.isAwaitingResync(kLocalPhoneNodeId, localSid),
           isFalse,
         );
 
+        final preReconnectSubscribes = hub.received
+            .where((e) => e.type == HubMessageType.sessionSubscribe)
+            .length;
         await controller.connect(preserveMirrors: true);
-        await Future<void>.delayed(const Duration(milliseconds: 60));
+        await hub.waitForEnvelopeCount(
+          HubMessageType.sessionSubscribe,
+          preReconnectSubscribes + 1,
+        );
+        await waitForListenable(
+          controller,
+          () => !controller.mirrorStore.isAwaitingResync(
+            _LoopbackHubServer.remoteNodeId,
+            _LoopbackHubServer.remoteSessionId,
+          ),
+          reason: 'remote session did not finish resync after reconnect',
+        );
         expect(controller.isConnected, isTrue);
         expect(hub.wsConnectCount, 2);
         expect(
