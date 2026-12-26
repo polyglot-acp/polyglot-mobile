@@ -11,6 +11,12 @@ import 'package:flutter_test/flutter_test.dart';
 /// 3. Shrink-only line-count ceilings on `lib/**/*.dart` (`<= 1,000` LOC) and
 ///    `android/app/src/main/kotlin/**/*.kt` (`<= 1,000` LOC).
 /// 4. Release `AndroidManifest.xml` never sets `usesCleartextTraffic="true"`.
+/// 5. Chronological wave/phase archaeology test filenames matching
+///    `^(wave\d|p\d_|td\d).*_test\.dart$` are forbidden under `test/`.
+/// 6. Domain invariant suites and helpers under `test/domain/` forbid
+///    `Future.delayed` wall-clock sleeps (deterministic synchronization only).
+/// 7. `lib/state/local_session_store.dart` forbids synchronous file writes
+///    (`writeAsStringSync`) to keep the UI isolate non-blocking.
 const Set<String> _stateServicesAllowlist = <String>{
   'lib/state/local_acpd_service.dart',
   'lib/state/pda_attachments.dart',
@@ -41,6 +47,120 @@ final RegExp _importPattern = RegExp(
   r'''^\s*import\s+['"]([^'"]+)['"]''',
   multiLine: true,
 );
+
+final RegExp _forbiddenArchaeologyTestPattern = RegExp(
+  r'^(wave\d|p\d_|td\d).*_test\.dart$',
+  caseSensitive: false,
+);
+
+final RegExp _futureDelayedPattern = RegExp(
+  r'\bFuture(?:\s*<[^>]*>)?\s*\.\s*delayed\s*\(',
+);
+
+final RegExp _writeAsStringSyncPattern = RegExp(
+  r'\bwriteAsStringSync\s*\(',
+);
+
+/// Strips Dart `//` line comments and `/* ... */` block comments (respecting
+/// single/double quoted string literals) while preserving newlines so match
+/// offsets map 1:1 to original 1-based line numbers.
+String _stripDartComments(String source) {
+  final out = StringBuffer();
+  var i = 0;
+  final n = source.length;
+  var inSingle = false;
+  var inDouble = false;
+  var inLineComment = false;
+  var blockDepth = 0;
+
+  while (i < n) {
+    final c = source[i];
+    final next = i + 1 < n ? source[i + 1] : '';
+
+    if (inLineComment) {
+      if (c == '\n') {
+        inLineComment = false;
+        out.write('\n');
+      } else {
+        out.write(' ');
+      }
+      i++;
+      continue;
+    }
+
+    if (blockDepth > 0) {
+      if (c == '/' && next == '*') {
+        blockDepth++;
+        out.write('  ');
+        i += 2;
+      } else if (c == '*' && next == '/') {
+        blockDepth--;
+        out.write('  ');
+        i += 2;
+      } else {
+        out.write(c == '\n' ? '\n' : ' ');
+        i++;
+      }
+      continue;
+    }
+
+    if (inSingle) {
+      out.write(c);
+      if (c == r'\' && i + 1 < n) {
+        out.write(next);
+        i += 2;
+        continue;
+      }
+      if (c == "'") inSingle = false;
+      i++;
+      continue;
+    }
+
+    if (inDouble) {
+      out.write(c);
+      if (c == r'\' && i + 1 < n) {
+        out.write(next);
+        i += 2;
+        continue;
+      }
+      if (c == '"') inDouble = false;
+      i++;
+      continue;
+    }
+
+    if (c == '/' && next == '/') {
+      inLineComment = true;
+      out.write('  ');
+      i += 2;
+      continue;
+    }
+    if (c == '/' && next == '*') {
+      blockDepth = 1;
+      out.write('  ');
+      i += 2;
+      continue;
+    }
+    if (c == "'") {
+      inSingle = true;
+      out.write(c);
+      i++;
+      continue;
+    }
+    if (c == '"') {
+      inDouble = true;
+      out.write(c);
+      i++;
+      continue;
+    }
+
+    out.write(c);
+    i++;
+  }
+  return out.toString();
+}
+
+int _lineNumberAtOffset(String content, int offset) =>
+    '\n'.allMatches(content.substring(0, offset)).length + 1;
 
 String _normalizePath(String path) => path.replaceAll('\\', '/');
 
@@ -172,5 +292,77 @@ void main() {
             '(cleartext is allowed only in android/app/src/debug/).',
       );
     });
+
+    test(
+      'test/ forbids wave/phase archaeology filenames (^(wave\\d|p\\d_|td\\d))',
+      () {
+        final violations = <String>[];
+        for (final file in _dartFilesUnder('test')) {
+          final relPath = _normalizePath(file.path);
+          final baseName = relPath.split('/').last;
+          if (_forbiddenArchaeologyTestPattern.hasMatch(baseName)) {
+            violations.add(
+              '$relPath matches forbidden chronological test pattern '
+              '^(wave\\d|p\\d_|td\\d); place invariants under test/domain/',
+            );
+          }
+        }
+        expect(
+          violations,
+          isEmpty,
+          reason: violations.join('\n'),
+        );
+      },
+    );
+
+    test(
+      'test/domain/**/*.dart forbids Future.delayed wall-clock sleeps',
+      () {
+        final domainFiles = _dartFilesUnder('test/domain');
+        final domainTests = domainFiles
+            .where((f) => _normalizePath(f.path).endsWith('_test.dart'))
+            .toList();
+        expect(
+          domainTests,
+          isNotEmpty,
+          reason: 'Expected domain invariant test suites under test/domain/',
+        );
+
+        final violations = <String>[];
+        for (final file in domainFiles) {
+          final relPath = _normalizePath(file.path);
+          final stripped = _stripDartComments(file.readAsStringSync());
+          for (final match in _futureDelayedPattern.allMatches(stripped)) {
+            final line = _lineNumberAtOffset(stripped, match.start);
+            violations.add(
+              '$relPath:$line uses Future.delayed; use Completer, '
+              'pumpEventQueue(), or tester.pump() instead',
+            );
+          }
+        }
+        expect(
+          violations,
+          isEmpty,
+          reason: violations.join('\n'),
+        );
+      },
+    );
+
+    test(
+      'lib/state/local_session_store.dart forbids synchronous writeAsStringSync calls',
+      () {
+        final storeFile = File('lib/state/local_session_store.dart');
+        expect(storeFile.existsSync(), isTrue);
+        final stripped = _stripDartComments(storeFile.readAsStringSync());
+        final matches = _writeAsStringSyncPattern.allMatches(stripped).toList();
+        expect(
+          matches,
+          isEmpty,
+          reason:
+              'lib/state/local_session_store.dart must persist via AsyncFileWriteQueue '
+              'instead of blocking the UI isolate with writeAsStringSync().',
+        );
+      },
+    );
   });
 }
