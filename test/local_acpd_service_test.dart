@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -11,6 +12,7 @@ import 'package:polyglot_mobile/ui/nodes_sessions_screen.dart';
 import 'package:polyglot_mobile/ui/pda_app.dart';
 import 'package:polyglot_mobile/ui/sheets/local_providers_sheet.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
+import 'support/async_test_helpers.dart';
 import 'support/fake_local_engine.dart';
 
 Widget _wrapScreen(Widget child) {
@@ -158,7 +160,7 @@ void main() {
       ).writeAsStringSync('https://example.com/ignored-temp\n');
 
       harness.service.drainOpenUrlDirForTesting(ipcDir.path);
-      await Future<void>.delayed(Duration.zero);
+      await flushEventQueue();
 
       expect(received, <String>[
         'http://127.0.0.1:44947/onboarding?login=true',
@@ -263,9 +265,14 @@ void main() {
 
       // 3. provider.auth.stderr streams asynchronously
       final stderrEvents = <({String providerId, String line})>[];
-      final sub = harness.service.authStderrLines.listen(stderrEvents.add);
-      addTearDown(sub.cancel);
-
+      final firstStderr = Completer<void>();
+      final stderrSub = harness.service.authStderrLines.listen((event) {
+        stderrEvents.add(event);
+        if (!firstStderr.isCompleted) {
+          firstStderr.complete();
+        }
+      });
+      addTearDown(stderrSub.cancel);
       harness.emit(<String, Object?>{
         'version': 1,
         'id': 'stderr_1',
@@ -277,10 +284,11 @@ void main() {
           'line': 'Open https://auth.example.com/device and enter ABCD-1234',
         },
       });
-      await Future<void>.delayed(Duration.zero);
+      await firstStderr.future.timeout(const Duration(seconds: 5));
+      await flushEventQueue();
       expect(stderrEvents, hasLength(1));
-      expect(stderrEvents.first.providerId, 'node-acp');
-      expect(stderrEvents.first.line, contains('ABCD-1234'));
+      expect(stderrEvents.single.providerId, 'node-acp');
+      expect(stderrEvents.single.line, contains('ABCD-1234'));
 
       // 4. Fresh service instance replays saved providers from local_providers.json on init()
       final replayHarness = FakeLocalEngineHarness(supportDir: tmp);
@@ -321,7 +329,8 @@ void main() {
         localAcpdService: harness.service,
         autoReconnect: false,
       );
-      addTearDown(() {
+      addTearDown(() async {
+        await harness.service.flushPersistedSessions();
         controller.dispose();
         harness.dispose();
       });
@@ -348,7 +357,11 @@ void main() {
         ),
         isTrue,
       );
-      await Future<void>.delayed(Duration.zero);
+      await waitForListenable(
+        controller,
+        () => controller.mirrorFor(kLocalPhoneNodeId, 'local-sess-1') != null,
+        reason: 'local session mirror did not hydrate after createRemoteSession',
+      );
       expect(
         controller.mirrorFor(kLocalPhoneNodeId, 'local-sess-1'),
         isNotNull,
@@ -390,7 +403,16 @@ void main() {
         sessionId: 'local-sess-1',
         rawInput: '!echo hello',
       );
-      await Future<void>.delayed(Duration.zero);
+      await waitForListenable(
+        controller,
+        () =>
+            controller
+                .mirrorFor(kLocalPhoneNodeId, 'local-sess-1')
+                ?.entries
+                .any((e) => e.type == 'local_shell') ??
+            false,
+        reason: 'local_shell entry was not appended to mirror',
+      );
       final mirror = controller.mirrorFor(kLocalPhoneNodeId, 'local-sess-1')!;
       expect(
         mirror.entries.any(

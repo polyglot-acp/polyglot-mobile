@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -6,6 +7,8 @@ import 'package:polyglot_mobile/state/pda_secret_store.dart';
 import 'package:polyglot_mobile/state/pda_voice_models.dart';
 import 'package:polyglot_mobile/state/pda_voice_secret_store.dart';
 import 'package:polyglot_mobile/state/pda_voice_store.dart';
+
+import 'support/async_test_helpers.dart';
 
 Future<File> _writeAudioStub(Directory dir, String name, int bytes) async {
   final file = File(p.join(dir.path, name));
@@ -345,12 +348,11 @@ void main() {
         );
 
         // Create a fresh cold store and fire load() + upsert() concurrently
-        // WITHOUT awaiting load() first.
+        // WITHOUT awaiting load() first; hold directoryProvider behind an
+        // explicit Completer gate so both futures deterministically overlap.
+        final dirGate = Completer<Directory>();
         final coldStore = PdaVoiceStore(
-          directoryProvider: () async {
-            await Future<void>.delayed(const Duration(milliseconds: 25));
-            return tempDir;
-          },
+          directoryProvider: () => dirGate.future,
           clock: () => now,
         );
         addTearDown(coldStore.dispose);
@@ -370,6 +372,8 @@ void main() {
             lastPlayedAt: now.add(const Duration(seconds: 10)),
           ),
         );
+        await flushEventQueue();
+        dirGate.complete(tempDir);
         await Future.wait<void>(<Future<void>>[loadFuture, upsertFuture]);
 
         // Both historical and new records exist in memory.

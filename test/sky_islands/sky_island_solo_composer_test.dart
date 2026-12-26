@@ -22,6 +22,7 @@ import 'package:polyglot_mobile/ui/widgets/composer_attachments.dart';
 import 'package:polyglot_mobile/ui/workspace/sky_islands_capsule_card.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
+import '../support/async_test_helpers.dart';
 import '../support/fake_audio_bridge.dart';
 import '../support/fake_local_engine.dart';
 import '../support/wire_fixtures.dart';
@@ -782,6 +783,17 @@ void main() {
         );
 
         // Swipe right to send voice + photo + companion text together in ONE multimodal turn!
+        var voicePersisted = false;
+        void onVoicePersisted() {
+          if (rig.controller.voiceStore.allRecords.isNotEmpty) {
+            voicePersisted = true;
+          }
+        }
+        rig.controller.voiceStore.addListener(onVoicePersisted);
+        addTearDown(
+          () => rig.controller.voiceStore.removeListener(onVoicePersisted),
+        );
+
         final sendSwipe = await tester.startGesture(
           tester.getCenter(islandFinder) - const Offset(60, 0),
         );
@@ -790,16 +802,13 @@ void main() {
           await tester.pump(const Duration(milliseconds: 16));
         }
         await sendSwipe.up();
-        for (var i = 0; i < 20; i++) {
-          await tester.pump(const Duration(milliseconds: 20));
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 15)),
-          );
-          if (rig.controller.voiceStore.allRecords.isNotEmpty &&
-              find.byType(CircularProgressIndicator).evaluate().isEmpty) {
-            break;
-          }
-        }
+        await pumpUntil(
+          tester,
+          () =>
+              voicePersisted &&
+              find.byType(CircularProgressIndicator).evaluate().isEmpty,
+          reason: 'multimodal voice turn did not finish persisting and settling',
+        );
         await tester.pumpAndSettle();
 
         final promptSend = rig.harness.sent.lastWhere(
@@ -946,16 +955,13 @@ void main() {
         await tester.tap(
           find.byKey(const ValueKey<String>('solo-composer-send-glyph')),
         );
-        for (var i = 0; i < 20; i++) {
-          await tester.pump(const Duration(milliseconds: 20));
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 15)),
-          );
-          if (rig.harness.sent.any((e) => e.type == HubMessageType.promptSend) &&
-              find.byType(CircularProgressIndicator).evaluate().isEmpty) {
-            break;
-          }
-        }
+        await pumpUntil(
+          tester,
+          () =>
+              rig.harness.sent.any((e) => e.type == HubMessageType.promptSend) &&
+              find.byType(CircularProgressIndicator).evaluate().isEmpty,
+          reason: 'failed staged voice send did not finish error rollback',
+        );
         await tester.pumpAndSettle();
 
         expect(

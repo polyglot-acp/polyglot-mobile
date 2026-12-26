@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -17,6 +18,7 @@ import 'package:polyglot_mobile/state/rich_inline_capabilities.dart';
 import 'package:polyglot_mobile/ui/widgets/rich_inline_markdown.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
+import 'support/async_test_helpers.dart';
 import 'support/fake_local_engine.dart';
 import 'support/fake_mcp_delegate.dart';
 import 'support/wire_fixtures.dart';
@@ -259,6 +261,12 @@ void main() {
       () async {
         var failNextCreate = true;
         final endedSessions = <String>[];
+        final endedSignal = TestSignal();
+        final sentSignal = TestSignal();
+        addTearDown(() {
+          endedSignal.dispose();
+          sentSignal.dispose();
+        });
         final bootstrapHook = MobileCapabilityBootstrapHook(
           mountedMcpServerNamesProvider: () => const <String>[
             'polyglot_app',
@@ -266,7 +274,10 @@ void main() {
           ],
         );
         final customRunner = _CustomLifecycleTestRunner(
-          onEnd: endedSessions.add,
+          onEnd: (sid) {
+            endedSessions.add(sid);
+            endedSignal.emit();
+          },
           startResult: const SessionLifecycleHookResult(
             systemPromptBlocks: <String>['Extra host note'],
             envOverrides: <String, String>{'POLYGLOT_HOOK_TEST': '1'},
@@ -307,6 +318,7 @@ void main() {
             runners: <LifecycleHookRunner>[bootstrapHook, customRunner],
           ),
           customHandler: (env) {
+            sentSignal.emit();
             if (env.type == HubMessageType.sessionCreate) {
               if (failNextCreate) {
                 failNextCreate = false;
@@ -343,6 +355,7 @@ void main() {
           },
         );
         addTearDown(harness.dispose);
+        addTearDown(harness.service.flushPersistedSessions);
         await harness.service.init();
 
         // 1. Failed createSession runs SessionEnd cleanup.
@@ -350,7 +363,11 @@ void main() {
           harness.service.createSession(agentId: 'demo-acp'),
           throwsA(isA<HubRelayException>()),
         );
-        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await waitForListenable(
+          endedSignal,
+          () => endedSessions.length == 1,
+          reason: 'SessionEnd cleanup did not run after failed createSession',
+        );
         expect(endedSessions, hasLength(1));
         expect(bootstrapHook.isArmed(endedSessions.first), isFalse);
 
@@ -394,7 +411,11 @@ void main() {
             'prompt': 'List my projects',
           },
         });
-        await Future<void>.delayed(const Duration(milliseconds: 25));
+        await waitForListenable(
+          sentSignal,
+          () => harness.sent.any((e) => e.type == HubMessageType.hostHookResult),
+          reason: 'hostHookResult was not sent for plain-text prompt invoke',
+        );
 
         final results = harness.sent
             .where((e) => e.type == HubMessageType.hostHookResult)
@@ -446,7 +467,8 @@ void main() {
             },
           ],
         );
-        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await flushEventQueue();
+        expect(bootstrapHook.isArmed(created.id), isTrue);
         harness.emit(<String, Object?>{
           'version': 1,
           'id': 'evt_hook_post_cmp',
@@ -464,7 +486,15 @@ void main() {
             'prompt': 'After compaction',
           },
         });
-        await Future<void>.delayed(const Duration(milliseconds: 25));
+        await waitForListenable(
+          sentSignal,
+          () =>
+              harness.sent
+                  .where((e) => e.type == HubMessageType.hostHookResult)
+                  .length >=
+              2,
+          reason: 'second hostHookResult after compaction was not sent',
+        );
         expect(
           harness.sent
               .where((e) => e.type == HubMessageType.hostHookResult)
@@ -486,9 +516,13 @@ void main() {
   });
 
   group('Pipeline policy, MCP initialize.instructions & RichInlineCapabilities SoT', () {
-    test(
+    testWidgets(
       'MobileSessionHookPipeline enforces fail_closed timeout, permission deny, and multi-runner chaining',
-      () async {
+      (tester) async {
+        final stalledHook = Completer<HostHookResultPayload?>();
+        addTearDown(() {
+          if (!stalledHook.isCompleted) stalledHook.complete(null);
+        });
         final slowFailClosed = _CustomProtocolTestRunner(
           runnerId: 'slow-fail-closed',
           subs: const <HookSubscription>[
@@ -503,8 +537,7 @@ void main() {
           ],
           handler: (invoke) async {
             if (invoke.event == ProtocolHookEvent.beforePrompt) {
-              await Future<void>.delayed(const Duration(milliseconds: 250));
-              return null;
+              return stalledHook.future;
             }
             return HostHookResultPayload(
               invocationId: invoke.invocationId,
@@ -517,7 +550,7 @@ void main() {
         final pipeline = MobileSessionHookPipeline(
           runners: <LifecycleHookRunner>[slowFailClosed],
         );
-        final timedOut = await pipeline.evaluateProtocolHook(
+        final timedOutFuture = pipeline.evaluateProtocolHook(
           const HostHookInvokePayload(
             invocationId: 'inv_to',
             event: ProtocolHookEvent.beforePrompt,
@@ -528,6 +561,8 @@ void main() {
             prompt: 'hello',
           ),
         );
+        await tester.pump(const Duration(milliseconds: 55));
+        final timedOut = await timedOutFuture;
         expect(timedOut.action, HookAction.reject);
         expect(timedOut.error, contains('timed out'));
 

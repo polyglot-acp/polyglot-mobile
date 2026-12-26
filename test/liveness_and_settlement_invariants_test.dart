@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -16,6 +17,7 @@ import 'package:polyglot_mobile/ui/widgets/polyglot_surface_theme.dart';
 import 'package:polyglot_mobile/ui/widgets/room_style.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
+import 'support/async_test_helpers.dart';
 import 'support/fake_keep_alive_bridge.dart';
 import 'support/fake_local_engine.dart';
 import 'support/wire_fixtures.dart';
@@ -484,11 +486,11 @@ void main() {
       },
     );
 
-    test(
+    testWidgets(
       'Cancel Watchdog & Local Liveness Backbone: bounded watchdog unlocks stuck session '
       'without affecting sibling, settles L1 keep-alive & approval count, disarms on inventory flush, '
       'and tracks compaction entry_finalize + detached compaction isolation',
-      () async {
+      (tester) async {
         final tmpDir = Directory.systemTemp.createTempSync('liveness_wd_');
         addTearDown(() {
           if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
@@ -528,7 +530,7 @@ void main() {
           },
         );
         addTearDown(harness.dispose);
-        await harness.service.init();
+        await tester.runAsync(() => harness.service.init());
 
         final bridge = FakeKeepAliveBridge();
         final coord = PdaKeepAliveCoordinator(
@@ -543,7 +545,8 @@ void main() {
         );
         addTearDown(controller.dispose);
 
-        // Seed stuck running session (failed tool_call + running header + steerPhase) and active sibling with pending approval.
+        try {
+          // Seed stuck running session (failed tool_call + running header + steerPhase) and active sibling with pending approval.
         controller.mirrorStore.handleSessionSnapshot(
           wireSnapshotEnvelope(
             nodeId: kLocalPhoneNodeId,
@@ -587,7 +590,7 @@ void main() {
 
         // 1. Cancel stuck session -> bounded watchdog settles sess-stuck while keeping sess-sibling intact.
         controller.cancelTurn(kLocalPhoneNodeId, 'sess-stuck');
-        await Future<void>.delayed(const Duration(milliseconds: 140));
+        await tester.pump(const Duration(milliseconds: 85));
         await coord.reconcileIdle;
 
         expect(
@@ -689,6 +692,19 @@ void main() {
 
         // 3. Disposing controller while a cancel watchdog is armed is safe (no leaked timer throw).
         controller.cancelTurn(kLocalPhoneNodeId, 'sess-sibling');
+        } finally {
+          var flushed = false;
+          unawaited(
+            harness.service.flushPersistedSessions().whenComplete(() {
+              flushed = true;
+            }),
+          );
+          await pumpUntil(
+            tester,
+            () => flushed,
+            reason: 'local session writes did not flush before teardown',
+          );
+        }
       },
     );
 
