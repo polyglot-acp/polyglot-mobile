@@ -419,5 +419,61 @@ void main() {
         }
       },
     );
+
+    testWidgets(
+      'empty semantic tool shell does not duplicate PolyglotToolSummaryCard when expanded inside ActivityStepGroupCard',
+      (tester) async {
+        useNarrowPhoneViewport(tester);
+
+        final bareShellWithOutput = _toolEntry(
+          id: 'tc-bare-read',
+          title: 'MCP Tool polyglot_read_session',
+          output:
+              'The output was large and was saved to: file:///tmp/large_output.txt',
+        );
+        final bareShellEmpty = _toolEntry(
+          id: 'tc-bare-empty',
+          title: 'MCP Tool polyglot_read_session',
+        );
+
+        await tester.pumpWidget(
+          _wrapApp(
+            Scaffold(
+              body: SingleChildScrollView(
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                child: ActivityStepGroupCard(
+                  entries: <HubRemoteTranscriptEntry>[
+                    bareShellWithOutput,
+                    bareShellEmpty,
+                  ],
+                ),
+              ),
+            ),
+            viewportSize: kNarrowPhoneViewport,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('2 tool calls'));
+        await tester.pumpAndSettle();
+
+        // Expanding bareShellWithOutput reveals only the raw output block, never
+        // a duplicate empty "Read session" PolyglotToolSummaryCard.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('tool-entry-row-tc-bare-read')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byType(PolyglotToolSummaryCard), findsNothing);
+        expect(find.textContaining('saved to: file:///tmp/large_output.txt'), findsOneWidget);
+
+        // bareShellEmpty has no output/summary/portal and stays unexpandable.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('tool-entry-row-tc-bare-empty')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byType(PolyglotToolSummaryCard), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 }

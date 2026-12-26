@@ -606,16 +606,25 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
             override: widget.onOpenSessionPortal,
           )
         : null;
-    final hasDetails =
-        presentation != null ||
-        (entry.command != null && entry.command!.trim().isNotEmpty) ||
-        (entry.output != null && entry.output!.trim().isNotEmpty) ||
-        entry.diffFiles.isNotEmpty ||
-        entry.diffs.isNotEmpty;
     final suppressRedundantOutput =
         presentation != null &&
         presentation.category == PolyglotToolCategory.uiControl &&
         !isSemanticError;
+    final hasCommand =
+        entry.command != null && entry.command!.trim().isNotEmpty;
+    final hasVisibleOutput =
+        !suppressRedundantOutput &&
+        entry.output != null &&
+        entry.output!.trim().isNotEmpty;
+    final hasDiffContent =
+        entry.diffFiles.isNotEmpty || entry.diffs.isNotEmpty;
+    final showSummaryCard =
+        presentation != null &&
+        ((presentation.summary?.trim().isNotEmpty ?? false) ||
+            presentation.metadataChips.isNotEmpty ||
+            (presentation.hasNavigablePortal && portalCallback != null));
+    final hasDetails =
+        showSummaryCard || hasCommand || hasVisibleOutput || hasDiffContent;
 
     return Padding(
       padding: EdgeInsets.symmetric(vertical: widget.compact ? 2 : 3),
@@ -720,7 +729,7 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  if (presentation != null)
+                  if (showSummaryCard)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 8),
                       child: PolyglotToolSummaryCard(
