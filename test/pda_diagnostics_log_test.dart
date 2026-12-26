@@ -258,9 +258,9 @@ void main() {
       expect(log.errorCount, 1);
       expect(log.entries.last.message, contains(fullError));
 
-      // Tapping the truncated error banner opens the selectable detail sheet.
+      // Tapping the truncated error attention card opens the selectable detail sheet.
       await tester.tap(
-        find.byKey(const ValueKey<String>('chat-live-status-banner')),
+        find.byKey(const ValueKey<String>('chat-attention-status-card')),
       );
       await tester.pumpAndSettle();
 

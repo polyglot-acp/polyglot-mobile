@@ -7,6 +7,7 @@ extension _ChatScreenComposer on _ChatScreenState {
     BuildContext context, {
     required String sessionTitle,
     required bool isRunning,
+    required PdaResolvedRunStatus resolvedStatus,
     required bool isLocal,
     String? remoteNodeName,
     required String currentAgentId,
@@ -55,6 +56,26 @@ extension _ChatScreenComposer on _ChatScreenState {
         : isRunning
         ? 'Queue follow-up prompt or !cmd…'
         : 'Ask or type /cmd, @file, !cmd…';
+
+    final hasStagedMedia =
+        (!inSideBranch && _pendingAttachments.isNotEmpty) ||
+        (!inSideBranch && _stagedVoiceClip != null);
+    final liveStatusLabel =
+        isRunning &&
+            !inShellMode &&
+            !hasStagedMedia &&
+            armedFanout == null &&
+            !steerSelected
+        ? (inSideBranch ? 'Thinking…' : resolvedStatus.label)
+        : null;
+    final liveStatusColor = isRunning
+        ? (isRoomMode
+              ? roomStyle.accentWarm
+              : _ChatScreenActions._statusColor(
+                  colors,
+                  inSideBranch ? PdaRunPhase.thinking : resolvedStatus.phase,
+                ))
+        : null;
 
     final pendingQuoteSegments = _quotedSnippet != null
         ? parseQuotedSnippetSegments(_quotedSnippet!)
@@ -159,6 +180,8 @@ extension _ChatScreenComposer on _ChatScreenState {
           inShellMode: inShellMode,
           shellMode: shellMode,
           hintText: hintText,
+          liveStatusLabel: liveStatusLabel,
+          liveStatusColor: liveStatusColor,
           voiceSnapshot: _voiceSnapshot,
           isVoiceStarting: _voiceStarting,
           voicePlaybackListenable: widget.controller.voicePlaybackListenable,
@@ -500,11 +523,15 @@ extension _ChatScreenComposer on _ChatScreenState {
           },
         ),
       ),
-    if (pendingApprovals.isEmpty && _shouldShowLiveStatusBanner(resolvedStatus))
+    if (pendingApprovals.isEmpty &&
+        _shouldShowAttentionBanner(
+          resolvedStatus,
+          hasQueuedWork: runtimeState.hasQueuedWork,
+        ))
       Padding(
-        key: const ValueKey<String>('chat-live-status-banner-slot'),
+        key: const ValueKey<String>('chat-attention-status-slot'),
         padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
-        child: _buildLiveStatusBanner(
+        child: _buildAttentionStatusCard(
           context,
           resolvedStatus: resolvedStatus,
         ),

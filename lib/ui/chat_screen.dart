@@ -797,9 +797,7 @@ final class _ChatScreenState extends State<ChatScreen>
                         isSettingsOpen:
                             overlaysAllowed && _settingsOpenNotifier.value,
                         title: title,
-                        badgeText: resolvedStatus.phase != PdaRunPhase.idle
-                            ? resolvedStatus.label
-                            : null,
+                        badgeText: _crownAlertBadgeText(resolvedStatus),
                         settingsPreviewSummary: settingsPreviewSummary,
                         statusDotColor: isRoomMode ? roomDotColor : statusColor,
                         statusPulsing:
@@ -847,6 +845,7 @@ final class _ChatScreenState extends State<ChatScreen>
                     isRunning: replyBranch != null
                         ? replyBranch.isRunning
                         : isRunning,
+                    resolvedStatus: resolvedStatus,
                     isLocal: isLocal,
                     remoteNodeName: isLocal ? null : node?.name,
                     currentAgentId: currentAgentId,

@@ -54,8 +54,10 @@ typedef SoloComposerLiftDraftCallback =
 ///   - Outer rim long-press (`160ms`; anywhere when empty & unfocused) ->
 ///     exterior acoustic vibration halo + in-island live ASR transcript &
 ///     hands-free gestures.
-/// - Independent ephemeral Stop Pebble springing out above-right ONLY while
-///   `isRunning`.
+/// - Independent ephemeral Stop Pebble springing out inline beside the lone
+///   island ONLY while `isRunning`.
+/// - Live running/thinking status expressed directly inside the lone island
+///   (leading pulsing `6dp` micro-dot + crisp inline hint when empty).
 final class SkyIslandSoloComposer extends StatefulWidget {
   const SkyIslandSoloComposer({
     super.key,
@@ -73,6 +75,8 @@ final class SkyIslandSoloComposer extends StatefulWidget {
     required this.inShellMode,
     required this.shellMode,
     required this.hintText,
+    this.liveStatusLabel,
+    this.liveStatusColor,
     required this.voiceSnapshot,
     required this.isVoiceStarting,
     required this.voicePlaybackListenable,
@@ -114,6 +118,8 @@ final class SkyIslandSoloComposer extends StatefulWidget {
   final bool inShellMode;
   final PdaComposerShellMode shellMode;
   final String hintText;
+  final String? liveStatusLabel;
+  final Color? liveStatusColor;
   final PdaVoiceRecordingSnapshot voiceSnapshot;
   final bool isVoiceStarting;
   final ValueListenable<PdaVoicePlaybackState> voicePlaybackListenable;
@@ -404,6 +410,7 @@ final class SkyIslandSoloComposerState extends State<SkyIslandSoloComposer>
             shellAccent: shellAccent,
             activeAccent: activeAccent,
             showSendGlyph: showSendGlyph,
+            disableAnimations: disableAnimations,
           );
 
     return TapRegion(
@@ -462,13 +469,6 @@ final class SkyIslandSoloComposerState extends State<SkyIslandSoloComposer>
                             },
                           );
                         },
-                      ),
-                      Align(
-                        alignment: AlignmentDirectional.centerEnd,
-                        child: SkyIslandStopPebble(
-                          visible: showStopPebble,
-                          onStop: widget.onStop,
-                        ),
                       ),
                       Stack(
                         clipBehavior: Clip.none,
@@ -530,6 +530,10 @@ final class SkyIslandSoloComposerState extends State<SkyIslandSoloComposer>
                                         disableAnimations: disableAnimations,
                                         innerContent: innerContent,
                                       ),
+                                    ),
+                                    SkyIslandStopPebble(
+                                      visible: showStopPebble,
+                                      onStop: widget.onStop,
                                     ),
                                     if (!isRecording &&
                                         !widget.inShellMode &&
