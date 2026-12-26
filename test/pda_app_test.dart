@@ -307,15 +307,19 @@ void main() {
       );
       await tester.pump();
 
-      final liveBanner = find.byKey(
-        const ValueKey<String>('chat-live-status-banner'),
-      );
-      expect(liveBanner, findsOneWidget);
+      // Live running status lives inline inside Solo Composer (zero floating banner).
       expect(
-        find.descendant(of: liveBanner, matching: find.text('Working · bash')),
+        find.byKey(const ValueKey<String>('chat-live-status-banner')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('solo-composer-live-status-dot')),
         findsOneWidget,
       );
-      expect(find.text('+2 queued'), findsOneWidget);
+      final composerField = tester.widget<TextField>(
+        find.byKey(const ValueKey<String>('solo-composer-text-field')),
+      );
+      expect(composerField.decoration?.hintText, 'Working · bash');
 
       // Dynamic 1D Queue Rail starts as compact anchor and expands on tap.
       final queueAnchor = find.byKey(

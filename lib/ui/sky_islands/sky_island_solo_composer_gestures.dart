@@ -349,12 +349,29 @@ extension _SkyIslandSoloComposerGestures on SkyIslandSoloComposerState {
     required Color shellAccent,
     required Color activeAccent,
     required bool showSendGlyph,
+    required bool disableAnimations,
   }) {
     final sendLabel = widget.inShellMode
         ? 'Run shell command'
         : _canQueueOrSteer
         ? 'Queue prompt (long press to steer)'
         : 'Send';
+    final trimmedLiveLabel = widget.liveStatusLabel?.trim();
+    final hasLiveLabel =
+        trimmedLiveLabel != null && trimmedLiveLabel.isNotEmpty;
+    final showInlineLiveStatus =
+        widget.isRunning &&
+        !_isRecording &&
+        !widget.inShellMode &&
+        (hasLiveLabel || widget.liveStatusColor != null);
+    final effectiveLiveColor =
+        widget.liveStatusColor ??
+        (widget.isRoomMode ? palette.roomAccent : activeAccent);
+    final useLiveHint = showInlineLiveStatus && hasLiveLabel;
+    final effectiveHintText = useLiveHint ? trimmedLiveLabel : widget.hintText;
+    final effectiveHintColor = useLiveHint
+        ? Color.lerp(surface.inkSecondary, effectiveLiveColor, 0.45)!
+        : surface.inkMuted;
 
     return ConstrainedBox(
       constraints: const BoxConstraints(
@@ -387,6 +404,22 @@ extension _SkyIslandSoloComposerGestures on SkyIslandSoloComposerState {
                     weight: FontWeight.w700,
                   ),
                 ),
+              )
+            else if (showInlineLiveStatus)
+              Padding(
+                key: const ValueKey<String>('solo-composer-live-status-dot'),
+                padding: const EdgeInsets.only(right: SkyIslandTokens.spaceSm),
+                child: SizedBox(
+                  height: 40.0,
+                  child: Center(
+                    child: StatusDot(
+                      color: effectiveLiveColor,
+                      size: SkyIslandTokens.statusDotMd,
+                      pulsing: !disableAnimations,
+                      glow: true,
+                    ),
+                  ),
+                ),
               ),
             Expanded(
               child: Semantics(
@@ -415,10 +448,10 @@ extension _SkyIslandSoloComposerGestures on SkyIslandSoloComposerState {
                                 ))
                           .copyWith(height: 1.42),
                   decoration: InputDecoration(
-                    hintText: widget.hintText,
+                    hintText: effectiveHintText,
                     hintMaxLines: 1,
                     hintStyle: PolyglotTypography.body(
-                      surface.inkMuted,
+                      effectiveHintColor,
                       size: 13.5,
                     ).copyWith(height: 1.42),
                     isDense: true,

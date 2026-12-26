@@ -637,7 +637,7 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // 1. Long-press (>= 220ms) + drag peels Home session row into a Floating Session Reference Card and drops it into Home's bottom-right Black Hole.
+        // 1. Direct horizontal peel (zero hold wait, >= 52dp) peels Home session row into a Floating Session Reference Card and drops it into Home's bottom-right Black Hole.
         final row1 = find.byKey(
           const ValueKey<String>(
             'home-session-row-$kLocalPhoneNodeId-sess-ref-1',
@@ -646,10 +646,13 @@ void main() {
         final blackHoleCenter = tester.getCenter(
           find.byType(SingularityMassSlot),
         );
-        final peelToHole = await tester.startGesture(tester.getCenter(row1));
-        await tester.pump(const Duration(milliseconds: 260));
-        await peelToHole.moveBy(const Offset(24, 24));
-        await tester.pump(const Duration(milliseconds: 32));
+        final peelToHole = await tester.startGesture(
+          tester.getCenter(row1) - const Offset(40, 0),
+        );
+        await peelToHole.moveBy(const Offset(24, 0));
+        await tester.pump(const Duration(milliseconds: 16));
+        await peelToHole.moveBy(const Offset(36, 0));
+        await tester.pump(const Duration(milliseconds: 16));
         await peelToHole.moveTo(blackHoleCenter);
         await tester.pump(const Duration(milliseconds: 32));
         await peelToHole.up();
@@ -685,14 +688,17 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byType(NodesSessionsScreen), findsOneWidget);
 
-        // 3. Peel Home session row and drop directly onto Home's Omnibar island -> floating @session chip attaches above Omnibar!
+        // 3. Direct horizontal peel (zero hold wait) and drop directly onto Home's Omnibar island -> floating @session chip attaches above Omnibar!
         final omnibarCenter = tester.getCenter(
           find.byKey(const ValueKey<String>('home-omnibar-island')),
         );
-        final peelToOmnibar = await tester.startGesture(tester.getCenter(row1));
-        await tester.pump(const Duration(milliseconds: 260));
-        await peelToOmnibar.moveBy(const Offset(20, 28));
-        await tester.pump(const Duration(milliseconds: 32));
+        final peelToOmnibar = await tester.startGesture(
+          tester.getCenter(row1) - const Offset(40, 0),
+        );
+        await peelToOmnibar.moveBy(const Offset(24, 0));
+        await tester.pump(const Duration(milliseconds: 16));
+        await peelToOmnibar.moveBy(const Offset(36, 0));
+        await tester.pump(const Duration(milliseconds: 16));
         await peelToOmnibar.moveTo(omnibarCenter);
         await tester.pump(const Duration(milliseconds: 32));
         await peelToOmnibar.up();

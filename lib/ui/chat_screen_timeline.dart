@@ -1,7 +1,7 @@
 part of 'chat_screen.dart';
 
-/// Transcript timeline grouping, config option resolution, live status
-/// banners, and prompt queue strip builders for [_ChatScreenState].
+/// Transcript timeline grouping, config option resolution, attention status
+/// cards, and prompt queue strip builders for [_ChatScreenState].
 extension _ChatScreenTimeline on _ChatScreenState {
   static bool _isThoughtEntry(HubRemoteTranscriptEntry entry) =>
       isThoughtTranscriptEntryType(entry.type);
@@ -500,22 +500,36 @@ extension _ChatScreenTimeline on _ChatScreenState {
     'dev.polyglot.polyglot_mobile/browser',
   );
 
-  bool _shouldShowLiveStatusBanner(PdaResolvedRunStatus resolvedStatus) {
-    if (resolvedStatus.isAttention) return true;
-    final hasDetail =
-        resolvedStatus.detail != null &&
-        resolvedStatus.detail!.trim().isNotEmpty;
-    if (hasDetail ||
-        resolvedStatus.queuedCount > 0 ||
-        resolvedStatus.pendingApprovalCount > 0) {
-      return resolvedStatus.isActive || resolvedStatus.isSyncing;
-    }
-    if (resolvedStatus.phase == PdaRunPhase.working ||
-        resolvedStatus.phase == PdaRunPhase.syncing) {
-      return false;
-    }
-    return resolvedStatus.isActive;
-  }
+  /// Compact Top Crown alert badge shown ONLY for genuine attention states so
+  /// normal running/thinking turns keep full unobstructed title width.
+  String? _crownAlertBadgeText(PdaResolvedRunStatus resolvedStatus) =>
+      switch (resolvedStatus.phase) {
+        PdaRunPhase.error => 'Error',
+        PdaRunPhase.disconnected => 'Offline',
+        PdaRunPhase.needsApproval =>
+          resolvedStatus.pendingApprovalCount > 1
+              ? 'Approval (${resolvedStatus.pendingApprovalCount})'
+              : 'Approval',
+        PdaRunPhase.queuePaused => 'Paused',
+        PdaRunPhase.idle ||
+        PdaRunPhase.connecting ||
+        PdaRunPhase.syncing ||
+        PdaRunPhase.thinking ||
+        PdaRunPhase.working ||
+        PdaRunPhase.talking ||
+        PdaRunPhase.steering => null,
+      };
+
+  /// Only surface a compact attention card for actionable non-approval alerts
+  /// (`error`, `disconnected`, or an empty paused queue). Live thinking/working
+  /// status lives directly inside [SkyIslandSoloComposer].
+  bool _shouldShowAttentionBanner(
+    PdaResolvedRunStatus resolvedStatus, {
+    required bool hasQueuedWork,
+  }) =>
+      resolvedStatus.phase == PdaRunPhase.error ||
+      resolvedStatus.phase == PdaRunPhase.disconnected ||
+      (resolvedStatus.phase == PdaRunPhase.queuePaused && !hasQueuedWork);
 
   Future<void> _openExternalUrl(String rawUrl) async {
     final trimmed = rawUrl.trim();
@@ -541,7 +555,7 @@ extension _ChatScreenTimeline on _ChatScreenState {
     }
   }
 
-  Widget _buildLiveStatusBanner(
+  Widget _buildAttentionStatusCard(
     BuildContext context, {
     required PdaResolvedRunStatus resolvedStatus,
   }) {
@@ -550,22 +564,17 @@ extension _ChatScreenTimeline on _ChatScreenState {
     final detail = resolvedStatus.detail?.trim();
     final hasDetail = detail != null && detail.isNotEmpty;
 
-    final bannerContent = Container(
-      key: const ValueKey<String>('chat-live-status-banner'),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+    final cardContent = Container(
+      key: const ValueKey<String>('chat-attention-status-card'),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
       decoration: BoxDecoration(
         color: colors.bgSubtle,
-        border: Border(
-          top: BorderSide(color: tint.withValues(alpha: 0.35)),
-        ),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: tint.withValues(alpha: 0.45)),
       ),
       child: Row(
         children: [
-          StatusDot(
-            color: tint,
-            size: 6,
-            pulsing: resolvedStatus.isActive || resolvedStatus.isSyncing,
-          ),
+          StatusDot(color: tint, size: 6, pulsing: false),
           const SizedBox(width: 7),
           if (hasDetail) ...[
             Flexible(
@@ -606,27 +615,6 @@ extension _ChatScreenTimeline on _ChatScreenState {
                 style: PolyglotTypography.monoBadge(tint, size: 10.5),
               ),
             ),
-          if (resolvedStatus.queuedCount > 0 &&
-              resolvedStatus.phase != PdaRunPhase.queuePaused) ...[
-            const SizedBox(width: 6),
-            Container(
-              padding: const EdgeInsets.symmetric(
-                horizontal: 6,
-                vertical: 1.5,
-              ),
-              decoration: BoxDecoration(
-                color: colors.bgAccentSubtle,
-                borderRadius: BorderRadius.circular(999),
-              ),
-              child: Text(
-                '+${resolvedStatus.queuedCount} queued',
-                style: PolyglotTypography.monoBadge(
-                  colors.accentPrimary,
-                  size: 9.5,
-                ),
-              ),
-            ),
-          ],
           if (resolvedStatus.phase == PdaRunPhase.disconnected)
             _buildBannerAction(
               label: 'Resync',
@@ -648,7 +636,7 @@ extension _ChatScreenTimeline on _ChatScreenState {
       ),
     );
 
-    if (!hasDetail) return bannerContent;
+    if (!hasDetail) return cardContent;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: () => _showStatusDetailSheet(
@@ -656,7 +644,7 @@ extension _ChatScreenTimeline on _ChatScreenState {
         resolvedStatus: resolvedStatus,
         detail: detail,
       ),
-      child: bannerContent,
+      child: cardContent,
     );
   }
 

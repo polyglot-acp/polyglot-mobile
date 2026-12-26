@@ -427,7 +427,8 @@ void main() {
           expect(dialState.isTickerActiveForTesting, isFalse);
           expect(dialState.isTransientModeBadgeVisibleForTesting, isFalse);
 
-          // Non-idle runtime status badge still surfaces when session becomes active.
+          // Active thinking/running status lives inline inside Solo Composer so
+          // the Top Crown keeps full unobstructed title width.
           rig.controller.mirrorStore.handleSessionSnapshot(
             wireSnapshotEnvelope(
               nodeId: kLocalPhoneNodeId,
@@ -448,8 +449,16 @@ void main() {
               of: hubFinder,
               matching: find.text(activeStatus.label),
             ),
+            findsNothing,
+          );
+          expect(
+            find.byKey(const ValueKey<String>('solo-composer-live-status-dot')),
             findsOneWidget,
           );
+          final composerField = tester.widget<TextField>(
+            find.byKey(const ValueKey<String>('solo-composer-text-field')),
+          );
+          expect(composerField.decoration?.hintText, activeStatus.label);
 
           // Pending approval blocks SETTINGS latch so clearing approval does
           // not spuriously auto-open SETTINGS (R2).

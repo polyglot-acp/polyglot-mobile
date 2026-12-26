@@ -205,9 +205,10 @@ final class _AttachConstellationShard extends StatelessWidget {
 }
 
 /// Ephemeral translucent Stop Pebble (`■` with crimson/amber rim) that springs
-/// out independently above-right of the lone island ONLY while `isRunning`.
+/// out inline beside the lone composer island ONLY while `isRunning`.
 ///
-/// Retracts cleanly back to zero hit-area & zero tickers when idle.
+/// Animates smoothly from `0dp` to `8dp gap + 44dp hit target` with zero layout
+/// jump, retracting cleanly back to zero hit-area & zero tickers when idle.
 final class SkyIslandStopPebble extends StatefulWidget {
   const SkyIslandStopPebble({
     super.key,
@@ -299,18 +300,25 @@ final class _SkyIslandStopPebbleState extends State<SkyIslandStopPebble>
         if (!widget.visible && t <= 0.01) {
           return const SizedBox.shrink();
         }
-        return Padding(
-          padding: const EdgeInsets.fromLTRB(
-            SkyIslandTokens.composerHorizontalMargin,
-            0.0,
-            SkyIslandTokens.composerHorizontalMargin,
-            SkyIslandTokens.spaceXs,
-          ),
-          child: Opacity(
-            opacity: t.clamp(0.0, 1.0),
-            child: Transform.scale(
-              scale: t.clamp(0.01, 1.12),
-              child: child,
+        final widthFactor = t.clamp(0.0, 1.0);
+        return Align(
+          alignment: AlignmentDirectional.centerEnd,
+          widthFactor: widthFactor,
+          child: Padding(
+            padding: const EdgeInsetsDirectional.only(
+              start: SkyIslandTokens.spaceSm,
+            ),
+            child: SizedBox(
+              height: SkyIslandTokens.composerMinHeight,
+              child: Center(
+                child: Opacity(
+                  opacity: widthFactor,
+                  child: Transform.scale(
+                    scale: t.clamp(0.01, 1.12),
+                    child: child,
+                  ),
+                ),
+              ),
             ),
           ),
         );
