@@ -42,20 +42,16 @@ final class SkyIslandAcousticHalo extends StatefulWidget {
   final Widget child;
 
   @override
-  State<SkyIslandAcousticHalo> createState() => SkyIslandAcousticHaloState();
+  State<SkyIslandAcousticHalo> createState() => _SkyIslandAcousticHaloState();
 }
 
-@visibleForTesting
-final class SkyIslandAcousticHaloState extends State<SkyIslandAcousticHalo>
+final class _SkyIslandAcousticHaloState extends State<SkyIslandAcousticHalo>
     with SingleTickerProviderStateMixin {
   late final AnimationController _smoothController;
   double _fromRms = 0.0;
   double _toRms = 0.0;
   double _fromPhase = 0.0;
   double _toPhase = 0.0;
-
-  @visibleForTesting
-  bool get isTickerActiveForTesting => _smoothController.isAnimating;
 
   double _phaseFor(int elapsedMs) => (elapsedMs / 1000.0) * math.pi * 1.45;
 
@@ -75,10 +71,12 @@ final class SkyIslandAcousticHaloState extends State<SkyIslandAcousticHalo>
       duration: SkyIslandTokens.composerAcousticHaloSmoothDuration,
       value: 1.0,
     );
-    _toRms = _effectiveRms(widget.rmsLevel, isHandsFree: widget.isHandsFree);
-    _fromRms = _toRms;
-    _toPhase = _phaseFor(widget.elapsedMs);
-    _fromPhase = _toPhase;
+    if (widget.active) {
+      _toRms = _effectiveRms(widget.rmsLevel, isHandsFree: widget.isHandsFree);
+      _fromRms = _toRms;
+      _toPhase = _phaseFor(widget.elapsedMs);
+      _fromPhase = _toPhase;
+    }
   }
 
   @override
@@ -144,14 +142,19 @@ final class SkyIslandAcousticHaloState extends State<SkyIslandAcousticHalo>
 
   @override
   Widget build(BuildContext context) {
-    if (!widget.active) return widget.child;
     final palette = SkyIslandPalette.of(context);
     final disableAnimations = MediaQuery.disableAnimationsOf(context);
 
+    // Keep widget tree depth invariant across inactive <-> active toggles so
+    // the nested SkyIslandSurface, BackdropFilter, and AnimatedSize preserve
+    // state and morph smoothly without remounting.
     return AnimatedBuilder(
       animation: _smoothController,
       child: widget.child,
       builder: (context, child) {
+        if (!widget.active) {
+          return CustomPaint(child: child);
+        }
         final t = disableAnimations
             ? 1.0
             : Curves.easeOutCubic.transform(_smoothController.value);

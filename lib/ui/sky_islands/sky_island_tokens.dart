@@ -273,16 +273,13 @@ abstract final class SkyIslandTokens {
   static const double minInnerRadius = 4.0;
   static const double radiusShardCleaved = 6.0;
   static const double radiusShardOuter = 13.0;
-  static const double radiusCrownRest = 20.0;
-  static const double radiusStudioRest = radiusCrownRest;
+  static const double radiusStudioRest = 20.0;
   static const double radiusSettingsPreview = 18.0;
   static const double radiusPocket = 14.0;
   static const double radiusStandard = 15.0;
   static const double radiusHero = 16.0;
   static const double radiusRoomRest = 22.0;
   static const double radiusRoomMorph = 22.0;
-  static const double radiusComposerRest = 24.0;
-  static const double radiusComposerMultiline = 22.0;
   static const double radiusMicroDot = 1.5;
 
   /// Canonical nested corner radius formula: `R_outer = R_inner + padding`.
@@ -375,7 +372,6 @@ abstract final class SkyIslandTokens {
 
   /// Light-mode modern frosted glass hairline & top specular constants.
   static const double lightGlassHairlineWidth = 0.75;
-  static const double lightGlassHairlineAlpha = 0.08;
   static const Color lightGlassHairlineColor = Color(0x14000000);
   static const double lightGlassTopSpecularAlpha = 0.72;
 
@@ -618,8 +614,8 @@ abstract final class SkyIslandTokens {
 
   static const double composerHorizontalMargin = 14.0;
   static const double composerMinHeight = 48.0;
-  static const double composerRoomRadius = radiusComposerRest;
-  static const double composerStudioRadius = radiusComposerMultiline;
+  static const double composerRoomRadius = 24.0;
+  static const double composerStudioRadius = 22.0;
   static const double composerChipRadius = 12.0;
   static const double composerPillRadius = 999.0;
   static const double composerRimTriggerBand = 12.0;

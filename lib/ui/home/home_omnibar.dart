@@ -26,9 +26,10 @@ part 'home_omnibar_gestures.dart';
 
 /// Solo Translucent Home Omnibar Island (Baton 2).
 ///
-/// Shares identical visual geometry, translucency (`dark ~0.60 / light ~0.70`
-/// at rest -> `~0.90` active), and Studio chamfered-rect (`8dp`) vs Room
-/// capsule (`24dp`) morphology with `SkyIslandSoloComposer`:
+/// Shares identical frosted-glass geometry (`0.60 -> 0.80` dark /
+/// `0.72 -> 0.84` light with clipped `BackdropFilter`), sleek squircle (`22dp`)
+/// vs Room capsule (`24dp`) curvature, and exterior acoustic halo + in-island
+/// voice transcript UX with `SkyIslandSoloComposer`:
 /// - Anchored to active `(Node · Project)` or `General` subtly in placeholder.
 /// - Tap + type (or `160ms` border long-press voice) + send (`→` swipe right
 ///   or minimal tap fallback) -> immediately creates a fresh session and

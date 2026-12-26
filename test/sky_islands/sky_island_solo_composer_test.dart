@@ -319,7 +319,9 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Inspect actual SkyIslandRimBevelPainter mounted on composer island.
+        // Inspect actual SkyIslandRimBevelPainter & exterior shadow painter on
+        // the frosted composer island (zero dark underside lip, exterior-cutout
+        // neutral diffused ambient shadows, zero accent glow behind BackdropFilter).
         final composerCustomPaints = tester.widgetList<CustomPaint>(
           find.descendant(
             of: find.byKey(const ValueKey<String>('solo-composer-island')),
@@ -331,10 +333,34 @@ void main() {
             .whereType<SkyIslandRimBevelPainter>()
             .single;
         expect(rimPainter.rendersUndersideLip, isFalse);
-        expect(rimPainter.usesColoredPerimeterStroke, isFalse);
+
+        final exteriorShadowPainter = composerCustomPaints
+            .map((cp) => cp.painter)
+            .whereType<SkyIslandFrostedExteriorShadowPainter>()
+            .single;
+        expect(exteriorShadowPainter.shadows, hasLength(2));
         expect(
-          rimPainter.lightPerimeterHairlineColor,
-          SkyIslandTokens.lightGlassHairlineColor,
+          exteriorShadowPainter.shadows.first.blurRadius,
+          inInclusiveRange(18.0, 22.0),
+        );
+        expect(
+          exteriorShadowPainter.shadows.first.color.a,
+          inInclusiveRange(0.05, 0.09),
+        );
+        // Outer wrapper of frosted SkyIslandSurface must NOT paint a normal
+        // BoxDecoration shadow behind BackdropFilter.
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey<String>('solo-composer-island')),
+            matching: find.byWidgetPredicate(
+              (w) =>
+                  w is Container &&
+                  w.decoration is BoxDecoration &&
+                  ((w.decoration! as BoxDecoration).boxShadow?.isNotEmpty ??
+                      false),
+            ),
+          ),
+          findsNothing,
         );
 
         // Status-bar protection scrim covers topInset + 14dp.

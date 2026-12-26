@@ -29,7 +29,6 @@ export 'sky_island_solo_composer_solver.dart';
 export 'sky_island_solo_composer_voice.dart'
     show
         SkyIslandAcousticHalo,
-        SkyIslandAcousticHaloState,
         SkyIslandStagedVoiceChip,
         SkyIslandVoiceTranscript;
 
@@ -45,15 +44,16 @@ typedef SoloComposerLiftDraftCallback =
 
 /// Solo Translucent Sky Island Composer (Baton 1).
 ///
-/// Renders one lone airy translucent island built on [SkyIslandSurface]
-/// (`~0.60` dark / `~0.70` light at rest -> `~0.90` active):
+/// Renders one lone airy frosted-glass island built on [SkyIslandSurface]
+/// (`0.60 -> 0.80` dark / `0.72 -> 0.84` light with clipped `BackdropFilter`):
 /// - Zero resting buttons (`+`, mic circle, blue send orb, stop orb).
 /// - 4-way continuous physical compass:
 ///   - `→` Send (or 2-stage Queue -> Steer detent while `isRunning`)
 ///   - `←` 3-shard open-sky attachment micro-constellation (`PHOTOS` · `CAMERA` · `FILES`)
 ///   - `↑` Continuous zero-lift draft peel into `SkyIslandsStageController`
 ///   - Outer rim long-press (`160ms`; anywhere when empty & unfocused) ->
-///     in-place living acoustic ribbon voice recorder + hands-free gestures.
+///     exterior acoustic vibration halo + in-island live ASR transcript &
+///     hands-free gestures.
 /// - Independent ephemeral Stop Pebble springing out above-right ONLY while
 ///   `isRunning`.
 final class SkyIslandSoloComposer extends StatefulWidget {

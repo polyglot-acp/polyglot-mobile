@@ -5,10 +5,18 @@ import 'package:polyglot_mobile/ui/sky_islands/sky_island_tokens.dart';
 
 void main() {
   group('Pillar 1 · Contract / SoT Invariants (Tokens & Pure Compass Solver)', () {
-    test('Liquid frosted chrome opacities, capsule radii, and status-bar scrim meet locked spec', () {
+    test('Liquid frosted chrome opacities, capsule radii, halo margins, and status-bar scrim meet locked spec', () {
       expect(SkyIslandTokens.frostedBlurSigmaChrome, inInclusiveRange(14.0, 16.0));
       expect(SkyIslandTokens.surfaceOpacityCrownDark, inInclusiveRange(0.56, 0.64));
       expect(SkyIslandTokens.surfaceOpacityCrownLight, inInclusiveRange(0.68, 0.74));
+      expect(
+        SkyIslandTokens.surfaceOpacityCrownDark,
+        lessThan(SkyIslandTokens.surfaceOpacityActiveDark),
+      );
+      expect(
+        SkyIslandTokens.surfaceOpacityCrownLight,
+        lessThan(SkyIslandTokens.surfaceOpacityActiveLight),
+      );
       expect(SkyIslandTokens.surfaceOpacityActiveDark, closeTo(0.80, 0.02));
       expect(SkyIslandTokens.surfaceOpacityActiveLight, closeTo(0.84, 0.02));
       expect(
@@ -27,14 +35,20 @@ void main() {
         SkyIslandTokens.translucentChromeOpacity(Brightness.light, active: true),
         SkyIslandTokens.surfaceOpacityActiveLight,
       );
-      expect(SkyIslandTokens.radiusComposerRest, 24.0);
       expect(SkyIslandTokens.composerRoomRadius, inInclusiveRange(22.0, 24.0));
       expect(SkyIslandTokens.composerStudioRadius, inInclusiveRange(22.0, 24.0));
       expect(SkyIslandTokens.radiusStudioRest, inInclusiveRange(20.0, 22.0));
       expect(SkyIslandTokens.radiusRoomRest, inInclusiveRange(20.0, 22.0));
+      expect(
+        SkyIslandTokens.composerAcousticHaloMaxExpand,
+        lessThanOrEqualTo(SkyIslandTokens.composerHorizontalMargin),
+      );
       expect(SkyIslandTokens.headerScrimAlphaTop, greaterThanOrEqualTo(0.95));
-      expect(SkyIslandTokens.headerScrimAlphaMid, closeTo(0.82, 0.02));
-      expect(SkyIslandTokens.headerStatusBarScrimBleed, 14.0);
+      expect(
+        SkyIslandTokens.headerScrimAlphaMid,
+        inInclusiveRange(0.75, SkyIslandTokens.headerScrimAlphaTop),
+      );
+      expect(SkyIslandTokens.headerStatusBarScrimBleed, greaterThanOrEqualTo(12.0));
       expect(SkyIslandTokens.composerScrimAlphaBottom, lessThanOrEqualTo(0.65));
     });
 

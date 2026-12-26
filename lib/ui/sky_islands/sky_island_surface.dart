@@ -1,5 +1,7 @@
+import 'dart:math' as math;
 import 'dart:ui' show ImageFilter, lerpDouble;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:material_ui/material_ui.dart';
 
@@ -185,23 +187,25 @@ final class SkyIslandSurface extends StatelessWidget {
     final shadows = _buildShadows(palette, resolvedAccent);
 
     if (resolvedBlur > 0.0) {
-      return Container(
+      return SizedBox(
         width: width,
         height: _resolvedHeight,
-        decoration: BoxDecoration(
-          borderRadius: resolvedRadius,
-          boxShadow: shadows,
-        ),
-        child: ClipRRect(
-          borderRadius: resolvedRadius,
-          child: BackdropFilter(
-            filter: ImageFilter.blur(
-              sigmaX: resolvedBlur,
-              sigmaY: resolvedBlur,
-            ),
-            child: DecoratedBox(
-              decoration: BoxDecoration(gradient: bodyGradient),
-              child: inner,
+        child: CustomPaint(
+          painter: SkyIslandFrostedExteriorShadowPainter(
+            borderRadius: resolvedRadius,
+            shadows: shadows,
+          ),
+          child: ClipRRect(
+            borderRadius: resolvedRadius,
+            child: BackdropFilter(
+              filter: ImageFilter.blur(
+                sigmaX: resolvedBlur,
+                sigmaY: resolvedBlur,
+              ),
+              child: DecoratedBox(
+                decoration: BoxDecoration(gradient: bodyGradient),
+                child: inner,
+              ),
             ),
           ),
         ),
@@ -275,6 +279,78 @@ final class SkyIslandStandardTileContent extends StatelessWidget {
   }
 }
 
+/// Paints elevation [shadows] strictly *outside* [borderRadius] via an
+/// even-odd cutout so frosted [BackdropFilter] chrome blurs real underlying
+/// scene pixels rather than its own dark self-shadow.
+@visibleForTesting
+final class SkyIslandFrostedExteriorShadowPainter extends CustomPainter {
+  const SkyIslandFrostedExteriorShadowPainter({
+    required this.borderRadius,
+    required this.shadows,
+  });
+
+  final BorderRadius borderRadius;
+  final List<BoxShadow> shadows;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (shadows.isEmpty || size.width <= 1.0 || size.height <= 1.0) return;
+    final rect = Offset.zero & size;
+    final rrect = borderRadius.toRRect(rect);
+
+    var maxPad = 16.0;
+    for (final s in shadows) {
+      final extent =
+          s.blurRadius * 2.5 + s.spreadRadius.abs() + s.offset.distance + 16.0;
+      if (extent > maxPad) maxPad = extent;
+    }
+
+    final exteriorClip = Path()
+      ..fillType = PathFillType.evenOdd
+      ..addRect(rect.inflate(maxPad))
+      ..addRRect(rrect);
+
+    canvas.save();
+    canvas.clipPath(exteriorClip);
+    for (final s in shadows) {
+      final shifted = rrect.shift(s.offset);
+      final spreadRRect = s.spreadRadius == 0.0
+          ? shifted
+          : shifted.inflate(s.spreadRadius);
+      canvas.drawRRect(
+        RRect.fromLTRBAndCorners(
+          spreadRRect.left,
+          spreadRRect.top,
+          spreadRRect.right,
+          spreadRRect.bottom,
+          topLeft: Radius.elliptical(
+            math.max(0.0, spreadRRect.tlRadiusX),
+            math.max(0.0, spreadRRect.tlRadiusY),
+          ),
+          topRight: Radius.elliptical(
+            math.max(0.0, spreadRRect.trRadiusX),
+            math.max(0.0, spreadRRect.trRadiusY),
+          ),
+          bottomLeft: Radius.elliptical(
+            math.max(0.0, spreadRRect.blRadiusX),
+            math.max(0.0, spreadRRect.blRadiusY),
+          ),
+          bottomRight: Radius.elliptical(
+            math.max(0.0, spreadRRect.brRadiusX),
+            math.max(0.0, spreadRRect.brRadiusY),
+          ),
+        ),
+        s.toPaint(),
+      );
+    }
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant SkyIslandFrostedExteriorShadowPainter old) =>
+      old.borderRadius != borderRadius || !listEquals(old.shadows, shadows);
+}
+
 /// Paints the directional top specular highlight, refined perimeter hairline,
 /// and dark-mode carved underside lip for [SkyIslandSurface].
 ///
@@ -304,14 +380,6 @@ final class SkyIslandRimBevelPainter extends CustomPainter {
   /// Whether this painter renders the carved underside shadow lip.
   /// Always `false` in Light Mode to avoid legacy Aero/Holo bottom beveling.
   bool get rendersUndersideLip => palette.isDark && showUndersideLip;
-
-  /// Whether this painter tints the outer perimeter stroke with [accent].
-  /// Always `false` in Light Mode so resting/typing chrome stays neutral glass.
-  bool get usesColoredPerimeterStroke => palette.isDark;
-
-  /// Effective outer perimeter stroke color in Light Mode.
-  Color get lightPerimeterHairlineColor =>
-      SkyIslandTokens.lightGlassHairlineColor;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -395,7 +463,7 @@ final class SkyIslandRimBevelPainter extends CustomPainter {
         Paint()
           ..style = PaintingStyle.stroke
           ..strokeWidth = strokeW
-          ..color = lightPerimeterHairlineColor,
+          ..color = SkyIslandTokens.lightGlassHairlineColor,
       );
       return;
     }
