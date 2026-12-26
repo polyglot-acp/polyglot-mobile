@@ -14,11 +14,11 @@ import 'package:polyglot_mobile/state/pda_settings_store.dart';
 import 'package:polyglot_mobile/state/pda_voice_models.dart';
 import 'package:polyglot_mobile/ui/chat_screen.dart';
 import 'package:polyglot_mobile/ui/nodes_sessions_screen.dart';
+import 'package:polyglot_mobile/ui/sky_islands/sky_island_solo_composer.dart';
 import 'package:polyglot_mobile/ui/widgets/floating_island.dart';
 import 'package:polyglot_mobile/ui/widgets/rich_inline_markdown.dart';
 import 'package:polyglot_mobile/ui/widgets/room_style.dart';
 import 'package:polyglot_mobile/ui/widgets/transcript_entry_card.dart';
-import 'package:polyglot_mobile/ui/widgets/voice_recorder_overlay.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 import 'support/wire_fixtures.dart';
 
@@ -620,29 +620,36 @@ void main() {
       );
 
       testWidgets(
-        'Room Mode VoiceRecorderOverlay harmonizes with RoomStyle palette',
+        'Room Mode SkyIslandAcousticRibbon & SkyIslandOpenSkyCaption harmonize cleanly',
         (tester) async {
+          const snapshot = PdaVoiceRecordingSnapshot(
+            isRecording: true,
+            elapsedMs: 4000,
+            confirmedText: 'Testing warm voice ribbon',
+            livePeaks: <int>[20, 50, 80],
+          );
           await tester.pumpWidget(
             _wrapApp(
               Scaffold(
-                body: VoiceRecorderOverlay(
-                  snapshot: const PdaVoiceRecordingSnapshot(
-                    isRecording: true,
-                    elapsedMs: 4000,
-                    confirmedText: 'Testing warm voice overlay',
-                    livePeaks: <int>[20, 50, 80],
-                  ),
-                  onCancel: () {},
-                  onSend: () {},
-                  isRoomMode: true,
-                  roomStyle: RoomStyle.editorialNight,
+                body: Column(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    const SkyIslandOpenSkyCaption(snapshot: snapshot),
+                    SkyIslandAcousticRibbon(
+                      snapshot: snapshot,
+                      accentColor: RoomStyle.editorialNight.accentWarm,
+                      rmsLevel: 0.6,
+                      isCancelArmed: false,
+                      isHandsFree: false,
+                    ),
+                  ],
                 ),
               ),
             ),
           );
           await tester.pump();
 
-          expect(find.text('0:04'), findsOneWidget);
+          expect(find.text('00:04'), findsOneWidget);
           expect(
             find.byKey(const ValueKey<String>('voice-recorder-live-caption')),
             findsOneWidget,

@@ -86,15 +86,13 @@ extension _ChatScreenVoice on _ChatScreenState {
       _voiceSttSession = sttSession;
       // Preserve _voiceHoldOrigin across the active press-and-hold gesture so
       // slide-left cancel and slide-up lock receive real movement deltas.
-      _updateState(() {
-        _voiceSnapshot = PdaVoiceRecordingSnapshot(
-          isRecording: true,
-          directAudioOnly: directOnly,
-          statusHint: directOnly
-              ? 'Direct native audio — your agent will listen directly.'
-              : 'Connecting live transcript…',
-        );
-      });
+      _voiceSnapshot = PdaVoiceRecordingSnapshot(
+        isRecording: true,
+        directAudioOnly: directOnly,
+        statusHint: directOnly
+            ? 'Direct native audio — your agent will listen directly.'
+            : 'Connecting live transcript…',
+      );
 
       unawaited(_voicePcmSub?.cancel());
       _voicePcmSub = bridge.pcmFrames.listen((frame) {
@@ -109,12 +107,10 @@ extension _ChatScreenVoice on _ChatScreenState {
         if (nextPeaks.length > 48) {
           nextPeaks.removeRange(0, nextPeaks.length - 48);
         }
-        _updateState(() {
-          _voiceSnapshot = _voiceSnapshot.copyWith(
-            elapsedMs: frame.elapsedMs,
-            livePeaks: nextPeaks,
-          );
-        });
+        _voiceSnapshot = _voiceSnapshot.copyWith(
+          elapsedMs: frame.elapsedMs,
+          livePeaks: nextPeaks,
+        );
       });
 
       if (sttSession != null) {
@@ -125,16 +121,14 @@ extension _ChatScreenVoice on _ChatScreenState {
               !_ownsVoiceCapture(gestureSeq)) {
             return;
           }
-          _updateState(() {
-            _voiceSnapshot = _voiceSnapshot.copyWith(
-              confirmedText: update.confirmedText,
-              interimStash: update.interimStash,
-              sttConnected: update.connected,
-              statusHint: update.error != null
-                  ? 'Live STT fallback: audio still recording'
-                  : 'Listening…',
-            );
-          });
+          _voiceSnapshot = _voiceSnapshot.copyWith(
+            confirmedText: update.confirmedText,
+            interimStash: update.interimStash,
+            sttConnected: update.connected,
+            statusHint: update.error != null
+                ? 'Live STT fallback: audio still recording'
+                : 'Listening…',
+          );
         });
         unawaited(sttSession.start());
       }
@@ -201,12 +195,10 @@ extension _ChatScreenVoice on _ChatScreenState {
       if (inCancel || inLock) {
         unawaited(HapticFeedback.selectionClick());
       }
-      _updateState(() {
-        _voiceSnapshot = _voiceSnapshot.copyWith(
-          inCancelZone: inCancel,
-          inLockZone: inLock,
-        );
-      });
+      _voiceSnapshot = _voiceSnapshot.copyWith(
+        inCancelZone: inCancel,
+        inLockZone: inLock,
+      );
     }
   }
 
@@ -227,13 +219,11 @@ extension _ChatScreenVoice on _ChatScreenState {
     if (_voiceSnapshot.inLockZone) {
       _voiceHoldOrigin = null;
       unawaited(HapticFeedback.mediumImpact());
-      _updateState(() {
-        _voiceSnapshot = _voiceSnapshot.copyWith(
-          isLocked: true,
-          inLockZone: false,
-          inCancelZone: false,
-        );
-      });
+      _voiceSnapshot = _voiceSnapshot.copyWith(
+        isLocked: true,
+        inLockZone: false,
+        inCancelZone: false,
+      );
       return;
     }
     await _finishAndSendVoiceRecording();
@@ -257,13 +247,11 @@ extension _ChatScreenVoice on _ChatScreenState {
     }
     _voicePointerDown = false;
     _voiceHoldOrigin = null;
-    _updateState(() {
-      _voiceSnapshot = _voiceSnapshot.copyWith(
-        isLocked: true,
-        inLockZone: false,
-        inCancelZone: false,
-      );
-    });
+    _voiceSnapshot = _voiceSnapshot.copyWith(
+      isLocked: true,
+      inLockZone: false,
+      inCancelZone: false,
+    );
   }
 
   Future<void> _cancelVoiceRecording() async {
@@ -272,16 +260,17 @@ extension _ChatScreenVoice on _ChatScreenState {
     await _cleanupVoiceCapture(cancelNative: true);
   }
 
-  Future<void> _finishAndSendVoiceRecording() async {
-    if (!_voiceSnapshot.isRecording || _voiceSnapshot.isFinalizing) return;
+  Future<({
+    VoiceRecordingArtifact? artifact,
+    String transcript,
+    VoiceTranscriptSource source,
+  })> _finalizeActiveVoiceCapture() async {
     _voiceHoldOrigin = null;
-    _updateState(() {
-      _voiceSnapshot = _voiceSnapshot.copyWith(
-        isFinalizing: true,
-        inCancelZone: false,
-        inLockZone: false,
-      );
-    });
+    _voiceSnapshot = _voiceSnapshot.copyWith(
+      isFinalizing: true,
+      inCancelZone: false,
+      inLockZone: false,
+    );
 
     final stt = _voiceSttSession;
     _voiceSttSession = null;
@@ -312,12 +301,102 @@ extension _ChatScreenVoice on _ChatScreenState {
       }
     } finally {
       if (mounted) {
-        _updateState(() => _voiceSnapshot = PdaVoiceRecordingSnapshot.inactive);
+        _voiceSnapshot = PdaVoiceRecordingSnapshot.inactive;
       }
     }
 
+    final source = stt != null && finalTranscript.isNotEmpty
+        ? VoiceTranscriptSource.dashscopeRealtime
+        : VoiceTranscriptSource.directAudio;
+    return (artifact: artifact, transcript: finalTranscript, source: source);
+  }
+
+  void _stageVoiceClipFromFinalized({
+    required VoiceRecordingArtifact artifact,
+    required String transcript,
+    required VoiceTranscriptSource source,
+  }) {
+    final prev = _stagedVoiceClip;
+    final clipId = 'staged_voice_${DateTime.now().microsecondsSinceEpoch}';
+    _updateState(() {
+      _stagedVoiceClip = PdaStagedVoiceClip(
+        previewVoiceId: clipId,
+        artifact: artifact,
+        transcript: transcript,
+        transcriptSource: source,
+      );
+    });
+    if (prev != null && prev.artifact.localPath != artifact.localPath) {
+      _deleteOrphanVoiceFileQuietly(prev.artifact.localPath);
+    }
+  }
+
+  Future<void> _finishAndStageVoiceRecording() async {
+    if (!_voiceSnapshot.isRecording || _voiceSnapshot.isFinalizing) return;
+    final gestureSeq = _voiceGestureSeq;
+    final targetNodeId = widget.nodeId;
+    final targetSessionId = widget.sessionId;
+    final finalized = await _finalizeActiveVoiceCapture();
+    final artifact = finalized.artifact;
     if (artifact == null) return;
-    if (!mounted) {
+    if (!mounted ||
+        !_ownsVoiceCapture(gestureSeq) ||
+        widget.nodeId != targetNodeId ||
+        widget.sessionId != targetSessionId) {
+      _deleteOrphanVoiceFileQuietly(artifact.localPath);
+      return;
+    }
+    if (artifact.durationMs < _kMinVoiceDurationMs &&
+        finalized.transcript.isEmpty) {
+      _deleteOrphanVoiceFileQuietly(artifact.localPath);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Hold longer to record a voice clip.'),
+          duration: Duration(seconds: 2),
+        ),
+      );
+      return;
+    }
+    _stageVoiceClipFromFinalized(
+      artifact: artifact,
+      transcript: finalized.transcript,
+      source: finalized.source,
+    );
+  }
+
+  Future<void> _toggleStagedVoicePlayback() async {
+    if (_sending) return;
+    final clip = _stagedVoiceClip;
+    if (clip == null) return;
+    await widget.controller.toggleVoicePlayback(
+      voiceId: clip.previewVoiceId,
+      localPath: clip.artifact.localPath,
+    );
+  }
+
+  void _removeStagedVoiceClip() {
+    if (_sending) return;
+    final clip = _stagedVoiceClip;
+    if (clip == null) return;
+    unawaited(widget.controller.stopVoicePlayback());
+    _updateState(() => _stagedVoiceClip = null);
+    _deleteOrphanVoiceFileQuietly(clip.artifact.localPath);
+  }
+
+  Future<void> _finishAndSendVoiceRecording() async {
+    if (!_voiceSnapshot.isRecording || _voiceSnapshot.isFinalizing) return;
+    final gestureSeq = _voiceGestureSeq;
+    final targetNodeId = widget.nodeId;
+    final targetSessionId = widget.sessionId;
+    final finalized = await _finalizeActiveVoiceCapture();
+    final artifact = finalized.artifact;
+    final finalTranscript = finalized.transcript;
+
+    if (artifact == null) return;
+    if (!mounted ||
+        !_ownsVoiceCapture(gestureSeq) ||
+        widget.nodeId != targetNodeId ||
+        widget.sessionId != targetSessionId) {
       _deleteOrphanVoiceFileQuietly(artifact.localPath);
       return;
     }
@@ -325,12 +404,41 @@ extension _ChatScreenVoice on _ChatScreenState {
       _deleteOrphanVoiceFileQuietly(artifact.localPath);
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Hold the mic button to record a voice message.'),
+          content: Text('Hold the island border to record a voice message.'),
           duration: Duration(seconds: 2),
         ),
       );
       return;
     }
+
+    final isLocal = widget.controller.isLocalNode(widget.nodeId);
+    final prepared = prepareAttachmentsForWire(
+      _pendingAttachments,
+      isLocal: isLocal,
+    );
+    if (prepared.uploadingCount > 0 || prepared.failedCount > 0) {
+      _stageVoiceClipFromFinalized(
+        artifact: artifact,
+        transcript: finalTranscript,
+        source: finalized.source,
+      );
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            prepared.uploadingCount > 0
+                ? 'Voice clip staged while ${prepared.uploadingCount} attachment${prepared.uploadingCount == 1 ? '' : 's'} finish uploading.'
+                : 'Voice clip staged — retry or remove failed attachments before sending.',
+          ),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+      return;
+    }
+
+    final companionRaw = _composerController.text.trim();
+    final companionPrompt = formatPromptWithQuote(companionRaw, _quotedSnippet);
+    final consumedQuote =
+        _quotedSnippet != null && companionPrompt != companionRaw;
 
     final clearedFanout = _armedFanout != null;
     if (clearedFanout) {
@@ -341,7 +449,6 @@ extension _ChatScreenVoice on _ChatScreenState {
       widget.nodeId,
       widget.sessionId,
     );
-    final isLocal = widget.controller.isLocalNode(widget.nodeId);
     final isRoomMode = widget.controller.isRoomMode;
     final effectiveDispatchMode = (!isRoomMode && resolved.isActive && isLocal)
         ? _dispatchMode
@@ -350,17 +457,26 @@ extension _ChatScreenVoice on _ChatScreenState {
     _updateState(() => _sending = true);
     try {
       await widget.controller.sendVoiceMessage(
-        nodeId: widget.nodeId,
-        sessionId: widget.sessionId,
+        nodeId: targetNodeId,
+        sessionId: targetSessionId,
         artifact: artifact,
         transcript: finalTranscript,
-        transcriptSource: stt != null && finalTranscript.isNotEmpty
-            ? VoiceTranscriptSource.dashscopeRealtime
-            : VoiceTranscriptSource.directAudio,
+        transcriptSource: finalized.source,
+        extraAttachments: prepared.wireAttachments,
+        companionText: companionPrompt,
         dispatchMode: effectiveDispatchMode,
       );
-      if (mounted) {
+      if (mounted &&
+          widget.nodeId == targetNodeId &&
+          widget.sessionId == targetSessionId) {
+        if (companionRaw.isNotEmpty) {
+          _composerController.clear();
+        }
         _updateState(() {
+          _pendingAttachments.clear();
+          if (consumedQuote) {
+            _quotedSnippet = null;
+          }
           if (_dispatchMode != 'normal') {
             _dispatchMode = 'normal';
           }
@@ -411,7 +527,7 @@ extension _ChatScreenVoice on _ChatScreenState {
       unawaited(widget.controller.voiceAudioBridge.cancelRecording());
     }
     if (mounted) {
-      _updateState(() => _voiceSnapshot = PdaVoiceRecordingSnapshot.inactive);
+      _voiceSnapshot = PdaVoiceRecordingSnapshot.inactive;
     }
   }
 }

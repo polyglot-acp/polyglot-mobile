@@ -625,7 +625,7 @@ void main() {
 
         // Type half-typed draft into composer.
         final textField = find.byKey(
-          const ValueKey<String>('morph-dock-text-field'),
+          const ValueKey<String>('solo-composer-text-field'),
         );
         await tester.enterText(textField, 'Half-typed draft');
         await tester.pump();
@@ -1187,7 +1187,7 @@ void main() {
 
             // Drag floating card down onto composer dock magnetic lip & release.
             final dockCenter = tester.getCenter(
-              find.byKey(const ValueKey<String>('morphing-bubble-dock')),
+              find.byKey(const ValueKey<String>('solo-composer-island')),
             );
             final cardDrag = await tester.startGesture(
               tester.getCenter(find.byType(FreeFloatingIslandCard)),

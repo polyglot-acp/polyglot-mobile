@@ -275,6 +275,26 @@ final class VoiceRecordingArtifact {
       'voice_${sha256.length >= 12 ? sha256.substring(0, 12) : sha256}.${codec == 'wav' ? 'wav' : 'm4a'}';
 }
 
+/// A finalized voice recording staged above the Solo Composer so the user
+/// can pair it with photos/files and/or companion text before sending as a
+/// single multimodal turn.
+@immutable
+final class PdaStagedVoiceClip {
+  const PdaStagedVoiceClip({
+    required this.previewVoiceId,
+    required this.artifact,
+    required this.transcript,
+    required this.transcriptSource,
+  });
+
+  final String previewVoiceId;
+  final VoiceRecordingArtifact artifact;
+  final String transcript;
+  final VoiceTranscriptSource transcriptSource;
+
+  String get durationLabel => formatVoiceDuration(artifact.durationMs);
+}
+
 /// Live UI snapshot while a voice message is being captured and transcribed.
 @immutable
 final class PdaVoiceRecordingSnapshot {

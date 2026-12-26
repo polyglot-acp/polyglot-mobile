@@ -5,173 +5,15 @@ import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../../state/pda_attachments.dart';
-import 'aerospace_sheet.dart';
+import '../sky_islands/sky_island_surface.dart';
+import '../sky_islands/sky_island_tokens.dart';
 
-/// Picker source chosen from the mobile composer attachment sheet.
+/// Picker source selected from the Solo Composer's 3-shard open-sky attachment
+/// micro-constellation (`PHOTOS` · `CAMERA` · `FILES`).
 enum PdaAttachmentSource { photos, camera, files }
 
-/// Displays an Aerospace bottom sheet letting the user pick gallery photos,
-/// capture a camera photo, or browse device files.
-Future<PdaAttachmentSource?> showAttachmentSourceSheet(
-  BuildContext context, {
-  required bool isLocal,
-}) {
-  return showAerospaceSheet<PdaAttachmentSource>(
-    context: context,
-    maxHeightFactor: null,
-    builder: (sheetContext) {
-      final colors = sheetContext.colors;
-      return SafeArea(
-        top: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Center(
-                child: Container(
-                  width: 36,
-                  height: 4,
-                  margin: const EdgeInsets.only(bottom: 12),
-                  decoration: BoxDecoration(
-                    color: colors.borderStrong,
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                ),
-              ),
-              Text(
-                'Attach to Prompt',
-                style: PolyglotTypography.uiLabel(
-                  colors.textPrimary,
-                  size: 14,
-                  weight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                isLocal
-                    ? 'Files are staged directly into this session workspace for on-device agents.'
-                    : 'Files stream via chunked binary transfer to the remote node (up to 50 MB).',
-                style: PolyglotTypography.uiLabel(
-                  colors.textMuted,
-                  size: 11.5,
-                ),
-              ),
-              const SizedBox(height: 12),
-              _AttachmentSourceTile(
-                key: const ValueKey<String>('attach-source-photos'),
-                icon: Icons.photo_library_outlined,
-                title: 'Photos',
-                subtitle: 'Select one or more images from gallery',
-                onTap: () =>
-                    Navigator.of(sheetContext).pop(PdaAttachmentSource.photos),
-              ),
-              const SizedBox(height: 8),
-              _AttachmentSourceTile(
-                key: const ValueKey<String>('attach-source-camera'),
-                icon: Icons.photo_camera_outlined,
-                title: 'Take Photo',
-                subtitle: 'Capture a photo with system camera',
-                onTap: () =>
-                    Navigator.of(sheetContext).pop(PdaAttachmentSource.camera),
-              ),
-              const SizedBox(height: 8),
-              _AttachmentSourceTile(
-                key: const ValueKey<String>('attach-source-files'),
-                icon: Icons.insert_drive_file_outlined,
-                title: 'Files',
-                subtitle: 'Attach PDFs, code, logs, archives, or data (≤ 50 MB)',
-                onTap: () =>
-                    Navigator.of(sheetContext).pop(PdaAttachmentSource.files),
-              ),
-            ],
-          ),
-        ),
-      );
-    },
-  );
-}
-
-final class _AttachmentSourceTile extends StatelessWidget {
-  const _AttachmentSourceTile({
-    super.key,
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final String title;
-  final String subtitle;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.colors;
-    return Material(
-      color: colors.bgSubtle,
-      borderRadius: BorderRadius.circular(12),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(12),
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: colors.borderSubtle),
-          ),
-          child: Row(
-            children: [
-              Container(
-                width: 36,
-                height: 36,
-                decoration: BoxDecoration(
-                  color: colors.bgAccentSubtle,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Icon(icon, size: 19, color: colors.accentPrimary),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      style: PolyglotTypography.uiLabel(
-                        colors.textPrimary,
-                        size: 13.5,
-                        weight: FontWeight.w600,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      subtitle,
-                      style: PolyglotTypography.uiLabel(
-                        colors.textMuted,
-                        size: 11.5,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Icon(
-                Icons.chevron_right_rounded,
-                size: 18,
-                color: colors.textMuted,
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Horizontal preview strip of staged composer attachments with disk-backed
-/// image thumbnails, live chunked upload progress, retry tap, and removal.
+/// Horizontal preview strip of staged composer attachments floating above the
+/// Solo Composer as lightweight [SkyIslandSurface] thumbnail and file chips.
 final class ComposerAttachmentStrip extends StatelessWidget {
   const ComposerAttachmentStrip({
     super.key,
@@ -188,7 +30,7 @@ final class ComposerAttachmentStrip extends StatelessWidget {
   Widget build(BuildContext context) {
     if (attachments.isEmpty) return const SizedBox.shrink();
     return SizedBox(
-      height: 62,
+      height: 58,
       child: ListView.separated(
         key: const ValueKey<String>('composer-attachment-strip'),
         scrollDirection: Axis.horizontal,
@@ -230,6 +72,7 @@ final class _ImageAttachmentChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = SkyIslandPalette.of(context);
     final colors = context.colors;
     File? localFile;
     final trimmedPath = item.localPath.trim();
@@ -238,112 +81,115 @@ final class _ImageAttachmentChip extends StatelessWidget {
     }
 
     return SizedBox(
-      width: 60,
-      height: 60,
+      width: 56,
+      height: 56,
       child: Stack(
         clipBehavior: Clip.none,
         children: [
           Positioned.fill(
             child: GestureDetector(
               onTap: onRetry,
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: colors.bgSubtle,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: item.isFailed
-                          ? colors.statusDanger
-                          : colors.borderStrong,
-                    ),
-                  ),
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      if (localFile != null)
-                        Image.file(
-                          localFile,
-                          fit: BoxFit.cover,
-                          gaplessPlayback: true,
-                          errorBuilder: (_, _, _) => Center(
-                            child: Icon(
-                              Icons.image_outlined,
-                              size: 22,
-                              color: colors.textMuted,
-                            ),
-                          ),
-                        )
-                      else
-                        Center(
+              child: SkyIslandSurface(
+                altitude: SkyIslandAltitude.anchoredChrome,
+                radius: SkyIslandTokens.composerChipRadius,
+                accentColor: item.isFailed
+                    ? palette.dangerAccent
+                    : palette.studioAccent,
+                rimStrength: item.isFailed
+                    ? SkyIslandTokens.rimStrengthActive
+                    : SkyIslandTokens.rimStrengthResting,
+                opacity: SkyIslandTokens.translucentChromeOpacity(
+                  palette.brightness,
+                  active: item.isFailed || item.isUploading,
+                ),
+                showUndersideLip: false,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    if (localFile != null)
+                      Image.file(
+                        localFile,
+                        fit: BoxFit.cover,
+                        gaplessPlayback: true,
+                        errorBuilder: (_, _, _) => Center(
                           child: Icon(
                             Icons.image_outlined,
-                            size: 22,
-                            color: colors.textMuted,
+                            size: 20,
+                            color: palette.inkMuted,
                           ),
                         ),
-                      if (item.isUploading)
-                        Container(
-                          color: colors.bgCanvas.withValues(alpha: 0.72),
-                          alignment: Alignment.center,
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              SizedBox(
-                                width: 18,
-                                height: 18,
-                                child: CircularProgressIndicator(
-                                  value: item.uploadProgress > 0
-                                      ? (item.uploadProgress / 100.0)
-                                            .clamp(0.05, 1.0)
-                                      : null,
-                                  strokeWidth: 2,
-                                  color: colors.accentPrimary,
-                                ),
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                '${item.uploadProgress}%',
-                                style: PolyglotTypography.monoBadge(
-                                  colors.textPrimary,
-                                  size: 9,
-                                ),
-                              ),
-                            ],
-                          ),
+                      )
+                    else
+                      Center(
+                        child: Icon(
+                          Icons.image_outlined,
+                          size: 20,
+                          color: palette.inkMuted,
                         ),
-                      if (item.isFailed)
-                        Container(
-                          key: ValueKey<String>('retry-attachment-${item.id}'),
-                          color: colors.statusDanger.withValues(alpha: 0.78),
-                          alignment: Alignment.center,
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.refresh_rounded,
-                                size: 17,
-                                color: colors.accentOnPrimary,
+                      ),
+                    if (item.isUploading)
+                      Container(
+                        color: colors.bgCanvas.withValues(alpha: 0.72),
+                        alignment: Alignment.center,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(
+                                value: item.uploadProgress > 0
+                                    ? (item.uploadProgress / 100.0).clamp(
+                                        0.05,
+                                        1.0,
+                                      )
+                                    : null,
+                                strokeWidth: 2,
+                                color: palette.studioAccent,
                               ),
-                              Text(
-                                'Retry',
-                                style: PolyglotTypography.monoBadge(
-                                  colors.accentOnPrimary,
-                                  size: 9,
-                                ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              '${item.uploadProgress}%',
+                              style: SkyIslandTokens.monoStyle(
+                                palette.inkPrimary,
+                                size: SkyIslandTokens.textMicro,
                               ),
-                            ],
-                          ),
+                            ),
+                          ],
                         ),
-                    ],
-                  ),
+                      ),
+                    if (item.isFailed)
+                      Container(
+                        key: ValueKey<String>('retry-attachment-${item.id}'),
+                        color: palette.dangerAccent.withValues(alpha: 0.78),
+                        alignment: Alignment.center,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.refresh_rounded,
+                              size: 16,
+                              color: colors.accentOnPrimary,
+                            ),
+                            Text(
+                              'Retry',
+                              style: SkyIslandTokens.monoStyle(
+                                colors.accentOnPrimary,
+                                size: SkyIslandTokens.textMicro,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
                 ),
               ),
             ),
           ),
           Positioned(
-            top: 3,
-            right: 3,
+            top: 2,
+            right: 2,
             child: GestureDetector(
               key: ValueKey<String>('remove-attachment-${item.id}'),
               onTap: onRemove,
@@ -351,14 +197,14 @@ final class _ImageAttachmentChip extends StatelessWidget {
                 width: 20,
                 height: 20,
                 decoration: BoxDecoration(
-                  color: colors.bgCanvas.withValues(alpha: 0.88),
+                  color: palette.surfaceBase.withValues(alpha: 0.88),
                   shape: BoxShape.circle,
-                  border: Border.all(color: colors.borderStrong),
+                  border: Border.all(color: palette.hairline),
                 ),
                 child: Icon(
                   Icons.close_rounded,
-                  size: 13,
-                  color: colors.textPrimary,
+                  size: 12,
+                  color: palette.inkPrimary,
                 ),
               ),
             ),
@@ -382,65 +228,63 @@ final class _FileAttachmentChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = context.colors;
-    final borderColor = item.isFailed
-        ? colors.statusDanger.withValues(alpha: 0.8)
-        : colors.borderStrong;
+    final palette = SkyIslandPalette.of(context);
+    final accent = item.isFailed ? palette.dangerAccent : palette.studioAccent;
     final metaLine = item.isUploading
         ? 'Uploading ${item.uploadProgress}%'
         : item.isFailed
         ? 'Failed · Tap to retry'
         : (item.sizeLabel.isNotEmpty ? item.sizeLabel : 'File');
 
-    return Material(
-      color: colors.bgSubtle,
-      borderRadius: BorderRadius.circular(12),
-      child: InkWell(
-        key: item.isFailed
-            ? ValueKey<String>('retry-attachment-${item.id}')
-            : null,
-        borderRadius: BorderRadius.circular(12),
-        onTap: onRetry,
-        child: Container(
-          constraints: const BoxConstraints(maxWidth: 210),
-          padding: const EdgeInsets.fromLTRB(9, 6, 6, 6),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: borderColor),
-          ),
+    return GestureDetector(
+      key: item.isFailed
+          ? ValueKey<String>('retry-attachment-${item.id}')
+          : null,
+      onTap: onRetry,
+      child: SkyIslandSurface(
+        altitude: SkyIslandAltitude.anchoredChrome,
+        radius: SkyIslandTokens.composerChipRadius,
+        accentColor: accent,
+        rimStrength: item.isFailed
+            ? SkyIslandTokens.rimStrengthActive
+            : SkyIslandTokens.rimStrengthResting,
+        opacity: SkyIslandTokens.translucentChromeOpacity(
+          palette.brightness,
+          active: item.isFailed || item.isUploading,
+        ),
+        padding: const EdgeInsets.fromLTRB(9, 6, 6, 6),
+        showUndersideLip: false,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 206),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               Container(
-                width: 30,
-                height: 30,
+                width: 28,
+                height: 28,
                 decoration: BoxDecoration(
-                  color: item.isFailed
-                      ? colors.statusDanger.withValues(alpha: 0.14)
-                      : colors.bgAccentSubtle,
+                  color: accent.withValues(alpha: SkyIslandTokens.alphaLightTint),
                   borderRadius: BorderRadius.circular(8),
                 ),
                 alignment: Alignment.center,
                 child: item.isUploading
                     ? SizedBox(
-                        width: 15,
-                        height: 15,
+                        width: 14,
+                        height: 14,
                         child: CircularProgressIndicator(
                           value: item.uploadProgress > 0
                               ? (item.uploadProgress / 100.0).clamp(0.05, 1.0)
                               : null,
                           strokeWidth: 2,
-                          color: colors.accentPrimary,
+                          color: accent,
                         ),
                       )
                     : Icon(
                         item.isFailed
                             ? Icons.refresh_rounded
                             : Icons.description_outlined,
-                        size: 16,
-                        color: item.isFailed
-                            ? colors.statusDanger
-                            : colors.accentPrimary,
+                        size: 15,
+                        color: accent,
                       ),
               ),
               const SizedBox(width: 8),
@@ -454,7 +298,7 @@ final class _FileAttachmentChip extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: PolyglotTypography.uiLabel(
-                        colors.textPrimary,
+                        palette.inkPrimary,
                         size: 12,
                         weight: FontWeight.w600,
                       ),
@@ -464,29 +308,27 @@ final class _FileAttachmentChip extends StatelessWidget {
                       metaLine,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: PolyglotTypography.monoBadge(
-                        item.isFailed
-                            ? colors.statusDanger
-                            : item.isUploading
-                            ? colors.accentPrimary
-                            : colors.textMuted,
-                        size: 9.5,
+                      style: SkyIslandTokens.monoStyle(
+                        item.isFailed || item.isUploading
+                            ? accent
+                            : palette.inkMuted,
+                        size: SkyIslandTokens.textCaption,
                       ),
                     ),
                   ],
                 ),
               ),
               const SizedBox(width: 4),
-              InkWell(
+              GestureDetector(
                 key: ValueKey<String>('remove-attachment-${item.id}'),
-                borderRadius: BorderRadius.circular(999),
+                behavior: HitTestBehavior.opaque,
                 onTap: onRemove,
                 child: Padding(
-                  padding: const EdgeInsets.all(4),
+                  padding: const EdgeInsets.all(5),
                   child: Icon(
                     Icons.close_rounded,
                     size: 14,
-                    color: colors.textMuted,
+                    color: palette.inkMuted,
                   ),
                 ),
               ),

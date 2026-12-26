@@ -32,6 +32,7 @@ final class SkyIslandTopArcDial extends StatefulWidget {
     required this.title,
     required this.onModeChanged,
     required this.onOpenSettings,
+    this.isSettingsOpen = false,
     this.badgeText,
     this.settingsPreviewSummary,
     this.onPreviewChanged,
@@ -40,6 +41,7 @@ final class SkyIslandTopArcDial extends StatefulWidget {
   });
 
   final bool isStudioMode;
+  final bool isSettingsOpen;
   final String title;
   final ValueChanged<SkyIslandMode> onModeChanged;
   final ValueChanged<Offset> onOpenSettings;
@@ -568,7 +570,10 @@ final class SkyIslandTopArcDialState extends State<SkyIslandTopArcDial>
                     glowStrength: _dialActive
                         ? morphIntensity * SkyIslandTokens.glowStrengthActive
                         : SkyIslandTokens.glowStrengthOff,
-                    opacity: SkyIslandTokens.surfaceOpacityHero,
+                    opacity: SkyIslandTokens.translucentChromeOpacity(
+                      palette.brightness,
+                      active: _dialActive || widget.isSettingsOpen,
+                    ),
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [

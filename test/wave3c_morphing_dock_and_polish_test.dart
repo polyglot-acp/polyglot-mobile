@@ -9,13 +9,13 @@ import 'package:polyglot_mobile/state/pda_settings_store.dart';
 import 'package:polyglot_mobile/state/pda_voice_models.dart';
 import 'package:polyglot_mobile/state/pda_voice_secret_store.dart';
 import 'package:polyglot_mobile/ui/chat_screen.dart';
+import 'package:polyglot_mobile/ui/sky_islands/sky_island_solo_composer.dart';
+import 'package:polyglot_mobile/ui/sky_islands/sky_island_surface.dart';
+import 'package:polyglot_mobile/ui/sky_islands/sky_island_tokens.dart';
 import 'package:polyglot_mobile/ui/widgets/chat_floating_header.dart';
 import 'package:polyglot_mobile/ui/widgets/composer_intellisense.dart';
-import 'package:polyglot_mobile/ui/widgets/floating_island.dart';
-import 'package:polyglot_mobile/ui/widgets/morphing_bubble_dock.dart';
 import 'package:polyglot_mobile/ui/widgets/polyglot_surface_theme.dart';
 import 'package:polyglot_mobile/ui/widgets/room_style.dart';
-import 'package:polyglot_mobile/ui/widgets/voice_recorder_overlay.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 import 'support/fake_audio_bridge.dart';
 import 'support/wire_fixtures.dart';
@@ -59,74 +59,84 @@ Widget _wrapApp(
 }
 
 void main() {
-  group('Wave 3C-A: MorphingBubbleDock state machine, deformation & reduced motion', () {
-    test('resolveMorphDockState and computeVoiceRmsLevel are deterministic', () {
+  group('Wave 3C-A (Upgraded Baton 1): SkyIslandSoloComposer state machine & reduced motion', () {
+    test('SoloComposerCompassSolver.resolveMode and computeVoiceRmsLevel are deterministic', () {
       expect(
-        resolveMorphDockState(
+        SoloComposerCompassSolver.resolveMode(
           isRecording: false,
+          isHandsFree: false,
           hasDraftOrContext: false,
           isFocused: false,
-          isRunning: false,
         ),
-        MorphDockState.idle,
+        SoloComposerMode.idle,
       );
       expect(
-        resolveMorphDockState(
+        SoloComposerCompassSolver.resolveMode(
           isRecording: false,
+          isHandsFree: false,
           hasDraftOrContext: true,
           isFocused: false,
-          isRunning: false,
         ),
-        MorphDockState.typing,
+        SoloComposerMode.typing,
       );
       expect(
-        resolveMorphDockState(
+        SoloComposerCompassSolver.resolveMode(
           isRecording: false,
+          isHandsFree: false,
           hasDraftOrContext: false,
           isFocused: true,
-          isRunning: true,
         ),
-        MorphDockState.typing,
+        SoloComposerMode.typing,
       );
       expect(
-        resolveMorphDockState(
-          isRecording: false,
-          hasDraftOrContext: false,
-          isFocused: false,
-          isRunning: true,
-        ),
-        MorphDockState.working,
-      );
-      expect(
-        resolveMorphDockState(
+        SoloComposerCompassSolver.resolveMode(
           isRecording: true,
+          isHandsFree: false,
           hasDraftOrContext: true,
           isFocused: true,
-          isRunning: true,
         ),
-        MorphDockState.recording,
+        SoloComposerMode.recording,
+      );
+      expect(
+        SoloComposerCompassSolver.resolveMode(
+          isRecording: true,
+          isHandsFree: true,
+          hasDraftOrContext: false,
+          isFocused: false,
+        ),
+        SoloComposerMode.handsFree,
       );
 
-      expect(computeVoiceRmsLevel(const <int>[]), 0.0);
-      expect(computeVoiceRmsLevel(const <int>[10, 40, 80, 100]), closeTo(0.575, 1e-6));
-      expect(computeVoiceRmsLevel(const <int>[200, 200]), 1.0);
+      expect(SoloComposerCompassSolver.computeVoiceRmsLevel(const <int>[]), 0.0);
+      expect(
+        SoloComposerCompassSolver.computeVoiceRmsLevel(const <int>[10, 40, 80, 100]),
+        closeTo(0.575, 1e-6),
+      );
+      expect(
+        SoloComposerCompassSolver.computeVoiceRmsLevel(const <int>[200, 200]),
+        1.0,
+      );
     });
 
     testWidgets(
-      'Morphs in-place across idle <-> typing <-> working <-> recording, supports downward tug & tap-to-lock, and honors disableAnimations',
+      'Morphs in-place across resting <-> typing <-> recording <-> hands-free with ephemeral Stop Pebble and honors disableAnimations',
       (tester) async {
         final textCtrl = TextEditingController();
         final focusNode = FocusNode();
+        final playbackNotifier = ValueNotifier<PdaVoicePlaybackState>(
+          PdaVoicePlaybackState.idle,
+        );
         addTearDown(() {
           textCtrl.dispose();
           focusNode.dispose();
+          playbackNotifier.dispose();
         });
 
         const isRoomMode = true;
         var isRunning = false;
-        var locked = 0;
         var canceled = 0;
         var sentVoice = 0;
+        var stagedVoice = 0;
         var stopped = 0;
         var snapshot = PdaVoiceRecordingSnapshot.inactive;
 
@@ -136,7 +146,7 @@ void main() {
             Scaffold(
               body: Align(
                 alignment: Alignment.bottomCenter,
-                child: MorphingBubbleDock(
+                child: SkyIslandSoloComposer(
                   surface: surface,
                   roomStyle: RoomStyle.editorialNight,
                   isRoomMode: isRoomMode,
@@ -150,22 +160,21 @@ void main() {
                   inSideBranch: false,
                   inShellMode: false,
                   shellMode: PdaComposerShellMode.none,
-                  steerSelected: false,
                   hintText: 'Write quietly…',
                   voiceSnapshot: snapshot,
                   isVoiceStarting: false,
-                  isVoicePointerDown: false,
-                  isVoiceLiveSttReady: true,
-                  onPickAttachment: () {},
-                  onSend: () {},
+                  voicePlaybackListenable: playbackNotifier,
+                  onPickAttachmentSource: (_) {},
+                  onSend: ({dispatchModeOverride}) {},
                   onStop: () => stopped++,
-                  onVoiceCancel: () => canceled++,
-                  onVoiceSend: () => sentVoice++,
-                  onVoiceLockHandsFree: () => locked++,
-                  onVoicePointerDown: (_) {},
+                  onVoiceHoldStart: (_) {},
                   onVoicePointerMove: (_) {},
                   onVoicePointerUp: (_) {},
                   onVoicePointerCancel: (_) {},
+                  onVoiceCancel: () => canceled++,
+                  onVoiceSend: () => sentVoice++,
+                  onVoiceStageClip: () => stagedVoice++,
+                  onVoiceLockHandsFree: () {},
                 ),
               ),
             ),
@@ -173,62 +182,56 @@ void main() {
           );
         }
 
-        // 1. Idle state: calm floating capsule (radius 999), accent voice orb, no stacked overlay.
+        // 1. Resting state: lone translucent Room capsule, zero resting buttons.
         await tester.pumpWidget(buildHarness());
         await tester.pumpAndSettle();
 
-        final dockFinder = find.byKey(
-          const ValueKey<String>('morphing-bubble-dock'),
+        final islandFinder = find.byKey(
+          const ValueKey<String>('solo-composer-island'),
         );
-        expect(dockFinder, findsOneWidget);
+        expect(islandFinder, findsOneWidget);
+        final restingSurface = tester.widget<SkyIslandSurface>(islandFinder);
+        expect(restingSurface.radius, SkyIslandTokens.composerRoomRadius);
+        expect(restingSurface.opacity, SkyIslandTokens.surfaceOpacityCrownDark);
         expect(
-          tester.widget<FloatingIsland>(dockFinder).borderRadius,
-          BorderRadius.circular(999),
+          find.byKey(const ValueKey<String>('solo-composer-send-glyph')),
+          findsNothing,
         );
-        expect(find.byType(VoiceRecorderOverlay), findsNothing);
         expect(
-          find.byKey(const ValueKey<String>('morph-dock-send-button')),
+          find.byKey(const ValueKey<String>('solo-composer-stop-pebble')),
           findsNothing,
         );
 
-        // 2. Typing state: entering draft text expands bubble in place & reveals Send orb.
+        // 2. Typing state: entering draft firms opacity & shows quiet send glyph.
         await tester.enterText(
-          find.byKey(const ValueKey<String>('morph-dock-text-field')),
+          find.byKey(const ValueKey<String>('solo-composer-text-field')),
           'Draft message',
         );
         await tester.pumpAndSettle();
         expect(
-          tester.widget<FloatingIsland>(dockFinder).borderRadius,
-          BorderRadius.circular(24),
+          tester.widget<SkyIslandSurface>(islandFinder).opacity,
+          SkyIslandTokens.surfaceOpacityActive,
         );
         expect(
-          find.byKey(const ValueKey<String>('morph-dock-send-button')),
+          find.byKey(const ValueKey<String>('solo-composer-send-glyph')),
           findsOneWidget,
         );
 
-        // 3. Working state: clear draft & unfocus while isRunning = true.
+        // 3. Running state: Stop Pebble springs out independently & fires onStop.
         textCtrl.clear();
         focusNode.unfocus();
         await tester.pump();
         isRunning = true;
         await tester.pumpWidget(buildHarness());
-        // Working state renders a continuously pulsing StatusDot; pump finite morph.
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 350));
-        expect(
-          tester.widget<FloatingIsland>(dockFinder).borderRadius,
-          BorderRadius.circular(26),
+        await tester.pumpAndSettle();
+        final stopPebble = find.byKey(
+          const ValueKey<String>('solo-composer-stop-pebble'),
         );
-        expect(
-          find.byKey(const ValueKey<String>('morph-dock-stop-button')),
-          findsOneWidget,
-        );
-        await tester.tap(
-          find.byKey(const ValueKey<String>('morph-dock-stop-button')),
-        );
+        expect(stopPebble, findsOneWidget);
+        await tester.tap(stopPebble);
         expect(stopped, 1);
 
-        // 4. Recording state: deforms in place inside the exact same FloatingIsland.
+        // 4. Recording state: acoustic ribbon replaces typing row cleanly in place.
         isRunning = false;
         snapshot = const PdaVoiceRecordingSnapshot(
           isRecording: true,
@@ -241,52 +244,43 @@ void main() {
         await tester.pumpWidget(buildHarness());
         await tester.pump(const Duration(milliseconds: 60));
 
-        expect(find.byType(VoiceRecorderOverlay), findsNothing);
         expect(
-          find.byKey(const ValueKey<String>('morph-dock-recording-panel')),
+          find.byKey(const ValueKey<String>('solo-composer-acoustic-ribbon')),
           findsOneWidget,
         );
-        expect(find.text('0:04'), findsOneWidget);
+        expect(find.text('00:04'), findsOneWidget);
         expect(
           find.byKey(const ValueKey<String>('voice-recorder-live-caption')),
           findsOneWidget,
         );
+        expect(find.byType(OutlinedButton), findsNothing);
+        expect(find.byType(FilledButton), findsNothing);
 
-        // Tap-to-lock affordance fires callback.
-        await tester.tap(
-          find.byKey(const ValueKey<String>('voice-tap-lock-button')),
-        );
-        expect(locked, 1);
-
-        // Locked hands-free buttons render inside the same island.
+        // Locked hands-free gestures: swipe right sends, swipe left cancels, tap stages clip.
         snapshot = snapshot.copyWith(isLocked: true);
         await tester.pumpWidget(buildHarness());
         await tester.pump(const Duration(milliseconds: 60));
-        await tester.tap(
-          find.byKey(const ValueKey<String>('voice-locked-cancel')),
-        );
+        await tester.drag(islandFinder, const Offset(-90, 0));
+        await tester.pumpAndSettle();
         expect(canceled, 1);
-        await tester.tap(
-          find.byKey(const ValueKey<String>('voice-locked-send')),
-        );
+        await tester.drag(islandFinder, const Offset(90, 0));
+        await tester.pumpAndSettle();
         expect(sentVoice, 1);
+        await tester.tap(islandFinder);
+        await tester.pumpAndSettle();
+        expect(stagedVoice, 1);
 
-        // Returning to idle springs cleanly back to exact identity scale with zero lingering tickers.
+        // Returning to idle settles cleanly with zero lingering tickers.
         snapshot = PdaVoiceRecordingSnapshot.inactive;
         await tester.pumpWidget(buildHarness());
         await tester.pumpAndSettle();
-        expect(
-          tester.widget<FloatingIsland>(dockFinder).borderRadius,
-          BorderRadius.circular(999),
-        );
         expect(tester.binding.transientCallbackCount, 0);
-        final dynamic settledState = tester.state(
-          find.byType(MorphingBubbleDock),
+        final settledState = tester.state<SkyIslandSoloComposerState>(
+          find.byType(SkyIslandSoloComposer),
         );
-        expect((settledState.deformValueForTesting as double).abs(), lessThanOrEqualTo(0.001));
-        expect(settledState.isDeformAnimatingForTesting, isFalse);
+        expect(settledState.isReboundAnimatingForTesting, isFalse);
 
-        // 5. Reduced-motion compliance: zero animation duration & zero spring rebound frames.
+        // 5. Reduced-motion compliance: zero lingering animation frames.
         final reducedSnap = ValueNotifier<PdaVoiceRecordingSnapshot>(
           const PdaVoiceRecordingSnapshot(
             isRecording: true,
@@ -309,7 +303,7 @@ void main() {
                     reducedSnap,
                     reducedRunning,
                   ]),
-                  builder: (context, _) => MorphingBubbleDock(
+                  builder: (context, _) => SkyIslandSoloComposer(
                     surface: PolyglotSurfaceTheme.room(RoomStyle.editorialNight),
                     roomStyle: RoomStyle.editorialNight,
                     isRoomMode: isRoomMode,
@@ -323,22 +317,21 @@ void main() {
                     inSideBranch: false,
                     inShellMode: false,
                     shellMode: PdaComposerShellMode.none,
-                    steerSelected: false,
                     hintText: 'Write quietly…',
                     voiceSnapshot: reducedSnap.value,
                     isVoiceStarting: false,
-                    isVoicePointerDown: false,
-                    isVoiceLiveSttReady: true,
-                    onPickAttachment: () {},
-                    onSend: () {},
+                    voicePlaybackListenable: playbackNotifier,
+                    onPickAttachmentSource: (_) {},
+                    onSend: ({dispatchModeOverride}) {},
                     onStop: () => stopped++,
-                    onVoiceCancel: () => canceled++,
-                    onVoiceSend: () => sentVoice++,
-                    onVoiceLockHandsFree: () => locked++,
-                    onVoicePointerDown: (_) {},
+                    onVoiceHoldStart: (_) {},
                     onVoicePointerMove: (_) {},
                     onVoicePointerUp: (_) {},
                     onVoicePointerCancel: (_) {},
+                    onVoiceCancel: () => canceled++,
+                    onVoiceSend: () => sentVoice++,
+                    onVoiceStageClip: () => stagedVoice++,
+                    onVoiceLockHandsFree: () {},
                   ),
                 ),
               ),
@@ -347,10 +340,6 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        expect(
-          tester.widget<FloatingIsland>(dockFinder).duration,
-          Duration.zero,
-        );
         reducedSnap.value = PdaVoiceRecordingSnapshot.inactive;
         await tester.pump();
         await tester.pump();
@@ -364,7 +353,7 @@ void main() {
     );
 
     testWidgets(
-      'Preserves voice Listener RenderObject across Studio typing -> recording and avoids overflow on 360dp phones at 1.35x text scale',
+      'Preserves gesture Listener RenderObject across Studio typing -> recording and avoids overflow on 360dp phones at 1.35x text scale',
       (tester) async {
         tester.view.physicalSize = const Size(360, 740);
         tester.view.devicePixelRatio = 1.0;
@@ -379,11 +368,15 @@ void main() {
           PdaVoiceRecordingSnapshot.inactive,
         );
         final disableAnimNotifier = ValueNotifier<bool>(false);
+        final playbackNotifier = ValueNotifier<PdaVoicePlaybackState>(
+          PdaVoicePlaybackState.idle,
+        );
         addTearDown(() {
           textCtrl.dispose();
           focusNode.dispose();
           snapNotifier.dispose();
           disableAnimNotifier.dispose();
+          playbackNotifier.dispose();
         });
 
         final studioTheme = buildPolyglotTheme(
@@ -408,7 +401,7 @@ void main() {
                     alignment: Alignment.bottomCenter,
                     child: ValueListenableBuilder<PdaVoiceRecordingSnapshot>(
                       valueListenable: snapNotifier,
-                      builder: (context, snap, _) => MorphingBubbleDock(
+                      builder: (context, snap, _) => SkyIslandSoloComposer(
                         surface: studioSurface,
                         roomStyle: RoomStyle.editorialNight,
                         isRoomMode: false,
@@ -422,22 +415,21 @@ void main() {
                         inSideBranch: false,
                         inShellMode: false,
                         shellMode: PdaComposerShellMode.none,
-                        steerSelected: false,
                         hintText: 'Ask anything…',
                         voiceSnapshot: snap,
                         isVoiceStarting: false,
-                        isVoicePointerDown: snap.isRecording,
-                        isVoiceLiveSttReady: true,
-                        onPickAttachment: () {},
-                        onSend: () {},
+                        voicePlaybackListenable: playbackNotifier,
+                        onPickAttachmentSource: (_) {},
+                        onSend: ({dispatchModeOverride}) {},
                         onStop: () {},
-                        onVoiceCancel: () {},
-                        onVoiceSend: () {},
-                        onVoiceLockHandsFree: () {},
-                        onVoicePointerDown: (_) {},
+                        onVoiceHoldStart: (_) {},
                         onVoicePointerMove: (_) {},
                         onVoicePointerUp: (_) {},
                         onVoicePointerCancel: (_) {},
+                        onVoiceCancel: () {},
+                        onVoiceSend: () {},
+                        onVoiceStageClip: () {},
+                        onVoiceLockHandsFree: () {},
                       ),
                     ),
                   ),
@@ -448,13 +440,13 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        final micFinder = find.byKey(
-          const ValueKey<String>('chat-voice-mic-button'),
+        final listenerFinder = find.byKey(
+          const ValueKey<String>('solo-composer-gesture-listener'),
         );
-        expect(micFinder, findsOneWidget);
-        final beforeRenderObject = tester.renderObject(micFinder);
+        expect(listenerFinder, findsOneWidget);
+        final beforeRenderObject = tester.renderObject(listenerFinder);
 
-        // Transition Studio typing (Send orb visible) -> hold recording (Send orb removed).
+        // Transition Studio typing -> hold recording.
         snapNotifier.value = const PdaVoiceRecordingSnapshot(
           isRecording: true,
           elapsedMs: 2500,
@@ -463,21 +455,21 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 30));
 
-        // Exact same RenderPointerListener must stay mounted to preserve active drag pointer.
+        // Exact same RenderPointerListener stays mounted to preserve active pointer.
         expect(
-          identical(beforeRenderObject, tester.renderObject(micFinder)),
+          identical(beforeRenderObject, tester.renderObject(listenerFinder)),
           isTrue,
         );
         expect(tester.takeException(), isNull);
 
-        // Flipping disableAnimations mid-spring stops and zeroes deformation immediately.
         disableAnimNotifier.value = true;
         await tester.pump();
-        final dynamic midState = tester.state(find.byType(MorphingBubbleDock));
-        expect(midState.isDeformAnimatingForTesting, isFalse);
-        expect(midState.deformValueForTesting, 0.0);
+        final midState = tester.state<SkyIslandSoloComposerState>(
+          find.byType(SkyIslandSoloComposer),
+        );
+        expect(midState.isReboundAnimatingForTesting, isFalse);
 
-        // Locked action row must also fit 360dp at 1.35x text scale with zero RenderFlex overflow.
+        // Hands-free ribbon fits 360dp at 1.35x text scale with zero overflow.
         snapNotifier.value = const PdaVoiceRecordingSnapshot(
           isRecording: true,
           isLocked: true,
@@ -561,8 +553,7 @@ void main() {
           // Zero traditional docked AppBar slab; ChatFloatingHeader owns top chrome.
           expect(find.byType(AppBar), findsNothing);
           expect(find.byType(ChatFloatingHeader), findsOneWidget);
-          expect(find.byType(MorphingBubbleDock), findsOneWidget);
-          expect(find.byType(VoiceRecorderOverlay), findsNothing);
+          expect(find.byType(SkyIslandSoloComposer), findsOneWidget);
 
           // Zero floating Back orb; SkyIslandTopArcDial sits dead-center as a lone crown.
           expect(

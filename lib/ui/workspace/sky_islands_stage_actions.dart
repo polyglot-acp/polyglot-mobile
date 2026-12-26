@@ -179,6 +179,7 @@ extension SkyIslandsStageActions on SkyIslandsStageController {
       return;
     }
 
+    final isDraftDiscard = !island.isGroup && island.card.isComposerDraft;
     island
       ..isAbsorbing = true
       ..absorbingIntoHorizon = false
@@ -189,11 +190,18 @@ extension SkyIslandsStageActions on SkyIslandsStageController {
           target ?? _resolveReturnTarget(island.id, island.position);
     _emitWave(
       island.position,
-      warmAccent,
-      startRadius: 12.0,
-      maxRadius: 34.0,
+      isDraftDiscard ? focusAccent : warmAccent,
+      startRadius: isDraftDiscard ? 16.0 : 12.0,
+      maxRadius: isDraftDiscard ? 56.0 : 34.0,
+      durationSec: isDraftDiscard ? 0.34 : 0.44,
     );
-    if (emitHaptic && hapticsEnabled) unawaited(HapticFeedback.lightImpact());
+    if (emitHaptic && hapticsEnabled) {
+      unawaited(
+        isDraftDiscard
+            ? HapticFeedback.mediumImpact()
+            : HapticFeedback.lightImpact(),
+      );
+    }
     _ensureTickerRunning();
     _notifyStageChanged();
   }

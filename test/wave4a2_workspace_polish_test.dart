@@ -10,7 +10,7 @@ import 'package:polyglot_mobile/state/pda_settings_store.dart';
 import 'package:polyglot_mobile/state/pda_voice_secret_store.dart';
 import 'package:polyglot_mobile/state/quoted_prompt_parser.dart';
 import 'package:polyglot_mobile/ui/chat_screen.dart';
-import 'package:polyglot_mobile/ui/widgets/morphing_bubble_dock.dart';
+import 'package:polyglot_mobile/ui/sky_islands/sky_island_solo_composer.dart';
 import 'package:polyglot_mobile/ui/widgets/polyglot_surface_theme.dart';
 import 'package:polyglot_mobile/ui/widgets/quoted_context_pill.dart';
 import 'package:polyglot_mobile/ui/widgets/room_style.dart';
@@ -152,7 +152,7 @@ WorkspaceCardItem _syntheticCard(
 void main() {
   group('Wave 4A.2 Integration: All 6 Real-Device Upgrade Contracts', () {
     testWidgets(
-      '1. Layer 4.2 sits above MorphingBubbleDock without blocking composer tap/typing',
+      '1. Layer 4.2 sits above SkyIslandSoloComposer without blocking composer tap/typing',
       (tester) async {
         tester.view.physicalSize = const Size(390, 844);
         tester.view.devicePixelRatio = 1.0;
@@ -194,7 +194,7 @@ void main() {
         await tester.pumpAndSettle();
 
         // Confirm Z-Order: SkyIslandsPhysicsStageOverlay is mounted AFTER
-        // MorphingBubbleDock inside the main ChatScreen Stack.
+        // SkyIslandSoloComposer inside the main ChatScreen Stack.
         final stackElement = tester.element(
           find
               .ancestor(
@@ -220,7 +220,7 @@ void main() {
           }
           return -1;
         }
-        final dockIdx = findSlotIndex(MorphingBubbleDock);
+        final dockIdx = findSlotIndex(SkyIslandSoloComposer);
         final stageIdx = findSlotIndex(SkyIslandsPhysicsStageOverlay);
         expect(dockIdx, greaterThanOrEqualTo(0));
         expect(stageIdx, greaterThan(dockIdx));

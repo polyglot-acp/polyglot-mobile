@@ -396,9 +396,15 @@ void main() {
         expect(find.text('arch.png'), findsOneWidget);
         expect(find.text('88 KB'), findsOneWidget);
 
-        await tester.tap(find.byKey(const ValueKey<String>('chat-attach-button')));
+        // Swipe left on lone island to bloom 3-shard attachment constellation.
+        final islandFinder = find.byKey(
+          const ValueKey<String>('solo-composer-island'),
+        );
+        await tester.drag(islandFinder, const Offset(-90, 0));
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey<String>('attach-source-photos')));
+        await tester.tap(
+          find.byKey(const ValueKey<String>('attach-shard-photos')),
+        );
         await tester.pumpAndSettle();
 
         expect(
@@ -416,12 +422,16 @@ void main() {
           findsNothing,
         );
 
-        await tester.tap(find.byKey(const ValueKey<String>('chat-attach-button')));
+        await tester.drag(islandFinder, const Offset(-90, 0));
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey<String>('attach-source-photos')));
+        await tester.tap(
+          find.byKey(const ValueKey<String>('attach-shard-photos')),
+        );
         await tester.pumpAndSettle();
 
-        await tester.tap(find.byTooltip('Send'));
+        await tester.tap(
+          find.byKey(const ValueKey<String>('solo-composer-send-glyph')),
+        );
         await tester.pumpAndSettle();
 
         final promptSends = sentEnvelopes
@@ -551,9 +561,14 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        await tester.tap(find.byKey(const ValueKey<String>('chat-attach-button')));
+        await tester.drag(
+          find.byKey(const ValueKey<String>('solo-composer-island')),
+          const Offset(-90, 0),
+        );
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey<String>('attach-source-files')));
+        await tester.tap(
+          find.byKey(const ValueKey<String>('attach-shard-files')),
+        );
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 350));
 

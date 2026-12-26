@@ -1031,7 +1031,7 @@ void main() {
 
               // 2. Foreground chat sends non-blocking without cancelling tasks.
               expect(
-                find.byKey(const ValueKey<String>('morph-dock-stop-button')),
+                find.byKey(const ValueKey<String>('solo-composer-stop-pebble')),
                 findsNothing,
               );
               final textFieldFinder = find.byType(TextField).first;
@@ -1040,7 +1040,7 @@ void main() {
               await tester.enterText(textFieldFinder, 'Foreground check');
               await tester.pump(const Duration(milliseconds: 250));
               await tester.tap(
-                find.byKey(const ValueKey<String>('morph-dock-send-button')),
+                find.byKey(const ValueKey<String>('solo-composer-send-glyph')),
               );
               await Future<void>.delayed(const Duration(milliseconds: 50));
               await tester.pump(const Duration(milliseconds: 200));

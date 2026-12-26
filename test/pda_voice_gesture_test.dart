@@ -126,24 +126,25 @@ void main() {
         await tester.pumpWidget(_wrapChatScreen(controller));
         await tester.pumpAndSettle();
 
-        final micFinder = find.byKey(
-          const ValueKey<String>('chat-voice-mic-button'),
+        final islandFinder = find.byKey(
+          const ValueKey<String>('solo-composer-island'),
         );
-        expect(micFinder, findsOneWidget);
-        final center = tester.getCenter(micFinder);
+        expect(islandFinder, findsOneWidget);
+        final center = tester.getCenter(islandFinder);
 
         final gesture = await tester.startGesture(center);
-        await tester.pump(const Duration(milliseconds: 50));
+        await tester.pump(const Duration(milliseconds: 210));
         expect(bridge.startRecordingCalls, 1);
         expect(
-          find.byKey(const ValueKey<String>('morph-dock-recording-panel')),
+          find.byKey(const ValueKey<String>('solo-composer-acoustic-ribbon')),
           findsOneWidget,
         );
+        expect(find.byType(OutlinedButton), findsNothing);
+        expect(find.byType(FilledButton), findsNothing);
 
         // Slide left beyond cancel threshold (64px).
         await gesture.moveBy(const Offset(-90, 0));
         await tester.pump();
-        expect(find.text('Release to cancel'), findsOneWidget);
 
         await gesture.up();
         await tester.pumpAndSettle();
@@ -151,14 +152,14 @@ void main() {
         expect(bridge.cancelRecordingCalls, 1);
         expect(bridge.stopRecordingCalls, 0);
         expect(
-          find.byKey(const ValueKey<String>('morph-dock-recording-panel')),
+          find.byKey(const ValueKey<String>('solo-composer-acoustic-ribbon')),
           findsNothing,
         );
       },
     );
 
     testWidgets(
-      'press-hold + slide-up locks hands-free recording and keeps recording on release',
+      'press-hold + slide-up locks hands-free recording and left-swipe cancels without M3 buttons',
       (tester) async {
         final bridge = FakeVoiceAudioBridge();
         final controller = await createController(bridge: bridge);
@@ -170,19 +171,18 @@ void main() {
         await tester.pumpWidget(_wrapChatScreen(controller));
         await tester.pumpAndSettle();
 
-        final micFinder = find.byKey(
-          const ValueKey<String>('chat-voice-mic-button'),
+        final islandFinder = find.byKey(
+          const ValueKey<String>('solo-composer-island'),
         );
-        final center = tester.getCenter(micFinder);
+        final center = tester.getCenter(islandFinder);
 
         final gesture = await tester.startGesture(center);
-        await tester.pump(const Duration(milliseconds: 50));
+        await tester.pump(const Duration(milliseconds: 210));
         expect(bridge.startRecordingCalls, 1);
 
         // Slide up beyond lock threshold (52px).
         await gesture.moveBy(const Offset(0, -80));
         await tester.pump();
-        expect(find.text('Release to lock'), findsOneWidget);
 
         // Releasing pointer locks hands-free recording instead of stopping.
         await gesture.up();
@@ -190,22 +190,18 @@ void main() {
         expect(bridge.stopRecordingCalls, 0);
         expect(bridge.cancelRecordingCalls, 0);
         expect(
-          find.byKey(const ValueKey<String>('voice-locked-send')),
+          find.byKey(const ValueKey<String>('solo-composer-acoustic-ribbon')),
           findsOneWidget,
         );
-        expect(
-          find.byKey(const ValueKey<String>('voice-locked-cancel')),
-          findsOneWidget,
-        );
+        expect(find.byType(OutlinedButton), findsNothing);
+        expect(find.byType(FilledButton), findsNothing);
 
-        // Cancel locked recording cleanly via locked cancel button.
-        await tester.tap(
-          find.byKey(const ValueKey<String>('voice-locked-cancel')),
-        );
+        // Swipe left across the hands-free acoustic ribbon to cancel cleanly.
+        await tester.drag(islandFinder, const Offset(-90, 0));
         await tester.pumpAndSettle();
         expect(bridge.cancelRecordingCalls, 1);
         expect(
-          find.byKey(const ValueKey<String>('morph-dock-recording-panel')),
+          find.byKey(const ValueKey<String>('solo-composer-acoustic-ribbon')),
           findsNothing,
         );
       },
@@ -228,14 +224,14 @@ void main() {
         await tester.pumpWidget(_wrapChatScreen(controller));
         await tester.pumpAndSettle();
 
-        final micFinder = find.byKey(
-          const ValueKey<String>('chat-voice-mic-button'),
+        final islandFinder = find.byKey(
+          const ValueKey<String>('solo-composer-island'),
         );
-        final center = tester.getCenter(micFinder);
+        final center = tester.getCenter(islandFinder);
 
-        // Press down, then release BEFORE permission future resolves.
+        // Hold past 160ms border threshold, then release BEFORE permission resolves.
         final gesture = await tester.startGesture(center);
-        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 180));
         expect(bridge.requestPermissionCalls, 1);
         expect(bridge.startRecordingCalls, 0);
 
@@ -248,7 +244,7 @@ void main() {
 
         expect(bridge.startRecordingCalls, 0);
         expect(
-          find.byKey(const ValueKey<String>('morph-dock-recording-panel')),
+          find.byKey(const ValueKey<String>('solo-composer-acoustic-ribbon')),
           findsNothing,
         );
       },
@@ -270,18 +266,18 @@ void main() {
         await tester.pumpWidget(_wrapChatScreen(controller));
         await tester.pumpAndSettle();
 
-        final micFinder = find.byKey(
-          const ValueKey<String>('chat-voice-mic-button'),
+        final islandFinder = find.byKey(
+          const ValueKey<String>('solo-composer-island'),
         );
-        final center = tester.getCenter(micFinder);
+        final center = tester.getCenter(islandFinder);
 
         final first = await tester.startGesture(center);
-        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 180));
         expect(bridge.startRecordingCalls, 1);
 
         // A second pointerDown while first startRecording is in flight is ignored.
         final second = await tester.startGesture(center);
-        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 180));
         expect(bridge.startRecordingCalls, 1);
 
         // Release both before native start completes -> cancels cleanly without runaway.
@@ -294,14 +290,14 @@ void main() {
         expect(bridge.startRecordingCalls, 1);
         expect(bridge.cancelRecordingCalls, greaterThanOrEqualTo(1));
         expect(
-          find.byKey(const ValueKey<String>('morph-dock-recording-panel')),
+          find.byKey(const ValueKey<String>('solo-composer-acoustic-ribbon')),
           findsNothing,
         );
       },
     );
 
     testWidgets(
-      'handleAppBackgrounded() during locked voice recording closes STT session and dismisses overlay',
+      'handleAppBackgrounded() during locked voice recording closes STT session and dismisses ribbon',
       (tester) async {
         final bridge = FakeVoiceAudioBridge();
         final fakeWs = _FakeVoiceSttWebSocket();
@@ -321,25 +317,21 @@ void main() {
         await tester.pumpWidget(_wrapChatScreen(controller));
         await tester.pumpAndSettle();
 
-        final micFinder = find.byKey(
-          const ValueKey<String>('chat-voice-mic-button'),
+        final islandFinder = find.byKey(
+          const ValueKey<String>('solo-composer-island'),
         );
-        final center = tester.getCenter(micFinder);
+        final center = tester.getCenter(islandFinder);
 
-        // Press-hold, slide up to lock hands-free recording, then release.
+        // Press-hold past 160ms, slide up to lock hands-free recording, then release.
         final gesture = await tester.startGesture(center);
-        await tester.pump(const Duration(milliseconds: 50));
+        await tester.pump(const Duration(milliseconds: 210));
         await gesture.moveBy(const Offset(0, -80));
         await tester.pump();
         await gesture.up();
         await tester.pump(const Duration(milliseconds: 50));
 
         expect(
-          find.byKey(const ValueKey<String>('morph-dock-recording-panel')),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(const ValueKey<String>('voice-locked-send')),
+          find.byKey(const ValueKey<String>('solo-composer-acoustic-ribbon')),
           findsOneWidget,
         );
         expect(fakeWs.sent, isNotEmpty);
@@ -352,14 +344,14 @@ void main() {
         expect(fakeWs.closed, isTrue);
         expect(bridge.cancelRecordingCalls, 1);
         expect(
-          find.byKey(const ValueKey<String>('morph-dock-recording-panel')),
+          find.byKey(const ValueKey<String>('solo-composer-acoustic-ribbon')),
           findsNothing,
         );
       },
     );
 
     testWidgets(
-      'native startRecording returning cancelled=true (false) aborts capture cleanly without zombie overlay',
+      'native startRecording returning cancelled=true (false) aborts capture cleanly without zombie ribbon',
       (tester) async {
         final bridge = FakeVoiceAudioBridge(startRecordingResult: false);
         final controller = await createController(bridge: bridge);
@@ -371,15 +363,18 @@ void main() {
         await tester.pumpWidget(_wrapChatScreen(controller));
         await tester.pumpAndSettle();
 
-        final micFinder = find.byKey(
-          const ValueKey<String>('chat-voice-mic-button'),
+        final islandFinder = find.byKey(
+          const ValueKey<String>('solo-composer-island'),
         );
-        final gesture = await tester.startGesture(tester.getCenter(micFinder));
+        final gesture = await tester.startGesture(
+          tester.getCenter(islandFinder),
+        );
+        await tester.pump(const Duration(milliseconds: 210));
         await tester.pumpAndSettle();
 
         expect(bridge.startRecordingCalls, 1);
         expect(
-          find.byKey(const ValueKey<String>('morph-dock-recording-panel')),
+          find.byKey(const ValueKey<String>('solo-composer-acoustic-ribbon')),
           findsNothing,
         );
         await gesture.up();
