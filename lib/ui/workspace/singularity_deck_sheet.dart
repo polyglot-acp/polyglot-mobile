@@ -9,7 +9,7 @@ import '../widgets/polyglot_surface_theme.dart';
 import 'sky_islands_models.dart';
 
 /// Full-width scrollable **Singularity Deck (视界抽屉)** opened by tapping the
-/// native `◉ N` slot in `MorphingBubbleDock`.
+/// native `◉ N` slot beside [SkyIslandSoloComposer].
 ///
 /// Supports:
 /// - Header actions: Gold `全部喷出` (75ms White-Hole Jet salvo) & `清空`

@@ -10,8 +10,8 @@ import 'package:polyglot_mobile/state/pda_keep_alive_coordinator.dart';
 import 'package:polyglot_mobile/state/pda_session_mirror.dart';
 import 'package:polyglot_mobile/state/pda_settings_store.dart';
 import 'package:polyglot_mobile/state/pda_voice_models.dart';
+import 'package:polyglot_mobile/ui/sky_islands/sky_island_solo_composer.dart';
 import 'package:polyglot_mobile/ui/widgets/composer_intellisense.dart';
-import 'package:polyglot_mobile/ui/widgets/morphing_bubble_dock.dart';
 import 'package:polyglot_mobile/ui/widgets/polyglot_surface_theme.dart';
 import 'package:polyglot_mobile/ui/widgets/room_style.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
@@ -693,7 +693,7 @@ void main() {
     );
 
     testWidgets(
-      'Invariant 6: MorphingBubbleDock shows Stop orb during idle-initiated compaction and hides it once settled (360x792)',
+      'Invariant 6: SkyIslandSoloComposer shows ephemeral Stop Pebble during idle-initiated compaction and retracts it once settled (360x792)',
       (tester) async {
         useNarrowPhoneViewport(tester);
         final store = _seedMirror(
@@ -707,9 +707,13 @@ void main() {
 
         final textController = TextEditingController();
         final focusNode = FocusNode();
+        final playbackNotifier = ValueNotifier<PdaVoicePlaybackState>(
+          PdaVoicePlaybackState.idle,
+        );
         addTearDown(() {
           textController.dispose();
           focusNode.dispose();
+          playbackNotifier.dispose();
         });
 
         var stopClicks = 0;
@@ -731,7 +735,7 @@ void main() {
             isConnected: true,
           );
           return _wrapDock(
-            MorphingBubbleDock(
+            SkyIslandSoloComposer(
               surface: surface,
               roomStyle: RoomStyle.editorialNight,
               isRoomMode: true,
@@ -745,22 +749,21 @@ void main() {
               inSideBranch: false,
               inShellMode: false,
               shellMode: PdaComposerShellMode.none,
-              steerSelected: false,
               hintText: 'Message…',
               voiceSnapshot: PdaVoiceRecordingSnapshot.inactive,
               isVoiceStarting: false,
-              isVoicePointerDown: false,
-              isVoiceLiveSttReady: false,
-              onPickAttachment: () {},
-              onSend: () {},
+              voicePlaybackListenable: playbackNotifier,
+              onPickAttachmentSource: (_) {},
+              onSend: ({dispatchModeOverride}) {},
               onStop: () => stopClicks++,
-              onVoiceCancel: () {},
-              onVoiceSend: () {},
-              onVoiceLockHandsFree: () {},
-              onVoicePointerDown: (_) {},
+              onVoiceHoldStart: (_) {},
               onVoicePointerMove: (_) {},
               onVoicePointerUp: (_) {},
               onVoicePointerCancel: (_) {},
+              onVoiceCancel: () {},
+              onVoiceSend: () {},
+              onVoiceStageClip: () {},
+              onVoiceLockHandsFree: () {},
             ),
           );
         }
@@ -769,7 +772,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 350));
 
         final stopButton = find.byKey(
-          const ValueKey<String>('morph-dock-stop-button'),
+          const ValueKey<String>('solo-composer-stop-pebble'),
         );
         expect(stopButton, findsOneWidget);
         await tester.tap(stopButton);
@@ -787,7 +790,7 @@ void main() {
           ),
         );
         await tester.pumpWidget(buildDock());
-        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pumpAndSettle();
         expect(stopButton, findsNothing);
       },
     );

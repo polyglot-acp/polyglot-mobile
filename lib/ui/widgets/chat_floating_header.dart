@@ -42,6 +42,7 @@ final class ChatFloatingHeader extends StatefulWidget {
     required this.statusAttention,
     required this.onModeChanged,
     required this.onOpenSettings,
+    this.isSettingsOpen = false,
     this.badgeText,
     this.settingsPreviewSummary,
     this.onPreviewChanged,
@@ -55,6 +56,7 @@ final class ChatFloatingHeader extends StatefulWidget {
   final bool statusAttention;
   final ValueChanged<SkyIslandMode> onModeChanged;
   final ValueChanged<Offset> onOpenSettings;
+  final bool isSettingsOpen;
   final String? badgeText;
   final String? settingsPreviewSummary;
   final ValueChanged<SkyArcLivePreview>? onPreviewChanged;
@@ -106,11 +108,15 @@ final class _ChatFloatingHeaderState extends State<ChatFloatingHeader> {
                   begin: Alignment.topCenter,
                   end: Alignment.bottomCenter,
                   colors: <Color>[
-                    widget.surface.paperBackground.withValues(alpha: 0.96),
-                    widget.surface.paperBackground.withValues(alpha: 0.80),
+                    widget.surface.paperBackground.withValues(
+                      alpha: SkyIslandTokens.headerScrimAlphaTop,
+                    ),
+                    widget.surface.paperBackground.withValues(
+                      alpha: SkyIslandTokens.headerScrimAlphaMid,
+                    ),
                     widget.surface.paperBackground.withValues(alpha: 0.0),
                   ],
-                  stops: const <double>[0.0, 0.62, 1.0],
+                  stops: const <double>[0.0, 0.56, 1.0],
                 ),
               ),
             ),
@@ -142,6 +148,7 @@ final class _ChatFloatingHeaderState extends State<ChatFloatingHeader> {
               SkyIslandTopArcDial(
                 key: const ValueKey<String>('chat-top-arc-dial'),
                 isStudioMode: !widget.isRoomMode,
+                isSettingsOpen: widget.isSettingsOpen,
                 title: widget.title,
                 badgeText: widget.badgeText,
                 settingsPreviewSummary: widget.settingsPreviewSummary,

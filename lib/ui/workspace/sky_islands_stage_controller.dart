@@ -616,6 +616,49 @@ final class SkyIslandsStageController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Continuously lifts an active composer draft into the 2D spatial stage
+  /// without breaking the active touch pointer, enabling seamless mid-air
+  /// parking, Black Hole swallowing, or upward fling-to-discard.
+  bool onLiftComposerDraft(
+    WorkspaceCardItem draftItem,
+    Offset globalPos,
+    int pointerId,
+  ) {
+    if (_handoffPointerId != null) return false;
+    if (isCardFloating(draftItem.id) || isCardInSingularity(draftItem.id)) {
+      return false;
+    }
+    collapseOverlays();
+    final localPos = _globalToStage(globalPos);
+    final width = SkyIslandBody.compactWidthForViewport(stageSize.width);
+    final resolvedPointer =
+        (pointerId >= 0 && _activePointerGlobalPos.containsKey(pointerId))
+            ? pointerId
+            : _findActivePointerClosestTo(globalPos);
+    final island = SkyIslandBody(
+      id: draftItem.id,
+      card: draftItem,
+      position: localPos,
+      zOrder: ++_zCounter,
+      compactWidth: width,
+    )
+      ..isDragging = resolvedPointer != null
+      ..scale = 0.86
+      ..scaleVelocity = 4.2;
+    islands.add(island);
+
+    if (resolvedPointer != null) {
+      _setHandoffPointer(resolvedPointer, draftItem.id, localPos);
+    }
+
+    _emitWave(localPos, focusAccent, startRadius: 18.0, maxRadius: 54.0);
+    if (hapticsEnabled) unawaited(HapticFeedback.mediumImpact());
+    _bumpMembership();
+    _ensureTickerRunning();
+    notifyListeners();
+    return true;
+  }
+
   // ── Capsule Interactions ─────────────────────────────────────────────────
 
   void onIslandDragStart(SkyIslandBody island, Offset globalPosition) {

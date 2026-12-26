@@ -1,11 +1,11 @@
 part of 'chat_screen.dart';
 
-/// Bottom single-capsule darkroom Morphing Bubble Dock wiring, branch/fan-out
-/// strips, and collapsible [QuotedContextPill] pending-quote slot (`TD-005` &
-/// `TD-007`).
+/// Bottom Solo Translucent Sky Island Composer wiring, branch/fan-out
+/// strips, and collapsible [QuotedContextPill] pending-quote slot.
 extension _ChatScreenComposer on _ChatScreenState {
   Widget _buildComposer(
     BuildContext context, {
+    required String sessionTitle,
     required bool isRunning,
     required bool isLocal,
     String? remoteNodeName,
@@ -43,8 +43,8 @@ extension _ChatScreenComposer on _ChatScreenState {
         ? 'Follow up in ${replyBranch.displayLabel}…'
         : armedFanout != null
         ? 'Broadcast prompt to ${armedFanout.targets.length} branches…'
-        : _pendingAttachments.isNotEmpty
-        ? 'Add a caption or tap Send…'
+        : (_pendingAttachments.isNotEmpty || _stagedVoiceClip != null)
+        ? 'Add a caption or swipe → to send…'
         : steerSelected
         ? 'Steer active turn immediately…'
         : isRoomMode
@@ -112,27 +112,30 @@ extension _ChatScreenComposer on _ChatScreenState {
                 : const SizedBox.shrink(),
           ),
         ),
-      if (_pendingAttachments.isNotEmpty)
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
-          child: ComposerAttachmentStrip(
+    ];
+
+    final attachmentStripSlot = (!inSideBranch && _pendingAttachments.isNotEmpty)
+        ? ComposerAttachmentStrip(
             attachments: _pendingAttachments,
             onRemove: _removePendingAttachment,
             onRetry: isLocal ? null : _retryPendingAttachment,
-          ),
-        ),
-    ];
+          )
+        : null;
 
     final stage = _workspaceStage;
-    final dropListenable = stage != null
+    final composerListenable = stage != null
         ? Listenable.merge(<Listenable>[
             stage.composerDropArmedListenable,
             _queueDropArmed,
+            _voiceSnapshotNotifier,
           ])
-        : _queueDropArmed;
+        : Listenable.merge(<Listenable>[
+            _queueDropArmed,
+            _voiceSnapshotNotifier,
+          ]);
 
     return ListenableBuilder(
-      listenable: dropListenable,
+      listenable: composerListenable,
       builder: (context, _) {
         final cardDropArmed = stage?.composerDropArmedListenable.value ?? false;
         final queueDropArmed = _queueDropArmed.value;
@@ -141,7 +144,7 @@ extension _ChatScreenComposer on _ChatScreenState {
             ? 'RELEASE TO EDIT · DRAFT → QUEUE'
             : 'DROP TO ATTACH CONTEXT';
 
-        return MorphingBubbleDock(
+        return SkyIslandSoloComposer(
           surface: surface,
           roomStyle: roomStyle,
           isRoomMode: isRoomMode,
@@ -151,27 +154,34 @@ extension _ChatScreenComposer on _ChatScreenState {
           isRunning: isRunning,
           isSending: _sending,
           isPickingAttachment: _pickingAttachment,
-          hasPendingAttachments: _pendingAttachments.isNotEmpty,
+          hasPendingAttachments: !inSideBranch && _pendingAttachments.isNotEmpty,
           inSideBranch: inSideBranch,
           inShellMode: inShellMode,
           shellMode: shellMode,
-          steerSelected: steerSelected,
           hintText: hintText,
           voiceSnapshot: _voiceSnapshot,
           isVoiceStarting: _voiceStarting,
-          isVoicePointerDown: _voicePointerDown,
-          isVoiceLiveSttReady: widget.controller.isVoiceLiveSttReady,
+          voicePlaybackListenable: widget.controller.voicePlaybackListenable,
+          stagedVoiceClip: inSideBranch ? null : _stagedVoiceClip,
+          onToggleStagedVoicePlay: () =>
+              unawaited(_toggleStagedVoicePlayback()),
+          onRemoveStagedVoiceClip: _removeStagedVoiceClip,
           hasContextStrips: hasQuotedContext || armedFanout != null,
           isDropTargetArmed: isDropArmed,
           dropTargetHint: dropHint,
+          attachmentStripSlot: attachmentStripSlot,
           topAccessorySlots: accessories,
           singularitySlot: singularitySlot,
           onHeightChanged: (height) {
             if (!mounted || (height - _dockHeight).abs() <= 1.0) return;
             _updateState(() => _dockHeight = height);
           },
-          onPickAttachment: () => _handlePickAttachment(isLocal: isLocal),
-          onSend: _handleSend,
+          onPickAttachmentSource: (source) => unawaited(
+            _handlePickAttachmentFromSource(source, isLocal: isLocal),
+          ),
+          onSend: ({dispatchModeOverride}) => unawaited(
+            _handleSend(dispatchModeOverride: dispatchModeOverride),
+          ),
           onStop: () {
             if (inSideBranch) {
               unawaited(_handleCancelBranch(replyBranch));
@@ -179,10 +189,18 @@ extension _ChatScreenComposer on _ChatScreenState {
               widget.controller.cancelTurn(widget.nodeId, widget.sessionId);
             }
           },
+          onLiftDraftToStage: stage == null
+              ? null
+              : (globalPos, pointerId) => _handleLiftComposerDraftToStage(
+                    globalPos: globalPos,
+                    pointerId: pointerId,
+                    sessionTitle: sessionTitle,
+                  ),
           onVoiceCancel: () => unawaited(_cancelVoiceRecording()),
           onVoiceSend: () => unawaited(_finishAndSendVoiceRecording()),
+          onVoiceStageClip: () => unawaited(_finishAndStageVoiceRecording()),
           onVoiceLockHandsFree: _lockVoiceHandsFree,
-          onVoicePointerDown: (event) {
+          onVoiceHoldStart: (origin) {
             if (_sending ||
                 _voiceSnapshot.isLocked ||
                 _voiceSnapshot.isRecording ||
@@ -190,10 +208,8 @@ extension _ChatScreenComposer on _ChatScreenState {
                 _voiceStarting) {
               return;
             }
-            _updateState(() {
-              _voicePointerDown = true;
-              _voiceHoldOrigin = event.position;
-            });
+            _voicePointerDown = true;
+            _voiceHoldOrigin = origin;
             final gestureSeq = ++_voiceGestureSeq;
             unawaited(_startVoiceHoldRecording(gestureSeq));
           },
@@ -204,25 +220,13 @@ extension _ChatScreenComposer on _ChatScreenState {
             _updateVoiceHoldGesture(event.position - origin);
           },
           onVoicePointerUp: (_) {
-            if (_voicePointerDown) {
-              _updateState(() {
-                _voicePointerDown = false;
-                _voiceHoldOrigin = null;
-              });
-            } else {
-              _voiceHoldOrigin = null;
-            }
+            _voicePointerDown = false;
+            _voiceHoldOrigin = null;
             unawaited(_endVoiceHoldGesture());
           },
           onVoicePointerCancel: (_) {
-            if (_voicePointerDown) {
-              _updateState(() {
-                _voicePointerDown = false;
-                _voiceHoldOrigin = null;
-              });
-            } else {
-              _voiceHoldOrigin = null;
-            }
+            _voicePointerDown = false;
+            _voiceHoldOrigin = null;
             unawaited(_abortVoiceHoldGesture());
           },
         );

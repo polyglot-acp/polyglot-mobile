@@ -6,7 +6,7 @@ import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 import '../widgets/polyglot_surface_theme.dart';
 
 /// Minimalist `◉ N` Singularity Mass Slot embedded natively inside
-/// `MorphingBubbleDock` (zero second fake composer bar, zero corner FAB).
+/// [SkyIslandSoloComposer] (zero second fake composer bar, zero corner FAB).
 ///
 /// - Collapses cleanly to `0px` (`SizedBox.shrink()`) when both
 ///   `collectedCount == 0` and `floatingCount == 0`.

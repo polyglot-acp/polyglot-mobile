@@ -59,10 +59,61 @@ extension _ChatScreenWorkspace on _ChatScreenState {
     _composerFocusNode.requestFocus();
   }
 
+  void _handleLiftComposerDraftToStage({
+    required Offset globalPos,
+    required int pointerId,
+    required String sessionTitle,
+  }) {
+    final stage = _workspaceStage;
+    if (stage == null) return;
+    final draftText = _composerController.text.trim();
+    if (draftText.isEmpty) return;
+
+    final draftCard = WorkspaceCardItem.fromComposerDraft(
+      nodeId: widget.nodeId,
+      sessionId: widget.sessionId,
+      sessionTitle: sessionTitle,
+      draftId: 'draft_${DateTime.now().microsecondsSinceEpoch}_${++_draftLiftSeq}',
+      text: draftText,
+    );
+    if (draftCard == null) return;
+
+    final lifted = stage.onLiftComposerDraft(draftCard, globalPos, pointerId);
+    if (!lifted) return;
+
+    _settingsOpenNotifier.value = false;
+    _fleetDrawerOpenNotifier.value = false;
+    _composerController.clear();
+    if (_composerFocusNode.hasFocus) {
+      _composerFocusNode.unfocus();
+    }
+    unawaited(HapticFeedback.mediumImpact());
+  }
+
   void _handleWorkspaceQuoteCards(
     List<WorkspaceCardItem> cards, {
     bool consumeFromSingularity = false,
   }) {
+    if (cards.length == 1 &&
+        cards.first.isComposerDraft &&
+        _composerController.text.trim().isEmpty) {
+      final restored = cards.first.fullText.trim();
+      if (restored.isNotEmpty) {
+        if (consumeFromSingularity) {
+          widget.controller.singularityWorkspace.removeCardsByIds(
+            <String>[cards.first.id],
+          );
+        }
+        _workspaceStage?.collapseOverlays();
+        _settingsOpenNotifier.value = false;
+        _composerController.value = TextEditingValue(
+          text: restored,
+          selection: TextSelection.collapsed(offset: restored.length),
+        );
+        _composerFocusNode.requestFocus();
+        return;
+      }
+    }
     final snippet = SingularityWorkspaceController.formatCardsForQuote(
       cards,
       currentSessionId: widget.sessionId,

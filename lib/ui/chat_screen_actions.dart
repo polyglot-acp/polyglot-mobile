@@ -150,7 +150,10 @@ extension _ChatScreenActions on _ChatScreenState {
     }
   }
 
-  Future<void> _handlePickAttachment({required bool isLocal}) async {
+  Future<void> _handlePickAttachmentFromSource(
+    PdaAttachmentSource source, {
+    required bool isLocal,
+  }) async {
     if (_pickingAttachment || _sending) return;
     if (_pendingAttachments.length >= kMaxPendingAttachments) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -162,9 +165,6 @@ extension _ChatScreenActions on _ChatScreenState {
       );
       return;
     }
-
-    final source = await showAttachmentSourceSheet(context, isLocal: isLocal);
-    if (source == null || !mounted) return;
 
     _updateState(() => _pickingAttachment = true);
     try {
@@ -344,9 +344,13 @@ extension _ChatScreenActions on _ChatScreenState {
     }
   }
 
-  Future<void> _handleSend() async {
+  Future<void> _handleSend({String? dispatchModeOverride}) async {
     final text = _composerController.text.trim();
-    if ((text.isEmpty && _pendingAttachments.isEmpty) || _sending) return;
+    final stagedVoice = _stagedVoiceClip;
+    if ((text.isEmpty && _pendingAttachments.isEmpty && stagedVoice == null) ||
+        _sending) {
+      return;
+    }
     final resolved = widget.controller.resolveRunStatus(
       widget.nodeId,
       widget.sessionId,
@@ -380,59 +384,126 @@ extension _ChatScreenActions on _ChatScreenState {
       }
       return;
     }
-    if (text.isEmpty && prepared.wireAttachments.isEmpty) {
+    if (text.isEmpty &&
+        prepared.wireAttachments.isEmpty &&
+        stagedVoice == null) {
       return;
     }
     final outboundPrompt = formatPromptWithQuote(text, _quotedSnippet);
     final consumedQuote = _quotedSnippet != null && outboundPrompt != text;
 
     final isRoomMode = widget.controller.isRoomMode;
-    final effectiveDispatchMode = (!isRoomMode && resolved.isActive && isLocal)
-        ? _dispatchMode
-        : 'normal';
+    final effectiveDispatchMode = dispatchModeOverride != null
+        ? (resolved.isActive ? dispatchModeOverride : 'normal')
+        : ((!isRoomMode && resolved.isActive && isLocal)
+              ? _dispatchMode
+              : 'normal');
+    final targetNodeId = widget.nodeId;
+    final targetSessionId = widget.sessionId;
     final replyBranchId = _replyBranchId;
     final armedFanout = replyBranchId == null ? _armedFanout : null;
     final sessionMirror = widget.controller.mirrorFor(
-      widget.nodeId,
-      widget.sessionId,
+      targetNodeId,
+      targetSessionId,
     );
     final sessionBypassPermissions = _isSessionBypassPermissions(sessionMirror);
+    if (replyBranchId != null && outboundPrompt.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Side-branch replies support text only.'),
+            duration: Duration(seconds: 2),
+          ),
+        );
+      }
+      return;
+    }
     _updateState(() => _sending = true);
     try {
+      if (stagedVoice != null && replyBranchId == null) {
+        final clearedFanout = _armedFanout != null;
+        if (clearedFanout) {
+          _updateState(() => _armedFanout = null);
+        }
+        await widget.controller.stopVoicePlayback();
+        await widget.controller.sendVoiceMessage(
+          nodeId: targetNodeId,
+          sessionId: targetSessionId,
+          artifact: stagedVoice.artifact,
+          transcript: stagedVoice.transcript,
+          transcriptSource: stagedVoice.transcriptSource,
+          extraAttachments: prepared.wireAttachments,
+          companionText: outboundPrompt,
+          dispatchMode: effectiveDispatchMode,
+          deleteArtifactOnFailure: false,
+        );
+        if (mounted &&
+            widget.nodeId == targetNodeId &&
+            widget.sessionId == targetSessionId) {
+          _composerController.clear();
+          _updateState(() {
+            _stagedVoiceClip = null;
+            _pendingAttachments.clear();
+            if (consumedQuote) {
+              _quotedSnippet = null;
+            }
+            if (_dispatchMode != 'normal') {
+              _dispatchMode = 'normal';
+            }
+          });
+          if (clearedFanout) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text(
+                  'Voice message sent to main thread; branch fanout cleared.',
+                ),
+                duration: Duration(seconds: 2),
+              ),
+            );
+          }
+          _scrollToBottom();
+        }
+        return;
+      }
       if (replyBranchId != null) {
-        if (outboundPrompt.isEmpty) return;
         await widget.controller.sendBranchPrompt(
-          nodeId: widget.nodeId,
-          sessionId: widget.sessionId,
+          nodeId: targetNodeId,
+          sessionId: targetSessionId,
           branchId: replyBranchId,
           prompt: outboundPrompt,
           bypassPermissions: sessionBypassPermissions,
         );
       } else if (armedFanout != null && armedFanout.targets.isNotEmpty) {
         await widget.controller.broadcastBranches(
-          nodeId: widget.nodeId,
-          sessionId: widget.sessionId,
+          nodeId: targetNodeId,
+          sessionId: targetSessionId,
           prompt: outboundPrompt,
           targets: armedFanout.targets,
           attachments: prepared.wireAttachments,
           returnPolicy: armedFanout.returnPolicy,
         );
-        if (mounted) {
+        if (mounted &&
+            widget.nodeId == targetNodeId &&
+            widget.sessionId == targetSessionId) {
           _updateState(() => _armedFanout = null);
         }
       } else {
         await widget.controller.sendMessage(
-          nodeId: widget.nodeId,
-          sessionId: widget.sessionId,
+          nodeId: targetNodeId,
+          sessionId: targetSessionId,
           rawInput: outboundPrompt,
           attachments: prepared.wireAttachments,
           dispatchMode: effectiveDispatchMode,
         );
       }
-      if (mounted) {
+      if (mounted &&
+          widget.nodeId == targetNodeId &&
+          widget.sessionId == targetSessionId) {
         _composerController.clear();
         _updateState(() {
-          _pendingAttachments.clear();
+          if (replyBranchId == null) {
+            _pendingAttachments.clear();
+          }
           if (consumedQuote) {
             _quotedSnippet = null;
           }
@@ -631,12 +702,12 @@ extension _ChatScreenActions on _ChatScreenState {
   ///    quote (e.g., on `!cmd` / `/compact`) and any concurrent user edits.
   Future<void> _handleQueueAtomicSwap(PdaQueuedPrompt item) async {
     if (_queueSwapInFlight || _sending) return;
-    if (_pendingAttachments.isNotEmpty) {
+    if (_pendingAttachments.isNotEmpty || _stagedVoiceClip != null) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text(
-              'Send or clear attachments before swapping a queued prompt.',
+              'Send or clear staged attachments/voice before swapping a queued prompt.',
             ),
           ),
         );

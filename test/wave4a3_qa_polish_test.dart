@@ -503,10 +503,10 @@ void main() {
         await tester.pump(const Duration(milliseconds: 300));
 
         final dockFinder = find.byKey(
-          const ValueKey<String>('morphing-bubble-dock'),
+          const ValueKey<String>('solo-composer-island'),
         );
         final fieldFinder = find.byKey(
-          const ValueKey<String>('morph-dock-text-field'),
+          const ValueKey<String>('solo-composer-text-field'),
         );
         expect(dockFinder, findsOneWidget);
         expect(fieldFinder, findsOneWidget);

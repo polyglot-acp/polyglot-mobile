@@ -9,8 +9,8 @@ import 'package:polyglot_mobile/state/pda_voice_secret_store.dart';
 import 'package:polyglot_mobile/state/singularity_workspace_controller.dart';
 import 'package:polyglot_mobile/ui/chat_screen.dart';
 import 'package:polyglot_mobile/ui/nodes_sessions_screen.dart';
+import 'package:polyglot_mobile/ui/sky_islands/sky_island_solo_composer.dart';
 import 'package:polyglot_mobile/ui/widgets/composer_intellisense.dart';
-import 'package:polyglot_mobile/ui/widgets/morphing_bubble_dock.dart';
 import 'package:polyglot_mobile/ui/widgets/polyglot_surface_theme.dart';
 import 'package:polyglot_mobile/ui/widgets/room_style.dart';
 import 'package:polyglot_mobile/ui/workspace/singularity_mass_slot.dart';
@@ -130,7 +130,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 250));
         expect(tester.takeException(), isNull);
 
-        final dockFinder = find.byType(MorphingBubbleDock);
+        final dockFinder = find.byType(SkyIslandSoloComposer);
         final fieldFinder = find.byType(TextField);
         expect(dockFinder, findsOneWidget);
         expect(fieldFinder, findsOneWidget);
@@ -250,9 +250,13 @@ void main() {
         useNarrowPhoneViewport(tester);
         final textController = TextEditingController();
         final focusNode = FocusNode();
+        final playbackNotifier = ValueNotifier<PdaVoicePlaybackState>(
+          PdaVoicePlaybackState.idle,
+        );
         addTearDown(() {
           textController.dispose();
           focusNode.dispose();
+          playbackNotifier.dispose();
         });
 
         final theme = buildPolyglotTheme(
@@ -271,7 +275,7 @@ void main() {
               body: SafeArea(
                 child: Align(
                   alignment: Alignment.bottomCenter,
-                  child: MorphingBubbleDock(
+                  child: SkyIslandSoloComposer(
                     surface: surface,
                     roomStyle: RoomStyle.editorialNight,
                     isRoomMode: true,
@@ -285,7 +289,6 @@ void main() {
                     inSideBranch: false,
                     inShellMode: false,
                     shellMode: PdaComposerShellMode.none,
-                    steerSelected: false,
                     hintText: 'Message…',
                     voiceSnapshot: const PdaVoiceRecordingSnapshot(
                       isRecording: true,
@@ -297,18 +300,18 @@ void main() {
                       sttConnected: true,
                     ),
                     isVoiceStarting: false,
-                    isVoicePointerDown: false,
-                    isVoiceLiveSttReady: true,
-                    onPickAttachment: () {},
-                    onSend: () {},
+                    voicePlaybackListenable: playbackNotifier,
+                    onPickAttachmentSource: (_) {},
+                    onSend: ({dispatchModeOverride}) {},
                     onStop: () {},
-                    onVoiceCancel: () {},
-                    onVoiceSend: () {},
-                    onVoiceLockHandsFree: () {},
-                    onVoicePointerDown: (_) {},
+                    onVoiceHoldStart: (_) {},
                     onVoicePointerMove: (_) {},
                     onVoicePointerUp: (_) {},
                     onVoicePointerCancel: (_) {},
+                    onVoiceCancel: () {},
+                    onVoiceSend: () {},
+                    onVoiceStageClip: () {},
+                    onVoiceLockHandsFree: () {},
                   ),
                 ),
               ),
@@ -318,7 +321,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 250));
         expect(tester.takeException(), isNull);
 
-        final dockRect = tester.getRect(find.byType(MorphingBubbleDock));
+        final dockRect = tester.getRect(find.byType(SkyIslandSoloComposer));
         expect(dockRect.left, greaterThanOrEqualTo(0));
         expect(dockRect.right, lessThanOrEqualTo(kNarrowPhoneViewport.width));
         expect(

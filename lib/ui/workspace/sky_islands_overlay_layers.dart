@@ -155,7 +155,7 @@ final class SkyIslandsPhysicsStageOverlay extends StatelessWidget {
 }
 
 /// Renders the dimmed backdrop scrim and scrollable [SingularityDeckSheet]
-/// anchored cleanly above `MorphingBubbleDock` when `stageController.deckOpen`.
+/// anchored cleanly above [SkyIslandSoloComposer] when `stageController.deckOpen`.
 final class SkyIslandsDeckOverlay extends StatelessWidget {
   const SkyIslandsDeckOverlay({
     super.key,

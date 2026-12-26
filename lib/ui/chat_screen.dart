@@ -19,6 +19,7 @@ import '../state/quoted_prompt_parser.dart';
 import 'sheets/branch_fanout_sheet.dart';
 import 'sheets/switch_provider_sheet.dart';
 import 'sky_islands/sky_island_arc_dial.dart';
+import 'sky_islands/sky_island_solo_composer.dart';
 import 'sky_islands/sky_island_tokens.dart';
 import 'widgets/approval_sheet_card.dart';
 import 'widgets/assistant_markdown_blocks.dart';
@@ -31,7 +32,6 @@ import 'widgets/composer_attachments.dart';
 import 'widgets/composer_intellisense.dart';
 import 'widgets/floating_island.dart';
 import 'widgets/inline_anchor_branch_strip.dart';
-import 'widgets/morphing_bubble_dock.dart';
 import 'widgets/polyglot_surface_theme.dart';
 import 'widgets/quoted_context_pill.dart';
 import 'widgets/room_action_whitelist.dart';
@@ -88,6 +88,7 @@ final class _ChatScreenState extends State<ChatScreen>
   final ValueNotifier<bool> _arcRecedeCanvas = ValueNotifier<bool>(false);
   late final Listenable _overlayRecedeListenable;
   late final Listenable _altitude2OverlayListenable;
+  late final Listenable _headerCrownListenable;
   late Listenable _popScopeListenable;
 
   static const String _kBypassPermissionsValue = 'bypass-permissions';
@@ -119,7 +120,17 @@ final class _ChatScreenState extends State<ChatScreen>
       <String, HubRelayCancellationToken>{};
   final ValueNotifier<Map<String, String>> _optimisticConfigNotifier =
       ValueNotifier<Map<String, String>>(const <String, String>{});
-  PdaVoiceRecordingSnapshot _voiceSnapshot = PdaVoiceRecordingSnapshot.inactive;
+  final ValueNotifier<PdaVoiceRecordingSnapshot> _voiceSnapshotNotifier =
+      ValueNotifier<PdaVoiceRecordingSnapshot>(
+        PdaVoiceRecordingSnapshot.inactive,
+      );
+  PdaVoiceRecordingSnapshot get _voiceSnapshot => _voiceSnapshotNotifier.value;
+  set _voiceSnapshot(PdaVoiceRecordingSnapshot value) {
+    if (_voiceSnapshotNotifier.value != value) {
+      _voiceSnapshotNotifier.value = value;
+    }
+  }
+  PdaStagedVoiceClip? _stagedVoiceClip;
   PdaVoiceSttSession? _voiceSttSession;
   StreamSubscription<VoicePcmFrame>? _voicePcmSub;
   StreamSubscription<PdaVoiceSttUpdate>? _voiceSttSub;
@@ -128,6 +139,7 @@ final class _ChatScreenState extends State<ChatScreen>
   int? _voiceActiveStartSeq;
   bool _voicePointerDown = false;
   bool _voiceStarting = false;
+  int _draftLiftSeq = 0;
   SkyIslandsStageController? _workspaceStage;
   late Listenable _chatListenable;
 
@@ -152,6 +164,10 @@ final class _ChatScreenState extends State<ChatScreen>
     ]);
     _altitude2OverlayListenable = Listenable.merge(<Listenable>[
       _fleetDrawerOpenNotifier,
+      _settingsOpenNotifier,
+    ]);
+    _headerCrownListenable = Listenable.merge(<Listenable>[
+      _optimisticConfigNotifier,
       _settingsOpenNotifier,
     ]);
     _syncWorkspaceController();
@@ -192,6 +208,11 @@ final class _ChatScreenState extends State<ChatScreen>
       if (hadActiveVoice) {
         unawaited(_cleanupVoiceCapture(cancelNative: true));
       }
+      final prevStagedVoice = _stagedVoiceClip;
+      _stagedVoiceClip = null;
+      if (prevStagedVoice != null && !_sending) {
+        _deleteOrphanVoiceFileQuietly(prevStagedVoice.artifact.localPath);
+      }
       _chatListenable = _createChatListenable();
       final nextInitialQuote = widget.initialQuotedSnippet?.trim() ?? '';
       _quotedSnippet = nextInitialQuote.isNotEmpty ? nextInitialQuote : null;
@@ -227,6 +248,11 @@ final class _ChatScreenState extends State<ChatScreen>
     if (hadActiveVoice) {
       unawaited(widget.controller.voiceAudioBridge.cancelRecording());
     }
+    final orphanStaged = _stagedVoiceClip;
+    _stagedVoiceClip = null;
+    if (orphanStaged != null) {
+      _deleteOrphanVoiceFileQuietly(orphanStaged.artifact.localPath);
+    }
     unawaited(widget.controller.stopVoicePlayback());
     for (final token in _uploadCancelTokens.values) {
       token.cancel();
@@ -253,6 +279,7 @@ final class _ChatScreenState extends State<ChatScreen>
     _arcRecedeCanvas.dispose();
     _queueDropArmed.dispose();
     _optimisticConfigNotifier.dispose();
+    _voiceSnapshotNotifier.dispose();
     _scrollController.dispose();
     _composerController.dispose();
     _composerFocusNode.dispose();
@@ -463,7 +490,10 @@ final class _ChatScreenState extends State<ChatScreen>
           context,
           isRoomMode: isRoomMode,
         );
-        final bottomClearance = _dockHeight + 12.0;
+        // Leave a 28dp open-sky skylight cushion above the slim solo island so
+        // floating compass cues (top: -20dp) never crowd the latest message and
+        // horizontal peels of the bottom-most message stay clear of the Black Hole.
+        final bottomClearance = _dockHeight + 28.0;
         final latestEntryId = mainlineEntries.isEmpty
             ? null
             : mainlineEntries.last.id;
@@ -753,9 +783,9 @@ final class _ChatScreenState extends State<ChatScreen>
                   left: 0,
                   right: 0,
                   top: 0,
-                  child: ValueListenableBuilder<Map<String, String>>(
-                    valueListenable: _optimisticConfigNotifier,
-                    builder: (context, _, _) {
+                  child: ListenableBuilder(
+                    listenable: _headerCrownListenable,
+                    builder: (context, _) {
                       final settingsPreviewSummary =
                           _buildSettingsPreviewSummary(
                             mirror,
@@ -764,6 +794,8 @@ final class _ChatScreenState extends State<ChatScreen>
                       return ChatFloatingHeader(
                         surface: surface,
                         isRoomMode: isRoomMode,
+                        isSettingsOpen:
+                            overlaysAllowed && _settingsOpenNotifier.value,
                         title: title,
                         badgeText: resolvedStatus.phase != PdaRunPhase.idle
                             ? resolvedStatus.label
@@ -804,13 +836,14 @@ final class _ChatScreenState extends State<ChatScreen>
                     },
                   ),
                 ),
-                // Layer 4 (Altitude 1): Single-capsule darkroom composer dock.
+                // Layer 4 (Altitude 1): Solo Translucent Sky Island Composer.
                 Positioned(
                   left: 0,
                   right: 0,
                   bottom: 0,
                   child: _buildComposer(
                     context,
+                    sessionTitle: title,
                     isRunning: replyBranch != null
                         ? replyBranch.isRunning
                         : isRunning,

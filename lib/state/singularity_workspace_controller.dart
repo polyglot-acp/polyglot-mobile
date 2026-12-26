@@ -121,6 +121,41 @@ final class WorkspaceCardItem {
     );
   }
 
+  /// Creates a floating workspace card from an in-progress composer draft
+  /// lifted continuously upward off the Solo Composer island.
+  static WorkspaceCardItem? fromComposerDraft({
+    required String nodeId,
+    required String sessionId,
+    required String sessionTitle,
+    required String draftId,
+    required String text,
+  }) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return null;
+    final cleanEntryId = draftId.startsWith('draft_')
+        ? draftId
+        : 'draft_$draftId';
+    return WorkspaceCardItem(
+      id: buildCardId(
+        nodeId: nodeId,
+        sessionId: sessionId,
+        entryId: cleanEntryId,
+      ),
+      nodeId: nodeId,
+      sessionId: sessionId,
+      sessionTitle: sessionTitle.trim().isNotEmpty
+          ? sessionTitle.trim()
+          : 'Session',
+      entryId: cleanEntryId,
+      role: 'user',
+      kind: WorkspaceCardKind.note,
+      title: _deriveConciseTitle(trimmed, isVoice: false),
+      preview: _derivePreview(trimmed),
+      fullText: trimmed,
+      timestamp: _formatTimestamp(DateTime.now()),
+    );
+  }
+
   /// Adapts a live [HubRemoteTranscriptEntry] (text or voice transcript) into a
   /// [WorkspaceCardItem]. Returns `null` when the entry carries no peelable
   /// text or voice payload.
@@ -271,6 +306,7 @@ final class WorkspaceCardItem {
   bool get isUser => role == 'user';
   bool get isVoice => kind == WorkspaceCardKind.voice;
   bool get isBlockExcerpt => blockIndex != null;
+  bool get isComposerDraft => entryId.startsWith('draft_');
 
   /// Promotes a block-level excerpt back into its full parent message card
   /// when [fullEntryText] is present (used by the expanded `取整条` action).

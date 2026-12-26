@@ -341,6 +341,30 @@ abstract final class SkyIslandTokens {
   static const double surfaceOpacityElevated = 0.92;
   static const double surfaceOpacityBottomBoost = 0.05;
 
+  /// Airy translucent chrome opacities for the Top Crown & Solo Bottom Island
+  /// (Baton 1): smoked obsidian (`~0.60`) in dark mode and frosted mineral
+  /// (`~0.70`) in light mode at rest, firming smoothly to `~0.90` on focus,
+  /// active interaction, or open constellation.
+  static const double surfaceOpacityCrownDark = 0.60;
+  static const double surfaceOpacityCrownLight = 0.70;
+  static const double surfaceOpacityActive = 0.90;
+
+  /// Soft scrim ceilings for the floating header & bottom composer fade.
+  static const double headerScrimAlphaTop = 0.62;
+  static const double headerScrimAlphaMid = 0.34;
+  static const double composerScrimAlphaMid = 0.38;
+  static const double composerScrimAlphaBottom = 0.62;
+
+  /// Resolves translucent chrome opacity for [brightness] and [active] state.
+  static double translucentChromeOpacity(
+    Brightness brightness, {
+    required bool active,
+  }) => active
+      ? surfaceOpacityActive
+      : (brightness == Brightness.dark
+            ? surfaceOpacityCrownDark
+            : surfaceOpacityCrownLight);
+
   static const double bevelCrestWidth = 0.85;
   static const double rimWidthSubtle = 0.85;
   static const double rimWidthDefault = 0.92;
@@ -534,4 +558,49 @@ abstract final class SkyIslandTokens {
     return globalPosition.dx < androidEdgeExclusionMargin ||
         globalPosition.dx > viewportSize.width - androidEdgeExclusionMargin;
   }
+
+  // ---------------------------------------------------------------------------
+  // 7. Solo Translucent Composer Compass, Voice Ribbon & Stop Pebble Tokens
+  // ---------------------------------------------------------------------------
+
+  static const double composerHorizontalMargin = 14.0;
+  static const double composerMinHeight = 48.0;
+  static const double composerRoomRadius = 24.0;
+  static const double composerStudioRadius = 8.0;
+  static const double composerChipRadius = 12.0;
+  static const double composerPillRadius = 999.0;
+  static const double composerRimTriggerBand = 12.0;
+  static const double composerVoiceWaveHeight = 32.0;
+  static const double composerStopPebbleSize = 36.0;
+  static const double composerStopPebbleHitTarget = 44.0;
+  static const double composerStopPebbleRadius = 18.0;
+  static const double composerSendGlyphSize = 34.0;
+  static const double composerAttachShardHeight = 44.0;
+  static const double composerAttachShardRadius = 13.0;
+
+  static const double composerSwipeEngagePx = 12.0;
+  static const double composerSwipeHorizontalRatio = 1.7;
+  static const double composerSwipeUpRatio = 1.3;
+  static const double composerSendThresholdPx = 56.0;
+  static const double composerSteerThresholdPx = 112.0;
+  static const double composerSteerResistance = 1.85;
+  static const double composerAttachThresholdPx = 44.0;
+  static const double composerDraftLiftThresholdPx = 38.0;
+  static const double composerVoiceCancelThresholdPx = 64.0;
+  static const double composerVoiceLockThresholdPx = 52.0;
+  static const double composerVoiceSendThresholdPx = 56.0;
+  static const double composerVoiceLongPressDriftPx = 10.0;
+
+  static const Duration composerVoiceLongPressDuration = Duration(
+    milliseconds: 160,
+  );
+  static const Duration composerSurfaceMorphDuration = Duration(
+    milliseconds: 190,
+  );
+  static const Duration composerOverlayFadeDuration = Duration(
+    milliseconds: 160,
+  );
+  static const Duration composerSteerDoubleHapticDelay = Duration(
+    milliseconds: 75,
+  );
 }

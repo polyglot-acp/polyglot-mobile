@@ -8,6 +8,7 @@ export 'sky_island_fission_choice.dart';
 export 'sky_island_flip_tile.dart';
 export 'sky_island_hydraulic_press.dart';
 export 'sky_island_settings_constellation.dart';
+export 'sky_island_solo_composer.dart';
 export 'sky_island_surface.dart';
 export 'sky_island_tear_off_action.dart';
 export 'sky_island_tokens.dart';

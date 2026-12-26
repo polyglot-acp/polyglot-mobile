@@ -556,12 +556,13 @@ void main() {
           expect(find.text('Read a.dart'), findsOneWidget);
           expect(find.text('Read b.dart'), findsOneWidget);
 
-          // 2. Permanent composer pill strip is retired (TD-005); key Chat Semantics exist.
+          // 2. Permanent composer pill strip and resting controls are retired;
+          //    key Chat Semantics exist on the lone Solo Composer island.
           expect(
             find.byKey(const ValueKey<String>('composer-cfg-mode')),
             findsNothing,
           );
-          expect(find.bySemanticsLabel('Send message'), findsWidgets);
+          expect(find.bySemanticsLabel('Message input'), findsWidgets);
 
           // 3. Open borderless SETTINGS via Top Arc dial -> tap More -> Session Actions & Info.
           await tester.tap(

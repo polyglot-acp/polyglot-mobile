@@ -183,7 +183,8 @@ extension PdaControllerVoice on PdaController {
   }
 
   /// Uploads a newly recorded [artifact] to a remote node when required,
-  /// dispatches it as a first-class audio attachment + transcript prompt, and
+  /// dispatches it as a first-class audio attachment + transcript prompt
+  /// (optionally bundled with [extraAttachments] and [companionText]), and
   /// then persists it into [PdaVoiceStore] with self-eviction protection.
   ///
   /// If upload or message dispatch fails, rolls back cleanly by deleting the
@@ -194,7 +195,11 @@ extension PdaControllerVoice on PdaController {
     required VoiceRecordingArtifact artifact,
     required String transcript,
     required VoiceTranscriptSource transcriptSource,
+    List<Map<String, Object?>> extraAttachments =
+        const <Map<String, Object?>>[],
+    String companionText = '',
     String dispatchMode = 'normal',
+    bool deleteArtifactOnFailure = true,
   }) async {
     final now = DateTime.now().toUtc();
     final shortHash = artifact.sha256.length >= 12
@@ -202,6 +207,7 @@ extension PdaControllerVoice on PdaController {
         : '${now.microsecondsSinceEpoch}';
     final voiceId = 'voice_${shortHash}_${now.millisecondsSinceEpoch}';
     final cleanTranscript = transcript.trim();
+    final cleanCompanion = companionText.trim();
 
     final record = PdaVoiceRecord(
       voiceId: voiceId,
@@ -246,8 +252,15 @@ extension PdaControllerVoice on PdaController {
         voiceId: voiceId,
       );
       final wire = pending.toWireJson(isLocal: isLocal);
+      final mergedAttachments = <Map<String, Object?>>[
+        ...extraAttachments,
+        ?wire,
+      ];
+      final combinedText = cleanCompanion.isNotEmpty && cleanTranscript.isNotEmpty
+          ? '$cleanCompanion\n\n$cleanTranscript'
+          : (cleanCompanion.isNotEmpty ? cleanCompanion : cleanTranscript);
       final promptText = formatVoicePromptPayload(
-        transcript: cleanTranscript,
+        transcript: combinedText,
         audioPath: targetPath,
         durationLabel: record.durationLabel,
         codec: record.codec,
@@ -257,13 +270,13 @@ extension PdaControllerVoice on PdaController {
         nodeId: nodeId,
         sessionId: sessionId,
         rawInput: promptText,
-        attachments: wire == null
-            ? const <Map<String, Object?>>[]
-            : <Map<String, Object?>>[wire],
+        attachments: mergedAttachments,
         dispatchMode: dispatchMode,
       );
     } catch (_) {
-      await _deleteVoiceArtifactQuietly(artifact.localPath);
+      if (deleteArtifactOnFailure) {
+        await _deleteVoiceArtifactQuietly(artifact.localPath);
+      }
       rethrow;
     }
 
