@@ -332,7 +332,9 @@ void main() {
           expect(find.text('MORE (+5)'), findsOneWidget);
           expect(find.text('Opus 5.5'), findsNothing);
 
-          // Pick Orchestrator (Carbon) -> re-fuses & siblings restore to 1.0.
+          // Pick Orchestrator (Carbon) -> re-fuses & siblings restore to 1.0,
+          // with ZERO ChatScreen timeline rebuilds (optimistic config decoupled).
+          ChatScreen.debugTimelineBuildCount = 0;
           await tester.tap(
             find.byKey(
               const ValueKey<String>(
@@ -341,6 +343,7 @@ void main() {
             ),
           );
           await tester.pumpAndSettle();
+          expect(ChatScreen.debugTimelineBuildCount, 0);
           final restoredModeOpacity = tester.widget<AnimatedOpacity>(
             find
                 .ancestor(
@@ -352,6 +355,44 @@ void main() {
                 .first,
           );
           expect(restoredModeOpacity.opacity, 1.0);
+
+          // Switching EFFORT (tap & drag-release) and toggling BYPASS update
+          // optimistically with ZERO ChatScreen timeline rebuilds.
+          ChatScreen.debugTimelineBuildCount = 0;
+          final effortFinder = find.byKey(
+            const ValueKey<String>('settings-effort-lever'),
+          );
+          await tester.tap(effortFinder);
+          await tester.pumpAndSettle();
+          expect(ChatScreen.debugTimelineBuildCount, 0);
+          expect(
+            find.descendant(of: effortFinder, matching: find.text('HIGH')),
+            findsOneWidget,
+          );
+
+          final effortDrag = await tester.startGesture(
+            tester.getCenter(effortFinder),
+          );
+          await effortDrag.moveBy(const Offset(52.0, 0.0));
+          await tester.pump();
+          await effortDrag.up();
+          await tester.pumpAndSettle();
+          expect(ChatScreen.debugTimelineBuildCount, 0);
+          expect(
+            find.descendant(of: effortFinder, matching: find.text('MEDIUM')),
+            findsOneWidget,
+          );
+
+          final bypassFinder = find.byKey(
+            const ValueKey<String>('settings-bypass-flip-tile'),
+          );
+          await tester.tap(bypassFinder);
+          await tester.pumpAndSettle();
+          expect(ChatScreen.debugTimelineBuildCount, 0);
+          expect(
+            find.descendant(of: bypassFinder, matching: find.text('BYPASS')),
+            findsOneWidget,
+          );
 
           // Close SETTINGS via crown collapse -> 0 timeline rebuilds.
           ChatScreen.debugTimelineBuildCount = 0;

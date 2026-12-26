@@ -485,7 +485,7 @@ extension _ChatScreenActions on _ChatScreenState {
           targetModelLabel: selection.modelLabel,
         );
         if (mounted) {
-          _updateState(() => _optimisticConfigValues.clear());
+          _setNotifier(_optimisticConfigNotifier, const <String, String>{});
         }
       }
     } catch (err) {

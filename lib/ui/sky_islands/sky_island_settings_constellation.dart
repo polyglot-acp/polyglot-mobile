@@ -122,8 +122,11 @@ final class _SkyIslandSettingsConstellationState
     required double targetOpacity,
     required bool disableAnimations,
     required Widget child,
+    bool wrapInRepaintBoundary = true,
   }) {
-    final cachedChild = RepaintBoundary(child: child);
+    final slotChild = wrapInRepaintBoundary
+        ? RepaintBoundary(child: child)
+        : child;
     final anim = widget.bloomAnimation;
     final animDuration = disableAnimations
         ? Duration.zero
@@ -172,11 +175,11 @@ final class _SkyIslandSettingsConstellationState
     }
 
     if (anim == null || disableAnimations) {
-      return buildAnimated(widget.bloomProgress, cachedChild);
+      return buildAnimated(widget.bloomProgress, slotChild);
     }
     return AnimatedBuilder(
       animation: anim,
-      child: cachedChild,
+      child: slotChild,
       builder: (context, c) => buildAnimated(anim.value, c!),
     );
   }
@@ -194,10 +197,7 @@ final class _SkyIslandSettingsConstellationState
         widget.engagedItemId != null && widget.engagedItemId != id;
     final activeId = _activeId;
     final isReceding = !focusHidden && activeId != null && activeId != id;
-    final offset = (focusHidden || isReceding) ? recoilShift : Offset.zero;
-    final scale = (focusHidden || isReceding)
-        ? SkyIslandTokens.coFieldRecedeScale
-        : 1.0;
+    final recoilTarget = (focusHidden || isReceding) ? 1.0 : 0.0;
     final opacity = focusHidden
         ? 0.0
         : (isReceding ? SkyIslandTokens.alphaRecededIsland : 1.0);
@@ -213,19 +213,36 @@ final class _SkyIslandSettingsConstellationState
         fromOffsetBuilder: fromOffsetBuilder,
         targetOpacity: opacity,
         disableAnimations: disableAnimations,
+        wrapInRepaintBoundary: false,
         child: Listener(
           behavior: HitTestBehavior.translucent,
           onPointerDown: (_) => _setPointerItem(id),
           onPointerUp: (_) => _clearPointerItem(id),
           onPointerCancel: (_) => _clearPointerItem(id),
-          child: AnimatedContainer(
+          child: TweenAnimationBuilder<double>(
+            tween: Tween<double>(begin: recoilTarget, end: recoilTarget),
             duration: animDuration,
             curve: Curves.easeOutCubic,
-            transformAlignment: Alignment.center,
-            transform: Matrix4.identity()
-              ..translateByDouble(offset.dx, offset.dy, 0.0, 1.0)
-              ..scaleByDouble(scale, scale, 1.0, 1.0),
-            child: child,
+            // Place RepaintBoundary strictly inside the recoil Transform so
+            // sibling islands remain GPU-cached textures across both bloom and
+            // co-field recoil frames.
+            child: RepaintBoundary(child: child),
+            builder: (context, t, cachedChild) {
+              final dx = recoilShift.dx * t;
+              final dy = recoilShift.dy * t;
+              final scale = lerpDouble(
+                1.0,
+                SkyIslandTokens.coFieldRecedeScale,
+                t,
+              )!;
+              return Transform(
+                alignment: Alignment.center,
+                transform: Matrix4.identity()
+                  ..translateByDouble(dx, dy, 0.0, 1.0)
+                  ..scaleByDouble(scale, scale, 1.0, 1.0),
+                child: cachedChild,
+              );
+            },
           ),
         ),
       ),

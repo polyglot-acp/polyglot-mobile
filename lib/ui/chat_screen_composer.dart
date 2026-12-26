@@ -453,10 +453,9 @@ extension _ChatScreenComposer on _ChatScreenState {
 
   List<Widget> _buildTopAccessorySlots(
     BuildContext context, {
+    required RemoteSessionMirror? mirror,
     required List<HubRemoteApprovalRequest> pendingApprovals,
     required double approvalMaxHeight,
-    required bool isBypassPermissions,
-    required HubRemoteConfigOption? modeOption,
     required bool Function(HubApprovalOutcome outcome) submitApproval,
     required PdaResolvedRunStatus resolvedStatus,
     required PdaSessionRuntimeState runtimeState,
@@ -470,24 +469,31 @@ extension _ChatScreenComposer on _ChatScreenState {
       Padding(
         key: const ValueKey<String>('chat-approval-sheet-slot'),
         padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
-        child: ApprovalSheetCard(
-          request: pendingApprovals.first,
-          pendingCount: pendingApprovals.length,
-          maxHeight: approvalMaxHeight,
-          onDecide: submitApproval,
-          onEnableBypassAndDecide: isBypassPermissions
-              ? null
-              : (outcome) {
-                  if (!submitApproval(outcome)) return;
-                  if (modeOption != null) {
-                    unawaited(
-                      _applyConfigOption(
-                        modeOption,
-                        _ChatScreenState._kBypassPermissionsValue,
-                      ),
-                    );
-                  }
-                },
+        child: ValueListenableBuilder<Map<String, String>>(
+          valueListenable: _optimisticConfigNotifier,
+          builder: (context, _, _) {
+            final config = _resolveSettingsConfig(mirror);
+            final modeOption = config.modeOption;
+            return ApprovalSheetCard(
+              request: pendingApprovals.first,
+              pendingCount: pendingApprovals.length,
+              maxHeight: approvalMaxHeight,
+              onDecide: submitApproval,
+              onEnableBypassAndDecide: config.isBypassPermissions
+                  ? null
+                  : (outcome) {
+                      if (!submitApproval(outcome)) return;
+                      if (modeOption != null) {
+                        unawaited(
+                          _applyConfigOption(
+                            modeOption,
+                            _ChatScreenState._kBypassPermissionsValue,
+                          ),
+                        );
+                      }
+                    },
+            );
+          },
         ),
       ),
     if (pendingApprovals.isEmpty && _shouldShowLiveStatusBanner(resolvedStatus))
