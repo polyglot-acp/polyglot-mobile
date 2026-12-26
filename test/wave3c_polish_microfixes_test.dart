@@ -6,7 +6,6 @@ import 'package:polyglot_mobile/state/local_acpd_service.dart';
 import 'package:polyglot_mobile/state/pda_controller.dart';
 import 'package:polyglot_mobile/state/pda_settings_store.dart';
 import 'package:polyglot_mobile/ui/nodes_sessions_screen.dart';
-import 'package:polyglot_mobile/ui/widgets/archipelago_home_widgets.dart';
 import 'package:polyglot_mobile/ui/widgets/polyglot_surface_theme.dart';
 import 'package:polyglot_mobile/ui/widgets/room_action_whitelist.dart';
 import 'package:polyglot_mobile/ui/widgets/room_style.dart';
@@ -122,62 +121,8 @@ void main() {
       },
     );
 
-    test(
-      'formatStudioHomeSubtitle keeps connected Studio copy concise without truncation bloat',
-      () {
-        expect(
-          formatStudioHomeSubtitle(
-            isLocalOnly: false,
-            connectionState: HubRelayConnectionState.connected,
-            deviceCount: 2,
-          ),
-          'Studio · 2 devices',
-        );
-        expect(
-          formatStudioHomeSubtitle(
-            isLocalOnly: false,
-            connectionState: HubRelayConnectionState.connected,
-            deviceCount: 1,
-          ),
-          'Studio · 1 device',
-        );
-        expect(
-          formatStudioHomeSubtitle(
-            isLocalOnly: false,
-            connectionState: HubRelayConnectionState.connected,
-            deviceCount: 0,
-          ),
-          'Studio · Ready',
-        );
-        expect(
-          formatStudioHomeSubtitle(
-            isLocalOnly: true,
-            connectionState: HubRelayConnectionState.disconnected,
-            deviceCount: 1,
-          ),
-          'Studio · Local',
-        );
-        expect(
-          formatStudioHomeSubtitle(
-            isLocalOnly: false,
-            connectionState: HubRelayConnectionState.connecting,
-            deviceCount: 2,
-          ),
-          'Studio · Connecting…',
-        );
-        expect(
-          formatStudioHomeSubtitle(
-            isLocalOnly: false,
-            connectionState: HubRelayConnectionState.error,
-            deviceCount: 2,
-          ),
-          'Studio · Reconnecting',
-        );
-      },
-    );
-
     testWidgets(
-      'Archipelago Home Studio pill renders concise subtitle without "Connected" bloat',
+      'Sky Islands Home renders centered translucent Top Crown without legacy subtitle bloat',
       (tester) async {
         final controller = PdaController(
           settingsStore: MemoryPdaSettingsStore(
@@ -214,7 +159,11 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.textContaining('Studio · Connected'), findsNothing);
-        expect(find.textContaining('Studio ·'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('home-top-arc-dial')),
+          findsOneWidget,
+        );
+        expect(find.text('Polyglot'), findsOneWidget);
       },
     );
   });

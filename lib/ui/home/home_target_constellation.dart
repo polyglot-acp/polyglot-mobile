@@ -1,0 +1,417 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart' show HapticFeedback;
+import 'package:material_ui/material_ui.dart';
+import 'package:polyglot_core/polyglot_core.dart';
+import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
+
+import '../sky_islands/sky_island_fission_solver.dart';
+import '../sky_islands/sky_island_surface.dart';
+import '../sky_islands/sky_island_tokens.dart';
+import 'home_session_models.dart';
+
+/// Open-sky **Target Constellation** bloomed above the Home Omnibar via upward
+/// swipe (`↑`) so selecting `(Node · Project)` or `General` takes a single
+/// thumb flick (Baton 2).
+///
+/// Layout:
+/// - Compact online **Node selector** row (Phone / Desktop nodes).
+/// - Progressive **`2×2` Project fission grid** (`General` + projects for the
+///   selected node + `MORE (+N)` / `LESS` progressive expansion when `> 4`
+///   targets exist).
+final class HomeTargetConstellation extends StatefulWidget {
+  const HomeTargetConstellation({
+    super.key,
+    required this.nodes,
+    required this.currentTarget,
+    required this.accentColor,
+    required this.onSelectTarget,
+    required this.onClose,
+    this.onManageProjects,
+  });
+
+  final List<HubNodeInfo> nodes;
+  final HomeOmnibarTarget? currentTarget;
+  final Color accentColor;
+  final ValueChanged<HomeOmnibarTarget> onSelectTarget;
+  final VoidCallback onClose;
+  final VoidCallback? onManageProjects;
+
+  @override
+  State<HomeTargetConstellation> createState() =>
+      _HomeTargetConstellationState();
+}
+
+final class _HomeTargetConstellationState
+    extends State<HomeTargetConstellation> {
+  static const String _kGeneralOption = 'General';
+
+  late String _selectedNodeId;
+  bool _showAllProjects = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedNodeId = _resolveInitialNodeId();
+  }
+
+  @override
+  void didUpdateWidget(covariant HomeTargetConstellation oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final stillExists = widget.nodes.any((n) => n.nodeId == _selectedNodeId);
+    if (!stillExists) {
+      _selectedNodeId = _resolveInitialNodeId();
+      _showAllProjects = false;
+    }
+  }
+
+  String _resolveInitialNodeId() {
+    final currentId = widget.currentTarget?.nodeId;
+    if (currentId != null &&
+        widget.nodes.any((n) => n.nodeId == currentId && n.online)) {
+      return currentId;
+    }
+    for (final node in widget.nodes) {
+      if (node.online) return node.nodeId;
+    }
+    return widget.nodes.isNotEmpty ? widget.nodes.first.nodeId : '';
+  }
+
+  HubNodeInfo? get _selectedNode {
+    for (final node in widget.nodes) {
+      if (node.nodeId == _selectedNodeId) return node;
+    }
+    return widget.nodes.isNotEmpty ? widget.nodes.first : null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = SkyIslandPalette.of(context);
+    final node = _selectedNode;
+    if (node == null) return const SizedBox.shrink();
+
+    final optionLabels = <String>[_kGeneralOption];
+    final labelToProject = <String, HubRemoteProject?>{_kGeneralOption: null};
+    var selectedLabel = _kGeneralOption;
+
+    for (final project in node.projects) {
+      final base = project.displayName.trim().isNotEmpty
+          ? project.displayName.trim()
+          : project.rootPath;
+      var candidate = base;
+      var suffix = 2;
+      while (labelToProject.containsKey(candidate)) {
+        candidate = '$base ($suffix)';
+        suffix++;
+      }
+      optionLabels.add(candidate);
+      labelToProject[candidate] = project;
+      if (widget.currentTarget?.nodeId == node.nodeId &&
+          widget.currentTarget?.projectId == project.id) {
+        selectedLabel = candidate;
+      }
+    }
+
+    final slots = SkyFissionGeometrySolver.resolveSlots(
+      options: optionLabels,
+      selected: selectedLabel,
+      showAll: _showAllProjects,
+      progressiveThreshold: SkyIslandTokens.fissionProgressiveThreshold,
+    );
+
+    return Padding(
+      key: const ValueKey<String>('home-target-constellation'),
+      padding: const EdgeInsets.fromLTRB(
+        SkyIslandTokens.composerHorizontalMargin,
+        0.0,
+        SkyIslandTokens.composerHorizontalMargin,
+        SkyIslandTokens.spaceSm,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // Header strip: Node selector pills + close / manage projects buoy.
+          Row(
+            children: [
+              Expanded(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (var i = 0; i < widget.nodes.length; i++) ...[
+                        if (i > 0)
+                          const SizedBox(width: SkyIslandTokens.spaceXs),
+                        _buildNodePill(palette, widget.nodes[i]),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+              if (widget.onManageProjects != null) ...[
+                const SizedBox(width: SkyIslandTokens.spaceXs),
+                Semantics(
+                  button: true,
+                  label: 'Manage projects',
+                  child: GestureDetector(
+                    key: const ValueKey<String>(
+                      'home-target-manage-projects-btn',
+                    ),
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {
+                      unawaited(HapticFeedback.selectionClick());
+                      widget.onClose();
+                      widget.onManageProjects!();
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 4,
+                      ),
+                      child: Icon(
+                        Icons.create_new_folder_outlined,
+                        size: 16,
+                        color: palette.settingsAccent,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: SkyIslandTokens.spaceSm),
+          // 2x2 progressive project fission shards.
+          _buildProjectShardGrid(
+            palette: palette,
+            node: node,
+            slots: slots,
+            labelToProject: labelToProject,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildNodePill(SkyIslandPalette palette, HubNodeInfo node) {
+    final selected = node.nodeId == _selectedNodeId;
+    final accent = isHomeLocalNode(node)
+        ? palette.roomAccent
+        : palette.studioAccent;
+    final label = shortHomeNodeLabel(node);
+
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: 'Target device $label',
+      child: GestureDetector(
+        key: ValueKey<String>('home-target-node-${node.nodeId}'),
+        behavior: HitTestBehavior.opaque,
+        onTap: !node.online
+            ? null
+            : () {
+                if (_selectedNodeId == node.nodeId) return;
+                unawaited(HapticFeedback.selectionClick());
+                setState(() {
+                  _selectedNodeId = node.nodeId;
+                  _showAllProjects = false;
+                });
+              },
+        child: SkyIslandSurface(
+          altitude: selected
+              ? SkyIslandAltitude.ephemeralFocus
+              : SkyIslandAltitude.anchoredChrome,
+          radius: SkyIslandTokens.radiusPocket,
+          baseColor: selected
+              ? (Color.lerp(palette.surfaceBase, accent, 0.16) ??
+                    palette.surfaceBase)
+              : palette.surfaceBase,
+          accentColor: selected ? accent : palette.hairline,
+          rimStrength: selected
+              ? SkyIslandTokens.rimStrengthActive
+              : SkyIslandTokens.rimStrengthSubtle,
+          opacity: SkyIslandTokens.surfaceOpacityElevated,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              StatusDot(
+                color: node.online ? accent : palette.inkMuted,
+                size: 5.5,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: SkyIslandTokens.monoStyle(
+                  selected
+                      ? accent
+                      : (node.online ? palette.inkPrimary : palette.inkMuted),
+                  size: SkyIslandTokens.textCaption,
+                  weight: selected ? FontWeight.w700 : FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildProjectShardGrid({
+    required SkyIslandPalette palette,
+    required HubNodeInfo node,
+    required List<SkyFissionSlot> slots,
+    required Map<String, HubRemoteProject?> labelToProject,
+  }) {
+    final rows = <List<SkyFissionSlot>>[];
+    for (var i = 0; i < slots.length; i += 2) {
+      rows.add(
+        slots.sublist(i, i + 2 > slots.length ? slots.length : i + 2),
+      );
+    }
+
+    final maxGridHeight = (MediaQuery.sizeOf(context).height * 0.42).clamp(
+      160.0,
+      320.0,
+    );
+
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: maxGridHeight),
+      child: SingleChildScrollView(
+        key: const ValueKey<String>('home-target-project-grid-scroll'),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (var r = 0; r < rows.length; r++) ...[
+              if (r > 0) const SizedBox(height: SkyIslandTokens.spaceXs),
+              Row(
+                children: [
+                  for (var c = 0; c < rows[r].length; c++) ...[
+                    if (c > 0) const SizedBox(width: SkyIslandTokens.spaceXs),
+                    Expanded(
+                      child: _buildProjectShard(
+                        palette: palette,
+                        node: node,
+                        slot: rows[r][c],
+                        project: labelToProject[rows[r][c].option],
+                      ),
+                    ),
+                  ],
+                  if (rows[r].length == 1)
+                    const Expanded(child: SizedBox.shrink()),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildProjectShard({
+    required SkyIslandPalette palette,
+    required HubNodeInfo node,
+    required SkyFissionSlot slot,
+    required HubRemoteProject? project,
+  }) {
+    final isToggle = slot.isMoreToggle || slot.isLessToggle;
+    final isSelected = slot.isSelected && !isToggle;
+    final accent = isToggle ? palette.settingsAccent : widget.accentColor;
+
+    final shardKey = isToggle
+        ? ValueKey<String>(
+            slot.isMoreToggle
+                ? 'home-target-fission-more'
+                : 'home-target-fission-less',
+          )
+        : ValueKey<String>(
+            project == null
+                ? 'home-target-project-${node.nodeId}-general'
+                : 'home-target-project-${node.nodeId}-${project.id}',
+          );
+
+    return Semantics(
+      button: true,
+      selected: isSelected,
+      label: slot.semanticLabel,
+      child: GestureDetector(
+        key: shardKey,
+        behavior: HitTestBehavior.opaque,
+        onTap: () {
+          if (slot.isMoreToggle || slot.isLessToggle) {
+            unawaited(HapticFeedback.selectionClick());
+            setState(() => _showAllProjects = slot.isMoreToggle);
+            return;
+          }
+          unawaited(HapticFeedback.mediumImpact());
+          widget.onSelectTarget(
+            HomeOmnibarTarget(
+              nodeId: node.nodeId,
+              nodeName: shortHomeNodeLabel(node),
+              isLocal: isHomeLocalNode(node),
+              projectId: project?.id,
+              projectName: project == null
+                  ? null
+                  : (project.displayName.trim().isNotEmpty
+                        ? project.displayName.trim()
+                        : project.rootPath),
+              workspacePath: project?.rootPath,
+            ),
+          );
+          widget.onClose();
+        },
+        child: SkyIslandSurface(
+          height: SkyIslandTokens.composerAttachShardHeight,
+          altitude: isSelected
+              ? SkyIslandAltitude.ephemeralFocus
+              : SkyIslandAltitude.anchoredChrome,
+          radius: SkyIslandTokens.composerAttachShardRadius,
+          baseColor: isSelected
+              ? (Color.lerp(palette.surfaceBase, accent, 0.18) ??
+                    palette.surfaceBase)
+              : palette.surfaceBase,
+          accentColor: isSelected || isToggle ? accent : palette.hairline,
+          rimStrength: isSelected
+              ? SkyIslandTokens.rimStrengthActive
+              : SkyIslandTokens.rimStrengthResting,
+          opacity: SkyIslandTokens.surfaceOpacityElevated,
+          padding: const EdgeInsets.symmetric(
+            horizontal: SkyIslandTokens.spaceSm,
+          ),
+          child: Row(
+            children: [
+              Icon(
+                isToggle
+                    ? (slot.isMoreToggle
+                          ? Icons.unfold_more_rounded
+                          : Icons.unfold_less_rounded)
+                    : project == null
+                    ? Icons.auto_awesome_outlined
+                    : Icons.folder_outlined,
+                size: SkyIslandTokens.iconSizeMd,
+                color: isSelected || isToggle ? accent : palette.inkMuted,
+              ),
+              const SizedBox(width: SkyIslandTokens.spaceXs),
+              Expanded(
+                child: Text(
+                  slot.displayTitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: SkyIslandTokens.monoStyle(
+                    isSelected || isToggle ? accent : palette.inkPrimary,
+                    size: SkyIslandTokens.textLabel,
+                    weight: isSelected || isToggle
+                        ? FontWeight.w700
+                        : FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

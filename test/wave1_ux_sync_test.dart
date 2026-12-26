@@ -282,7 +282,15 @@ void main() {
 
         expect(find.text('Live Mirror Title'), findsOneWidget);
         expect(find.text('New Session'), findsNothing);
-        expect(find.text('Active'), findsOneWidget);
+        expect(
+          find.byKey(
+            const ValueKey<String>(
+              'home-alive-island-$kLocalPhoneNodeId-sess-overlay-1',
+            ),
+          ),
+          findsOneWidget,
+        );
+        expect(find.text('RUNNING'), findsOneWidget);
         expect(find.textContaining('Gemini 4 Pro'), findsOneWidget);
       },
     );

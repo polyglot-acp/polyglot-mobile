@@ -30,6 +30,7 @@ import 'phone_use_service.dart';
 import 'singularity_workspace_controller.dart';
 
 part 'pda_controller_mcp_delegate.dart';
+part 'pda_controller_projects.dart';
 part 'pda_controller_session_actions.dart';
 part 'pda_controller_connection.dart';
 part 'pda_controller_prompts.dart';

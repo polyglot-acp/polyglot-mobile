@@ -4,6 +4,7 @@ import 'dart:ui' show lerpDouble;
 import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:material_ui/material_ui.dart';
 
+import '../widgets/liquid_spring_physics.dart';
 import 'sky_island_surface.dart';
 import 'sky_island_tokens.dart';
 
@@ -533,5 +534,148 @@ final class _SkyIslandSettingsConstellationState
       result.add(widget.buoys[i]);
     }
     return result;
+  }
+}
+
+/// Shared Altitude-2 full-screen scrim and buoyant spring bloom shell for
+/// [SkyIslandSettingsConstellation] overlays (shared across Home and Chat).
+final class SkyIslandSettingsConstellationShell extends StatefulWidget {
+  const SkyIslandSettingsConstellationShell({
+    super.key,
+    required this.crownTitle,
+    required this.onCollapse,
+    this.overlayKey,
+    this.scrimKey,
+    this.crownBadge,
+    this.crownAccent,
+    this.heroItems = const <SkyConstellationItem>[],
+    this.standardRows = const <List<SkyConstellationItem>>[],
+    this.buoys = const <Widget>[],
+    this.engagedItemId,
+    this.originOffset = Offset.zero,
+  });
+
+  final Key? overlayKey;
+  final Key? scrimKey;
+  final String crownTitle;
+  final String? crownBadge;
+  final Color? crownAccent;
+  final VoidCallback onCollapse;
+  final List<SkyConstellationItem> heroItems;
+  final List<List<SkyConstellationItem>> standardRows;
+  final List<Widget> buoys;
+  final String? engagedItemId;
+  final Offset originOffset;
+
+  @override
+  State<SkyIslandSettingsConstellationShell> createState() =>
+      _SkyIslandSettingsConstellationShellState();
+}
+
+final class _SkyIslandSettingsConstellationShellState
+    extends State<SkyIslandSettingsConstellationShell>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _bloomController;
+  bool _bloomStarted = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _bloomController = AnimationController.unbounded(vsync: this, value: 0.0);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_bloomStarted) return;
+    _bloomStarted = true;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _bloomController.value = 1.0;
+    } else {
+      final sim = LiquidSpringPhysics.createReboundSimulation(
+        start: 0.0,
+        end: 1.0,
+        velocity: 0.4,
+        spring: SkyIslandTokens.springBuoyantSettle,
+        tolerance: SkyIslandTokens.unitTolerance,
+      );
+      unawaited(_bloomController.animateWith(sim));
+    }
+  }
+
+  @override
+  void dispose() {
+    _bloomController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = SkyIslandPalette.of(context);
+    final topInset = MediaQuery.paddingOf(context).top;
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    final scrimBaseColor = palette.isDark
+        ? palette.shadowColor
+        : palette.surfaceRecessed;
+    final scrimMaxAlpha = palette.isDark
+        ? SkyIslandTokens.settingsScrimAlphaDark
+        : SkyIslandTokens.settingsScrimAlphaLight;
+
+    return Positioned.fill(
+      child: Stack(
+        key: widget.overlayKey,
+        children: [
+          Positioned.fill(
+            child: GestureDetector(
+              key: widget.scrimKey,
+              behavior: HitTestBehavior.opaque,
+              onTap: widget.onCollapse,
+              child: AnimatedBuilder(
+                animation: _bloomController,
+                builder: (context, _) {
+                  final bloom = disableAnimations
+                      ? 1.0
+                      : _bloomController.value.clamp(0.0, 1.0);
+                  final scrimAlpha =
+                      scrimMaxAlpha * Curves.easeOutCubic.transform(bloom);
+                  return ColoredBox(
+                    color: scrimBaseColor.withValues(alpha: scrimAlpha),
+                  );
+                },
+              ),
+            ),
+          ),
+          Align(
+            alignment: Alignment.topCenter,
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(
+                SkyIslandTokens.androidEdgeExclusionMargin + 4.0,
+                topInset + 10.0,
+                SkyIslandTokens.androidEdgeExclusionMargin + 4.0,
+                bottomInset + 28.0,
+              ),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 420.0),
+                child: SingleChildScrollView(
+                  child: SkyIslandSettingsConstellation(
+                    crownTitle: widget.crownTitle,
+                    crownBadge: widget.crownBadge,
+                    crownAccent: widget.crownAccent ?? palette.settingsAccent,
+                    onCollapse: widget.onCollapse,
+                    heroItems: widget.heroItems,
+                    standardRows: widget.standardRows,
+                    buoys: widget.buoys,
+                    engagedItemId: widget.engagedItemId,
+                    bloomAnimation: _bloomController,
+                    originOffset: widget.originOffset,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }

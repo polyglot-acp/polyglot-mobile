@@ -8,10 +8,10 @@ import 'package:polyglot_mobile/state/pda_attachments.dart';
 import 'package:polyglot_mobile/state/pda_controller.dart';
 import 'package:polyglot_mobile/state/pda_settings_store.dart';
 import 'package:polyglot_mobile/state/pda_voice_models.dart';
+import 'package:polyglot_mobile/ui/home/home_session_models.dart';
 import 'package:polyglot_mobile/ui/nodes_sessions_screen.dart';
-import 'package:polyglot_mobile/ui/widgets/archipelago_home_widgets.dart';
+import 'package:polyglot_mobile/ui/sky_islands/sky_island_surface.dart';
 import 'package:polyglot_mobile/ui/widgets/floating_island.dart';
-import 'package:polyglot_mobile/ui/widgets/liquid_spring_physics.dart';
 import 'package:polyglot_mobile/ui/widgets/rich_inline_markdown.dart';
 import 'package:polyglot_mobile/ui/widgets/room_action_whitelist.dart';
 import 'package:polyglot_mobile/ui/widgets/room_style.dart';
@@ -174,25 +174,25 @@ void main() {
 
       final ref = DateTime(2026, 12, 24, 15, 0);
       expect(
-        classifyArchipelagoTemporalBucket(DateTime(2026, 12, 24, 9, 0), now: ref),
-        ArchipelagoTemporalBucket.today,
+        classifyHomeTemporalBucket(DateTime(2026, 12, 24, 9, 0), now: ref),
+        HomeTemporalBucket.today,
       );
       expect(
-        classifyArchipelagoTemporalBucket(DateTime(2026, 12, 23, 22, 0), now: ref),
-        ArchipelagoTemporalBucket.yesterday,
+        classifyHomeTemporalBucket(DateTime(2026, 12, 23, 22, 0), now: ref),
+        HomeTemporalBucket.yesterday,
       );
       expect(
-        classifyArchipelagoTemporalBucket(DateTime(2026, 12, 20, 12, 0), now: ref),
-        ArchipelagoTemporalBucket.earlier,
+        classifyHomeTemporalBucket(DateTime(2026, 12, 20, 12, 0), now: ref),
+        HomeTemporalBucket.earlier,
       );
       expect(
-        classifyArchipelagoTemporalBucket(null, now: ref),
-        ArchipelagoTemporalBucket.earlier,
+        classifyHomeTemporalBucket(null, now: ref),
+        HomeTemporalBucket.earlier,
       );
     });
 
     testWidgets(
-      'Single-Scaffold preserves scroll offset across Room <-> Studio, projects Room ⊆ Studio, shows Hero + frameless chapters + excerpt, and retires FAB',
+      'Single-Scaffold preserves scroll offset across Room <-> Studio, elevates Alive islands only, keeps editorial rows frameless, and retires legacy FAB/topbar',
       (tester) async {
         final controller = await _makeController(uiMode: PdaSettings.uiModeRoom);
         addTearDown(controller.dispose);
@@ -204,7 +204,7 @@ void main() {
             nodeId: kLocalPhoneNodeId,
             title: 'Latest Local Chat',
             agentId: 'agy',
-            status: 'idle',
+            status: 'running',
             updatedAt: now.subtract(const Duration(minutes: 5)),
           ),
           for (var i = 1; i <= 14; i++)
@@ -283,55 +283,36 @@ void main() {
           await tester.pumpWidget(
             _wrapApp(NodesSessionsScreen(controller: controller)),
           );
-          await tester.pumpAndSettle();
+          await tester.pump(const Duration(milliseconds: 350));
 
-          // Single unified Scaffold and zero bottom-right Material FAB.
+          // Single unified Scaffold, zero Material FAB, unified centered Top Crown + Home Omnibar.
           expect(
             find.byKey(const ValueKey<String>('home-archipelago-scaffold')),
             findsOneWidget,
           );
           expect(find.byType(FloatingActionButton), findsNothing);
           expect(
-            find.byKey(const ValueKey<String>('home-new-chat-button')),
+            find.byKey(const ValueKey<String>('home-top-arc-dial')),
             findsOneWidget,
           );
           expect(
-            find.byKey(const ValueKey<String>('home-settings-button')),
+            find.byKey(const ValueKey<String>('home-omnibar-island')),
             findsOneWidget,
           );
 
-          // Verify decoupled floating top bar alignment: title pill left, [⚙] & [+] right-aligned.
-          final viewportWidth = tester.getSize(
-            find.byKey(const ValueKey<String>('home-archipelago-scaffold')),
-          ).width;
-          final titleRect = tester.getRect(
-            find.byKey(const ValueKey<String>('home-title-island')),
-          );
-          final settingsRect = tester.getRect(
-            find.byKey(const ValueKey<String>('home-settings-button')),
-          );
-          final composeRect = tester.getRect(
-            find.byKey(const ValueKey<String>('home-new-chat-button')),
-          );
-          expect(titleRect.left, lessThan(32.0));
-          expect(composeRect.right, greaterThan(viewportWidth - 24.0));
-          expect(settingsRect.right, lessThan(composeRect.left));
-
-          // Exactly ONE Tier 2 Hero Island with real cached excerpt.
-          expect(
-            find.byKey(
-              const ValueKey<String>(
-                'home-hero-$kLocalPhoneNodeId-local-hero',
-              ),
+          // Running session elevates into SkyIslandSurface Alive Island with cached excerpt.
+          final aliveFinder = find.byKey(
+            const ValueKey<String>(
+              'home-alive-island-$kLocalPhoneNodeId-local-hero',
             ),
-            findsOneWidget,
           );
+          expect(aliveFinder, findsOneWidget);
           expect(
             find.text('Ready to ship Wave 3B with clean tests.'),
             findsOneWidget,
           );
 
-          // Tier 3 frameless editorial rows (no FloatingIsland on directory rows).
+          // Regular history stays unobstructed open-canvas editorial rows (no SkyIslandSurface card).
           final dirRow = find.byKey(
             const ValueKey<String>(
               'home-session-row-$kLocalPhoneNodeId-local-old-1',
@@ -339,12 +320,15 @@ void main() {
           );
           expect(dirRow, findsOneWidget);
           expect(
-            find.ancestor(of: dirRow, matching: find.byType(FloatingIsland)),
+            find.descendant(of: dirRow, matching: find.byType(SkyIslandSurface)),
             findsNothing,
           );
-          expect(find.byKey(const ValueKey<String>('home-chapter-today')), findsOneWidget);
+          expect(
+            find.byKey(const ValueKey<String>('home-temporal-header-today')),
+            findsOneWidget,
+          );
 
-          // Room ⊆ Studio: remote workstation session hidden from Room list.
+          // Room ⊆ Studio: idle remote workstation session hidden from Room list.
           expect(find.text('Remote Build Pipeline'), findsNothing);
 
           // Scroll down before toggling Room -> Studio to verify ScrollController preservation.
@@ -360,174 +344,91 @@ void main() {
               )
               .position;
           scrollPosition.jumpTo(180.0);
-          await tester.pumpAndSettle();
+          await tester.pump(const Duration(milliseconds: 100));
           expect(scrollPosition.pixels, closeTo(180.0, 2.0));
 
-          // Pull down floating title island to toggle Room -> Studio.
+          // Stage-1 drag on centered Top Crown toggles Room -> Studio cleanly.
           await tester.drag(
-            find.byKey(const ValueKey<String>('home-pull-switch')),
-            const Offset(0, 140),
+            find.byKey(const ValueKey<String>('home-top-arc-dial')),
+            const Offset(0, 72),
           );
-          await tester.pumpAndSettle();
+          await tester.pump(const Duration(milliseconds: 450));
 
           expect(controller.isStudioMode, isTrue);
           // Same ScrollController instance preserves non-zero scroll offset!
           expect(scrollPosition.pixels, greaterThan(100.0));
 
-          // Scroll back to top to inspect Studio floating Search + Filter Chips.
+          // Scroll back to top: remote session now visible in Studio, zero permanent search/chip wall.
           scrollPosition.jumpTo(0.0);
-          await tester.pumpAndSettle();
-
-          expect(
-            find.byKey(const ValueKey<String>('home-search-island')),
-            findsOneWidget,
-          );
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(find.text('Remote Build Pipeline'), findsOneWidget);
           expect(
             find.byKey(const ValueKey<String>('home-filter-chip-strip')),
-            findsOneWidget,
-          );
-          expect(find.text('Remote Build Pipeline'), findsOneWidget);
-
-          // Filter by Workstation chip.
-          await tester.tap(
-            find.byKey(const ValueKey<String>('home-filter-node-node-desktop-1')),
-          );
-          await tester.pumpAndSettle();
-          expect(find.text('Remote Build Pipeline'), findsOneWidget);
-          expect(find.text('Latest Local Chat'), findsNothing);
-
-          // Unopened remote session gracefully omits excerpt.
-          expect(
-            find.byKey(const ValueKey<String>('home-hero-excerpt-remote-1')),
             findsNothing,
           );
 
-          // TalkBack/VoiceOver semantics present on floating orbs.
-          expect(find.bySemanticsLabel('Settings'), findsOneWidget);
-          expect(find.bySemanticsLabel('New chat'), findsOneWidget);
-
-          // Return symmetry (Studio -> Room) preserves scroll offset cleanly.
+          // Open Home Settings Constellation via crown tap & filter by Workstation via DEVICE fission.
           await tester.tap(
-            find.byKey(const ValueKey<String>('home-filter-all')),
+            find.byKey(const ValueKey<String>('home-top-arc-dial')),
           );
-          await tester.pumpAndSettle();
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 500));
+          expect(
+            find.byKey(
+              const ValueKey<String>('home-settings-constellation-overlay'),
+            ),
+            findsOneWidget,
+          );
+          await tester.tap(
+            find.byKey(const ValueKey<String>('sky-fission-mother-hub')),
+          );
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 500));
+          await tester.tap(find.text('WORKSTATION'));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 500));
+          // Close settings constellation.
+          await tester.tap(
+            find.byKey(const ValueKey<String>('sky-constellation-crown-collapse')),
+          );
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 500));
+          expect(find.text('Remote Build Pipeline'), findsOneWidget);
+          expect(find.text('Latest Local Chat'), findsNothing);
+
+          // Clear device filter back to ALL, scroll down, and verify Studio -> Room symmetry.
+          await tester.tap(
+            find.byKey(const ValueKey<String>('home-top-arc-dial')),
+          );
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 500));
+          await tester.tap(
+            find.byKey(const ValueKey<String>('sky-fission-mother-hub')),
+          );
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 500));
+          await tester.tap(find.text('ALL'));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 500));
+          await tester.tap(
+            find.byKey(const ValueKey<String>('sky-constellation-crown-collapse')),
+          );
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 500));
+
           scrollPosition.jumpTo(140.0);
-          await tester.pumpAndSettle();
+          await tester.pump(const Duration(milliseconds: 100));
           await tester.drag(
-            find.byKey(const ValueKey<String>('home-pull-switch')),
-            const Offset(0, 140),
+            find.byKey(const ValueKey<String>('home-top-arc-dial')),
+            const Offset(0, 72),
           );
-          await tester.pumpAndSettle();
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 500));
           expect(controller.isRoomMode, isTrue);
           expect(scrollPosition.pixels, greaterThan(80.0));
-
-          // Mid-rebound unmount must not throw LiquidPullOverlayController use-after-dispose.
-          await tester.drag(
-            find.byKey(const ValueKey<String>('home-pull-switch')),
-            const Offset(0, 90),
-          );
-          await tester.pump(const Duration(milliseconds: 16));
-          await tester.pumpWidget(_wrapApp(const SizedBox.shrink()));
-          await tester.pumpAndSettle();
-          expect(tester.takeException(), isNull);
         } finally {
           semanticsHandle.dispose();
         }
-      },
-    );
-
-    testWidgets(
-      'Unmounting or swapping LiquidFloatingPullTrigger mid-pull while overlay stays mounted never throws during build/finalizeTree',
-      (tester) async {
-        final stackKey = GlobalKey();
-        final controllerA = LiquidPullOverlayController();
-        final controllerB = LiquidPullOverlayController();
-        addTearDown(controllerA.dispose);
-        addTearDown(controllerB.dispose);
-
-        Widget buildHarness({
-          required bool showTrigger,
-          required LiquidPullOverlayController triggerController,
-        }) {
-          return _wrapApp(
-            Scaffold(
-              body: Stack(
-                key: stackKey,
-                children: [
-                  if (showTrigger)
-                    Positioned(
-                      top: 24,
-                      left: 24,
-                      child: LiquidFloatingPullTrigger(
-                        key: const ValueKey<String>('isolated-pull-trigger'),
-                        overlayController: triggerController,
-                        stackKey: stackKey,
-                        isRoomMode: true,
-                        onToggleMode: () {},
-                        child: const SizedBox(
-                          width: 140,
-                          height: 44,
-                          child: Text('Pull me'),
-                        ),
-                      ),
-                    ),
-                  LiquidPullTeardropOverlay(
-                    controller: controllerA,
-                    idleColor: Colors.grey,
-                    armedColor: Colors.amber,
-                    beadHighlightColor: Colors.white,
-                  ),
-                ],
-              ),
-            ),
-          );
-        }
-
-        await tester.pumpWidget(
-          buildHarness(showTrigger: true, triggerController: controllerA),
-        );
-        await tester.pumpAndSettle();
-
-        // Start a drag without releasing so pullDistance > 0 while overlay is active.
-        final gesture = await tester.startGesture(
-          tester.getCenter(
-            find.byKey(const ValueKey<String>('isolated-pull-trigger')),
-          ),
-        );
-        await gesture.moveBy(const Offset(0, 40));
-        await tester.pump();
-        expect(controllerA.value.pullDistance, greaterThan(0.0));
-
-        // Swap overlayController mid-pull while LiquidPullTeardropOverlay stays mounted.
-        await tester.pumpWidget(
-          buildHarness(showTrigger: true, triggerController: controllerB),
-        );
-        await tester.pump();
-        expect(tester.takeException(), isNull);
-        expect(controllerA.value.pullDistance, 0.0);
-
-        // Start another pull on controllerA, then unmount only the trigger while overlay stays mounted.
-        await gesture.up();
-        await tester.pumpWidget(
-          buildHarness(showTrigger: true, triggerController: controllerA),
-        );
-        await tester.pump();
-        final gesture2 = await tester.startGesture(
-          tester.getCenter(
-            find.byKey(const ValueKey<String>('isolated-pull-trigger')),
-          ),
-        );
-        await gesture2.moveBy(const Offset(0, 40));
-        await tester.pump();
-        expect(controllerA.value.pullDistance, greaterThan(0.0));
-
-        await tester.pumpWidget(
-          buildHarness(showTrigger: false, triggerController: controllerA),
-        );
-        await tester.pump();
-        expect(tester.takeException(), isNull);
-        expect(controllerA.value.pullDistance, 0.0);
-        await gesture2.up();
       },
     );
 
@@ -965,7 +866,7 @@ void main() {
         await tester.pumpAndSettle();
 
         final node = tester.getSemantics(
-          find.byKey(const ValueKey<String>('home-pull-switch')),
+          find.byKey(const ValueKey<String>('home-top-arc-dial')),
         );
         final data = node.getSemanticsData();
         expect(data.customSemanticsActionIds, isNotNull);

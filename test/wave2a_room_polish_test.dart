@@ -317,17 +317,20 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Unified Archipelago Home starts in Room mode by default.
+        // Unified Sky Islands Home starts in Room mode by default.
         expect(controller.isRoomMode, isTrue);
         expect(
           find.byKey(const ValueKey<String>('home-archipelago-scaffold')),
           findsOneWidget,
         );
+        expect(
+          find.byKey(const ValueKey<String>('home-top-arc-dial')),
+          findsOneWidget,
+        );
         expect(find.text('Quiet Desk'), findsOneWidget);
-        expect(find.text('Calm evening'), findsOneWidget);
         expect(find.text('Evening journal'), findsOneWidget);
         expect(
-          find.byKey(const ValueKey<String>('home-new-chat-button')),
+          find.byKey(const ValueKey<String>('home-omnibar-island')),
           findsOneWidget,
         );
         expect(find.byType(FloatingActionButton), findsNothing);
@@ -345,21 +348,19 @@ void main() {
           findsOneWidget,
         );
 
-        // Pull down floating title island to switch to Studio.
+        // Stage-1 drag on centered Top Crown switches Room -> Studio.
         await tester.drag(
-          find.byKey(const ValueKey<String>('home-pull-switch')),
-          const Offset(0, 140),
+          find.byKey(const ValueKey<String>('home-top-arc-dial')),
+          const Offset(0, 72),
         );
         await tester.pumpAndSettle();
 
         expect(controller.isStudioMode, isTrue);
         expect(find.text('Quiet Desk'), findsOneWidget);
-        expect(find.textContaining('Studio ·'), findsOneWidget);
-        expect(find.text('This Phone'), findsOneWidget);
         expect(find.text('Build pipeline'), findsOneWidget);
         expect(find.text('Providers'), findsNothing);
         expect(
-          find.byKey(const ValueKey<String>('home-new-chat-button')),
+          find.byKey(const ValueKey<String>('home-omnibar-island')),
           findsOneWidget,
         );
 
@@ -452,14 +453,14 @@ void main() {
         expect(remoteCueSize.height, greaterThanOrEqualTo(44.0));
 
         // Verify TalkBack/VoiceOver activation actions remain wired alongside
-        // single-read semantics on compose orb, remote cue, and session rows.
+        // single-read semantics on Top Crown, remote cue, and session rows.
         final semanticsHandle = tester.ensureSemantics();
         try {
-          final composeSem = tester.getSemantics(
-            find.byKey(const ValueKey<String>('home-new-chat-button')),
+          final crownSem = tester.getSemantics(
+            find.byKey(const ValueKey<String>('home-top-arc-dial')),
           );
           expect(
-            composeSem.getSemanticsData().hasAction(SemanticsAction.tap),
+            crownSem.getSemanticsData().hasAction(SemanticsAction.customAction),
             isTrue,
           );
 

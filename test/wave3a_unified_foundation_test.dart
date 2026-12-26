@@ -1131,9 +1131,13 @@ void main() {
           findsNothing,
         );
 
-        // Open Settings -> verify Interface Mode toggle and Runtime & Advanced.
+        // Open Settings via Home Settings Constellation -> verify Interface Mode & Runtime & Advanced.
         await tester.tap(
-          find.byKey(const ValueKey<String>('home-settings-button')),
+          find.byKey(const ValueKey<String>('home-top-arc-dial')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('home-buoy-settings')),
         );
         await tester.pumpAndSettle();
         expect(find.byType(SettingsScreen), findsOneWidget);
