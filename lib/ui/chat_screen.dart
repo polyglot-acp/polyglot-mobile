@@ -80,6 +80,7 @@ final class _ChatScreenState extends State<ChatScreen>
   final ScrollController _scrollController = ScrollController();
   final FocusNode _composerFocusNode = FocusNode();
   final GlobalKey _stackKey = GlobalKey();
+  final GlobalKey<SkyIslandSoloComposerState> _composerKey = GlobalKey();
   final ValueNotifier<bool> _queueDropArmed = ValueNotifier<bool>(false);
   final ValueNotifier<bool> _settingsOpenNotifier = ValueNotifier<bool>(false);
   final ValueNotifier<bool> _fleetDrawerOpenNotifier = ValueNotifier<bool>(
@@ -221,6 +222,7 @@ final class _ChatScreenState extends State<ChatScreen>
       _setNotifier(_fleetDrawerOpenNotifier, false);
       _setNotifier(_arcRecedeCanvas, false);
       _setNotifier(_atBottomNotifier, true);
+      _dismissComposerAttach();
       _setQueueDropArmed(false);
       _setNotifier(_optimisticConfigNotifier, const <String, String>{});
       if (!identical(oldWidget.controller, widget.controller)) {

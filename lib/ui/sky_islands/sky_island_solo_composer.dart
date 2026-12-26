@@ -153,7 +153,6 @@ final class SkyIslandSoloComposer extends StatefulWidget {
   State<SkyIslandSoloComposer> createState() => SkyIslandSoloComposerState();
 }
 
-@visibleForTesting
 final class SkyIslandSoloComposerState extends State<SkyIslandSoloComposer>
     with SingleTickerProviderStateMixin {
   final GlobalKey _islandKey = GlobalKey();
@@ -180,6 +179,7 @@ final class SkyIslandSoloComposerState extends State<SkyIslandSoloComposer>
   SoloComposerHandsFreeAction _lastHandsFreeAction =
       SoloComposerHandsFreeAction.none;
   bool _draftLiftedThisGesture = false;
+  bool _attachCloseHapticFired = false;
   bool _downStartedOnRim = false;
   bool _hasTextDraft = false;
   Offset _reboundFrom = Offset.zero;
@@ -316,12 +316,22 @@ final class SkyIslandSoloComposerState extends State<SkyIslandSoloComposer>
     super.dispose();
   }
 
+  /// Dismisses the open attachment micro-constellation without rebuilding
+  /// parent layout trees.
+  void closeAttachConstellation() => _closeAttachConstellation();
+
   void _closeAttachConstellation() {
     if (_attachOpenNotifier.value) {
       _attachOpenNotifier.value = false;
     }
     if (_hoveredAttachNotifier.value != null) {
       _hoveredAttachNotifier.value = null;
+    }
+    if (_axis == SoloComposerAxis.rightCloseAttach ||
+        _axis == SoloComposerAxis.downCloseAttach) {
+      _axis = SoloComposerAxis.none;
+      _attachCloseHapticFired = false;
+      _springPoseBackToIdle();
     }
   }
 
@@ -471,128 +481,115 @@ final class SkyIslandSoloComposerState extends State<SkyIslandSoloComposer>
                     top: SkyIslandTokens.spaceMd,
                     bottom: bottomInset + SkyIslandTokens.spaceSm,
                   ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                  child: Stack(
+                    clipBehavior: Clip.none,
                     children: [
-                      for (final slot in widget.topAccessorySlots) slot,
-                      ValueListenableBuilder<bool>(
-                        valueListenable: _attachOpenNotifier,
-                        builder: (context, attachOpen, _) {
-                          if (!attachOpen || isRecording) {
-                            return const SizedBox.shrink();
-                          }
-                          return SkyIslandAttachConstellation(
-                            shardKeys: _shardKeys,
-                            hoveredIndexListenable: _hoveredAttachNotifier,
-                            accentColor: activeAccent,
-                            onSelect: (source) {
-                              _closeAttachConstellation();
-                              widget.onPickAttachmentSource(source);
-                            },
-                          );
-                        },
-                      ),
-                      Stack(
-                        clipBehavior: Clip.none,
+                      Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Column(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              if (widget.stagedVoiceClip != null &&
-                                  !isRecording)
-                                Padding(
-                                  padding: const EdgeInsets.fromLTRB(
-                                    SkyIslandTokens.composerHorizontalMargin,
-                                    0.0,
-                                    SkyIslandTokens.composerHorizontalMargin,
-                                    SkyIslandTokens.spaceXs,
-                                  ),
-                                  child: SkyIslandStagedVoiceChip(
-                                    clip: widget.stagedVoiceClip!,
-                                    accentColor: modeAccent,
-                                    playbackListenable:
-                                        widget.voicePlaybackListenable,
-                                    onTogglePlay:
-                                        widget.onToggleStagedVoicePlay ?? () {},
-                                    onRemove:
-                                        widget.onRemoveStagedVoiceClip ?? () {},
-                                  ),
-                                ),
-                              if (widget.attachmentStripSlot != null &&
-                                  !isRecording)
-                                Padding(
-                                  padding: const EdgeInsets.fromLTRB(
-                                    SkyIslandTokens.composerHorizontalMargin,
-                                    0.0,
-                                    SkyIslandTokens.composerHorizontalMargin,
-                                    SkyIslandTokens.spaceXs,
-                                  ),
-                                  child: widget.attachmentStripSlot!,
-                                ),
-                              Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal:
-                                      SkyIslandTokens.composerHorizontalMargin,
-                                ),
-                                child: Row(
-                                  crossAxisAlignment: CrossAxisAlignment.end,
-                                  children: [
-                                    Expanded(
-                                      child: _buildLoneIsland(
-                                        palette: palette,
-                                        activeAccent: activeAccent,
-                                        recordingAccent: recordingAccent,
-                                        islandRadius: islandRadius,
-                                        baseEngaged: baseEngaged,
-                                        isRecording: isRecording,
-                                        isHandsFree: isHandsFree,
-                                        rms: rms,
-                                        mode: mode,
-                                        disableAnimations: disableAnimations,
-                                        innerContent: innerContent,
-                                      ),
-                                    ),
-                                    SkyIslandStopPebble(
-                                      visible: showStopPebble,
-                                      onStop: widget.onStop,
-                                    ),
-                                    if (!isRecording &&
-                                        !widget.inShellMode &&
-                                        !widget.inSideBranch &&
-                                        widget.singularitySlot != null)
-                                      widget.singularitySlot!,
-                                  ],
-                                ),
-                              ),
-                            ],
+                          for (final slot in widget.topAccessorySlots) slot,
+                          ValueListenableBuilder<bool>(
+                            valueListenable: _attachOpenNotifier,
+                            builder: (context, attachOpen, _) {
+                              if (!attachOpen || isRecording) {
+                                return const SizedBox.shrink();
+                              }
+                              return SkyIslandAttachConstellation(
+                                shardKeys: _shardKeys,
+                                hoveredIndexListenable: _hoveredAttachNotifier,
+                                accentColor: activeAccent,
+                                onSelect: (source) {
+                                  _closeAttachConstellation();
+                                  widget.onPickAttachmentSource(source);
+                                },
+                              );
+                            },
                           ),
-                          Positioned(
-                            left: SkyIslandTokens.composerHorizontalMargin,
-                            right: showStopPebble
-                                ? SkyIslandTokens.composerHorizontalMargin +
-                                      SkyIslandTokens
-                                          .composerStopPebbleHitTarget +
-                                      SkyIslandTokens.spaceSm
-                                : SkyIslandTokens.composerHorizontalMargin,
-                            top: -SkyIslandTokens.spaceXl,
-                            child: IgnorePointer(
-                              child:
-                                  ValueListenableBuilder<
-                                    SoloComposerGesturePose
-                                  >(
-                                    valueListenable: _poseNotifier,
-                                    builder: (context, pose, _) =>
-                                        _buildCompassCue(
-                                          pose: pose,
-                                          palette: palette,
-                                          activeAccent: activeAccent,
-                                        ),
+                          if (widget.stagedVoiceClip != null && !isRecording)
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(
+                                SkyIslandTokens.composerHorizontalMargin,
+                                0.0,
+                                SkyIslandTokens.composerHorizontalMargin,
+                                SkyIslandTokens.spaceXs,
+                              ),
+                              child: SkyIslandStagedVoiceChip(
+                                clip: widget.stagedVoiceClip!,
+                                accentColor: modeAccent,
+                                playbackListenable:
+                                    widget.voicePlaybackListenable,
+                                onTogglePlay:
+                                    widget.onToggleStagedVoicePlay ?? () {},
+                                onRemove:
+                                    widget.onRemoveStagedVoiceClip ?? () {},
+                              ),
+                            ),
+                          if (widget.attachmentStripSlot != null &&
+                              !isRecording)
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(
+                                SkyIslandTokens.composerHorizontalMargin,
+                                0.0,
+                                SkyIslandTokens.composerHorizontalMargin,
+                                SkyIslandTokens.spaceXs,
+                              ),
+                              child: widget.attachmentStripSlot!,
+                            ),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal:
+                                  SkyIslandTokens.composerHorizontalMargin,
+                            ),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: [
+                                Expanded(
+                                  child: _buildLoneIsland(
+                                    palette: palette,
+                                    activeAccent: activeAccent,
+                                    recordingAccent: recordingAccent,
+                                    islandRadius: islandRadius,
+                                    baseEngaged: baseEngaged,
+                                    isRecording: isRecording,
+                                    isHandsFree: isHandsFree,
+                                    rms: rms,
+                                    mode: mode,
+                                    disableAnimations: disableAnimations,
+                                    innerContent: innerContent,
                                   ),
+                                ),
+                                SkyIslandStopPebble(
+                                  visible: showStopPebble,
+                                  onStop: widget.onStop,
+                                ),
+                                if (!isRecording &&
+                                    !widget.inShellMode &&
+                                    !widget.inSideBranch &&
+                                    widget.singularitySlot != null)
+                                  widget.singularitySlot!,
+                              ],
                             ),
                           ),
                         ],
+                      ),
+                      Positioned(
+                        left: SkyIslandTokens.composerHorizontalMargin,
+                        right: SkyIslandTokens.composerHorizontalMargin,
+                        top: -(SkyIslandTokens.spaceXl +
+                            SkyIslandTokens.spaceSm),
+                        child: IgnorePointer(
+                          child:
+                              ValueListenableBuilder<SoloComposerGesturePose>(
+                                valueListenable: _poseNotifier,
+                                builder: (context, pose, _) =>
+                                    _buildCompassCue(
+                                      pose: pose,
+                                      palette: palette,
+                                      activeAccent: activeAccent,
+                                    ),
+                              ),
+                        ),
                       ),
                     ],
                   ),

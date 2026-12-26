@@ -23,8 +23,10 @@ enum SoloComposerMode {
 enum SoloComposerAxis {
   none,
   rightSend,
+  rightCloseAttach,
   leftAttach,
   upDraftLift,
+  downCloseAttach,
   voiceHold,
   handsFreeDrag,
 }
@@ -159,12 +161,17 @@ abstract final class SoloComposerCompassSolver {
     required bool allowRight,
     required bool allowLeft,
     required bool allowUp,
+    bool allowRightCloseAttach = false,
+    bool allowDownCloseAttach = false,
   }) {
     final absX = delta.dx.abs();
     final absY = delta.dy.abs();
     if (absX >= SkyIslandTokens.composerSwipeEngagePx &&
         absX > SkyIslandTokens.composerSwipeHorizontalRatio * absY) {
-      if (delta.dx > 0.0 && allowRight) return SoloComposerAxis.rightSend;
+      if (delta.dx > 0.0) {
+        if (allowRightCloseAttach) return SoloComposerAxis.rightCloseAttach;
+        if (allowRight) return SoloComposerAxis.rightSend;
+      }
       if (delta.dx < 0.0 && allowLeft) return SoloComposerAxis.leftAttach;
       return SoloComposerAxis.none;
     }
@@ -172,6 +179,11 @@ abstract final class SoloComposerCompassSolver {
         delta.dy <= -SkyIslandTokens.composerSwipeEngagePx &&
         absY > SkyIslandTokens.composerSwipeUpRatio * absX) {
       return SoloComposerAxis.upDraftLift;
+    }
+    if (allowDownCloseAttach &&
+        delta.dy >= SkyIslandTokens.composerSwipeEngagePx &&
+        absY > SkyIslandTokens.composerSwipeUpRatio * absX) {
+      return SoloComposerAxis.downCloseAttach;
     }
     return SoloComposerAxis.none;
   }
@@ -265,6 +277,40 @@ abstract final class SoloComposerCompassSolver {
       translateX: tx,
       attachProgress: progress,
       hoveredAttachIndex: hoveredAttachIndex,
+    );
+  }
+
+  /// Evaluates rightward inverse swipe to dismiss the open attachment
+  /// constellation when the composer text is empty.
+  static SoloComposerGesturePose evaluateRightCloseAttach({
+    required double rawDx,
+  }) {
+    final pull = math.max(0.0, rawDx);
+    final progress = (pull / SkyIslandTokens.composerAttachThresholdPx).clamp(
+      0.0,
+      1.0,
+    );
+    return SoloComposerGesturePose(
+      axis: SoloComposerAxis.rightCloseAttach,
+      translateX: math.min(pull * 0.36, 20.0),
+      attachProgress: progress,
+    );
+  }
+
+  /// Evaluates downward inverse swipe to dismiss the open attachment
+  /// constellation.
+  static SoloComposerGesturePose evaluateDownCloseAttach({
+    required double rawDy,
+  }) {
+    final pull = math.max(0.0, rawDy);
+    final progress = (pull / SkyIslandTokens.composerAttachThresholdPx).clamp(
+      0.0,
+      1.0,
+    );
+    return SoloComposerGesturePose(
+      axis: SoloComposerAxis.downCloseAttach,
+      translateY: math.min(pull * 0.36, 18.0),
+      attachProgress: progress,
     );
   }
 

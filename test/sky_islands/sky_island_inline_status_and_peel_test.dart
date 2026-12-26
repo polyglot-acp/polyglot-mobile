@@ -12,6 +12,7 @@ import 'package:polyglot_mobile/state/pda_voice_store.dart';
 import 'package:polyglot_mobile/state/singularity_workspace_controller.dart';
 import 'package:polyglot_mobile/ui/chat_screen.dart';
 import 'package:polyglot_mobile/ui/nodes_sessions_screen.dart';
+import 'package:polyglot_mobile/ui/sky_islands/sky_island_solo_composer.dart';
 import 'package:polyglot_mobile/ui/sky_islands/sky_island_surface.dart';
 import 'package:polyglot_mobile/ui/sky_islands/sky_island_tokens.dart';
 import 'package:polyglot_mobile/ui/widgets/chat_floating_header.dart';
@@ -755,6 +756,265 @@ void main() {
           tester.renderObject<RenderParagraph>(title24Finder).didExceedMaxLines,
           isFalse,
         );
+        expect(tester.takeException(), isNull);
+      },
+    );
+  });
+
+  group('Backed compass cue pill & symmetric attach constellation close', () {
+    testWidgets(
+      'Chat compass cues render inside a backed 0.92-alpha micro-capsule pill across SEND, QUEUE, STEER, and LIFT DRAFT',
+      (tester) async {
+        useNarrowPhoneViewport(tester);
+        const sessionId = 'sess-compass-cue-pill';
+        final rig = await _createRig();
+        addTearDown(() => _disposeRig(rig));
+        rig.controller.mirrorStore.handleSessionSnapshot(
+          wireSnapshotEnvelope(
+            nodeId: kLocalPhoneNodeId,
+            sessionId: sessionId,
+            seq: 1,
+            title: 'Compass Cue Check',
+            status: 'idle',
+            entries: <Map<String, Object?>>[
+              wireUserEntry(id: 'u-1', text: 'Check cue readability'),
+              wireAssistantEntry(
+                id: 'a-1',
+                text: 'Dense paragraph behind the composer cue zone.',
+              ),
+            ],
+          ),
+        );
+
+        await tester.pumpWidget(
+          _wrapApp(
+            home: ChatScreen(
+              controller: rig.controller,
+              nodeId: kLocalPhoneNodeId,
+              sessionId: sessionId,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final textFieldFinder = find.byKey(
+          const ValueKey<String>('solo-composer-text-field'),
+        );
+        await tester.enterText(textFieldFinder, 'Draft message for cue test');
+        await tester.pump();
+
+        final listenerFinder = find.byKey(
+          const ValueKey<String>('solo-composer-gesture-listener'),
+        );
+        final pillFinder = find.byKey(
+          const ValueKey<String>('solo-composer-compass-cue-pill'),
+        );
+
+        void verifyBackedPill(String expectedText) {
+          expect(pillFinder, findsOneWidget);
+          final pill = tester.widget<DecoratedBox>(pillFinder);
+          final decoration = pill.decoration as BoxDecoration;
+          expect(decoration.color!.a, closeTo(0.92, 0.01));
+          expect(decoration.borderRadius, BorderRadius.circular(999.0));
+          final border = decoration.border! as Border;
+          expect(border.top.width, 0.75);
+          expect(decoration.boxShadow, isNotEmpty);
+          final padding = tester.widget<Padding>(
+            find.descendant(of: pillFinder, matching: find.byType(Padding)),
+          );
+          expect(
+            padding.padding,
+            const EdgeInsets.symmetric(horizontal: 10.0, vertical: 4.0),
+          );
+          expect(
+            find.descendant(of: pillFinder, matching: find.text(expectedText)),
+            findsOneWidget,
+          );
+        }
+
+        // 1. Idle rightward drag -> backed 'SEND →' micro-capsule pill.
+        final sendDrag = await tester.startGesture(
+          tester.getCenter(listenerFinder),
+        );
+        await sendDrag.moveBy(const Offset(62.0, 0.0));
+        await tester.pump();
+        verifyBackedPill('SEND →');
+        await sendDrag.cancel();
+        await tester.pumpAndSettle();
+
+        // 2. Running rightward drag -> 'QUEUE →', deeper drag -> 'STEER ⚡'.
+        rig.controller.mirrorStore.handleSessionSnapshot(
+          wireSnapshotEnvelope(
+            nodeId: kLocalPhoneNodeId,
+            sessionId: sessionId,
+            seq: 2,
+            title: 'Compass Cue Check',
+            status: 'running',
+            entries: <Map<String, Object?>>[
+              wireUserEntry(id: 'u-1', text: 'Check cue readability'),
+            ],
+          ),
+        );
+        await tester.pump();
+        final steerDrag = await tester.startGesture(
+          tester.getCenter(listenerFinder),
+        );
+        await steerDrag.moveBy(const Offset(62.0, 0.0));
+        await tester.pump();
+        verifyBackedPill('QUEUE →');
+        await steerDrag.moveBy(const Offset(115.0, 0.0));
+        await tester.pump();
+        verifyBackedPill('STEER ⚡');
+        await steerDrag.cancel();
+        await tester.pump(const Duration(milliseconds: 250));
+
+        // 3. Upward draft lift drag -> backed '↑ LIFT DRAFT' micro-capsule pill.
+        final liftDrag = await tester.startGesture(
+          tester.getCenter(listenerFinder),
+        );
+        await liftDrag.moveBy(const Offset(0.0, -24.0));
+        await tester.pump();
+        verifyBackedPill('↑ LIFT DRAFT');
+        await liftDrag.cancel();
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'Open Attach Constellation closes symmetrically on right swipe (empty), down swipe, timeline tap, and timeline scroll',
+      (tester) async {
+        useNarrowPhoneViewport(tester);
+        const sessionId = 'sess-attach-inverse-close';
+        final entries = <Map<String, Object?>>[
+          for (var i = 0; i < 18; i++) ...[
+            wireUserEntry(id: 'u-$i', text: 'Turn #$i'),
+            wireAssistantEntry(id: 'a-$i', text: 'Scrollable response #$i.'),
+          ],
+        ];
+        final rig = await _createRig();
+        addTearDown(() => _disposeRig(rig));
+        rig.controller.mirrorStore.handleSessionSnapshot(
+          wireSnapshotEnvelope(
+            nodeId: kLocalPhoneNodeId,
+            sessionId: sessionId,
+            seq: 1,
+            title: 'Attach Inverse Close',
+            status: 'idle',
+            entries: entries,
+          ),
+        );
+        await tester.pumpWidget(
+          _wrapApp(
+            home: ChatScreen(
+              controller: rig.controller,
+              nodeId: kLocalPhoneNodeId,
+              sessionId: sessionId,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final composerFinder = find.byType(SkyIslandSoloComposer);
+        final listenerFinder = find.byKey(
+          const ValueKey<String>('solo-composer-gesture-listener'),
+        );
+        final attachFinder = find.byType(SkyIslandAttachConstellation);
+        final pillFinder = find.byKey(
+          const ValueKey<String>('solo-composer-compass-cue-pill'),
+        );
+        SkyIslandSoloComposerState composerState() =>
+            tester.state<SkyIslandSoloComposerState>(composerFinder);
+
+        Future<void> openAttachConstellation() async {
+          final g = await tester.startGesture(tester.getCenter(listenerFinder));
+          await g.moveBy(const Offset(-56.0, 0.0));
+          await tester.pump();
+          await g.up();
+          await tester.pumpAndSettle();
+          expect(composerState().isAttachConstellationOpenForTesting, isTrue);
+          expect(attachFinder, findsOneWidget);
+        }
+
+        // 1. Swipe Right (→) when text is empty -> shows backed cue pill ABOVE attach
+        // shards (zero overlap) and closes cleanly on release.
+        await openAttachConstellation();
+        final rightClose = await tester.startGesture(
+          tester.getCenter(listenerFinder),
+        );
+        await rightClose.moveBy(const Offset(56.0, 0.0));
+        await tester.pump();
+        expect(
+          find.descendant(of: pillFinder, matching: find.text('CLOSE ATTACH →')),
+          findsOneWidget,
+        );
+        expect(
+          tester.getRect(pillFinder).bottom,
+          lessThanOrEqualTo(tester.getRect(attachFinder).top + 1.0),
+        );
+        await rightClose.up();
+        await tester.pumpAndSettle();
+        expect(composerState().isAttachConstellationOpenForTesting, isFalse);
+        expect(attachFinder, findsNothing);
+
+        // 2. Swipe Down (↓) on composer (empty & non-empty draft) -> shows backed cue
+        // pill ABOVE attach shards and closes cleanly without sending.
+        await openAttachConstellation();
+        final downClose = await tester.startGesture(
+          tester.getCenter(listenerFinder),
+        );
+        await downClose.moveBy(const Offset(0.0, 56.0));
+        await tester.pump();
+        expect(
+          find.descendant(of: pillFinder, matching: find.text('↓ CLOSE ATTACH')),
+          findsOneWidget,
+        );
+        expect(
+          tester.getRect(pillFinder).bottom,
+          lessThanOrEqualTo(tester.getRect(attachFinder).top + 1.0),
+        );
+        await downClose.up();
+        await tester.pumpAndSettle();
+        expect(composerState().isAttachConstellationOpenForTesting, isFalse);
+        expect(attachFinder, findsNothing);
+
+        // With non-empty draft: down-swipe still closes attach while right-swipe sends.
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('solo-composer-text-field')),
+          'Keep draft text',
+        );
+        await tester.pump();
+        await openAttachConstellation();
+        final downDraftClose = await tester.startGesture(
+          tester.getCenter(listenerFinder),
+        );
+        await downDraftClose.moveBy(const Offset(0.0, 56.0));
+        await tester.pump();
+        expect(
+          find.descendant(of: pillFinder, matching: find.text('↓ CLOSE ATTACH')),
+          findsOneWidget,
+        );
+        await downDraftClose.up();
+        await tester.pumpAndSettle();
+        expect(composerState().isAttachConstellationOpenForTesting, isFalse);
+
+        // 3. Tap on chat timeline outside composer -> closes cleanly.
+        await openAttachConstellation();
+        await tester.tapAt(const Offset(180.0, 260.0));
+        await tester.pumpAndSettle();
+        expect(composerState().isAttachConstellationOpenForTesting, isFalse);
+        expect(attachFinder, findsNothing);
+
+        // 4. Starting to scroll timeline -> closes immediately on scroll tick.
+        await openAttachConstellation();
+        tester
+            .state<ScrollableState>(find.byType(Scrollable).first)
+            .position
+            .jumpTo(140.0);
+        await tester.pump();
+        expect(composerState().isAttachConstellationOpenForTesting, isFalse);
+        expect(attachFinder, findsNothing);
+        await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
       },
     );

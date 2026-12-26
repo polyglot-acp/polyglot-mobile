@@ -38,6 +38,7 @@ extension _SkyIslandSoloComposerGestures on SkyIslandSoloComposerState {
     _lastSendStage = SoloComposerSendStage.none;
     _lastHandsFreeAction = SoloComposerHandsFreeAction.none;
     _draftLiftedThisGesture = false;
+    _attachCloseHapticFired = false;
     _downStartedOnRim = false;
     _voiceHoldTimer?.cancel();
     _steerSecondHapticTimer?.cancel();
@@ -127,9 +128,12 @@ extension _SkyIslandSoloComposerGestures on SkyIslandSoloComposerState {
 
     // 3. Lock 4-way compass direction once displacement passes engage threshold.
     if (_axis == SoloComposerAxis.none) {
+      final attachOpen = _attachOpenNotifier.value;
       final allowHorizontal = SoloComposerCompassSolver.canStartHorizontalSwipe(
         widget.textController.selection,
       );
+      final allowRightCloseAttach =
+          allowHorizontal && attachOpen && !_hasTextDraft && !widget.isSending;
       final allowRight =
           allowHorizontal && _hasSendableContent && !widget.isSending;
       final allowLeft =
@@ -145,11 +149,17 @@ extension _SkyIslandSoloComposerGestures on SkyIslandSoloComposerState {
             maxScrollExtent: _textMaxScrollExtent,
             startedOnRim: _downStartedOnRim,
           );
+      final allowDownCloseAttach =
+          attachOpen &&
+          !widget.isSending &&
+          (!_hasTextDraft || _textMaxScrollExtent <= 0.5 || _downStartedOnRim);
       _axis = SoloComposerCompassSolver.resolveDirection(
         delta,
         allowRight: allowRight,
         allowLeft: allowLeft,
         allowUp: allowUp,
+        allowRightCloseAttach: allowRightCloseAttach,
+        allowDownCloseAttach: allowDownCloseAttach,
       );
       if (_axis == SoloComposerAxis.rightSend ||
           _axis == SoloComposerAxis.upDraftLift) {
@@ -207,6 +217,26 @@ extension _SkyIslandSoloComposerGestures on SkyIslandSoloComposerState {
           hoveredAttachIndex: hovered,
         );
 
+      case SoloComposerAxis.rightCloseAttach:
+        final pose = SoloComposerCompassSolver.evaluateRightCloseAttach(
+          rawDx: delta.dx,
+        );
+        if (pose.attachProgress >= 1.0 && !_attachCloseHapticFired) {
+          _attachCloseHapticFired = true;
+          unawaited(HapticFeedback.selectionClick());
+        }
+        _poseNotifier.value = pose;
+
+      case SoloComposerAxis.downCloseAttach:
+        final pose = SoloComposerCompassSolver.evaluateDownCloseAttach(
+          rawDy: delta.dy,
+        );
+        if (pose.attachProgress >= 1.0 && !_attachCloseHapticFired) {
+          _attachCloseHapticFired = true;
+          unawaited(HapticFeedback.selectionClick());
+        }
+        _poseNotifier.value = pose;
+
       case SoloComposerAxis.upDraftLift:
         if (_draftLiftedThisGesture) return;
         final pose = SoloComposerCompassSolver.evaluateUpDraftLift(
@@ -240,6 +270,7 @@ extension _SkyIslandSoloComposerGestures on SkyIslandSoloComposerState {
     _axis = SoloComposerAxis.none;
     _lastSendStage = SoloComposerSendStage.none;
     _lastHandsFreeAction = SoloComposerHandsFreeAction.none;
+    _attachCloseHapticFired = false;
 
     if (committedAxis == SoloComposerAxis.voiceHold) {
       widget.onVoicePointerUp(event);
@@ -298,6 +329,15 @@ extension _SkyIslandSoloComposerGestures on SkyIslandSoloComposerState {
       return;
     }
 
+    if (committedAxis == SoloComposerAxis.rightCloseAttach ||
+        committedAxis == SoloComposerAxis.downCloseAttach) {
+      _springPoseBackToIdle();
+      if (committedPose.attachProgress >= 1.0) {
+        _closeAttachConstellation();
+      }
+      return;
+    }
+
     if (committedAxis == SoloComposerAxis.upDraftLift) {
       final wasLifted = _draftLiftedThisGesture;
       _draftLiftedThisGesture = false;
@@ -330,6 +370,7 @@ extension _SkyIslandSoloComposerGestures on SkyIslandSoloComposerState {
     _activePointerId = null;
     _axis = SoloComposerAxis.none;
     _draftLiftedThisGesture = false;
+    _attachCloseHapticFired = false;
     _lastSendStage = SoloComposerSendStage.none;
     _lastHandsFreeAction = SoloComposerHandsFreeAction.none;
     _hoveredAttachNotifier.value = null;
@@ -539,6 +580,14 @@ extension _SkyIslandSoloComposerGestures on SkyIslandSoloComposerState {
         label = _canQueueOrSteer ? 'QUEUE →' : 'SEND →';
         color = palette.inkSecondary;
       }
+    } else if (pose.axis == SoloComposerAxis.rightCloseAttach &&
+        pose.attachProgress > 0.20) {
+      label = 'CLOSE ATTACH →';
+      color = palette.inkSecondary;
+    } else if (pose.axis == SoloComposerAxis.downCloseAttach &&
+        pose.attachProgress > 0.20) {
+      label = '↓ CLOSE ATTACH';
+      color = palette.inkSecondary;
     } else if (pose.axis == SoloComposerAxis.upDraftLift &&
         pose.draftLiftProgress > 0.20) {
       label = '↑ LIFT DRAFT';
@@ -565,15 +614,43 @@ extension _SkyIslandSoloComposerGestures on SkyIslandSoloComposerState {
             ? const ValueKey<String>('composer-magnetic-lip-hint')
             : const ValueKey<String>('solo-composer-compass-cue'),
         padding: const EdgeInsets.only(bottom: SkyIslandTokens.spaceXs),
-        child: Text(
-          label,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: SkyIslandTokens.monoStyle(
-            color,
-            size: SkyIslandTokens.textMicro,
-            weight: FontWeight.w700,
-            letterSpacing: SkyIslandTokens.letterSpacingArmed,
+        child: DecoratedBox(
+          key: const ValueKey<String>('solo-composer-compass-cue-pill'),
+          decoration: BoxDecoration(
+            color: palette.surfaceBase.withValues(
+              alpha: SkyIslandTokens.surfaceOpacityElevated,
+            ),
+            borderRadius: BorderRadius.circular(
+              SkyIslandTokens.composerPillRadius,
+            ),
+            border: Border.all(
+              color: palette.hairline,
+              width: SkyIslandTokens.lightGlassHairlineWidth,
+            ),
+            boxShadow: <BoxShadow>[
+              BoxShadow(
+                color: palette.shadowColor.withValues(alpha: 0.08),
+                blurRadius: SkyIslandTokens.spaceSm,
+                offset: const Offset(0.0, 2.0),
+              ),
+            ],
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: 10.0,
+              vertical: 4.0,
+            ),
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: SkyIslandTokens.monoStyle(
+                color,
+                size: SkyIslandTokens.textMicro,
+                weight: FontWeight.w700,
+                letterSpacing: SkyIslandTokens.letterSpacingArmed,
+              ),
+            ),
           ),
         ),
       ),
@@ -617,6 +694,11 @@ final class _SoloComposerDynamicRimPainter extends CustomPainter {
         rimColor = accentColor;
         strength = SkyIslandTokens.alphaSecondaryLabel;
       }
+    } else if ((pose.axis == SoloComposerAxis.rightCloseAttach ||
+            pose.axis == SoloComposerAxis.downCloseAttach) &&
+        pose.attachProgress > 0.15) {
+      rimColor = accentColor;
+      strength = pose.attachProgress * SkyIslandTokens.alphaSecondaryLabel;
     } else if (pose.axis == SoloComposerAxis.voiceHold &&
         pose.voiceCancelProgress > 0.15) {
       rimColor = palette.dangerAccent;
