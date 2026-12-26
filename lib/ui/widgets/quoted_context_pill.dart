@@ -20,6 +20,7 @@ final class QuotedContextPill extends StatefulWidget {
     required this.isRoomMode,
     required this.roomStyle,
     this.onDismiss,
+    this.allowVerticalScrollCoexistence = false,
   });
 
   final List<QuotedPromptSegment> segments;
@@ -29,6 +30,10 @@ final class QuotedContextPill extends StatefulWidget {
   /// Optional dismiss callback used when rendered as a pending quote inside
   /// the composer dock.
   final VoidCallback? onDismiss;
+
+  /// Enables horizontal-only tear-off so vertical scrolling inside a stacked
+  /// pre-composer tray stays orthogonal to chip dismissal.
+  final bool allowVerticalScrollCoexistence;
 
   @override
   State<QuotedContextPill> createState() => _QuotedContextPillState();
@@ -252,6 +257,7 @@ final class _QuotedContextPillState extends State<QuotedContextPill> {
       key: const ValueKey<String>('quoted-context-pill-tear-off'),
       onDismiss: widget.onDismiss,
       dismissSemanticLabel: 'Remove quoted context',
+      allowVerticalScrollCoexistence: widget.allowVerticalScrollCoexistence,
       borderRadius: 10.0,
       child: pill,
     );
@@ -314,6 +320,8 @@ final class _QuotedContextPillState extends State<QuotedContextPill> {
             key: const ValueKey<String>('quoted-context-pill-tear-off'),
             onDismiss: widget.onDismiss,
             dismissSemanticLabel: 'Remove quoted context',
+            allowVerticalScrollCoexistence:
+                widget.allowVerticalScrollCoexistence,
             borderRadius: 999.0,
             child: headerPill,
           )

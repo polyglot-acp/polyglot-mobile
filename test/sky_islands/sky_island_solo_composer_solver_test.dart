@@ -35,10 +35,10 @@ void main() {
         SkyIslandTokens.translucentChromeOpacity(Brightness.light, active: true),
         SkyIslandTokens.surfaceOpacityActiveLight,
       );
-      expect(SkyIslandTokens.composerRoomRadius, inInclusiveRange(22.0, 24.0));
-      expect(SkyIslandTokens.composerStudioRadius, inInclusiveRange(22.0, 24.0));
-      expect(SkyIslandTokens.radiusStudioRest, inInclusiveRange(20.0, 22.0));
-      expect(SkyIslandTokens.radiusRoomRest, inInclusiveRange(20.0, 22.0));
+      expect(SkyIslandTokens.composerRoomRadius, 24.0);
+      expect(SkyIslandTokens.composerStudioRadius, 18.0);
+      expect(SkyIslandTokens.radiusStudioRest, 18.0);
+      expect(SkyIslandTokens.radiusRoomRest, 24.0);
       expect(
         SkyIslandTokens.composerAcousticHaloMaxExpand,
         lessThanOrEqualTo(SkyIslandTokens.composerHorizontalMargin),

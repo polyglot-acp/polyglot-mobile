@@ -462,6 +462,9 @@ final class SkyIslandTopArcDialState extends State<SkyIslandTopArcDial>
           final settingsReveal = pose?.settingsPreviewReveal ?? 0.0;
           final morphIntensity = pose?.morphIntensity ?? 0.0;
 
+          final restingBase = palette.frostedIslandBase(
+            isRoomMode: !widget.isStudioMode,
+          );
           final Color bodySurface;
           if (pose != null) {
             final modeSurface = Color.lerp(
@@ -475,10 +478,9 @@ final class SkyIslandTopArcDialState extends State<SkyIslandTopArcDial>
               pose.settingsWeight,
             )!;
             bodySurface =
-                Color.lerp(palette.surfaceBase, modeSurface, unfold) ??
-                palette.surfaceBase;
+                Color.lerp(restingBase, modeSurface, unfold) ?? restingBase;
           } else {
-            bodySurface = palette.surfaceBase;
+            bodySurface = restingBase;
           }
 
           final isStudioShape =

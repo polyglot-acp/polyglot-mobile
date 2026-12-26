@@ -337,7 +337,9 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen>
         ? (isRoomMode ? roomStyle.accentWarm : colors.statusOk)
         : colors.textMuted;
 
-    final headerTitle = roomStyle.text('home.title', fallback: 'Polyglot');
+    final headerTitle = isRoomMode
+        ? roomStyle.text('home.title', fallback: 'Polyglot')
+        : 'Polyglot';
     final activeDeviceLabel = effectiveDeviceFilter == kHomeDeviceFilterAll
         ? null
         : nodes

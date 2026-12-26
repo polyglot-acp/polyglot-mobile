@@ -42,21 +42,32 @@ final class PolyglotSurfaceTheme extends ThemeExtension<PolyglotSurfaceTheme> {
     modeBlend: 0.0,
   );
 
-  /// Cool aerospace engineering palette derived from [PolyglotColors].
-  factory PolyglotSurfaceTheme.studio(PolyglotColors colors) =>
-      PolyglotSurfaceTheme(
-        paperBackground: colors.bgCanvas,
-        cardSurface: colors.bgElevated,
-        slipSurface: colors.bgSubtle,
-        inkPrimary: colors.textPrimary,
-        inkSecondary: colors.textSecondary,
-        inkMuted: colors.textMuted,
-        hairlineBorder: colors.borderSubtle,
-        accent: colors.accentPrimary,
-        accentSecondary: colors.accentSecondary,
-        onAccent: colors.accentOnPrimary,
-        modeBlend: 1.0,
-      );
+  /// Cool architectural porcelain (Light) / deep obsidian-navy (Dark) Studio
+  /// palette with cobalt accent for unmistakable mode temperature separation.
+  factory PolyglotSurfaceTheme.studio(PolyglotColors colors) {
+    final isDark = colors.bgCanvas.computeLuminance() < 0.2;
+    return PolyglotSurfaceTheme(
+      paperBackground: isDark
+          ? const Color(0xFF0D1016)
+          : const Color(0xFFF2F5FA),
+      cardSurface: isDark
+          ? const Color(0xFF131822)
+          : const Color(0xFFF8FAFE),
+      slipSurface: isDark
+          ? const Color(0xFF181F2D)
+          : const Color(0xFFE7EDF6),
+      inkPrimary: colors.textPrimary,
+      inkSecondary: colors.textSecondary,
+      inkMuted: colors.textMuted,
+      hairlineBorder: colors.borderSubtle,
+      accent: isDark
+          ? const Color(0xFF78B2FF)
+          : const Color(0xFF2F63B8),
+      accentSecondary: colors.accentSecondary,
+      onAccent: colors.accentOnPrimary,
+      modeBlend: 1.0,
+    );
+  }
 
   /// Resolves the target surface palette for the current global UI mode.
   factory PolyglotSurfaceTheme.resolve({

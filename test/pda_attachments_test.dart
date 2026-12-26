@@ -415,7 +415,7 @@ void main() {
 
         await tester.drag(
           find.byKey(const ValueKey<String>('tear-off-attachment-img-local-1')),
-          const Offset(0, -64),
+          const Offset(72, 0),
         );
         await tester.pumpAndSettle();
         expect(
@@ -578,12 +578,12 @@ void main() {
         expect(capturedTransferId, isNotNull);
         expect(find.text('Uploading 55%'), findsOneWidget);
 
-        // Tearing off while uploading aborts the remote transfer cleanly.
+        // Tearing off horizontally while uploading aborts the remote transfer cleanly.
         await tester.drag(
           find.byKey(
             const ValueKey<String>('tear-off-attachment-pdf-remote-1'),
           ),
-          const Offset(0, -64),
+          const Offset(72, 0),
         );
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 220));
