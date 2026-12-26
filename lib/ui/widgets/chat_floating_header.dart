@@ -202,8 +202,7 @@ final class _ChatFloatingHeaderState extends State<ChatFloatingHeader> {
                 key: const ValueKey<String>('chat-top-arc-dial'),
                 isStudioMode: !widget.isRoomMode,
                 title: widget.title,
-                badgeText:
-                    widget.badgeText ?? (widget.isRoomMode ? 'ROOM' : 'STUDIO'),
+                badgeText: widget.badgeText,
                 settingsPreviewSummary: widget.settingsPreviewSummary,
                 onModeChanged: widget.onModeChanged,
                 onOpenSettings: widget.onOpenSettings,

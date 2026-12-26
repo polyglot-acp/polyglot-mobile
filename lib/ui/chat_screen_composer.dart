@@ -387,7 +387,7 @@ extension _ChatScreenComposer on _ChatScreenState {
         unawaited(_applyConfigOption(modeOption, targetValue));
       },
       onCompact: () {
-        _updateState(() => _settingsOpen = false);
+        _settingsOpenNotifier.value = false;
         unawaited(_handleCompact());
       },
       onDeleteSession: () => unawaited(_handleDeleteCurrentSession()),
@@ -428,7 +428,7 @@ extension _ChatScreenComposer on _ChatScreenState {
         ),
       ),
       originOffset: _settingsOriginOffset,
-      onClose: () => _updateState(() => _settingsOpen = false),
+      onClose: () => _settingsOpenNotifier.value = false,
     );
   }
 
@@ -448,7 +448,7 @@ extension _ChatScreenComposer on _ChatScreenState {
       sessionId: widget.sessionId,
       taskId: task.id,
     ),
-    onClose: () => _updateState(() => _fleetDrawerOpen = false),
+    onClose: () => _fleetDrawerOpenNotifier.value = false,
   );
 
   List<Widget> _buildTopAccessorySlots(
@@ -460,7 +460,7 @@ extension _ChatScreenComposer on _ChatScreenState {
     required bool Function(HubApprovalOutcome outcome) submitApproval,
     required PdaResolvedRunStatus resolvedStatus,
     required PdaSessionRuntimeState runtimeState,
-    required bool showFleetDrawer,
+    required bool overlaysAllowed,
     required bool showCompletionPopover,
     required List<PdaSlashSuggestion> slashSuggestions,
     required List<PdaAtSuggestion> atSuggestions,
@@ -500,19 +500,20 @@ extension _ChatScreenComposer on _ChatScreenState {
         ),
       ),
     if (pendingApprovals.isEmpty)
-      SkyFleetBuoy(
-        key: const ValueKey<String>('chat-sky-fleet-buoy-slot'),
-        runningCount: runtimeState.runningBackgroundTaskCount,
-        pulseEpoch: runtimeState.childCompletionPulseEpoch,
-        isDrawerOpen: showFleetDrawer,
-        onTap: () {
-          FocusScope.of(context).unfocus();
-          workspaceStage?.collapseOverlays();
-          _updateState(() {
-            _settingsOpen = false;
-            _fleetDrawerOpen = !_fleetDrawerOpen;
-          });
-        },
+      ValueListenableBuilder<bool>(
+        valueListenable: _fleetDrawerOpenNotifier,
+        builder: (context, fleetOpen, _) => SkyFleetBuoy(
+          key: const ValueKey<String>('chat-sky-fleet-buoy-slot'),
+          runningCount: runtimeState.runningBackgroundTaskCount,
+          pulseEpoch: runtimeState.childCompletionPulseEpoch,
+          isDrawerOpen: overlaysAllowed && fleetOpen,
+          onTap: () {
+            FocusScope.of(context).unfocus();
+            workspaceStage?.collapseOverlays();
+            _settingsOpenNotifier.value = false;
+            _fleetDrawerOpenNotifier.value = !_fleetDrawerOpenNotifier.value;
+          },
+        ),
       ),
     if (pendingApprovals.isEmpty && runtimeState.hasQueuedWork)
       Padding(

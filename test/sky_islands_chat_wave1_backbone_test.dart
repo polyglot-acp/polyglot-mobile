@@ -1086,13 +1086,19 @@ void main() {
               lessThanOrEqualTo(88.0),
             );
 
-            // 3. Model Fission: tap to fracture -> pick Gemini 4 Flash.
+            // 3. Model Fission: tap to fracture -> pick Gemini 4 Flash
+            // (formatted with double-line GEMINI kicker + 4 Flash title).
             final modelFission = find.byKey(
               const ValueKey<String>('settings-model-fission'),
             );
             await tester.tap(modelFission);
             await tester.pumpAndSettle();
-            await tester.tap(find.text('Gemini 4 Flash'));
+            expect(find.text('4 Flash'), findsOneWidget);
+            await tester.tap(
+              find.byKey(
+                const ValueKey<String>('sky-fission-shard-Gemini 4 Flash'),
+              ),
+            );
             await tester.pumpAndSettle();
             expect(
               rig.sent.any(
