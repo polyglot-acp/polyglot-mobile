@@ -673,5 +673,91 @@ void main() {
         expect(body['deleted'], 'sess-remote-del');
       },
     );
+
+    test(
+      'echoes canonical nodeId and nodeName across session portal MCP tools for remote and local hosts',
+      () async {
+        const remoteNodeId = 'dev_b037f6bd8293772c';
+        final delegate = FakeMcpDelegate(
+          allNodes: const <HubNodeInfo>[
+            HubNodeInfo(
+              nodeId: remoteNodeId,
+              name: 'Mac Studio',
+              kind: 'desktop',
+              online: true,
+              sessions: <HubRemoteSession>[], // Brand-new session NOT yet cached!
+            ),
+          ],
+        );
+
+        // Simulate a remote Desktop returning bare JSON with NO nodeId / nodeName.
+        delegate.remoteMcpHandler = (nodeId, toolName, args, callerSid) async {
+          return PdaMcpToolResult.ok(<String, Object?>{
+            'ok': true,
+            'session': <String, Object?>{
+              'id': 'session-brand-new-01',
+              'title': 'Remote Worker',
+            },
+          });
+        };
+
+        final server = PdaMcpServer(delegate: delegate);
+        await server.ensureStarted();
+        addTearDown(server.close);
+
+        for (final tool in const <String>[
+          'polyglot_create_session',
+          'polyglot_send_to_session',
+          'polyglot_read_session',
+          'polyglot_read_session_diffs',
+        ]) {
+          final res = await _postJson(
+            Uri.parse('http://127.0.0.1:${server.port}/mcp'),
+            authHeader: 'Bearer ${server.authTokenForTesting}',
+            payload: <String, Object?>{
+              'jsonrpc': '2.0',
+              'id': 95,
+              'method': 'tools/call',
+              'params': <String, Object?>{
+                'name': tool,
+                'arguments': <String, Object?>{
+                  'nodeId': remoteNodeId,
+                  'id': 'session-brand-new-01',
+                  'prompt': 'run check',
+                },
+              },
+            },
+          );
+          expect(res.statusCode, HttpStatus.ok, reason: tool);
+          final body = _decodeToolResultJson(res.body);
+          expect(body['ok'], isTrue, reason: tool);
+          expect(body['nodeId'], remoteNodeId, reason: tool);
+          expect(body['nodeName'], 'Mac Studio', reason: tool);
+          expect(
+            (body['session']! as Map<Object?, Object?>)['nodeId'],
+            remoteNodeId,
+            reason: tool,
+          );
+        }
+
+        // Local phone create_session also echoes local nodeId & nodeName.
+        final localCreate = await _postJson(
+          Uri.parse('http://127.0.0.1:${server.port}/mcp'),
+          authHeader: 'Bearer ${server.authTokenForTesting}',
+          payload: const <String, Object?>{
+            'jsonrpc': '2.0',
+            'id': 96,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'polyglot_create_session',
+              'arguments': <String, Object?>{'title': 'Phone Local'},
+            },
+          },
+        );
+        final localBody = _decodeToolResultJson(localCreate.body);
+        expect(localBody['nodeId'], kLocalPhoneNodeId);
+        expect(localBody['nodeName'], delegate.localDeviceName);
+      },
+    );
   });
 }

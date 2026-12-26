@@ -3,6 +3,66 @@ part of 'pda_mcp_server.dart';
 /// Local session CRUD, transcript reading, search, diff, prompt dispatch,
 /// and payload serialization helpers for [PdaMcpServer].
 extension _PdaMcpSessionHandlers on PdaMcpServer {
+  static const Set<String> _kSessionNodeEchoTools = <String>{
+    'polyglot_create_session',
+    'polyglot_send_to_session',
+    'polyglot_read_session',
+    'polyglot_read_session_diffs',
+  };
+
+  String _resolveNodeName(String nodeId) {
+    if (nodeId == kLocalPhoneNodeId) {
+      final clean = delegate.localDeviceName.trim();
+      return clean.isNotEmpty ? clean : kLocalPhoneNodeName;
+    }
+    for (final node in delegate.allNodes) {
+      if (node.nodeId == nodeId && node.name.trim().isNotEmpty) {
+        return node.name.trim();
+      }
+    }
+    return '';
+  }
+
+  /// Stamps canonical `nodeId` (and `nodeName` when known) onto successful
+  /// session-portal MCP tool responses so `PolyglotToolPresenter` can always
+  /// build clickable portals for brand-new uncached remote sessions.
+  PdaMcpToolResult _withSessionNodeIdentity({
+    required String toolName,
+    required PdaMcpToolResult result,
+    required String nodeId,
+  }) {
+    if (!result.isSuccess || !_kSessionNodeEchoTools.contains(toolName)) {
+      return result;
+    }
+    final cleanNodeId = nodeId.trim();
+    final cleanNodeName = _resolveNodeName(cleanNodeId);
+    if (cleanNodeId.isEmpty && cleanNodeName.isEmpty) return result;
+
+    final body = Map<String, Object?>.of(result.body);
+    if (cleanNodeId.isNotEmpty) {
+      final existing = body['nodeId'];
+      if (existing is! String || existing.trim().isEmpty) {
+        body['nodeId'] = cleanNodeId;
+      }
+      final rawSession = body['session'];
+      if (rawSession is Map<Object?, Object?>) {
+        final sessionMap = rawSession.map((k, v) => MapEntry(k.toString(), v));
+        final sessionNodeId = sessionMap['nodeId'];
+        if (sessionNodeId is! String || sessionNodeId.trim().isEmpty) {
+          sessionMap['nodeId'] = cleanNodeId;
+          body['session'] = sessionMap;
+        }
+      }
+    }
+    if (cleanNodeName.isNotEmpty) {
+      final existingName = body['nodeName'];
+      if (existingName is! String || existingName.trim().isEmpty) {
+        body['nodeName'] = cleanNodeName;
+      }
+    }
+    return PdaMcpToolResult(statusCode: result.statusCode, body: body);
+  }
+
   Future<PdaMcpToolResult> _createLocalSession(Map<String, Object?> args) async {
     final rawWs = args['workspacePath'] ?? args['folderPath'];
     final wsPath = rawWs is String && rawWs.trim().isNotEmpty
@@ -35,6 +95,7 @@ extension _PdaMcpSessionHandlers on PdaMcpServer {
       return PdaMcpToolResult.created(<String, Object?>{
         'ok': true,
         'nodeId': kLocalPhoneNodeId,
+        'nodeName': _resolveNodeName(kLocalPhoneNodeId),
         'session': _serializeHubSession(created),
       });
     } catch (err) {
@@ -264,9 +325,11 @@ extension _PdaMcpSessionHandlers on PdaMcpServer {
       if (serialized.length >= maxEntries) break;
     }
 
+    final resolvedNodeName = _resolveNodeName(nodeId);
     final payload = <String, Object?>{
       'ok': true,
       'nodeId': nodeId,
+      if (resolvedNodeName.isNotEmpty) 'nodeName': resolvedNodeName,
       'scope': 'mainline',
       'session': header != null
           ? _serializeHubSession(header)
@@ -482,6 +545,7 @@ extension _PdaMcpSessionHandlers on PdaMcpServer {
     return PdaMcpToolResult.ok(<String, Object?>{
       'ok': true,
       'nodeId': kLocalPhoneNodeId,
+      'nodeName': _resolveNodeName(kLocalPhoneNodeId),
       'sessionId': sessionId,
       'sessionTitle':
           mirror?.header?.title ?? record?.title ?? 'Local Session',
@@ -571,6 +635,7 @@ extension _PdaMcpSessionHandlers on PdaMcpServer {
     return PdaMcpToolResult.ok(<String, Object?>{
       'ok': true,
       'nodeId': kLocalPhoneNodeId,
+      'nodeName': _resolveNodeName(kLocalPhoneNodeId),
       'sessionId': targetSessionId,
       'created': createdNew,
       'dispatched': true,

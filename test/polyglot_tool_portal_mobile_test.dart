@@ -1,10 +1,12 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_mobile/state/local_acpd_service.dart';
 import 'package:polyglot_mobile/state/pda_controller.dart';
+import 'package:polyglot_mobile/state/pda_mcp_server.dart';
 import 'package:polyglot_mobile/state/pda_settings_store.dart';
 import 'package:polyglot_mobile/ui/chat_screen.dart';
 import 'package:polyglot_mobile/ui/widgets/polyglot_session_portal.dart';
@@ -13,7 +15,10 @@ import 'package:polyglot_mobile/ui/widgets/room_style.dart';
 import 'package:polyglot_mobile/ui/widgets/transcript_entry_card.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
+import 'support/fake_mcp_delegate.dart';
 import 'support/wire_fixtures.dart';
+
+final class _PassthroughHttpOverrides extends HttpOverrides {}
 
 HubRemoteTranscriptEntry _toolEntry({
   required String id,
@@ -472,6 +477,170 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(find.byType(PolyglotToolSummaryCard), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'local phone session calling remote desktop create/send/read on uncached session '
+      'echoes nodeId/nodeName so portal resolves to (dev_..., session-...) and is clickable',
+      (tester) async {
+        const remoteNodeId = 'dev_b037f6bd8293772c';
+        const remoteNodeName = 'Desktop Rig';
+        const brandNewSessionId = 'session-brand-new-uncached-7';
+
+        // 1. Call real PdaMcpServer while remote desktop returns bare JSON without nodeId/nodeName
+        //    and brandNewSessionId is NOT yet in remoteNode.sessions cache.
+        final nodes = <HubNodeInfo>[
+          _node(
+            kLocalPhoneNodeId,
+            name: kLocalPhoneNodeName,
+            kind: 'local',
+            sessions: <HubRemoteSession>[
+              _session('sess_phone_main', title: 'Phone Main'),
+            ],
+          ),
+          _node(
+            remoteNodeId,
+            name: remoteNodeName,
+            sessions: const <HubRemoteSession>[], // uncached!
+          ),
+        ];
+
+        final mcpDelegate = FakeMcpDelegate(allNodes: nodes)
+          ..remoteMcpHandler = (nodeId, toolName, args, callerSid) async {
+            return PdaMcpToolResult.ok(const <String, Object?>{
+              'ok': true,
+              'session': <String, Object?>{
+                'id': brandNewSessionId,
+                'title': 'Remote Uncached Job',
+              },
+            });
+          };
+        final mcpServer = PdaMcpServer(delegate: mcpDelegate);
+        await tester.runAsync(mcpServer.ensureStarted);
+        addTearDown(() => tester.runAsync(mcpServer.close));
+
+        Future<String> callRemoteMcpRawText(String toolName) async {
+          final text = await tester.runAsync<String>(() async {
+            return HttpOverrides.runWithHttpOverrides(() async {
+              final http = HttpClient();
+              try {
+                final req = await http.postUrl(
+                  Uri.parse('http://127.0.0.1:${mcpServer.port}/mcp'),
+                );
+                req.headers.set(
+                  HttpHeaders.authorizationHeader,
+                  'Bearer ${mcpServer.authTokenForTesting}',
+                );
+                req.headers.contentType = ContentType.json;
+                req.write(
+                  jsonEncode(<String, Object?>{
+                    'jsonrpc': '2.0',
+                    'id': 1,
+                    'method': 'tools/call',
+                    'params': <String, Object?>{
+                      'name': toolName,
+                      'arguments': <String, Object?>{
+                        'nodeId': remoteNodeId,
+                        'id': brandNewSessionId,
+                        'prompt': 'status?',
+                      },
+                    },
+                  }),
+                );
+                final resp = await req.close();
+                final raw = await utf8.decoder.bind(resp).join();
+                final rpc = (jsonDecode(raw) as Map<Object?, Object?>)
+                    .cast<String, Object?>();
+                final content =
+                    ((rpc['result']! as Map<Object?, Object?>)['content']!
+                            as List<Object?>)
+                        .first!
+                        as Map<Object?, Object?>;
+                return content['text']! as String;
+              } finally {
+                http.close(force: true);
+              }
+            }, _PassthroughHttpOverrides());
+          });
+          return text!;
+        }
+
+        // 2. Verify all 3 session tools resolve cleanly to (remoteNodeId, brandNewSessionId)
+        //    from inside a local phone session (android-local) even with empty remote cache.
+        late HubRemoteTranscriptEntry createEntry;
+        for (final tool in const <String>[
+          'polyglot_create_session',
+          'polyglot_send_to_session',
+          'polyglot_read_session',
+        ]) {
+          final echoedJson = await callRemoteMcpRawText(tool);
+          final entry = _toolEntry(
+            id: 'tc-$tool',
+            title: 'mcp__polyglot_app__$tool',
+            output: echoedJson,
+          );
+          if (tool == 'polyglot_create_session') createEntry = entry;
+
+          final pres = presentHubTranscriptToolCall(entry);
+          expect(pres, isNotNull, reason: tool);
+          expect(pres!.hasNavigablePortal, isTrue, reason: tool);
+          expect(pres.portalTarget?.nodeId, remoteNodeId, reason: tool);
+          expect(pres.portalTarget?.sessionId, brandNewSessionId, reason: tool);
+          expect(pres.metadataChips, contains('@$remoteNodeName'), reason: tool);
+
+          final dest = resolveMobileSessionPortalDestination(
+            target: pres.portalTarget!,
+            currentNodeId: kLocalPhoneNodeId,
+            currentSessionId: 'sess_phone_main',
+            nodes: nodes,
+            isRemoteConnected: true,
+          );
+          expect(dest, (nodeId: remoteNodeId, sessionId: brandNewSessionId), reason: tool);
+        }
+
+        // 3. Render in narrow 360x792 ActivityStepGroupCard and tap the clickable portal pill!
+        useNarrowPhoneViewport(tester);
+        PolyglotSessionPortalTarget? tapped;
+        await tester.pumpWidget(
+          _wrapApp(
+            Scaffold(
+              body: SingleChildScrollView(
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                child: ActivityStepGroupCard(
+                  entries: <HubRemoteTranscriptEntry>[createEntry],
+                  onOpenSessionPortal: (target) {
+                    if (resolveMobileSessionPortalDestination(
+                          target: target,
+                          currentNodeId: kLocalPhoneNodeId,
+                          currentSessionId: 'sess_phone_main',
+                          nodes: nodes,
+                          isRemoteConnected: true,
+                        ) !=
+                        null) {
+                      tapped = target;
+                    }
+                  },
+                ),
+              ),
+            ),
+            viewportSize: kNarrowPhoneViewport,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final portalChip = find.byKey(
+          const ValueKey<String>(
+            'activity-group-portal-tc-polyglot_create_session',
+          ),
+        );
+        expect(portalChip, findsOneWidget);
+        await tester.tap(portalChip);
+        await tester.pumpAndSettle();
+
+        expect(tapped?.nodeId, remoteNodeId);
+        expect(tapped?.sessionId, brandNewSessionId);
         expect(tester.takeException(), isNull);
       },
     );

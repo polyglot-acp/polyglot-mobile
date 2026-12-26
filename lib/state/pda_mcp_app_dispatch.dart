@@ -378,7 +378,11 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
     );
 
     if (result.isSuccess) {
-      return result;
+      return _withSessionNodeIdentity(
+        toolName: toolName,
+        result: result,
+        nodeId: nodeId,
+      );
     }
 
     // Graceful fallback for headless remote `polyglot-acpd` nodes that do not
@@ -432,9 +436,11 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
               ? forwardedArgs['title']! as String
               : null,
         );
+        final nodeName = _resolveNodeName(nodeId);
         return PdaMcpToolResult.created(<String, Object?>{
           'ok': true,
           'nodeId': nodeId,
+          if (nodeName.isNotEmpty) 'nodeName': nodeName,
           'session': _PdaMcpSessionHandlers._serializeHubSession(created),
         });
       } catch (err) {
