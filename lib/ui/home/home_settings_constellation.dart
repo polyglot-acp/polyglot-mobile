@@ -65,6 +65,41 @@ final class HomeSettingsConstellationOverlay extends StatefulWidget {
 final class _HomeSettingsConstellationOverlayState
     extends State<HomeSettingsConstellationOverlay> {
   String? _engagedItemId;
+  int? _headerPointerId;
+  Offset _headerDownGlobal = Offset.zero;
+  bool _headerDismissed = false;
+
+  void _onHeaderPointerDown(PointerDownEvent event) {
+    if (_headerPointerId != null) return;
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return;
+    final local = box.globalToLocal(event.position);
+    final topInset = MediaQuery.paddingOf(context).top;
+    final headerBottom =
+        topInset + 10.0 + SkyIslandTokens.crownRestHeight + 12.0;
+    if (local.dy < topInset || local.dy > headerBottom) return;
+    _headerPointerId = event.pointer;
+    _headerDownGlobal = event.position;
+    _headerDismissed = false;
+  }
+
+  void _onHeaderPointerMove(PointerMoveEvent event) {
+    if (event.pointer != _headerPointerId || _headerDismissed) return;
+    final delta = event.position - _headerDownGlobal;
+    if (delta.dy >= 32.0 &&
+        delta.dy >= delta.dx.abs() * SkyIslandTokens.composerSwipeUpRatio) {
+      _headerDismissed = true;
+      _headerPointerId = null;
+      unawaited(HapticFeedback.selectionClick());
+      widget.onClose();
+    }
+  }
+
+  void _onHeaderPointerEnd(int pointer) {
+    if (pointer != _headerPointerId) return;
+    _headerPointerId = null;
+    _headerDismissed = false;
+  }
 
   List<SkyConstellationItem> _buildHeroItems(SkyIslandPalette palette) {
     final labels = <String>['ALL'];
@@ -252,18 +287,33 @@ final class _HomeSettingsConstellationOverlayState
   @override
   Widget build(BuildContext context) {
     final palette = SkyIslandPalette.of(context);
-    return SkyIslandSettingsConstellationShell(
-      overlayKey: const ValueKey<String>('home-settings-constellation-overlay'),
-      scrimKey: const ValueKey<String>('home-settings-scrim'),
-      crownTitle: 'POLYGLOT',
-      crownBadge: widget.isRoomMode ? 'ROOM' : 'STUDIO',
-      crownAccent: palette.settingsAccent,
-      onCollapse: widget.onClose,
-      heroItems: _buildHeroItems(palette),
-      standardRows: _buildStandardRows(palette),
-      buoys: _buildBuoys(palette),
-      engagedItemId: _engagedItemId,
-      originOffset: widget.originOffset,
+    return Positioned.fill(
+      child: Listener(
+        behavior: HitTestBehavior.translucent,
+        onPointerDown: _onHeaderPointerDown,
+        onPointerMove: _onHeaderPointerMove,
+        onPointerUp: (e) => _onHeaderPointerEnd(e.pointer),
+        onPointerCancel: (e) => _onHeaderPointerEnd(e.pointer),
+        child: Stack(
+          children: [
+            SkyIslandSettingsConstellationShell(
+              overlayKey: const ValueKey<String>(
+                'home-settings-constellation-overlay',
+              ),
+              scrimKey: const ValueKey<String>('home-settings-scrim'),
+              crownTitle: 'POLYGLOT',
+              crownBadge: widget.isRoomMode ? 'ROOM' : 'STUDIO',
+              crownAccent: palette.settingsAccent,
+              onCollapse: widget.onClose,
+              heroItems: _buildHeroItems(palette),
+              standardRows: _buildStandardRows(palette),
+              buoys: _buildBuoys(palette),
+              engagedItemId: _engagedItemId,
+              originOffset: widget.originOffset,
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

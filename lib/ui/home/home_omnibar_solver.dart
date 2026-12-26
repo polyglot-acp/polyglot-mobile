@@ -9,8 +9,10 @@ enum HomeOmnibarAxis {
   none,
   rightSend,
   rightExitSearch,
+  downExitSearch,
   leftSearch,
   upTarget,
+  downCloseTarget,
   voiceHold,
   handsFreeDrag,
 }
@@ -64,15 +66,17 @@ abstract final class HomeOmnibarCompassSolver {
     return true;
   }
 
-  /// Locks a 3-way horizontal/upward compass axis (`→` send or exit search,
-  /// `←` inline search morph, `↑` Target Constellation bloom) once the pointer
-  /// passes [SkyIslandTokens.composerSwipeEngagePx].
+  /// Locks a 4-way compass axis (`→` send or exit search, `←` inline search
+  /// morph, `↑` Target Constellation bloom, `↓` inverse close target or exit
+  /// search) once the pointer passes [SkyIslandTokens.composerSwipeEngagePx].
   static HomeOmnibarAxis resolveDirection(
     Offset delta, {
     required bool isSearchMode,
     required bool allowRightSend,
     required bool allowLeftSearch,
     required bool allowUpTarget,
+    bool allowDownCloseTarget = false,
+    bool allowDownExitSearch = false,
   }) {
     final absDx = delta.dx.abs();
     final absDy = delta.dy.abs();
@@ -96,6 +100,15 @@ abstract final class HomeOmnibarCompassSolver {
         !isSearchMode &&
         absDy >= absDx * SkyIslandTokens.composerSwipeUpRatio) {
       return HomeOmnibarAxis.upTarget;
+    }
+    if (delta.dy > 0.0 &&
+        absDy >= absDx * SkyIslandTokens.composerSwipeUpRatio) {
+      if (isSearchMode && allowDownExitSearch) {
+        return HomeOmnibarAxis.downExitSearch;
+      }
+      if (!isSearchMode && allowDownCloseTarget) {
+        return HomeOmnibarAxis.downCloseTarget;
+      }
     }
     return HomeOmnibarAxis.none;
   }
@@ -150,6 +163,24 @@ abstract final class HomeOmnibarCompassSolver {
     );
   }
 
+  /// Evaluates downward swipe to exit inline Search mode back to Omnibar.
+  static HomeOmnibarGesturePose evaluateDownExitSearch({
+    required double rawDy,
+  }) {
+    final downDist = rawDy.clamp(0.0, 200.0);
+    final progress = (downDist / searchMorphThresholdPx).clamp(0.0, 1.0);
+    final ty = LiquidSpringPhysics.rubberBand(
+      downDist,
+      maxPull: 16.0,
+      resistance: 48.0,
+    );
+    return HomeOmnibarGesturePose(
+      axis: HomeOmnibarAxis.downExitSearch,
+      translateY: ty,
+      searchProgress: progress,
+    );
+  }
+
   /// Evaluates upward swipe to bloom Target Constellation in open sky.
   static HomeOmnibarGesturePose evaluateUpTarget({required double rawDy}) {
     final upDist = (-rawDy).clamp(0.0, 180.0);
@@ -161,6 +192,24 @@ abstract final class HomeOmnibarCompassSolver {
     );
     return HomeOmnibarGesturePose(
       axis: HomeOmnibarAxis.upTarget,
+      translateY: ty,
+      targetProgress: progress,
+    );
+  }
+
+  /// Evaluates downward inverse swipe to close open Target Constellation.
+  static HomeOmnibarGesturePose evaluateDownCloseTarget({
+    required double rawDy,
+  }) {
+    final downDist = rawDy.clamp(0.0, 180.0);
+    final progress = (downDist / targetBloomThresholdPx).clamp(0.0, 1.0);
+    final ty = LiquidSpringPhysics.rubberBand(
+      downDist,
+      maxPull: 16.0,
+      resistance: 48.0,
+    );
+    return HomeOmnibarGesturePose(
+      axis: HomeOmnibarAxis.downCloseTarget,
       translateY: ty,
       targetProgress: progress,
     );

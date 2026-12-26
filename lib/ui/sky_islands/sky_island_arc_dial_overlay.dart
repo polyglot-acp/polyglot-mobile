@@ -95,7 +95,7 @@ final class SkyArcDialOverlay extends StatelessWidget {
       );
     }
 
-    const boxW = 78.0;
+    const boxW = 120.0;
     final left = (labelPos.dx - boxW * 0.5)
         .clamp(
           SkyIslandTokens.spaceXxs,
@@ -107,7 +107,7 @@ final class SkyArcDialOverlay extends StatelessWidget {
         .toDouble();
     final top = (labelPos.dy - SkyIslandTokens.spaceSm).clamp(
       SkyIslandTokens.spaceXxs,
-      overlayHeight - SkyIslandTokens.spaceXl,
+      overlayHeight - SkyIslandTokens.spaceXl - SkyIslandTokens.spaceXs,
     );
 
     final originClear = index == 0
@@ -118,7 +118,9 @@ final class SkyArcDialOverlay extends StatelessWidget {
 
     final color = isArmed
         ? accent.withValues(alpha: SkyIslandTokens.alphaActiveLabel)
-        : palette.inkPrimary.withValues(alpha: SkyIslandTokens.alphaDimmedLabel);
+        : palette.inkPrimary.withValues(
+            alpha: SkyIslandTokens.alphaSecondaryLabel,
+          );
 
     return Positioned(
       left: left,
@@ -126,21 +128,52 @@ final class SkyArcDialOverlay extends StatelessWidget {
       width: boxW,
       child: Opacity(
         opacity: opacity,
-        child: Text(
-          mode.label,
-          key: ValueKey<String>('sky-arc-detent-${mode.name}'),
-          textAlign: TextAlign.center,
-          maxLines: 1,
-          softWrap: false,
-          style: SkyIslandTokens.monoStyle(
-            color,
-            size: isArmed
-                ? SkyIslandTokens.textLabel
-                : SkyIslandTokens.textMicro,
-            weight: isArmed ? FontWeight.w700 : FontWeight.w500,
-            letterSpacing: isArmed
-                ? SkyIslandTokens.letterSpacingArmed
-                : SkyIslandTokens.letterSpacingKicker,
+        child: Center(
+          child: DecoratedBox(
+            key: ValueKey<String>('sky-arc-detent-pill-${mode.name}'),
+            decoration: BoxDecoration(
+              color: palette.surfaceBase.withValues(
+                alpha: SkyIslandTokens.surfaceOpacityHero,
+              ),
+              borderRadius: BorderRadius.circular(
+                SkyIslandTokens.composerPillRadius,
+              ),
+              border: Border.all(
+                color: palette.hairline,
+                width: SkyIslandTokens.lightGlassHairlineWidth,
+              ),
+              boxShadow: <BoxShadow>[
+                BoxShadow(
+                  color: palette.shadowColor.withValues(alpha: 0.08),
+                  blurRadius: SkyIslandTokens.spaceSm,
+                  offset: const Offset(0.0, 2.0),
+                ),
+              ],
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: 8.0,
+                vertical: 3.0,
+              ),
+              child: Text(
+                mode.label,
+                key: ValueKey<String>('sky-arc-detent-${mode.name}'),
+                textAlign: TextAlign.center,
+                maxLines: 1,
+                softWrap: false,
+                overflow: TextOverflow.fade,
+                style: SkyIslandTokens.monoStyle(
+                  color,
+                  size: isArmed
+                      ? SkyIslandTokens.textLabel
+                      : SkyIslandTokens.textMicro,
+                  weight: isArmed ? FontWeight.w700 : FontWeight.w500,
+                  letterSpacing: isArmed
+                      ? SkyIslandTokens.letterSpacingArmed
+                      : SkyIslandTokens.letterSpacingKicker,
+                ),
+              ),
+            ),
           ),
         ),
       ),

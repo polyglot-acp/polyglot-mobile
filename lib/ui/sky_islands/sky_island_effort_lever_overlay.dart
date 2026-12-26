@@ -152,8 +152,8 @@ final class _SkyThumbArcOverlayState extends State<_SkyThumbArcOverlay> {
     required int index,
     required Size screen,
   }) {
-    const labelW = 54.0;
-    const labelH = 18.0;
+    const labelW = 104.0;
+    const estimatedLabelH = 26.0;
     final pt =
         state.track.pointForIndex(index.toDouble()) +
         state.track.normal * SkyIslandTokens.spaceLg;
@@ -166,12 +166,12 @@ final class _SkyThumbArcOverlayState extends State<_SkyThumbArcOverlay> {
           ),
         )
         .toDouble();
-    final top = (pt.dy - labelH * 0.5)
+    final top = (pt.dy - estimatedLabelH * 0.5)
         .clamp(
           SkyIslandTokens.spaceMd,
           math.max(
             SkyIslandTokens.spaceMd,
-            screen.height - labelH - SkyIslandTokens.spaceMd,
+            screen.height - estimatedLabelH - SkyIslandTokens.spaceMd,
           ),
         )
         .toDouble();
@@ -181,39 +181,54 @@ final class _SkyThumbArcOverlayState extends State<_SkyThumbArcOverlay> {
       left: left,
       top: top,
       width: labelW,
-      height: labelH,
       child: Center(
         child: Transform.scale(
-          scale: active ? 1.08 : 0.94,
-          child: Text(
-            state.tiers[index],
-            maxLines: 1,
-            softWrap: false,
-            overflow: TextOverflow.fade,
-            style: SkyIslandTokens.monoStyle(
-              active
-                  ? state.accent
-                  : state.palette.inkSecondary.withValues(
-                      alpha: SkyIslandTokens.alphaDimmedLabel,
-                    ),
-              size: active
-                  ? SkyIslandTokens.textCaption
-                  : SkyIslandTokens.textMicro,
-              weight: active ? FontWeight.w700 : FontWeight.w500,
-              letterSpacing: SkyIslandTokens.letterSpacingKicker,
-              suppressDecoration: true,
-              shadows: state.palette.isDark
-                  ? <Shadow>[
-                      Shadow(
-                        color: state.palette.shadowColor.withValues(
-                          alpha: active
-                              ? SkyIslandTokens.alphaActiveLabel
-                              : SkyIslandTokens.alphaSecondaryLabel,
+          scale: active ? 1.06 : 0.94,
+          child: DecoratedBox(
+            key: ValueKey<String>('sky-effort-detent-pill-$index'),
+            decoration: BoxDecoration(
+              color: state.palette.surfaceBase.withValues(
+                alpha: SkyIslandTokens.surfaceOpacityHero,
+              ),
+              borderRadius: BorderRadius.circular(
+                SkyIslandTokens.composerPillRadius,
+              ),
+              border: Border.all(
+                color: state.palette.hairline,
+                width: SkyIslandTokens.lightGlassHairlineWidth,
+              ),
+              boxShadow: <BoxShadow>[
+                BoxShadow(
+                  color: state.palette.shadowColor.withValues(alpha: 0.08),
+                  blurRadius: SkyIslandTokens.spaceSm,
+                  offset: const Offset(0.0, 2.0),
+                ),
+              ],
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: 7.0,
+                vertical: 2.5,
+              ),
+              child: Text(
+                state.tiers[index],
+                maxLines: 1,
+                softWrap: false,
+                overflow: TextOverflow.fade,
+                style: SkyIslandTokens.monoStyle(
+                  active
+                      ? state.accent
+                      : state.palette.inkSecondary.withValues(
+                          alpha: SkyIslandTokens.alphaSecondaryLabel,
                         ),
-                        blurRadius: SkyIslandTokens.spaceXs,
-                      ),
-                    ]
-                  : null,
+                  size: active
+                      ? SkyIslandTokens.textCaption
+                      : SkyIslandTokens.textMicro,
+                  weight: active ? FontWeight.w700 : FontWeight.w500,
+                  letterSpacing: SkyIslandTokens.letterSpacingKicker,
+                  suppressDecoration: true,
+                ),
+              ),
             ),
           ),
         ),
