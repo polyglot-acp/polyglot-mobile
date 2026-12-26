@@ -1206,11 +1206,17 @@ void main() {
               find.byKey(const ValueKey<String>('composer-quoted-context-pill')),
               findsOneWidget,
             );
-            final dismissSize = tester.getSize(
-              find.byKey(const ValueKey<String>('quoted-context-pill-dismiss')),
+            expect(
+              find.byKey(const ValueKey<String>('quoted-context-pill-tear-off')),
+              findsOneWidget,
             );
-            expect(dismissSize.width, greaterThanOrEqualTo(44.0));
-            expect(dismissSize.height, greaterThanOrEqualTo(44.0));
+            expect(
+              find.descendant(
+                of: find.byType(QuotedContextPill),
+                matching: find.byIcon(Icons.close_rounded),
+              ),
+              findsNothing,
+            );
 
             // 8. Round-trip Top Arc Stage-1 drag: STUDIO -> ROOM.
             final arcDrag = await tester.startGesture(

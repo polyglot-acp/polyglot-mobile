@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../../state/quoted_prompt_parser.dart';
+import '../sky_islands/sky_island_tear_off_chip.dart';
 import 'room_style.dart';
 
 /// Collapsible darkroom quote capsule rendered inside a user message bubble
@@ -150,7 +151,7 @@ final class _QuotedContextPillState extends State<QuotedContextPill> {
   }) {
     final hasSource = segment.source.isNotEmpty;
     final previewText = formatQuotePreviewText(segment.body);
-    return GestureDetector(
+    final pill = GestureDetector(
       key: const ValueKey<String>('user-quote-pill-single'),
       behavior: HitTestBehavior.opaque,
       onTap: _toggle,
@@ -199,10 +200,6 @@ final class _QuotedContextPillState extends State<QuotedContextPill> {
                   size: 15,
                   color: mutedInk,
                 ),
-                if (widget.onDismiss != null) ...[
-                  const SizedBox(width: 4),
-                  _buildDismissButton(mutedInk),
-                ],
               ],
             ),
             if (_expanded) ...[
@@ -250,6 +247,14 @@ final class _QuotedContextPillState extends State<QuotedContextPill> {
         ),
       ),
     );
+    if (widget.onDismiss == null) return pill;
+    return SkyIslandTearOffChip(
+      key: const ValueKey<String>('quoted-context-pill-tear-off'),
+      onDismiss: widget.onDismiss,
+      dismissSemanticLabel: 'Remove quoted context',
+      borderRadius: 10.0,
+      child: pill,
+    );
   }
 
   Widget _buildMultiSegments({
@@ -264,50 +269,56 @@ final class _QuotedContextPillState extends State<QuotedContextPill> {
   }) {
     final badgeLabel =
         '引用 ${segments.length} 段上下文 ${_expanded ? '▴' : '▾'}';
+    final headerPill = GestureDetector(
+      key: const ValueKey<String>('user-quote-pill-multi'),
+      behavior: HitTestBehavior.opaque,
+      onTap: _toggle,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5.5),
+        decoration: BoxDecoration(
+          color: pillBg,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: border, width: 0.85),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.format_quote_rounded,
+              size: 13.5,
+              color: accent,
+            ),
+            const SizedBox(width: 5),
+            Flexible(
+              child: Text(
+                badgeLabel,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: PolyglotTypography.mono(
+                  accent,
+                  size: 11.2,
+                  weight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        GestureDetector(
-          key: const ValueKey<String>('user-quote-pill-multi'),
-          behavior: HitTestBehavior.opaque,
-          onTap: _toggle,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5.5),
-            decoration: BoxDecoration(
-              color: pillBg,
-              borderRadius: BorderRadius.circular(999),
-              border: Border.all(color: border, width: 0.85),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  Icons.format_quote_rounded,
-                  size: 13.5,
-                  color: accent,
-                ),
-                const SizedBox(width: 5),
-                Flexible(
-                  child: Text(
-                    badgeLabel,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: PolyglotTypography.mono(
-                      accent,
-                      size: 11.2,
-                      weight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-                if (widget.onDismiss != null) ...[
-                  const SizedBox(width: 6),
-                  _buildDismissButton(mutedInk),
-                ],
-              ],
-            ),
-          ),
-        ),
+        if (widget.onDismiss != null)
+          SkyIslandTearOffChip(
+            key: const ValueKey<String>('quoted-context-pill-tear-off'),
+            onDismiss: widget.onDismiss,
+            dismissSemanticLabel: 'Remove quoted context',
+            borderRadius: 999.0,
+            child: headerPill,
+          )
+        else
+          headerPill,
         if (_expanded) ...[
           Container(
             key: const ValueKey<String>('user-quote-pill-expanded-list'),
@@ -480,32 +491,6 @@ final class _QuotedContextPillState extends State<QuotedContextPill> {
             ).copyWith(height: 1.42),
           ),
         ],
-      ),
-    );
-  }
-
-  Widget _buildDismissButton(Color mutedInk) {
-    return Semantics(
-      button: true,
-      label: 'Clear quoted context',
-      child: GestureDetector(
-        key: const ValueKey<String>('quoted-context-pill-dismiss'),
-        behavior: HitTestBehavior.opaque,
-        onTap: () {
-          HapticFeedback.selectionClick();
-          widget.onDismiss?.call();
-        },
-        child: SizedBox(
-          width: 44,
-          height: 44,
-          child: Center(
-            child: Icon(
-              Icons.close_rounded,
-              size: 15.0,
-              color: mutedInk,
-            ),
-          ),
-        ),
       ),
     );
   }

@@ -292,13 +292,23 @@ void main() {
         expect(find.text('Second Key Point'), findsOneWidget);
         expect(find.textContaining('@session · '), findsNothing);
 
-        // Removing the first chip removes ONLY the first card cleanly.
-        await tester.tap(
+        // Tearing off the first chip removes ONLY the first card cleanly.
+        expect(
+          find.descendant(
+            of: find.byKey(
+              const ValueKey<String>('home-omnibar-session-refs-strip'),
+            ),
+            matching: find.byIcon(Icons.close_rounded),
+          ),
+          findsNothing,
+        );
+        await tester.drag(
           find.byKey(
             const ValueKey<String>(
-              'home-omnibar-ref-remove-node-pc::sess-shared::entry-1::b0',
+              'home-omnibar-ref-tear-off-node-pc::sess-shared::entry-1::b0',
             ),
           ),
+          const Offset(0, -64),
         );
         await tester.pumpAndSettle();
         expect(find.text('First Key Point'), findsNothing);

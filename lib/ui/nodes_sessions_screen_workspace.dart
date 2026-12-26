@@ -69,11 +69,14 @@ extension _NodesSessionsScreenWorkspace on _NodesSessionsScreenState {
     }
     _updateState(() {
       final existingIds = _attachedSessionRefs.map((c) => c.id).toSet();
+      var added = false;
       for (final card in cards) {
         if (existingIds.add(card.id)) {
           _attachedSessionRefs.add(card);
+          added = true;
         }
       }
+      if (added) _omnibarSwallowEpoch++;
     });
     _omnibarFocusNode.requestFocus();
   }

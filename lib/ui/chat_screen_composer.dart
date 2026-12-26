@@ -124,6 +124,7 @@ extension _ChatScreenComposer on _ChatScreenState {
           duration: const Duration(milliseconds: 240),
           curve: roomStyle.transitionCurve,
           alignment: Alignment.bottomCenter,
+          clipBehavior: Clip.none,
           child: AnimatedSwitcher(
             duration: const Duration(milliseconds: 200),
             switchInCurve: roomStyle.transitionCurve,
@@ -192,6 +193,7 @@ extension _ChatScreenComposer on _ChatScreenState {
           hasContextStrips: hasQuotedContext || armedFanout != null,
           isDropTargetArmed: isDropArmed,
           dropTargetHint: dropHint,
+          swallowPulseEpoch: _composerSwallowEpoch,
           attachmentStripSlot: attachmentStripSlot,
           topAccessorySlots: accessories,
           singularitySlot: singularitySlot,

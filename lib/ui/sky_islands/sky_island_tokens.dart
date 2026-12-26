@@ -660,4 +660,62 @@ abstract final class SkyIslandTokens {
   static const Duration composerSteerDoubleHapticDelay = Duration(
     milliseconds: 75,
   );
+
+  // ---------------------------------------------------------------------------
+  // 8. Composer Swallow-In Mouth Dilation & Unified Tear-Off Chip Tokens
+  // ---------------------------------------------------------------------------
+
+  static const double composerMouthDilationPadTop = 16.0;
+  static const double composerMouthDilationScaleX = 1.028;
+  static const double composerMouthDilationScaleY = 1.06;
+  static const double composerSwallowSquashScaleY = 0.94;
+  static const double composerSwallowSquashScaleX = 1.02;
+  static const double composerSwallowReboundScaleY = 1.025;
+  static const double composerSwallowReboundScaleX = 0.995;
+  static const Duration composerMouthDilationDuration = Duration(
+    milliseconds: 165,
+  );
+  static const Duration composerSwallowReboundDuration = Duration(
+    milliseconds: 220,
+  );
+
+  static const double composerIntakeWarmBlend = 0.35;
+  static const double composerIntakeCrestBlendDark = 0.42;
+  static const double composerIntakeCrestBlendLight = 0.25;
+  static const double composerIntakeLightAlphaScale = 0.78;
+  static const double composerIntakeWaveLightAlphaScale = 0.82;
+  static const double composerIntakeBloomAlphaPeak = 0.34;
+  static const double composerIntakeBloomAlphaMid = 0.12;
+  static const double composerIntakeArcAlpha = 0.85;
+  static const double composerIntakeWaveAlpha = 0.92;
+  static const double composerIntakeWaveBloomAlpha = 0.30;
+
+  static const Duration floatingCardSuctionDuration = Duration(
+    milliseconds: 140,
+  );
+  static const double floatingCardSuctionBorderAlpha = 0.90;
+  static const double floatingCardSuctionBorderBlend = 0.78;
+  static const double floatingCardSuctionScale = 0.90;
+  static const double floatingCardSuctionPerspective = 0.0018;
+  static const double floatingCardSuctionPitchRad = 0.16;
+  static const double floatingCardSuctionOffsetY = 4.5;
+
+  static const double tearOffChipEngagePx = 10.0;
+  static const double tearOffChipThresholdPx = 40.0;
+  static const double tearOffChipReattachPx = 32.0;
+  static const double tearOffChipMaxPullPx = 72.0;
+  static const double tearOffChipResistancePx = 64.0;
+  static const double tearOffChipMinScale = 0.92;
+  static const double tearOffChipShatterScale = 0.64;
+  static const double tearOffChipShatterDriftPx = 14.0;
+  static const double tearOffChipTiltDivisor = 180.0;
+  static const double tearOffChipMaxTiltRad = 0.14;
+  static const double tearOffCueOffsetY = 8.0;
+  static const double tearOffCuePaddingH = 8.0;
+  static const double tearOffCuePaddingV = 3.0;
+  static const double tearOffCueShadowAlphaDark = 0.36;
+  static const double tearOffCueShadowAlphaLight = 0.12;
+  static const Duration tearOffChipShatterDuration = Duration(
+    milliseconds: 150,
+  );
 }

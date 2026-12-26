@@ -325,6 +325,7 @@ extension _ChatScreenVoice on _ChatScreenState {
         transcript: transcript,
         transcriptSource: source,
       );
+      _composerSwallowEpoch++;
     });
     if (prev != null && prev.artifact.localPath != artifact.localPath) {
       _deleteOrphanVoiceFileQuietly(prev.artifact.localPath);

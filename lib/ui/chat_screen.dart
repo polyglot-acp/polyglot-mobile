@@ -140,6 +140,7 @@ final class _ChatScreenState extends State<ChatScreen>
   bool _voicePointerDown = false;
   bool _voiceStarting = false;
   int _draftLiftSeq = 0;
+  int _composerSwallowEpoch = 0;
   SkyIslandsStageController? _workspaceStage;
   late Listenable _chatListenable;
 

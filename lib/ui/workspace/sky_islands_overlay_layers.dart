@@ -40,6 +40,7 @@ final class SkyIslandsPhysicsStageOverlay extends StatelessWidget {
     return ListenableBuilder(
       listenable: Listenable.merge(<Listenable>[
         stageController,
+        stageController.composerDropArmedListenable,
         voicePlaybackListenable,
       ]),
       builder: (context, _) {
@@ -131,6 +132,8 @@ final class SkyIslandsPhysicsStageOverlay extends StatelessWidget {
         surface: surface,
         isDark: isDark,
         isPlayingVoice: isPlayingVoice,
+        isComposerDropArmed:
+            island.isDragging && stageController.composerDropArmedListenable.value,
         onToggleVoice: canPlayVoice
             ? () => onToggleVoicePlay(voiceId, localPath)
             : null,

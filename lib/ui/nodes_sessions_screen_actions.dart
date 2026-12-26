@@ -106,7 +106,10 @@ extension _NodesSessionsScreenActions on _NodesSessionsScreenState {
       return;
     }
     final prev = _stagedVoiceClip;
-    _updateState(() => _stagedVoiceClip = inlineVoiceClip);
+    _updateState(() {
+      _stagedVoiceClip = inlineVoiceClip;
+      _omnibarSwallowEpoch++;
+    });
     if (prev != null &&
         prev.artifact.localPath != inlineVoiceClip.artifact.localPath) {
       _deleteOrphanVoiceFileQuietly(prev.artifact.localPath);

@@ -325,6 +325,7 @@ extension _NodesSessionsScreenVoice on _NodesSessionsScreenState {
         transcript: finalized.transcript,
         transcriptSource: finalized.source,
       );
+      _omnibarSwallowEpoch++;
     });
     if (prev != null && prev.artifact.localPath != artifact.localPath) {
       _deleteOrphanVoiceFileQuietly(prev.artifact.localPath);
