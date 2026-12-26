@@ -213,6 +213,7 @@ HubRemoteTranscriptEntry settleTranscriptEntry(
     command: entry.command,
     output: entry.output,
     toolCallId: entry.toolCallId,
+    rawInput: entry.rawInput,
     diffFiles: entry.diffFiles,
     diffs: entry.diffs,
     senderDeviceName: entry.senderDeviceName,

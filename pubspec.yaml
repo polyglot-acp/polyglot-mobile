@@ -13,17 +13,17 @@ dependencies:
   acp:
     git:
       url: https://github.com/polyglot-acp/polyglot-client.git
-      ref: e6a6c4d922679f5000ea450583ac20e971e23537
+      ref: fedccfdbfe1c6b507ff42f0b93e60d7d94dad460
       path: packages/acp
   polyglot_core:
     git:
       url: https://github.com/polyglot-acp/polyglot-client.git
-      ref: e6a6c4d922679f5000ea450583ac20e971e23537
+      ref: fedccfdbfe1c6b507ff42f0b93e60d7d94dad460
       path: packages/polyglot_core
   polyglot_ui_kit:
     git:
       url: https://github.com/polyglot-acp/polyglot-client.git
-      ref: e6a6c4d922679f5000ea450583ac20e971e23537
+      ref: fedccfdbfe1c6b507ff42f0b93e60d7d94dad460
       path: packages/polyglot_ui_kit
   crypto: ^3.0.6
   gpt_markdown: ^1.4.2

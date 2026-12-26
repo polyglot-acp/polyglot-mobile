@@ -108,7 +108,7 @@ jobs:
         shell: bash
         env:
           # Pinned for reproducible Android ARM64 libacpd_ffi.so builds (ADR 0012).
-          ACPD_REF: 7050d120a6fbc1a87e2b48a03235d0ca41cdd87c
+          ACPD_REF: 47f115ac010354a5e26cd6043531d09de2915a1b
         run: |
           set -euo pipefail
           ACPD_DIR="$RUNNER_TEMP/polyglot-acpd"

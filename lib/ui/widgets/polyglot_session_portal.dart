@@ -51,6 +51,7 @@ PolyglotToolPresentation? presentHubTranscriptToolCall(
   return PolyglotToolPresenter.present(
     title: entry.title ?? '',
     kind: entry.kind,
+    rawInput: entry.rawInput,
     outputText: entry.output,
     hasDiffs: entry.diffs.isNotEmpty || entry.diffFiles.isNotEmpty,
     hasCommand: entry.command != null && entry.command!.trim().isNotEmpty,
