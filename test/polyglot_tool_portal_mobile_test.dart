@@ -28,10 +28,12 @@ HubRemoteTranscriptEntry _toolEntry({
   String status = 'completed',
   String? command,
   String? output,
+  Object? rawInput,
   List<String> diffFiles = const <String>[],
 }) => HubRemoteTranscriptEntry(
   id: id, type: type, toolCallId: id, title: title, kind: kind,
-  status: status, command: command, output: output, diffFiles: diffFiles,
+  status: status, command: command, output: output, rawInput: rawInput,
+  diffFiles: diffFiles,
   timestamp: DateTime.utc(2026, 12, 26, 4, 45),
 );
 
@@ -642,6 +644,139 @@ void main() {
         expect(tapped?.nodeId, remoteNodeId);
         expect(tapped?.sessionId, brandNewSessionId);
         expect(tester.takeException(), isNull);
+      },
+    );
+
+    test(
+      'presentHubTranscriptToolCall recovers clickable session portal from bounded '
+      'entry.rawInput (AGY call_mcp_tool wrapper) when output is saved to disk',
+      () {
+        const remoteNodeId = 'dev_b037f6bd8293772c';
+        const targetSessionId = 'session-large-output-42';
+        final entry = _toolEntry(
+          id: 'tc-large-read',
+          title: 'MCP Tool polyglot_read_session',
+          rawInput: const <String, Object?>{
+            'ServerName': 'polyglot_app',
+            'ToolName': 'polyglot_read_session',
+            'Arguments': <String, Object?>{
+              'id': targetSessionId,
+              'nodeId': remoteNodeId,
+            },
+          },
+          output:
+              'The output was large and was saved to: file:///tmp/large_output.txt',
+        );
+
+        final pres = presentHubTranscriptToolCall(entry);
+        expect(pres, isNotNull);
+        expect(pres!.hasNavigablePortal, isTrue);
+        expect(pres.portalTarget?.sessionId, targetSessionId);
+        expect(pres.portalTarget?.nodeId, remoteNodeId);
+
+        final nodes = <HubNodeInfo>[
+          _node(
+            kLocalPhoneNodeId,
+            name: kLocalPhoneNodeName,
+            kind: 'local',
+            sessions: <HubRemoteSession>[
+              _session('sess_phone_main', title: 'Phone Main'),
+            ],
+          ),
+          _node(remoteNodeId, name: 'Desktop Rig'),
+        ];
+        final dest = resolveMobileSessionPortalDestination(
+          target: pres.portalTarget!,
+          currentNodeId: kLocalPhoneNodeId,
+          currentSessionId: 'sess_phone_main',
+          nodes: nodes,
+          isRemoteConnected: true,
+        );
+        expect(dest, (nodeId: remoteNodeId, sessionId: targetSessionId));
+      },
+    );
+
+    test(
+      'PdaSessionMirrorStore tool_call_patch propagates rawInput and preserves it '
+      'across subsequent completion patches omitting rawInput',
+      () async {
+        final controller = await _makeController(uiMode: PdaSettings.uiModeStudio);
+        addTearDown(controller.dispose);
+
+        const rawInput = <String, Object?>{
+          'ServerName': 'polyglot_app',
+          'ToolName': 'polyglot_read_session',
+          'Arguments': <String, Object?>{
+            'id': 'session-mirrored-99',
+            'nodeId': 'dev_b037f6bd8293772c',
+          },
+        };
+
+        controller.mirrorStore.handleSessionSnapshot(
+          wireSnapshotEnvelope(
+            nodeId: kLocalPhoneNodeId,
+            sessionId: 'sess_parent',
+            seq: 1,
+            entries: <Map<String, Object?>>[
+              wireToolCallEntry(
+                id: 'tc-patch-1',
+                title: 'MCP Tool polyglot_read_session',
+                status: 'in_progress',
+              ),
+            ],
+          ),
+        );
+
+        controller.mirrorStore.handleSessionDelta(
+          wireDeltaEnvelope(
+            nodeId: kLocalPhoneNodeId,
+            sessionId: 'sess_parent',
+            seq: 2,
+            ops: <Map<String, Object?>>[
+              <String, Object?>{
+                'op': 'tool_call_patch',
+                'entryId': 'tc-patch-1',
+                'toolCallId': 'tc-patch-1',
+                'rawInput': rawInput,
+              },
+            ],
+          ),
+        );
+
+        // Completion patch omits rawInput and sets AGY large-output file notice.
+        controller.mirrorStore.handleSessionDelta(
+          wireDeltaEnvelope(
+            nodeId: kLocalPhoneNodeId,
+            sessionId: 'sess_parent',
+            seq: 3,
+            ops: <Map<String, Object?>>[
+              <String, Object?>{
+                'op': 'tool_call_patch',
+                'entryId': 'tc-patch-1',
+                'toolCallId': 'tc-patch-1',
+                'status': 'completed',
+                'rawOutput':
+                    'The output was large and was saved to: file:///tmp/big.json',
+              },
+            ],
+          ),
+        );
+
+        final mirrored = controller.mirrorStore
+            .mirrorFor(kLocalPhoneNodeId, 'sess_parent')!
+            .entries
+            .single;
+        expect(mirrored.status, 'completed');
+        expect(mirrored.rawInput, rawInput);
+        expect(
+          mirrored.output,
+          'The output was large and was saved to: file:///tmp/big.json',
+        );
+
+        final pres = presentHubTranscriptToolCall(mirrored);
+        expect(pres?.hasNavigablePortal, isTrue);
+        expect(pres?.portalTarget?.sessionId, 'session-mirrored-99');
+        expect(pres?.portalTarget?.nodeId, 'dev_b037f6bd8293772c');
       },
     );
   });

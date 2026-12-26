@@ -447,6 +447,9 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
               title: op['title'] is String ? op['title']! as String : null,
               status: op['status'] is String ? op['status']! as String : null,
               output: nextOutput,
+              rawInput: op['rawInput'],
+              updateRawInput:
+                  op.containsKey('rawInput') && op['rawInput'] != null,
               isStreaming: op['status'] == 'completed' ||
                       op['status'] == 'failed'
                   ? false
@@ -667,6 +670,7 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
     command: cur.command,
     output: cur.output,
     toolCallId: cur.toolCallId,
+    rawInput: cur.rawInput,
     diffFiles: cur.diffFiles,
     diffs: cur.diffs,
     senderDeviceName: cur.senderDeviceName,
