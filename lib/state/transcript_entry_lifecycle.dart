@@ -125,6 +125,17 @@ bool isThoughtTranscriptEntryType(String type) {
   return normalized == 'thought' || normalized == 'agent_thought';
 }
 
+/// Returns `true` when [entry] is a `tool_call` whose `id` or `toolCallId`
+/// belongs to [ids].
+bool isToolCallMatchingIds(
+  HubRemoteTranscriptEntry entry,
+  Set<String> ids,
+) =>
+    ids.isNotEmpty &&
+    entry.type == 'tool_call' &&
+    (ids.contains(entry.id) ||
+        (entry.toolCallId != null && ids.contains(entry.toolCallId!)));
+
 /// Returns `true` if a parsed [HubRemoteTranscriptEntry] is still active
 /// (streaming, running, or carrying a non-terminal active `status`).
 bool isTranscriptEntryActive(HubRemoteTranscriptEntry entry) =>
@@ -236,6 +247,7 @@ bool settleOpenTranscriptEntries(
   bool includeSideBranches = false,
   bool includeDetached = false,
   bool preserveIdleRunnable = false,
+  Set<String> excludedToolCallIds = const <String>{},
 }) {
   var changed = false;
   for (var i = 0; i < entries.length; i++) {
@@ -247,6 +259,9 @@ bool settleOpenTranscriptEntries(
       continue;
     }
     if (preserveIdleRunnable && isIdleRunnableEntryType(cur.type)) continue;
+    if (isToolCallMatchingIds(cur, excludedToolCallIds)) {
+      continue;
+    }
     if (!isTranscriptEntryActive(cur)) continue;
     entries[i] = settleTranscriptEntry(cur, mode: mode);
     changed = true;

@@ -172,22 +172,32 @@ MobileSessionPortalDestination? resolveMobileSessionPortalDestination({
   return (nodeId: resolvedNodeId, sessionId: sessionId);
 }
 
+/// Resolves a mobile portal destination using live state from [controller].
+MobileSessionPortalDestination? resolveMobileSessionPortalForController({
+  required PdaController controller,
+  required PolyglotSessionPortalTarget target,
+  required String currentNodeId,
+  required String currentSessionId,
+}) => resolveMobileSessionPortalDestination(
+  target: target,
+  currentNodeId: currentNodeId,
+  currentSessionId: currentSessionId,
+  nodes: controller.nodes,
+  isRemoteConnected: controller.isConnected,
+  localDeviceNodeId: controller.settings.deviceId,
+  hasCachedMirror: (nodeId, sessionId) =>
+      controller.mirrorFor(nodeId, sessionId) != null,
+);
+
 MobileSessionPortalDestination? _resolveDestinationForChat(
   ChatScreen chat,
   PolyglotSessionPortalTarget target,
-) {
-  final controller = chat.controller;
-  return resolveMobileSessionPortalDestination(
-    target: target,
-    currentNodeId: chat.nodeId,
-    currentSessionId: chat.sessionId,
-    nodes: controller.nodes,
-    isRemoteConnected: controller.isConnected,
-    localDeviceNodeId: controller.settings.deviceId,
-    hasCachedMirror: (nodeId, sessionId) =>
-        controller.mirrorFor(nodeId, sessionId) != null,
-  );
-}
+) => resolveMobileSessionPortalForController(
+  controller: chat.controller,
+  target: target,
+  currentNodeId: chat.nodeId,
+  currentSessionId: chat.sessionId,
+);
 
 /// Resolves the portal tap callback for a [PolyglotToolPresentation] without
 /// requiring callers to thread a callback through `ChatScreen`.

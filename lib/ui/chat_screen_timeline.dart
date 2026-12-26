@@ -94,6 +94,8 @@ extension _ChatScreenTimeline on _ChatScreenState {
   static List<_ChatTimelineItem> _buildTimelineItems({
     required List<_TranscriptRow> mainlineRows,
     required Map<String, List<PdaSideBranch>> groupedBranches,
+    List<PdaChildCompletionNotice> childCompletions =
+        const <PdaChildCompletionNotice>[],
     Set<String> pendingApprovalToolCallIds = const <String>{},
     Set<String> pendingApprovalNames = const <String>{},
     bool isRoomMode = false,
@@ -102,6 +104,11 @@ extension _ChatScreenTimeline on _ChatScreenState {
     final anchoredKeys = <String>{};
     final pendingGroup = <_TranscriptRow>[];
     final pendingRoomActions = <HubRemoteTranscriptEntry>[];
+    var completionCursor = 0;
+    final sortedCompletions = childCompletions.length <= 1
+        ? childCompletions
+        : (List<PdaChildCompletionNotice>.of(childCompletions)
+            ..sort((a, b) => a.completedAt.compareTo(b.completedAt)));
 
     void flushRoomActions() {
       if (pendingRoomActions.isEmpty) return;
@@ -139,7 +146,26 @@ extension _ChatScreenTimeline on _ChatScreenState {
       pendingGroup.clear();
     }
 
+    void flushCompletionsUpTo(DateTime? entryTime) {
+      if (entryTime == null || completionCursor >= sortedCompletions.length) {
+        return;
+      }
+      final utcEntryTime = entryTime.toUtc();
+      while (completionCursor < sortedCompletions.length &&
+          !sortedCompletions[completionCursor].completedAt.isAfter(
+            utcEntryTime,
+          )) {
+        flushRoomActions();
+        flushGroup();
+        items.add(
+          _ChildCompletionTimelineItem(sortedCompletions[completionCursor]),
+        );
+        completionCursor++;
+      }
+    }
+
     for (final row in mainlineRows) {
+      flushCompletionsUpTo(row.entry.timestamp);
       final anchored = groupedBranches[row.entry.id];
       final hasAnchoredBranches = anchored != null && anchored.isNotEmpty;
       if (isRoomMode &&
@@ -183,6 +209,12 @@ extension _ChatScreenTimeline on _ChatScreenState {
           isOrphan: true,
         ),
       );
+    }
+    while (completionCursor < sortedCompletions.length) {
+      items.add(
+        _ChildCompletionTimelineItem(sortedCompletions[completionCursor]),
+      );
+      completionCursor++;
     }
     return items;
   }

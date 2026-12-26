@@ -26,6 +26,7 @@ import 'widgets/chat_floating_header.dart';
 import 'widgets/chat_picker_sheets.dart';
 import 'widgets/chat_session_actions_sheet.dart';
 import 'widgets/chat_settings_constellation_overlay.dart';
+import 'widgets/child_completion_portal_chip.dart';
 import 'widgets/composer_attachments.dart';
 import 'widgets/composer_intellisense.dart';
 import 'widgets/floating_island.dart';
@@ -35,6 +36,7 @@ import 'widgets/polyglot_surface_theme.dart';
 import 'widgets/quoted_context_pill.dart';
 import 'widgets/room_action_whitelist.dart';
 import 'widgets/room_style.dart';
+import 'widgets/sky_fleet_drawer.dart';
 import 'widgets/sky_queue_rail_island.dart';
 import 'widgets/transcript_entry_card.dart';
 import 'workspace/peelable_message_wrapper.dart';
@@ -89,6 +91,7 @@ final class _ChatScreenState extends State<ChatScreen>
   bool _creatingWorkspaceSession = false;
   bool _queueSwapInFlight = false;
   bool _settingsOpen = false;
+  bool _fleetDrawerOpen = false;
   bool _wasKeyboardOpen = false;
   Offset _settingsOriginOffset = Offset.zero;
   SkyArcLivePreview _arcPreview = SkyArcLivePreview.idle;
@@ -175,6 +178,7 @@ final class _ChatScreenState extends State<ChatScreen>
       final nextInitialQuote = widget.initialQuotedSnippet?.trim() ?? '';
       _quotedSnippet = nextInitialQuote.isNotEmpty ? nextInitialQuote : null;
       _settingsOpen = false;
+      _fleetDrawerOpen = false;
       _arcPreview = SkyArcLivePreview.idle;
       _setQueueDropArmed(false);
       if (!identical(oldWidget.controller, widget.controller)) {
@@ -357,6 +361,7 @@ final class _ChatScreenState extends State<ChatScreen>
         final timelineItems = _ChatScreenTimeline._buildTimelineItems(
           mainlineRows: rows,
           groupedBranches: groupedBranches,
+          childCompletions: runtimeState.childCompletions,
           pendingApprovalToolCallIds: pendingApprovalToolCallIds,
           pendingApprovalNames: pendingApprovalNames,
           isRoomMode: isRoomMode,
@@ -430,19 +435,27 @@ final class _ChatScreenState extends State<ChatScreen>
             : const <PdaAtSuggestion>[];
         final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 80;
         // ADR 0014 §6.2 & Altitude-2 Priority: soft keyboard rising or a
-        // high-priority Approval card immediately auto-collapses SETTINGS.
-        if (_settingsOpen &&
+        // high-priority Approval card immediately auto-collapses Altitude-2 overlays.
+        if ((_settingsOpen || _fleetDrawerOpen) &&
             ((keyboardOpen && !_wasKeyboardOpen) ||
                 pendingApprovals.isNotEmpty)) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted && _settingsOpen) {
-              setState(() => _settingsOpen = false);
+            if (mounted && (_settingsOpen || _fleetDrawerOpen)) {
+              setState(() {
+                _settingsOpen = false;
+                _fleetDrawerOpen = false;
+              });
             }
           });
         }
         _wasKeyboardOpen = keyboardOpen;
         final showSettings =
             _settingsOpen && !keyboardOpen && pendingApprovals.isEmpty;
+        final showFleetDrawer =
+            _fleetDrawerOpen &&
+            !showSettings &&
+            !keyboardOpen &&
+            pendingApprovals.isEmpty;
         final disableAnimations = MediaQuery.disableAnimationsOf(context);
         final scaffoldBg = surface.paperBackground;
         final roomDotColor = resolvedStatus.isAttention
@@ -502,84 +515,38 @@ final class _ChatScreenState extends State<ChatScreen>
           return err == null;
         }
 
-        final topAccessorySlots = <Widget>[
-          if (pendingApprovals.isNotEmpty)
-            Padding(
-              key: const ValueKey<String>('chat-approval-sheet-slot'),
-              padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
-              child: ApprovalSheetCard(
-                request: pendingApprovals.first,
-                pendingCount: pendingApprovals.length,
-                maxHeight: approvalMaxHeight,
-                onDecide: submitApproval,
-                onEnableBypassAndDecide: isBypassPermissions
-                    ? null
-                    : (outcome) {
-                        if (!submitApproval(outcome)) return;
-                        if (modeOption != null) {
-                          unawaited(
-                            _applyConfigOption(
-                              modeOption,
-                              _ChatScreenState._kBypassPermissionsValue,
-                            ),
-                          );
-                        }
-                      },
-              ),
-            ),
-          if (pendingApprovals.isEmpty &&
-              _shouldShowLiveStatusBanner(resolvedStatus))
-            Padding(
-              key: const ValueKey<String>('chat-live-status-banner-slot'),
-              padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
-              child: _buildLiveStatusBanner(
-                context,
-                resolvedStatus: resolvedStatus,
-              ),
-            ),
-          if (pendingApprovals.isEmpty && runtimeState.hasQueuedWork)
-            Padding(
-              key: const ValueKey<String>('chat-sky-queue-rail-slot'),
-              padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
-              child: SkyQueueRailIsland(
-                runtimeState: runtimeState,
-                swapInFlight: _queueSwapInFlight,
-                onQueueAction: _handleQueueAction,
-                onAtomicSwap: _handleQueueAtomicSwap,
-                onDropArmedChanged: _setQueueDropArmed,
-              ),
-            ),
-          if (showCompletionPopover)
-            Padding(
-              key: const ValueKey<String>('chat-completion-popover-slot'),
-              padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
-              child: PdaComposerCompletionPopover(
-                kind: _activeTrigger!.kind,
-                query: _activeTrigger!.query,
-                slashItems: slashSuggestions,
-                atItems: atSuggestions,
-                loading: _loadingSuggestions,
-                onSelectSlash: (item) =>
-                    _applyTriggerReplacement(item.insertText),
-                onSelectAt: (item) =>
-                    _applyTriggerReplacement(item.insertText),
-                onDismiss: _dismissPopover,
-              ),
-            ),
-        ];
+        final topAccessorySlots = _buildTopAccessorySlots(
+          context,
+          pendingApprovals: pendingApprovals,
+          approvalMaxHeight: approvalMaxHeight,
+          isBypassPermissions: isBypassPermissions,
+          modeOption: modeOption,
+          submitApproval: submitApproval,
+          resolvedStatus: resolvedStatus,
+          runtimeState: runtimeState,
+          showFleetDrawer: showFleetDrawer,
+          showCompletionPopover: showCompletionPopover,
+          slashSuggestions: slashSuggestions,
+          atSuggestions: atSuggestions,
+          workspaceStage: workspaceStage,
+        );
 
         final recedeCanvas =
-            showSettings || _arcPreview.canvasDepthT > 0.15;
+            showSettings ||
+            showFleetDrawer ||
+            _arcPreview.canvasDepthT > 0.15;
 
         return ValueListenableBuilder<bool>(
           valueListenable:
               workspaceStage?.deckOpenListenable ?? _kAlwaysFalseDeckOpen,
           builder: (context, deckOpen, child) => PopScope(
-            canPop: !showSettings && !deckOpen,
+            canPop: !showSettings && !showFleetDrawer && !deckOpen,
             onPopInvokedWithResult: (didPop, _) {
               if (didPop) return;
               if (_settingsOpen) {
                 setState(() => _settingsOpen = false);
+              } else if (_fleetDrawerOpen) {
+                setState(() => _fleetDrawerOpen = false);
               } else if (workspaceStage?.deckOpen ?? false) {
                 workspaceStage!.closeDeck();
               }
@@ -625,8 +592,11 @@ final class _ChatScreenState extends State<ChatScreen>
                         onTap: () {
                           FocusScope.of(context).unfocus();
                           workspaceStage?.collapseOverlays();
-                          if (_settingsOpen) {
-                            setState(() => _settingsOpen = false);
+                          if (_settingsOpen || _fleetDrawerOpen) {
+                            setState(() {
+                              _settingsOpen = false;
+                              _fleetDrawerOpen = false;
+                            });
                           }
                         },
                     child: timelineItems.isEmpty
@@ -766,6 +736,13 @@ final class _ChatScreenState extends State<ChatScreen>
                                     onTapLink: (url, _) =>
                                         unawaited(_openExternalUrl(url)),
                                   ),
+                                _ChildCompletionTimelineItem(:final notice) =>
+                                  ChildCompletionPortalChip(
+                                    notice: notice,
+                                    controller: widget.controller,
+                                    currentNodeId: widget.nodeId,
+                                    currentSessionId: widget.sessionId,
+                                  ),
                               };
                             },
                           ),
@@ -842,6 +819,7 @@ final class _ChatScreenState extends State<ChatScreen>
                       workspaceStage?.collapseOverlays();
                       setState(() {
                         _settingsOriginOffset = originOffset;
+                        _fleetDrawerOpen = false;
                         _settingsOpen = !_settingsOpen;
                       });
                     },
@@ -919,6 +897,13 @@ final class _ChatScreenState extends State<ChatScreen>
                       creatingNewSession: _creatingWorkspaceSession,
                       onCopyMarkdown: _handleWorkspaceCopyMarkdown,
                     ),
+                  ),
+                // Layer 4.8 (Altitude 2): Sky Islands Fleet Drawer.
+                if (showFleetDrawer)
+                  _buildFleetDrawerOverlay(
+                    runningTasks: runtimeState.runningBackgroundTasks,
+                    parentEntries: allEntries,
+                    bottomClearance: _dockHeight + 8.0,
                   ),
                 // Layer 5 (Altitude 2): Borderless SETTINGS Constellation.
                 if (showSettings)

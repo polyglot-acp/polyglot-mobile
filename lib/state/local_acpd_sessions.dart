@@ -763,4 +763,25 @@ extension LocalAcpdSessions on LocalAcpdService {
     await _sendCorrelated(env);
   }
 
+  /// Cancels a detached background task on a local session
+  /// (`session.background_task.cancel`).
+  Future<void> cancelBackgroundTask({
+    required String sessionId,
+    required String taskId,
+  }) async {
+    final cleanSessionId = sessionId.trim();
+    final cleanTaskId = taskId.trim();
+    if (cleanSessionId.isEmpty || cleanTaskId.isEmpty) return;
+    final env = HubEnvelope(
+      type: LocalHubMessageType.sessionBackgroundTaskCancel,
+      nodeId: kLocalPhoneNodeId,
+      payload: <String, Object?>{
+        'nodeId': kLocalPhoneNodeId,
+        'sessionId': cleanSessionId,
+        'taskId': cleanTaskId,
+      },
+    );
+    await _sendCorrelated(env);
+  }
+
 }

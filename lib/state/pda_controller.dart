@@ -497,16 +497,39 @@ final class PdaController extends ChangeNotifier {
   }
 
   void _handleRemoteHubEnvelope(HubEnvelope env) {
+    final isChildCompleted =
+        env.type == LocalHubMessageType.orchestrationChildCompleted;
     if (_relayHostBridge.handleIncomingEnvelope(env)) {
+      if (isChildCompleted) {
+        _handleEnvelope(env);
+      }
       return;
     }
     final selfHubId = _settings.deviceId.trim();
-    if (_localAcpd != null &&
+    if (!isChildCompleted &&
+        _localAcpd != null &&
         selfHubId.isNotEmpty &&
         env.nodeId == selfHubId) {
       return;
     }
     _handleEnvelope(env);
+  }
+
+  String? _resolveSessionTitleForNotice(String nodeId, String sessionId) {
+    final cleanNode = nodeId.trim();
+    final cleanSession = sessionId.trim();
+    if (cleanSession.isEmpty) return null;
+    final fromMirror = _mirrors.mirrorFor(cleanNode, cleanSession)?.header?.title;
+    if (fromMirror != null && fromMirror.trim().isNotEmpty) {
+      return fromMirror.trim();
+    }
+    final fromInventory = _mirrors.findKnownSessionHeader
+        ?.call(cleanNode, cleanSession)
+        ?.title;
+    if (fromInventory != null && fromInventory.trim().isNotEmpty) {
+      return fromInventory.trim();
+    }
+    return null;
   }
 
   void _handleEnvelope(HubEnvelope env) {
@@ -549,6 +572,13 @@ final class PdaController extends ChangeNotifier {
         _mirrors.handleApprovalResolved(env);
       case HubMessageType.sessionBranchDisposed:
         _mirrors.handleBranchDisposed(env);
+      case LocalHubMessageType.orchestrationChildCompleted:
+        _mirrors.handleChildCompleted(
+          env,
+          localDeviceNodeId: _settings.deviceId.trim(),
+          localNodeId: kLocalPhoneNodeId,
+          resolveChildTitle: _resolveSessionTitleForNotice,
+        );
       default:
         break;
     }
