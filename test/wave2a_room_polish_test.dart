@@ -15,6 +15,8 @@ import 'package:polyglot_mobile/state/pda_voice_models.dart';
 import 'package:polyglot_mobile/ui/chat_screen.dart';
 import 'package:polyglot_mobile/ui/nodes_sessions_screen.dart';
 import 'package:polyglot_mobile/ui/sky_islands/sky_island_solo_composer.dart';
+import 'package:polyglot_mobile/ui/sky_islands/sky_island_surface.dart';
+import 'package:polyglot_mobile/ui/sky_islands/sky_island_tokens.dart';
 import 'package:polyglot_mobile/ui/widgets/floating_island.dart';
 import 'package:polyglot_mobile/ui/widgets/rich_inline_markdown.dart';
 import 'package:polyglot_mobile/ui/widgets/room_style.dart';
@@ -621,29 +623,38 @@ void main() {
       );
 
       testWidgets(
-        'Room Mode SkyIslandAcousticRibbon & SkyIslandOpenSkyCaption harmonize cleanly',
+        'Room Mode SkyIslandAcousticHalo & interior SkyIslandVoiceTranscript harmonize cleanly',
         (tester) async {
           const snapshot = PdaVoiceRecordingSnapshot(
             isRecording: true,
             elapsedMs: 4000,
-            confirmedText: 'Testing warm voice ribbon',
+            confirmedText: 'Testing warm voice transcript',
             livePeaks: <int>[20, 50, 80],
           );
           await tester.pumpWidget(
             _wrapApp(
               Scaffold(
-                body: Column(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    const SkyIslandOpenSkyCaption(snapshot: snapshot),
-                    SkyIslandAcousticRibbon(
-                      snapshot: snapshot,
-                      accentColor: RoomStyle.editorialNight.accentWarm,
-                      rmsLevel: 0.6,
-                      isCancelArmed: false,
-                      isHandsFree: false,
+                body: Center(
+                  child: SkyIslandAcousticHalo(
+                    active: true,
+                    borderRadius: BorderRadius.circular(
+                      SkyIslandTokens.composerRoomRadius,
                     ),
-                  ],
+                    accentColor: RoomStyle.editorialNight.accentWarm,
+                    rmsLevel: 0.6,
+                    elapsedMs: snapshot.elapsedMs,
+                    isCancelArmed: false,
+                    isHandsFree: false,
+                    child: SkyIslandSurface(
+                      radius: SkyIslandTokens.composerRoomRadius,
+                      frostedBlurSigma: SkyIslandTokens.frostedBlurSigmaChrome,
+                      child: const SkyIslandVoiceTranscript(
+                        snapshot: snapshot,
+                        isCancelArmed: false,
+                        isHandsFree: false,
+                      ),
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -652,7 +663,12 @@ void main() {
 
           expect(find.text('00:04'), findsOneWidget);
           expect(
-            find.byKey(const ValueKey<String>('voice-recorder-live-caption')),
+            find.descendant(
+              of: find.byType(SkyIslandSurface),
+              matching: find.byKey(
+                const ValueKey<String>('voice-recorder-live-caption'),
+              ),
+            ),
             findsOneWidget,
           );
         },

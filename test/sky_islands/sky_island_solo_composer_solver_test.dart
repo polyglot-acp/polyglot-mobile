@@ -5,10 +5,12 @@ import 'package:polyglot_mobile/ui/sky_islands/sky_island_tokens.dart';
 
 void main() {
   group('Pillar 1 · Contract / SoT Invariants (Tokens & Pure Compass Solver)', () {
-    test('Airy translucent chrome opacities and thinned header scrim meet locked spec', () {
-      expect(SkyIslandTokens.surfaceOpacityCrownDark, closeTo(0.60, 0.02));
-      expect(SkyIslandTokens.surfaceOpacityCrownLight, closeTo(0.70, 0.02));
-      expect(SkyIslandTokens.surfaceOpacityActive, inInclusiveRange(0.88, 0.92));
+    test('Liquid frosted chrome opacities, capsule radii, and status-bar scrim meet locked spec', () {
+      expect(SkyIslandTokens.frostedBlurSigmaChrome, inInclusiveRange(14.0, 16.0));
+      expect(SkyIslandTokens.surfaceOpacityCrownDark, inInclusiveRange(0.56, 0.64));
+      expect(SkyIslandTokens.surfaceOpacityCrownLight, inInclusiveRange(0.68, 0.74));
+      expect(SkyIslandTokens.surfaceOpacityActiveDark, closeTo(0.80, 0.02));
+      expect(SkyIslandTokens.surfaceOpacityActiveLight, closeTo(0.84, 0.02));
       expect(
         SkyIslandTokens.translucentChromeOpacity(Brightness.dark, active: false),
         SkyIslandTokens.surfaceOpacityCrownDark,
@@ -19,13 +21,20 @@ void main() {
       );
       expect(
         SkyIslandTokens.translucentChromeOpacity(Brightness.dark, active: true),
-        SkyIslandTokens.surfaceOpacityActive,
+        SkyIslandTokens.surfaceOpacityActiveDark,
       );
       expect(
         SkyIslandTokens.translucentChromeOpacity(Brightness.light, active: true),
-        SkyIslandTokens.surfaceOpacityActive,
+        SkyIslandTokens.surfaceOpacityActiveLight,
       );
-      expect(SkyIslandTokens.headerScrimAlphaTop, lessThanOrEqualTo(0.65));
+      expect(SkyIslandTokens.radiusComposerRest, 24.0);
+      expect(SkyIslandTokens.composerRoomRadius, inInclusiveRange(22.0, 24.0));
+      expect(SkyIslandTokens.composerStudioRadius, inInclusiveRange(22.0, 24.0));
+      expect(SkyIslandTokens.radiusStudioRest, inInclusiveRange(20.0, 22.0));
+      expect(SkyIslandTokens.radiusRoomRest, inInclusiveRange(20.0, 22.0));
+      expect(SkyIslandTokens.headerScrimAlphaTop, greaterThanOrEqualTo(0.95));
+      expect(SkyIslandTokens.headerScrimAlphaMid, closeTo(0.82, 0.02));
+      expect(SkyIslandTokens.headerStatusBarScrimBleed, 14.0);
       expect(SkyIslandTokens.composerScrimAlphaBottom, lessThanOrEqualTo(0.65));
     });
 

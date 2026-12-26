@@ -11,18 +11,277 @@ import 'sky_island_solo_composer_solver.dart';
 import 'sky_island_surface.dart';
 import 'sky_island_tokens.dart';
 
-/// Full-bleed center-mirrored fluid acoustic waveform ribbon rendered in-place
-/// inside the lone Solo Composer island during voice capture (Baton 1).
+/// Organic exterior acoustic perimeter vibration halo painted *outside* the
+/// frosted composer/omnibar contour while recording is active.
 ///
-/// Contains ZERO M3 buttons, ZERO cramped `Live STT` badge, and ZERO text walls
-/// — only the living RMS-reactive waveform ribbon and a quiet corner timer
-/// (`00:07`), paired with full TalkBack `CustomSemanticsAction`s.
-final class SkyIslandAcousticRibbon extends StatelessWidget {
-  const SkyIslandAcousticRibbon({
+/// Renders 1–2 ultra-fine concentric rounded contour ripples expanding
+/// `2–10dp` beyond the outer glass border, breathing smoothly with real-time
+/// [rmsLevel] and [elapsedMs] phase. Uses finite damped smoothing (zero
+/// infinite tickers, zero idle overhead when inactive, respects
+/// `MediaQuery.disableAnimations`).
+final class SkyIslandAcousticHalo extends StatefulWidget {
+  const SkyIslandAcousticHalo({
     super.key,
-    required this.snapshot,
+    required this.active,
+    required this.borderRadius,
     required this.accentColor,
     required this.rmsLevel,
+    required this.elapsedMs,
+    required this.isCancelArmed,
+    required this.isHandsFree,
+    required this.child,
+  });
+
+  final bool active;
+  final BorderRadius borderRadius;
+  final Color accentColor;
+  final double rmsLevel;
+  final int elapsedMs;
+  final bool isCancelArmed;
+  final bool isHandsFree;
+  final Widget child;
+
+  @override
+  State<SkyIslandAcousticHalo> createState() => SkyIslandAcousticHaloState();
+}
+
+@visibleForTesting
+final class SkyIslandAcousticHaloState extends State<SkyIslandAcousticHalo>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _smoothController;
+  double _fromRms = 0.0;
+  double _toRms = 0.0;
+  double _fromPhase = 0.0;
+  double _toPhase = 0.0;
+
+  @visibleForTesting
+  bool get isTickerActiveForTesting => _smoothController.isAnimating;
+
+  double _phaseFor(int elapsedMs) => (elapsedMs / 1000.0) * math.pi * 1.45;
+
+  double _effectiveRms(double raw, {required bool isHandsFree}) {
+    final clamped = raw.clamp(0.0, 1.0);
+    if (isHandsFree) {
+      return math.max(clamped, 0.24);
+    }
+    return math.max(clamped, 0.14);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _smoothController = AnimationController(
+      vsync: this,
+      duration: SkyIslandTokens.composerAcousticHaloSmoothDuration,
+      value: 1.0,
+    );
+    _toRms = _effectiveRms(widget.rmsLevel, isHandsFree: widget.isHandsFree);
+    _fromRms = _toRms;
+    _toPhase = _phaseFor(widget.elapsedMs);
+    _fromPhase = _toPhase;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context) &&
+        _smoothController.isAnimating) {
+      _smoothController.stop();
+      _smoothController.value = 1.0;
+      _fromRms = _toRms;
+      _fromPhase = _toPhase;
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant SkyIslandAcousticHalo oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.active) {
+      if (_smoothController.isAnimating) {
+        _smoothController.stop();
+        _smoothController.value = 1.0;
+      }
+      _fromRms = 0.0;
+      _toRms = 0.0;
+      _fromPhase = 0.0;
+      _toPhase = 0.0;
+      return;
+    }
+
+    final nextRms = _effectiveRms(
+      widget.rmsLevel,
+      isHandsFree: widget.isHandsFree,
+    );
+    final nextPhase = _phaseFor(widget.elapsedMs);
+    final changed =
+        !oldWidget.active ||
+        (nextRms - _toRms).abs() > 0.005 ||
+        (nextPhase - _toPhase).abs() > 0.01;
+    if (!changed) return;
+
+    final t = Curves.easeOutCubic.transform(_smoothController.value);
+    _fromRms = !oldWidget.active ? 0.0 : lerpDouble(_fromRms, _toRms, t)!;
+    _toRms = nextRms;
+    _fromPhase = !oldWidget.active
+        ? nextPhase
+        : lerpDouble(_fromPhase, _toPhase, t)!;
+    _toPhase = nextPhase;
+
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _smoothController.value = 1.0;
+      _fromRms = _toRms;
+      _fromPhase = _toPhase;
+    } else {
+      _smoothController.forward(from: 0.0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _smoothController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!widget.active) return widget.child;
+    final palette = SkyIslandPalette.of(context);
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+
+    return AnimatedBuilder(
+      animation: _smoothController,
+      child: widget.child,
+      builder: (context, child) {
+        final t = disableAnimations
+            ? 1.0
+            : Curves.easeOutCubic.transform(_smoothController.value);
+        final rms = lerpDouble(_fromRms, _toRms, t)!;
+        final phase = lerpDouble(_fromPhase, _toPhase, t)!;
+        return CustomPaint(
+          painter: _ExteriorAcousticHaloPainter(
+            borderRadius: widget.borderRadius,
+            accentColor: widget.accentColor,
+            isDark: palette.isDark,
+            rmsLevel: rms,
+            phase: phase,
+            isCancelArmed: widget.isCancelArmed,
+            isHandsFree: widget.isHandsFree,
+          ),
+          child: child,
+        );
+      },
+    );
+  }
+}
+
+final class _ExteriorAcousticHaloPainter extends CustomPainter {
+  const _ExteriorAcousticHaloPainter({
+    required this.borderRadius,
+    required this.accentColor,
+    required this.isDark,
+    required this.rmsLevel,
+    required this.phase,
+    required this.isCancelArmed,
+    required this.isHandsFree,
+  });
+
+  final BorderRadius borderRadius;
+  final Color accentColor;
+  final bool isDark;
+  final double rmsLevel;
+  final double phase;
+  final bool isCancelArmed;
+  final bool isHandsFree;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.width <= 4.0 || size.height <= 4.0) return;
+    final rrect = borderRadius.toRRect(Offset.zero & size);
+    final energy = rmsLevel.clamp(0.0, 1.0);
+    final wavePrimary = 0.5 + 0.5 * math.sin(phase);
+    final waveSecondary = 0.5 + 0.5 * math.sin(phase + math.pi * 0.85);
+    final modeAlphaScale = isDark ? 1.0 : 0.82;
+
+    final innerExpand =
+        (SkyIslandTokens.composerAcousticHaloMinExpand +
+                energy * (isCancelArmed ? 3.2 : 4.2) +
+                wavePrimary * (isHandsFree ? 1.2 : 1.6))
+            .clamp(
+              SkyIslandTokens.composerAcousticHaloMinExpand,
+              SkyIslandTokens.composerAcousticHaloMaxExpand,
+            );
+    final outerExpand =
+        (innerExpand +
+                2.2 +
+                energy * (isCancelArmed ? 1.6 : 2.6) +
+                waveSecondary * 1.1)
+            .clamp(
+              SkyIslandTokens.composerAcousticHaloMinExpand + 1.5,
+              SkyIslandTokens.composerAcousticHaloMaxExpand,
+            );
+
+    final innerAlpha =
+        (lerpDouble(0.24, 0.50, energy)! *
+                (0.85 + wavePrimary * 0.15) *
+                modeAlphaScale)
+            .clamp(0.0, 0.65);
+    final outerAlpha =
+        (lerpDouble(0.10, 0.26, energy)! *
+                (0.75 + waveSecondary * 0.25) *
+                modeAlphaScale)
+            .clamp(0.0, 0.38);
+
+    // Subtle diffused breath stroke directly outside the glass rim.
+    canvas.drawRRect(
+      rrect.inflate(innerExpand * 0.85),
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.6
+        ..color = accentColor.withValues(alpha: innerAlpha * 0.24),
+    );
+
+    // Ring 1: crisp inner acoustic resonance contour.
+    canvas.drawRRect(
+      rrect.inflate(innerExpand),
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = isCancelArmed ? 1.25 : 1.05
+        ..color = accentColor.withValues(alpha: innerAlpha),
+    );
+
+    // Ring 2: delicate outer concentric ripple fading into open sky.
+    canvas.drawRRect(
+      rrect.inflate(outerExpand),
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.80
+        ..color = accentColor.withValues(alpha: outerAlpha),
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _ExteriorAcousticHaloPainter old) =>
+      old.borderRadius != borderRadius ||
+      old.accentColor != accentColor ||
+      old.isDark != isDark ||
+      old.isCancelArmed != isCancelArmed ||
+      old.isHandsFree != isHandsFree ||
+      (old.rmsLevel - rmsLevel).abs() > 0.004 ||
+      (old.phase - phase).abs() > 0.008;
+}
+
+/// Clean interior live ASR transcript & quiet status surface rendered directly
+/// inside the frosted composer/omnibar island during voice capture.
+///
+/// Replaces the superseded internal waveform & bare floating caption: live
+/// streaming speech (`confirmedText` + soft italic `interimStash`) flows
+/// inside the frosted glass completely isolated from background messages, with
+/// a crisp monospace timer tucked neatly in the bottom-right corner and full
+/// TalkBack `CustomSemanticsAction` support.
+final class SkyIslandVoiceTranscript extends StatelessWidget {
+  const SkyIslandVoiceTranscript({
+    super.key,
+    required this.snapshot,
     required this.isCancelArmed,
     required this.isHandsFree,
     this.onSendVoice,
@@ -32,14 +291,20 @@ final class SkyIslandAcousticRibbon extends StatelessWidget {
   });
 
   final PdaVoiceRecordingSnapshot snapshot;
-  final Color accentColor;
-  final double rmsLevel;
   final bool isCancelArmed;
   final bool isHandsFree;
   final VoidCallback? onSendVoice;
   final VoidCallback? onCancelVoice;
   final VoidCallback? onStageVoice;
   final VoidCallback? onLockHandsFree;
+
+  String _idleStatusCopy() {
+    if (snapshot.isFinalizing) return 'Finalizing…';
+    if (snapshot.directAudioOnly || !snapshot.sttConnected) {
+      return 'Direct audio…';
+    }
+    return 'Listening…';
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -52,6 +317,11 @@ final class SkyIslandAcousticRibbon extends StatelessWidget {
         : palette.inkSecondary.withValues(
             alpha: SkyIslandTokens.alphaSecondaryLabel,
           );
+    final statusColor = isCancelArmed
+        ? palette.dangerAccent.withValues(
+            alpha: SkyIslandTokens.alphaActiveLabel,
+          )
+        : palette.inkMuted;
 
     final actions = <CustomSemanticsAction, VoidCallback>{
       const CustomSemanticsAction(label: 'Send voice message'): ?onSendVoice,
@@ -64,6 +334,52 @@ final class SkyIslandAcousticRibbon extends StatelessWidget {
             ?onLockHandsFree,
     };
 
+    final Widget bodyContent;
+    if (snapshot.hasAnyCaption) {
+      bodyContent = SingleChildScrollView(
+        reverse: true,
+        child: Text.rich(
+          key: const ValueKey<String>('voice-recorder-live-caption'),
+          TextSpan(
+            children: [
+              if (snapshot.confirmedText.isNotEmpty)
+                TextSpan(
+                  text: snapshot.confirmedText,
+                  style: PolyglotTypography.body(
+                    palette.inkPrimary,
+                    size: 14.0,
+                  ).copyWith(height: 1.42),
+                ),
+              if (snapshot.interimStash.isNotEmpty)
+                TextSpan(
+                  text: snapshot.interimStash,
+                  style: PolyglotTypography.body(
+                    palette.inkPrimary.withValues(
+                      alpha: SkyIslandTokens.alphaSecondaryLabel,
+                    ),
+                    size: 14.0,
+                  ).copyWith(
+                    height: 1.42,
+                    fontStyle: FontStyle.italic,
+                  ),
+                ),
+            ],
+          ),
+        ),
+      );
+    } else {
+      bodyContent = Text(
+        _idleStatusCopy(),
+        key: const ValueKey<String>('voice-recorder-status-copy'),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: PolyglotTypography.body(
+          statusColor,
+          size: 13.5,
+        ).copyWith(height: 1.42),
+      );
+    }
+
     return Semantics(
       liveRegion: true,
       label: isHandsFree
@@ -73,272 +389,44 @@ final class SkyIslandAcousticRibbon extends StatelessWidget {
           ? 'Swipe right to send, swipe left to cancel, or tap to stage clip'
           : 'Release to send, slide left to cancel, or slide up for hands-free',
       customSemanticsActions: actions,
-      child: SizedBox(
-        key: const ValueKey<String>('solo-composer-acoustic-ribbon'),
-        height: SkyIslandTokens.composerMinHeight,
-        width: double.infinity,
-        child: Stack(
-          alignment: Alignment.center,
-          children: [
-            Positioned.fill(
-              child: RepaintBoundary(
-                child: CustomPaint(
-                  painter: _MirroredFluidWaveformPainter(
-                    peaks: snapshot.livePeaks,
-                    color: accentColor,
-                    crestColor: palette.crestHighlight,
-                    rmsLevel: rmsLevel,
-                    isHandsFree: isHandsFree,
-                    isFinalizing: snapshot.isFinalizing,
-                  ),
-                ),
-              ),
-            ),
-            Positioned(
-              right: SkyIslandTokens.spaceMd,
-              bottom: SkyIslandTokens.spaceXs,
-              child: Text(
-                timerLabel,
-                key: const ValueKey<String>('voice-recorder-timer'),
-                style: SkyIslandTokens.monoStyle(
-                  timerColor,
-                  size: SkyIslandTokens.textMicro,
-                  weight: FontWeight.w600,
-                  letterSpacing: SkyIslandTokens.letterSpacingTight,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-final class _MirroredFluidWaveformPainter extends CustomPainter {
-  const _MirroredFluidWaveformPainter({
-    required this.peaks,
-    required this.color,
-    required this.crestColor,
-    required this.rmsLevel,
-    required this.isHandsFree,
-    required this.isFinalizing,
-  });
-
-  final List<int> peaks;
-  final Color color;
-  final Color crestColor;
-  final double rmsLevel;
-  final bool isHandsFree;
-  final bool isFinalizing;
-
-  static const int _sampleCount = 32;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    if (size.width <= 4.0 || size.height <= 4.0) return;
-    final centerY = size.height * 0.5;
-    final maxAmp = math.min(
-      SkyIslandTokens.composerVoiceWaveHeight * 0.5,
-      size.height * 0.40,
-    );
-
-    final normalized = List<double>.filled(_sampleCount, 0.14);
-    if (peaks.isNotEmpty) {
-      final tail = peaks.length >= _sampleCount
-          ? peaks.sublist(peaks.length - _sampleCount)
-          : peaks;
-      final offset = _sampleCount - tail.length;
-      for (var i = 0; i < tail.length; i++) {
-        normalized[offset + i] = (tail[i].clamp(0, 100) / 100.0).clamp(
-          0.10,
-          1.0,
-        );
-      }
-    }
-
-    // Center-mirrored smooth envelope: index 0 is left edge, center is peak energy.
-    final half = _sampleCount ~/ 2;
-    final mirrored = List<double>.filled(_sampleCount, 0.12);
-    for (var i = 0; i < half; i++) {
-      final srcIdx = _sampleCount - 1 - i;
-      final t = i / math.max(1, half - 1);
-      final window = math.sin((1.0 - t) * math.pi * 0.5).clamp(0.18, 1.0);
-      final energy = (normalized[srcIdx] * 0.84 + rmsLevel * 0.16) * window;
-      final amp = (isFinalizing ? energy * 0.35 : energy).clamp(0.08, 1.0);
-      mirrored[half - 1 - i] = amp;
-      mirrored[half + i] = amp;
-    }
-
-    final padX = SkyIslandTokens.spaceMd;
-    final usableW = math.max(4.0, size.width - padX * 2.0);
-    final stepX = usableW / (_sampleCount - 1);
-
-    final topPoints = <Offset>[];
-    final bottomPoints = <Offset>[];
-    for (var i = 0; i < _sampleCount; i++) {
-      final x = padX + i * stepX;
-      final dy = mirrored[i] * maxAmp;
-      topPoints.add(Offset(x, centerY - dy));
-      bottomPoints.add(Offset(x, centerY + dy));
-    }
-
-    // Soft filled acoustic ribbon body.
-    final fillPath = Path()..moveTo(topPoints.first.dx, centerY);
-    for (var i = 0; i < topPoints.length - 1; i++) {
-      final curr = topPoints[i];
-      final next = topPoints[i + 1];
-      final mid = Offset((curr.dx + next.dx) * 0.5, (curr.dy + next.dy) * 0.5);
-      fillPath.quadraticBezierTo(curr.dx, curr.dy, mid.dx, mid.dy);
-    }
-    fillPath.lineTo(topPoints.last.dx, centerY);
-    for (var i = bottomPoints.length - 1; i > 0; i--) {
-      final curr = bottomPoints[i];
-      final prev = bottomPoints[i - 1];
-      final mid = Offset((curr.dx + prev.dx) * 0.5, (curr.dy + prev.dy) * 0.5);
-      fillPath.quadraticBezierTo(curr.dx, curr.dy, mid.dx, mid.dy);
-    }
-    fillPath.close();
-
-    final rect = Offset.zero & size;
-    final fillAlpha = lerpDouble(
-      SkyIslandTokens.alphaLightTint,
-      SkyIslandTokens.alphaHairlineStrong,
-      rmsLevel.clamp(0.0, 1.0),
-    )!;
-    canvas.drawPath(
-      fillPath,
-      Paint()
-        ..shader = LinearGradient(
-          colors: <Color>[
-            color.withValues(alpha: 0.0),
-            color.withValues(alpha: fillAlpha),
-            Color.lerp(color, crestColor, 0.25)!.withValues(alpha: fillAlpha),
-            color.withValues(alpha: fillAlpha),
-            color.withValues(alpha: 0.0),
-          ],
-          stops: const <double>[0.0, 0.20, 0.50, 0.80, 1.0],
-        ).createShader(rect),
-    );
-
-    // Crisp mirrored crest strokes along top & bottom envelopes.
-    final crestPaint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = isHandsFree
-          ? SkyIslandTokens.strokeActive
-          : SkyIslandTokens.strokeStandard
-      ..strokeCap = StrokeCap.round
-      ..shader = LinearGradient(
-        colors: <Color>[
-          color.withValues(alpha: 0.0),
-          color.withValues(alpha: SkyIslandTokens.alphaActiveLabel),
-          Color.lerp(color, crestColor, 0.40)!.withValues(alpha: 1.0),
-          color.withValues(alpha: SkyIslandTokens.alphaActiveLabel),
-          color.withValues(alpha: 0.0),
-        ],
-        stops: const <double>[0.0, 0.18, 0.50, 0.82, 1.0],
-      ).createShader(rect);
-
-    Path buildSpline(List<Offset> pts) {
-      final path = Path()..moveTo(pts.first.dx, pts.first.dy);
-      for (var i = 0; i < pts.length - 1; i++) {
-        final curr = pts[i];
-        final next = pts[i + 1];
-        final mid = Offset(
-          (curr.dx + next.dx) * 0.5,
-          (curr.dy + next.dy) * 0.5,
-        );
-        path.quadraticBezierTo(curr.dx, curr.dy, mid.dx, mid.dy);
-      }
-      path.lineTo(pts.last.dx, pts.last.dy);
-      return path;
-    }
-
-    canvas.drawPath(buildSpline(topPoints), crestPaint);
-    canvas.drawPath(buildSpline(bottomPoints), crestPaint);
-
-    // Subtle center acoustic axis thread.
-    canvas.drawLine(
-      Offset(padX, centerY),
-      Offset(size.width - padX, centerY),
-      Paint()
-        ..strokeWidth = SkyIslandTokens.strokeHairline
-        ..color = color.withValues(alpha: SkyIslandTokens.alphaTetherRest),
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant _MirroredFluidWaveformPainter old) =>
-      old.color != color ||
-      old.crestColor != crestColor ||
-      old.isHandsFree != isHandsFree ||
-      old.isFinalizing != isFinalizing ||
-      (old.rmsLevel - rmsLevel).abs() > 0.008 ||
-      !identical(old.peaks, peaks);
-}
-
-/// Borderless open-sky live STT caption floating cleanly *above* the Solo
-/// Composer island so the recording thumb never blocks live speech feedback.
-final class SkyIslandOpenSkyCaption extends StatelessWidget {
-  const SkyIslandOpenSkyCaption({
-    super.key,
-    required this.snapshot,
-  });
-
-  final PdaVoiceRecordingSnapshot snapshot;
-
-  @override
-  Widget build(BuildContext context) {
-    if (!snapshot.hasAnyCaption) return const SizedBox.shrink();
-    final palette = SkyIslandPalette.of(context);
-    final haloColor = palette.isDark
-        ? palette.shadowColor.withValues(alpha: SkyIslandTokens.alphaActiveLabel)
-        : palette.surfaceBase.withValues(alpha: SkyIslandTokens.alphaActiveLabel);
-    final shadows = <Shadow>[
-      Shadow(color: haloColor, blurRadius: SkyIslandTokens.spaceSm),
-      Shadow(color: haloColor, blurRadius: SkyIslandTokens.spaceXxs),
-    ];
-
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(
-        SkyIslandTokens.composerHorizontalMargin + SkyIslandTokens.spaceXs,
-        0.0,
-        SkyIslandTokens.composerHorizontalMargin + SkyIslandTokens.spaceXs,
-        SkyIslandTokens.spaceSm,
-      ),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxHeight: 72.0),
-        child: SingleChildScrollView(
-          reverse: true,
-          child: Text.rich(
-            key: const ValueKey<String>('voice-recorder-live-caption'),
-            textAlign: TextAlign.center,
-            TextSpan(
-              children: [
-                if (snapshot.confirmedText.isNotEmpty)
-                  TextSpan(
-                    text: snapshot.confirmedText,
-                    style: PolyglotTypography.body(
-                      palette.inkPrimary,
-                      size: 13.5,
-                    ).copyWith(height: 1.38, shadows: shadows),
+        key: const ValueKey<String>('solo-composer-acoustic-ribbon'),
+        constraints: const BoxConstraints(
+          minHeight: SkyIslandTokens.composerMinHeight,
+          maxHeight: SkyIslandTokens.composerVoiceMaxHeight,
+        ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(
+            SkyIslandTokens.spaceMd,
+            10.0,
+            SkyIslandTokens.spaceMd,
+            10.0,
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Expanded(
+                child: Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  heightFactor: 1.0,
+                  child: bodyContent,
+                ),
+              ),
+              const SizedBox(width: SkyIslandTokens.spaceSm),
+              Padding(
+                padding: const EdgeInsets.only(bottom: 2.0),
+                child: Text(
+                  timerLabel,
+                  key: const ValueKey<String>('voice-recorder-timer'),
+                  style: SkyIslandTokens.monoStyle(
+                    timerColor,
+                    size: SkyIslandTokens.textMicro,
+                    weight: FontWeight.w600,
+                    letterSpacing: SkyIslandTokens.letterSpacingTight,
                   ),
-                if (snapshot.interimStash.isNotEmpty)
-                  TextSpan(
-                    text: snapshot.interimStash,
-                    style: PolyglotTypography.body(
-                      palette.inkPrimary.withValues(
-                        alpha: SkyIslandTokens.alphaSecondaryLabel,
-                      ),
-                      size: 13.5,
-                    ).copyWith(
-                      height: 1.38,
-                      fontStyle: FontStyle.italic,
-                      shadows: shadows,
-                    ),
-                  ),
-              ],
-            ),
+                ),
+              ),
+            ],
           ),
         ),
       ),

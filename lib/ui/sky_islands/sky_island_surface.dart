@@ -1,4 +1,4 @@
-import 'dart:ui' show lerpDouble;
+import 'dart:ui' show ImageFilter, lerpDouble;
 
 import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:material_ui/material_ui.dart';
@@ -7,10 +7,12 @@ import 'sky_island_tokens.dart';
 
 /// Unified material surface for all Sky Islands widgets (ADR 0014).
 ///
-/// Renders smoked-obsidian darkroom (or warm mineral lightroom) translucency
-/// (`89%–92%`), a directional top skylight bevel (`0.85px`), a carved underside
-/// lip (`2.6dp`), and altitude-tuned dual-layer elevation shadows across the
-/// 4 [SkyIslandAltitude] tiers.
+/// Renders smoked-obsidian darkroom glass or crisp neutral frosted light-mode
+/// glass with altitude-tuned elevation shadows across the 4 [SkyIslandAltitude]
+/// tiers. Optional [frostedBlurSigma] mounts a clipped [BackdropFilter]
+/// strictly on the two static chrome islands (Top Crown & Bottom Composer /
+/// Omnibar) while keeping Settings Constellation tiles and feed cards at
+/// zero-blur (`0.0`) for 120Hz headroom.
 final class SkyIslandSurface extends StatelessWidget {
   const SkyIslandSurface({
     super.key,
@@ -29,6 +31,7 @@ final class SkyIslandSurface extends StatelessWidget {
     this.glowStrength = SkyIslandTokens.glowStrengthOff,
     this.opacity = SkyIslandTokens.surfaceOpacityResting,
     this.rimWidth = SkyIslandTokens.rimWidthDefault,
+    this.frostedBlurSigma = 0.0,
     this.backgroundPainter,
     this.foregroundPainter,
     this.showUndersideLip = true,
@@ -49,6 +52,7 @@ final class SkyIslandSurface extends StatelessWidget {
   final double glowStrength;
   final double opacity;
   final double rimWidth;
+  final double frostedBlurSigma;
   final CustomPainter? backgroundPainter;
   final CustomPainter? foregroundPainter;
   final bool showUndersideLip;
@@ -97,7 +101,7 @@ final class SkyIslandSurface extends StatelessWidget {
           blurRadius: spec.nearBlur,
           offset: Offset(0.0, spec.nearOffsetY),
         ),
-      if (clampedGlow > 0.01)
+      if (palette.isDark && clampedGlow > 0.01)
         BoxShadow(
           color: resolvedAccent.withValues(
             alpha: clampedGlow * SkyIslandTokens.alphaHairlineDefault,
@@ -118,20 +122,42 @@ final class SkyIslandSurface extends StatelessWidget {
         borderRadius ?? BorderRadius.circular(_resolvedRadius);
     final clampedTint = skylightTint.clamp(0.0, 1.0);
     final clampedOpacity = opacity.clamp(0.0, 1.0);
+    final resolvedBlur = frostedBlurSigma > 0.0 ? frostedBlurSigma : 0.0;
 
-    final topBlendTarget = Color.lerp(
-      palette.crestHighlight,
-      resolvedAccent,
-      0.58,
-    )!;
-    final topColor = Color.lerp(
-      resolvedBase,
-      topBlendTarget,
-      0.065 + clampedTint * 0.055,
-    )!;
-    final bottomShade = palette.isDark
-        ? Color.lerp(resolvedBase, palette.shadowColor, 0.28)!
-        : Color.lerp(resolvedBase, palette.surfaceRecessed, 0.24)!;
+    final Color topColor;
+    final Color bottomShade;
+    final double bottomOpacity;
+    if (palette.isDark) {
+      final topBlendTarget = Color.lerp(
+        palette.crestHighlight,
+        resolvedAccent,
+        0.28,
+      )!;
+      topColor = Color.lerp(
+        resolvedBase,
+        topBlendTarget,
+        0.045 + clampedTint * 0.035,
+      )!;
+      bottomShade = Color.lerp(resolvedBase, palette.shadowColor, 0.22)!;
+      bottomOpacity =
+          (clampedOpacity + SkyIslandTokens.surfaceOpacityBottomBoost)
+              .clamp(0.0, 1.0);
+    } else {
+      topColor = Color.lerp(resolvedBase, palette.crestHighlight, 0.36)!;
+      bottomShade = resolvedBase;
+      bottomOpacity = clampedOpacity;
+    }
+
+    final bodyGradient = LinearGradient(
+      begin: Alignment.topCenter,
+      end: Alignment.bottomCenter,
+      stops: const <double>[0.0, 0.42, 1.0],
+      colors: <Color>[
+        topColor.withValues(alpha: clampedOpacity),
+        resolvedBase.withValues(alpha: clampedOpacity),
+        bottomShade.withValues(alpha: bottomOpacity),
+      ],
+    );
 
     Widget inner = child;
     if (padding != null) {
@@ -140,7 +166,7 @@ final class SkyIslandSurface extends StatelessWidget {
 
     inner = CustomPaint(
       painter: backgroundPainter,
-      foregroundPainter: _SkyIslandRimBevelPainter(
+      foregroundPainter: SkyIslandRimBevelPainter(
         borderRadius: resolvedRadius,
         accent: resolvedAccent,
         palette: palette,
@@ -156,26 +182,39 @@ final class SkyIslandSurface extends StatelessWidget {
       inner = CustomPaint(foregroundPainter: foregroundPainter, child: inner);
     }
 
-    final bottomOpacity =
-        (clampedOpacity + SkyIslandTokens.surfaceOpacityBottomBoost)
-            .clamp(0.0, 1.0);
+    final shadows = _buildShadows(palette, resolvedAccent);
+
+    if (resolvedBlur > 0.0) {
+      return Container(
+        width: width,
+        height: _resolvedHeight,
+        decoration: BoxDecoration(
+          borderRadius: resolvedRadius,
+          boxShadow: shadows,
+        ),
+        child: ClipRRect(
+          borderRadius: resolvedRadius,
+          child: BackdropFilter(
+            filter: ImageFilter.blur(
+              sigmaX: resolvedBlur,
+              sigmaY: resolvedBlur,
+            ),
+            child: DecoratedBox(
+              decoration: BoxDecoration(gradient: bodyGradient),
+              child: inner,
+            ),
+          ),
+        ),
+      );
+    }
 
     return Container(
       width: width,
       height: _resolvedHeight,
       decoration: BoxDecoration(
         borderRadius: resolvedRadius,
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          stops: const <double>[0.0, 0.42, 1.0],
-          colors: <Color>[
-            topColor.withValues(alpha: clampedOpacity),
-            resolvedBase.withValues(alpha: clampedOpacity),
-            bottomShade.withValues(alpha: bottomOpacity),
-          ],
-        ),
-        boxShadow: _buildShadows(palette, resolvedAccent),
+        gradient: bodyGradient,
+        boxShadow: shadows,
       ),
       child: ClipRRect(
         borderRadius: resolvedRadius,
@@ -236,10 +275,15 @@ final class SkyIslandStandardTileContent extends StatelessWidget {
   }
 }
 
-/// Paints the directional skylight top bevel, subtle vertical-gradient rim,
-/// and carved underside thickness lip for [SkyIslandSurface].
-final class _SkyIslandRimBevelPainter extends CustomPainter {
-  const _SkyIslandRimBevelPainter({
+/// Paints the directional top specular highlight, refined perimeter hairline,
+/// and dark-mode carved underside lip for [SkyIslandSurface].
+///
+/// In Light Mode (`!palette.isDark`), suppresses any colored/blue perimeter
+/// stroke and dark underside lip in favor of crisp neutral frosted-glass optics
+/// (`0.75px` neutral micro-hairline + pure-white inner top specular).
+@visibleForTesting
+final class SkyIslandRimBevelPainter extends CustomPainter {
+  const SkyIslandRimBevelPainter({
     required this.borderRadius,
     required this.accent,
     required this.palette,
@@ -257,6 +301,18 @@ final class _SkyIslandRimBevelPainter extends CustomPainter {
   final double rimWidth;
   final bool showUndersideLip;
 
+  /// Whether this painter renders the carved underside shadow lip.
+  /// Always `false` in Light Mode to avoid legacy Aero/Holo bottom beveling.
+  bool get rendersUndersideLip => palette.isDark && showUndersideLip;
+
+  /// Whether this painter tints the outer perimeter stroke with [accent].
+  /// Always `false` in Light Mode so resting/typing chrome stays neutral glass.
+  bool get usesColoredPerimeterStroke => palette.isDark;
+
+  /// Effective outer perimeter stroke color in Light Mode.
+  Color get lightPerimeterHairlineColor =>
+      SkyIslandTokens.lightGlassHairlineColor;
+
   @override
   void paint(Canvas canvas, Size size) {
     if (size.width <= 2.0 || size.height <= 2.0) return;
@@ -266,13 +322,10 @@ final class _SkyIslandRimBevelPainter extends CustomPainter {
     canvas.save();
     canvas.clipRRect(rrect);
 
-    if (showUndersideLip &&
+    if (rendersUndersideLip &&
         size.height >= SkyIslandTokens.undersideLipMinCardHeight) {
       final lipH = SkyIslandTokens.undersideLipHeight;
       final lipRect = Rect.fromLTWH(0.0, size.height - lipH, size.width, lipH);
-      final lipAlpha = palette.isDark
-          ? SkyIslandTokens.alphaDimmedLabel
-          : SkyIslandTokens.alphaHairlineSubtle;
       canvas.drawRect(
         lipRect,
         Paint()
@@ -281,7 +334,9 @@ final class _SkyIslandRimBevelPainter extends CustomPainter {
             end: Alignment.bottomCenter,
             colors: <Color>[
               palette.shadowColor.withValues(alpha: 0.0),
-              palette.shadowColor.withValues(alpha: lipAlpha),
+              palette.shadowColor.withValues(
+                alpha: SkyIslandTokens.alphaDimmedLabel,
+              ),
             ],
           ).createShader(lipRect),
       );
@@ -298,12 +353,22 @@ final class _SkyIslandRimBevelPainter extends CustomPainter {
         size.width - topInset * 2.0,
         1.0,
       );
-      final crestColor = Color.lerp(palette.crestHighlight, accent, 0.42)!;
-      final peakAlpha = lerpDouble(
-        SkyIslandTokens.alphaLightTint,
-        SkyIslandTokens.alphaHairlineStrong,
-        (rimStrength + skylightTint) * 0.5,
-      )!;
+      final Color crestColor;
+      final double peakAlpha;
+      final double crestWidth;
+      if (palette.isDark) {
+        crestColor = Color.lerp(palette.crestHighlight, accent, 0.24)!;
+        peakAlpha = lerpDouble(
+          SkyIslandTokens.alphaLightTint,
+          SkyIslandTokens.alphaHairlineStrong,
+          (rimStrength + skylightTint) * 0.5,
+        )!;
+        crestWidth = SkyIslandTokens.bevelCrestWidth;
+      } else {
+        crestColor = palette.crestHighlight;
+        peakAlpha = SkyIslandTokens.lightGlassTopSpecularAlpha;
+        crestWidth = SkyIslandTokens.lightGlassHairlineWidth;
+      }
       canvas.drawLine(
         Offset(topInset, 0.75),
         Offset(size.width - topInset, 0.75),
@@ -315,34 +380,45 @@ final class _SkyIslandRimBevelPainter extends CustomPainter {
               crestColor.withValues(alpha: peakAlpha),
               crestColor.withValues(alpha: 0.0),
             ],
-            stops: const <double>[0.0, 0.24, 0.76, 1.0],
+            stops: const <double>[0.0, 0.20, 0.80, 1.0],
           ).createShader(crestRect)
-          ..strokeWidth = SkyIslandTokens.bevelCrestWidth,
+          ..strokeWidth = crestWidth,
       );
     }
 
     canvas.restore();
 
+    if (!palette.isDark) {
+      const strokeW = SkyIslandTokens.lightGlassHairlineWidth;
+      canvas.drawRRect(
+        rrect.deflate(strokeW * 0.5),
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = strokeW
+          ..color = lightPerimeterHairlineColor,
+      );
+      return;
+    }
+
     final strokeRRect = rrect.deflate(rimWidth * 0.5);
-    final topRimColor = Color.lerp(palette.crestHighlight, accent, 0.65)!
+    final topRimColor = Color.lerp(palette.crestHighlight, accent, 0.35)!
         .withValues(
           alpha: lerpDouble(
             SkyIslandTokens.alphaLightTint,
-            SkyIslandTokens.alphaActiveLabel,
+            SkyIslandTokens.alphaHairlineStrong,
             rimStrength,
           )!,
         );
-    final midRimColor = accent.withValues(
-      alpha: lerpDouble(
-        SkyIslandTokens.alphaWhisper,
-        SkyIslandTokens.alphaHairlineStrong,
-        rimStrength,
-      )!,
-    );
+    final midRimColor = Color.lerp(palette.crestHighlight, accent, 0.45)!
+        .withValues(
+          alpha: lerpDouble(
+            SkyIslandTokens.alphaWhisper,
+            SkyIslandTokens.alphaHairlineDefault,
+            rimStrength,
+          )!,
+        );
     final bottomRimColor = palette.shadowColor.withValues(
-      alpha: palette.isDark
-          ? SkyIslandTokens.alphaHairlineStrong
-          : SkyIslandTokens.alphaLightTint,
+      alpha: SkyIslandTokens.alphaHairlineDefault,
     );
 
     canvas.drawRRect(
@@ -360,7 +436,7 @@ final class _SkyIslandRimBevelPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _SkyIslandRimBevelPainter old) =>
+  bool shouldRepaint(covariant SkyIslandRimBevelPainter old) =>
       old.borderRadius != borderRadius ||
       old.accent != accent ||
       old.palette.brightness != palette.brightness ||

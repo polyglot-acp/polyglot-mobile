@@ -215,7 +215,7 @@ extension _SkyIslandSoloComposerGestures on SkyIslandSoloComposerState {
         _poseNotifier.value = pose;
         if (pose.draftLiftProgress >= 1.0) {
           _draftLiftedThisGesture = true;
-          _poseNotifier.value = SoloComposerGesturePose.idle;
+          _springPoseBackToIdle();
           widget.onLiftDraftToStage?.call(event.position, event.pointer);
         }
 
@@ -299,7 +299,11 @@ extension _SkyIslandSoloComposerGestures on SkyIslandSoloComposerState {
     }
 
     if (committedAxis == SoloComposerAxis.upDraftLift) {
-      _springPoseBackToIdle();
+      final wasLifted = _draftLiftedThisGesture;
+      _draftLiftedThisGesture = false;
+      if (!wasLifted) {
+        _springPoseBackToIdle();
+      }
       return;
     }
 
@@ -322,15 +326,19 @@ extension _SkyIslandSoloComposerGestures on SkyIslandSoloComposerState {
     _steerSecondHapticTimer?.cancel();
     _steerSecondHapticTimer = null;
     final committedAxis = _axis;
+    final wasLifted = _draftLiftedThisGesture;
     _activePointerId = null;
     _axis = SoloComposerAxis.none;
+    _draftLiftedThisGesture = false;
     _lastSendStage = SoloComposerSendStage.none;
     _lastHandsFreeAction = SoloComposerHandsFreeAction.none;
     _hoveredAttachNotifier.value = null;
     if (committedAxis == SoloComposerAxis.voiceHold) {
       widget.onVoicePointerCancel(event);
     }
-    _springPoseBackToIdle();
+    if (committedAxis != SoloComposerAxis.upDraftLift || !wasLifted) {
+      _springPoseBackToIdle();
+    }
   }
 
   Widget _buildTypingRow(

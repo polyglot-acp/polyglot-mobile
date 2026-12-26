@@ -28,9 +28,10 @@ export 'sky_island_solo_composer_chrome.dart'
 export 'sky_island_solo_composer_solver.dart';
 export 'sky_island_solo_composer_voice.dart'
     show
-        SkyIslandAcousticRibbon,
-        SkyIslandOpenSkyCaption,
-        SkyIslandStagedVoiceChip;
+        SkyIslandAcousticHalo,
+        SkyIslandAcousticHaloState,
+        SkyIslandStagedVoiceChip,
+        SkyIslandVoiceTranscript;
 
 part 'sky_island_solo_composer_gestures.dart';
 
@@ -386,10 +387,8 @@ final class SkyIslandSoloComposerState extends State<SkyIslandSoloComposer>
         _hasSendableContent;
 
     final innerContent = isRecording
-        ? SkyIslandAcousticRibbon(
+        ? SkyIslandVoiceTranscript(
             snapshot: widget.voiceSnapshot,
-            accentColor: recordingAccent,
-            rmsLevel: rms,
             isCancelArmed: widget.voiceSnapshot.inCancelZone,
             isHandsFree: isHandsFree,
             onSendVoice: widget.onVoiceSend,
@@ -409,20 +408,12 @@ final class SkyIslandSoloComposerState extends State<SkyIslandSoloComposer>
 
     return TapRegion(
       onTapOutside: (_) => _closeAttachConstellation(),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (isRecording)
-            IgnorePointer(
-              child: SkyIslandOpenSkyCaption(snapshot: widget.voiceSnapshot),
-            ),
-          SkyIslandSoloComposerDockHeightReporter(
-            onHeightChanged: widget.onHeightChanged,
-            child: Stack(
-              clipBehavior: Clip.none,
-              alignment: Alignment.bottomCenter,
-              children: [
+      child: SkyIslandSoloComposerDockHeightReporter(
+        onHeightChanged: widget.onHeightChanged,
+        child: Stack(
+          clipBehavior: Clip.none,
+          alignment: Alignment.bottomCenter,
+          children: [
                 Positioned.fill(
                   child: IgnorePointer(
                     child: DecoratedBox(
@@ -529,9 +520,11 @@ final class SkyIslandSoloComposerState extends State<SkyIslandSoloComposer>
                                       child: _buildLoneIsland(
                                         palette: palette,
                                         activeAccent: activeAccent,
+                                        recordingAccent: recordingAccent,
                                         islandRadius: islandRadius,
                                         baseEngaged: baseEngaged,
                                         isRecording: isRecording,
+                                        isHandsFree: isHandsFree,
                                         rms: rms,
                                         mode: mode,
                                         disableAnimations: disableAnimations,
@@ -580,9 +573,7 @@ final class SkyIslandSoloComposerState extends State<SkyIslandSoloComposer>
               ],
             ),
           ),
-        ],
-      ),
-    );
+        );
   }
 
   Widget _buildCompassCue({
@@ -649,14 +640,17 @@ final class SkyIslandSoloComposerState extends State<SkyIslandSoloComposer>
   Widget _buildLoneIsland({
     required SkyIslandPalette palette,
     required Color activeAccent,
+    required Color recordingAccent,
     required double islandRadius,
     required bool baseEngaged,
     required bool isRecording,
+    required bool isHandsFree,
     required double rms,
     required SoloComposerMode mode,
     required bool disableAnimations,
     required Widget innerContent,
   }) {
+    final borderRadius = BorderRadius.circular(islandRadius);
     final surfaceWidget = ValueListenableBuilder<bool>(
       valueListenable: _attachOpenNotifier,
       builder: (context, attachOpen, child) {
@@ -686,30 +680,41 @@ final class SkyIslandSoloComposerState extends State<SkyIslandSoloComposer>
             ? SkyIslandTokens.glowStrengthActive
             : SkyIslandTokens.glowStrengthOff;
 
-        return SkyIslandSurface(
-          key: const ValueKey<String>('solo-composer-island'),
-          altitude: engaged
-              ? SkyIslandAltitude.ephemeralFocus
-              : SkyIslandAltitude.anchoredChrome,
-          radius: islandRadius,
-          baseColor: palette.surfaceBase,
-          accentColor: activeAccent,
-          rimStrength: rimStrength,
-          rimWidth: engaged
-              ? SkyIslandTokens.rimWidthActive
-              : SkyIslandTokens.rimWidthDefault,
-          skylightTint: engaged
-              ? SkyIslandTokens.skylightTintHero
-              : SkyIslandTokens.skylightTintDefault,
-          glowStrength: glowStrength,
-          opacity: opacity,
-          foregroundPainter: _SoloComposerDynamicRimPainter(
-            poseNotifier: _poseNotifier,
-            borderRadius: BorderRadius.circular(islandRadius),
-            palette: palette,
+        return SkyIslandAcousticHalo(
+          key: const ValueKey<String>('solo-composer-acoustic-halo'),
+          active: isRecording,
+          borderRadius: borderRadius,
+          accentColor: recordingAccent,
+          rmsLevel: rms,
+          elapsedMs: widget.voiceSnapshot.elapsedMs,
+          isCancelArmed: widget.voiceSnapshot.inCancelZone,
+          isHandsFree: isHandsFree,
+          child: SkyIslandSurface(
+            key: const ValueKey<String>('solo-composer-island'),
+            altitude: engaged
+                ? SkyIslandAltitude.ephemeralFocus
+                : SkyIslandAltitude.anchoredChrome,
+            radius: islandRadius,
+            baseColor: palette.surfaceBase,
             accentColor: activeAccent,
+            rimStrength: rimStrength,
+            rimWidth: engaged
+                ? SkyIslandTokens.rimWidthActive
+                : SkyIslandTokens.rimWidthDefault,
+            skylightTint: engaged
+                ? SkyIslandTokens.skylightTintHero
+                : SkyIslandTokens.skylightTintDefault,
+            glowStrength: glowStrength,
+            opacity: opacity,
+            frostedBlurSigma: SkyIslandTokens.frostedBlurSigmaChrome,
+            foregroundPainter: _SoloComposerDynamicRimPainter(
+              poseNotifier: _poseNotifier,
+              borderRadius: borderRadius,
+              palette: palette,
+              accentColor: activeAccent,
+            ),
+            child: child!,
           ),
-          child: child!,
         );
       },
       child: disableAnimations
