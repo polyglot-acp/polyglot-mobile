@@ -43,7 +43,7 @@ final class _SkyFleetBuoyState extends State<SkyFleetBuoy>
     super.initState();
     _pulseController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 520),
+      duration: SkyIslandTokens.fissionExpandDuration,
     )..addStatusListener(_onPulseStatus);
   }
 
@@ -94,91 +94,102 @@ final class _SkyFleetBuoyState extends State<SkyFleetBuoy>
         ? '⚡ ${widget.runningCount} running'
         : '⚡ done';
 
-    return Align(
-      alignment: AlignmentDirectional.centerStart,
-      child: AnimatedBuilder(
-        animation: _pulseController,
-        builder: (context, child) {
-          final t = _pulseController.value;
-          final bell = math.sin(t * math.pi).clamp(0.0, 1.0);
-          final scale = 1.0 + bell * 0.055;
-          final fadeOpacity = _pulsingSettle
-              ? (1.0 - t * 0.85).clamp(0.15, 1.0)
-              : 1.0;
-          return Opacity(
-            opacity: fadeOpacity,
-            child: Transform.scale(
-              scale: scale,
-              alignment: AlignmentDirectional.centerStart,
-              child: Semantics(
-                button: true,
-                label: widget.runningCount > 0
-                    ? '${widget.runningCount} background tasks running, tap to open fleet drawer'
-                    : 'Background task completed',
-                child: GestureDetector(
-                  key: const ValueKey<String>('sky-fleet-buoy'),
-                  behavior: HitTestBehavior.opaque,
-                  onTap: widget.runningCount > 0
-                      ? () {
-                          unawaited(HapticFeedback.selectionClick());
-                          widget.onTap();
-                        }
-                      : null,
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(
-                      minWidth: 44.0,
-                      minHeight: 44.0,
-                    ),
-                    child: Align(
-                      alignment: AlignmentDirectional.centerStart,
-                      widthFactor: 1.0,
-                      child: SkyIslandSurface(
-                        altitude: SkyIslandAltitude.anchoredChrome,
-                        radius: 999.0,
-                        accentColor: accent,
-                        rimStrength: widget.isDrawerOpen || bell > 0.05
-                            ? SkyIslandTokens.rimStrengthActive
-                            : SkyIslandTokens.rimStrengthResting,
-                        skylightTint: SkyIslandTokens.skylightTintDefault,
-                        glowStrength: bell * 0.85,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 11.0,
-                          vertical: 6.0,
-                        ),
-                        showUndersideLip: false,
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              label,
-                              style: SkyIslandTokens.monoStyle(
-                                accent,
-                                size: SkyIslandTokens.textLabel,
-                                weight: FontWeight.w600,
-                                letterSpacing:
-                                    SkyIslandTokens.letterSpacingTight,
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        SkyIslandTokens.spaceMd,
+        0,
+        SkyIslandTokens.spaceMd,
+        SkyIslandTokens.spaceXs,
+      ),
+      child: Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: AnimatedBuilder(
+          animation: _pulseController,
+          builder: (context, child) {
+            final t = _pulseController.value;
+            final bell = math.sin(t * math.pi).clamp(0.0, 1.0);
+            final scale = 1.0 + bell * 0.055;
+            final fadeOpacity = _pulsingSettle
+                ? (1.0 - t * 0.85).clamp(0.15, 1.0)
+                : 1.0;
+            return Opacity(
+              opacity: fadeOpacity,
+              child: Transform.scale(
+                scale: scale,
+                alignment: AlignmentDirectional.centerStart,
+                child: Semantics(
+                  button: true,
+                  label: widget.runningCount > 0
+                      ? '${widget.runningCount} background tasks running, tap to open fleet drawer'
+                      : 'Background task completed',
+                  child: GestureDetector(
+                    key: const ValueKey<String>('sky-fleet-buoy'),
+                    behavior: HitTestBehavior.opaque,
+                    onTap: widget.runningCount > 0
+                        ? () {
+                            unawaited(HapticFeedback.selectionClick());
+                            widget.onTap();
+                          }
+                        : null,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(
+                        minWidth: 44.0,
+                        minHeight: 44.0,
+                      ),
+                      child: Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        widthFactor: 1.0,
+                        child: SkyIslandSurface(
+                          altitude: SkyIslandAltitude.anchoredChrome,
+                          radius: 999.0,
+                          accentColor: accent,
+                          rimStrength: widget.isDrawerOpen || bell > 0.05
+                              ? SkyIslandTokens.rimStrengthActive
+                              : SkyIslandTokens.rimStrengthResting,
+                          skylightTint: SkyIslandTokens.skylightTintDefault,
+                          glowStrength:
+                              bell * SkyIslandTokens.glowStrengthArmed,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: SkyIslandTokens.spaceMd,
+                            vertical: SkyIslandTokens.spaceXs,
+                          ),
+                          showUndersideLip: false,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                label,
+                                style: SkyIslandTokens.monoStyle(
+                                  accent,
+                                  size: SkyIslandTokens.textLabel,
+                                  weight: FontWeight.w600,
+                                  letterSpacing:
+                                      SkyIslandTokens.letterSpacingTight,
+                                ),
                               ),
-                            ),
-                            if (widget.runningCount > 0) ...[
-                              const SizedBox(width: 4.0),
-                              Icon(
-                                widget.isDrawerOpen
-                                    ? Icons.keyboard_arrow_down_rounded
-                                    : Icons.keyboard_arrow_up_rounded,
-                                size: SkyIslandTokens.iconSizeMd,
-                                color: palette.inkMuted,
-                              ),
+                              if (widget.runningCount > 0) ...[
+                                const SizedBox(
+                                  width: SkyIslandTokens.spaceXxs,
+                                ),
+                                Icon(
+                                  widget.isDrawerOpen
+                                      ? Icons.keyboard_arrow_down_rounded
+                                      : Icons.keyboard_arrow_up_rounded,
+                                  size: SkyIslandTokens.iconSizeMd,
+                                  color: palette.inkMuted,
+                                ),
+                              ],
                             ],
-                          ],
+                          ),
                         ),
                       ),
                     ),
                   ),
                 ),
               ),
-            ),
-          );
-        },
+            );
+          },
+        ),
       ),
     );
   }

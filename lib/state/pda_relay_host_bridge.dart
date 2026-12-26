@@ -341,6 +341,7 @@ final class PdaRelayHostBridge {
       scheduleInventoryPush();
     }
 
+    final localNodeId = getLocalNodeId().trim();
     var shouldForward = false;
     if (typeStr == HubMessageType.sessionSnapshot ||
         typeStr == HubMessageType.sessionDelta) {
@@ -383,16 +384,24 @@ final class PdaRelayHostBridge {
         shouldForward = true;
       }
     } else if (typeStr == LocalHubMessageType.orchestrationChildCompleted) {
-      shouldForward = isRegisteredAsNode();
+      final rawSource = (payload['sourceNodeId'] as String?)?.trim() ?? '';
+      final originatesLocally =
+          rawSource.isEmpty ||
+          rawSource == kLocalPhoneNodeId ||
+          (localNodeId.isNotEmpty && rawSource == localNodeId);
+      shouldForward = isRegisteredAsNode() && originatesLocally;
     }
 
     if (!shouldForward) return;
-    final localNodeId = getLocalNodeId().trim();
     if (localNodeId.isEmpty) return;
 
     final rewrittenPayload = Map<String, Object?>.of(payload);
     if (typeStr == LocalHubMessageType.orchestrationChildCompleted) {
-      rewrittenPayload['sourceNodeId'] = localNodeId;
+      final rawSource =
+          (rewrittenPayload['sourceNodeId'] as String?)?.trim() ?? '';
+      if (rawSource.isEmpty || rawSource == kLocalPhoneNodeId) {
+        rewrittenPayload['sourceNodeId'] = localNodeId;
+      }
       if (rewrittenPayload['parentNodeId'] == kLocalPhoneNodeId) {
         rewrittenPayload['parentNodeId'] = localNodeId;
       }
@@ -481,6 +490,14 @@ final class PdaRelayHostBridge {
         return true;
       case LocalHubMessageType.orchestrationChildCompleted:
         final localNodeId = getLocalNodeId().trim();
+        final sourceNodeId =
+            (env.payload['sourceNodeId'] as String?)?.trim() ?? '';
+        // Never feed our own echoed completion back into local acpd-ffi, which
+        // would trigger duplicate parent wakeups or a Phone <-> Hub echo loop.
+        if (sourceNodeId == kLocalPhoneNodeId ||
+            (localNodeId.isNotEmpty && sourceNodeId == localNodeId)) {
+          return false;
+        }
         final parentNodeId = (env.payload['parentNodeId'] as String?)?.trim();
         final parentSessionId =
             (env.payload['parentSessionId'] as String?)?.trim() ?? '';

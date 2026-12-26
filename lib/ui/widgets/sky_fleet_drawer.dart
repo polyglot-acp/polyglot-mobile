@@ -112,30 +112,22 @@ final class _SkyFleetDrawerOverlayState extends State<SkyFleetDrawerOverlay>
   MobileSessionPortalDestination? _resolveTaskDestination(
     PdaBackgroundTask task,
   ) {
-    final candidates = <String>[
-      if (task.id.trim().isNotEmpty) task.id.trim(),
-      if ((task.toolCallId ?? '').trim().isNotEmpty &&
-          task.toolCallId!.trim() != task.id.trim())
-        task.toolCallId!.trim(),
-    ];
-    final allowUncachedSubagent = task.kind == 'subagent';
-    for (final candidate in candidates) {
-      if (!allowUncachedSubagent && !_isKnownSessionId(candidate)) {
-        continue;
-      }
-      final dest = resolveMobileSessionPortalDestination(
-        target: PolyglotSessionPortalTarget(sessionId: candidate),
-        currentNodeId: widget.nodeId,
-        currentSessionId: widget.sessionId,
-        nodes: widget.controller.nodes,
-        isRemoteConnected: widget.controller.isConnected,
-        localDeviceNodeId: widget.controller.settings.deviceId,
-        hasCachedMirror: (nodeId, sessionId) =>
-            widget.controller.mirrorFor(nodeId, sessionId) != null,
-      );
-      if (dest != null) return dest;
+    final candidate = task.id.trim();
+    if (candidate.isEmpty) return null;
+    final cleanToolCallId = (task.toolCallId ?? '').trim();
+    final allowUncachedSubagent =
+        task.kind == 'subagent' &&
+        candidate != widget.sessionId.trim() &&
+        candidate != cleanToolCallId;
+    if (!allowUncachedSubagent && !_isKnownSessionId(candidate)) {
+      return null;
     }
-    return null;
+    return resolveMobileSessionPortalForController(
+      controller: widget.controller,
+      target: PolyglotSessionPortalTarget(sessionId: candidate),
+      currentNodeId: widget.nodeId,
+      currentSessionId: widget.sessionId,
+    );
   }
 
   void _togglePeek(
@@ -234,14 +226,22 @@ final class _SkyFleetDrawerOverlayState extends State<SkyFleetDrawerOverlay>
       key: const ValueKey<String>('sky-fleet-drawer-overlay'),
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final maxCardHeight = math.max(
-            180.0,
-            math.min(constraints.maxHeight * 0.56, 380.0),
-          );
           final safeBottom = math.max(
             SkyIslandTokens.spaceMd,
             widget.bottomClearance,
           );
+          final topSafeInset = MediaQuery.paddingOf(context).top;
+          final availableHeight = math.max(
+            0.0,
+            constraints.maxHeight -
+                safeBottom -
+                topSafeInset -
+                SkyIslandTokens.spaceSm,
+          );
+          final preferredHeight = math.min(constraints.maxHeight * 0.56, 380.0);
+          final maxCardHeight = availableHeight < 180.0
+              ? availableHeight
+              : math.min(availableHeight, math.max(180.0, preferredHeight));
           return Stack(
             children: [
               Positioned.fill(
@@ -251,7 +251,11 @@ final class _SkyFleetDrawerOverlayState extends State<SkyFleetDrawerOverlay>
                   onTap: widget.onClose,
                   child: ColoredBox(
                     color: palette.shadowColor.withValues(
-                      alpha: (palette.isDark ? 0.42 : 0.20) * opacity,
+                      alpha:
+                          (palette.isDark
+                              ? SkyIslandTokens.alphaDimmedLabel
+                              : SkyIslandTokens.alphaLightTint) *
+                          opacity,
                     ),
                   ),
                 ),
@@ -373,18 +377,21 @@ final class _SkyFleetDrawerOverlayState extends State<SkyFleetDrawerOverlay>
         Semantics(
           button: true,
           label: 'Close fleet drawer',
-          child: InkWell(
-            key: const ValueKey<String>('sky-fleet-drawer-close'),
-            borderRadius: BorderRadius.circular(999.0),
-            onTap: widget.onClose,
-            child: SizedBox(
-              width: 44.0,
-              height: 44.0,
-              child: Center(
-                child: Icon(
-                  Icons.close_rounded,
-                  size: SkyIslandTokens.iconSizeLg,
-                  color: palette.inkMuted,
+          child: Material(
+            type: MaterialType.transparency,
+            child: InkWell(
+              key: const ValueKey<String>('sky-fleet-drawer-close'),
+              borderRadius: BorderRadius.circular(999.0),
+              onTap: widget.onClose,
+              child: SizedBox(
+                width: 44.0,
+                height: 44.0,
+                child: Center(
+                  child: Icon(
+                    Icons.close_rounded,
+                    size: SkyIslandTokens.iconSizeLg,
+                    color: palette.inkMuted,
+                  ),
                 ),
               ),
             ),
@@ -413,14 +420,23 @@ final class _SkyFleetDrawerOverlayState extends State<SkyFleetDrawerOverlay>
       ),
       decoration: BoxDecoration(
         color: palette.surfaceRecessed.withValues(
-          alpha: palette.isDark ? 0.72 : 0.85,
+          alpha: palette.isDark
+              ? SkyIslandTokens.alphaSecondaryLabel
+              : SkyIslandTokens.alphaActiveLabel,
         ),
-        borderRadius: BorderRadius.circular(SkyIslandTokens.radiusPocket),
+        borderRadius: BorderRadius.circular(
+          SkyIslandTokens.innerRadius(
+            SkyIslandTokens.radiusHero,
+            SkyIslandTokens.spaceSm,
+          ),
+        ),
         border: Border.all(
           color: isPeeked
-              ? palette.studioAccent.withValues(alpha: 0.45)
+              ? palette.studioAccent.withValues(
+                  alpha: SkyIslandTokens.alphaHairlineStrong,
+                )
               : palette.hairline,
-          width: 0.85,
+          width: SkyIslandTokens.strokeHairline,
         ),
       ),
       child: Column(
@@ -525,8 +541,9 @@ final class _SkyFleetDrawerOverlayState extends State<SkyFleetDrawerOverlay>
             destination.nodeId,
             destination.sessionId,
           );
-          final snippet = _extractMirrorSnippet(childMirror) ??
-              task.detail?.trim() ??
+          final snippet =
+              _extractMirrorSnippet(childMirror) ??
+              _resolveInlineToolSnippet(task) ??
               'Subscribed — awaiting child output…';
           return _PeekPreviewBox(
             key: ValueKey<String>('sky-fleet-peek-panel-${task.id}'),
@@ -575,9 +592,14 @@ final class _PeekPreviewBox extends StatelessWidget {
         vertical: SkyIslandTokens.spaceXs,
       ),
       decoration: BoxDecoration(
-        color: palette.surfaceBase.withValues(alpha: 0.7),
-        borderRadius: BorderRadius.circular(SkyIslandTokens.spaceSm),
-        border: Border.all(color: palette.hairline, width: 0.75),
+        color: palette.surfaceBase.withValues(
+          alpha: SkyIslandTokens.alphaSecondaryLabel,
+        ),
+        borderRadius: BorderRadius.circular(SkyIslandTokens.radiusShardCleaved),
+        border: Border.all(
+          color: palette.hairline,
+          width: SkyIslandTokens.strokeHairline,
+        ),
       ),
       child: Text(
         text,
@@ -614,40 +636,43 @@ final class _FleetSmallActionButton extends StatelessWidget {
       button: true,
       enabled: onTap != null,
       label: label,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(999.0),
-        onTap: onTap,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 40.0, minWidth: 44.0),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(
-              horizontal: SkyIslandTokens.spaceSm,
-              vertical: SkyIslandTokens.spaceXs,
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (loading)
-                  SizedBox(
-                    width: SkyIslandTokens.iconSizeSm,
-                    height: SkyIslandTokens.iconSizeSm,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 1.8,
-                      color: color,
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(999.0),
+          onTap: onTap,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 44.0, minWidth: 44.0),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: SkyIslandTokens.spaceSm,
+                vertical: SkyIslandTokens.spaceXs,
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (loading)
+                    SizedBox(
+                      width: SkyIslandTokens.iconSizeSm,
+                      height: SkyIslandTokens.iconSizeSm,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 1.8,
+                        color: color,
+                      ),
+                    )
+                  else
+                    Icon(icon, size: SkyIslandTokens.iconSizeSm, color: color),
+                  const SizedBox(width: SkyIslandTokens.spaceXxs),
+                  Text(
+                    label,
+                    style: SkyIslandTokens.monoStyle(
+                      color,
+                      size: SkyIslandTokens.textCaption,
+                      weight: FontWeight.w600,
                     ),
-                  )
-                else
-                  Icon(icon, size: SkyIslandTokens.iconSizeSm, color: color),
-                const SizedBox(width: SkyIslandTokens.spaceXxs),
-                Text(
-                  label,
-                  style: SkyIslandTokens.monoStyle(
-                    color,
-                    size: SkyIslandTokens.textCaption,
-                    weight: FontWeight.w600,
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),

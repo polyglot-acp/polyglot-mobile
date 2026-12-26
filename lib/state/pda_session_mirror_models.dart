@@ -157,45 +157,62 @@ final class PdaChildCompletionNotice {
     return childSessionId;
   }
 
-  PdaChildCompletionNotice copyWith({String? childTitle}) =>
-      PdaChildCompletionNotice(
-        parentNodeId: parentNodeId,
-        parentSessionId: parentSessionId,
-        childSessionId: childSessionId,
-        sourceNodeId: sourceNodeId,
-        sourceSessionId: sourceSessionId,
-        status: status,
-        summary: summary,
-        completedAt: completedAt,
-        notifyParentOnComplete: notifyParentOnComplete,
-        childTitle: childTitle ?? this.childTitle,
-      );
+  PdaChildCompletionNotice copyWith({
+    String? sourceNodeId,
+    String? childTitle,
+  }) => PdaChildCompletionNotice(
+    parentNodeId: parentNodeId,
+    parentSessionId: parentSessionId,
+    childSessionId: childSessionId,
+    sourceNodeId: sourceNodeId ?? this.sourceNodeId,
+    sourceSessionId: sourceSessionId,
+    status: status,
+    summary: summary,
+    completedAt: completedAt,
+    notifyParentOnComplete: notifyParentOnComplete,
+    childTitle: childTitle ?? this.childTitle,
+  );
 
   static PdaChildCompletionNotice? tryFromJson(
     Map<String, Object?> json, {
     String? childTitle,
   }) {
-    final parentSessionId = (json['parentSessionId'] as String?)?.trim() ?? '';
-    final childSessionId = (json['childSessionId'] as String?)?.trim() ?? '';
-    final sourceNodeId = (json['sourceNodeId'] as String?)?.trim() ?? '';
-    final sourceSessionId = (json['sourceSessionId'] as String?)?.trim() ?? '';
-    final status = (json['status'] as String?)?.trim().toLowerCase() ?? '';
+    final rawParentSessionId = json['parentSessionId'];
+    final rawChildSessionId = json['childSessionId'];
+    final rawSourceNodeId = json['sourceNodeId'];
+    final rawSourceSessionId = json['sourceSessionId'];
+    final rawStatus = json['status'];
     final rawSummary = json['summary'];
     final rawCompletedAt = json['completedAt'];
     final rawNotify = json['notifyParentOnComplete'];
-    if (parentSessionId.isEmpty ||
-        childSessionId.isEmpty ||
-        sourceNodeId.isEmpty ||
-        sourceSessionId.isEmpty ||
-        !validStatuses.contains(status) ||
+    if (rawParentSessionId is! String ||
+        rawChildSessionId is! String ||
+        rawSourceNodeId is! String ||
+        rawSourceSessionId is! String ||
+        rawStatus is! String ||
         rawSummary is! String ||
         rawCompletedAt is! String ||
         rawNotify is! bool) {
       return null;
     }
+    final parentSessionId = rawParentSessionId.trim();
+    final childSessionId = rawChildSessionId.trim();
+    final sourceNodeId = rawSourceNodeId.trim();
+    final sourceSessionId = rawSourceSessionId.trim();
+    final status = rawStatus.trim().toLowerCase();
+    if (parentSessionId.isEmpty ||
+        childSessionId.isEmpty ||
+        sourceNodeId.isEmpty ||
+        sourceSessionId.isEmpty ||
+        !validStatuses.contains(status)) {
+      return null;
+    }
     final completedAt = DateTime.tryParse(rawCompletedAt)?.toUtc();
     if (completedAt == null) return null;
-    final rawParentNodeId = (json['parentNodeId'] as String?)?.trim();
+    final rawParentNodeIdField = json['parentNodeId'];
+    final rawParentNodeId = rawParentNodeIdField is String
+        ? rawParentNodeIdField.trim()
+        : null;
     return PdaChildCompletionNotice(
       parentNodeId:
           (rawParentNodeId != null && rawParentNodeId.isNotEmpty)
@@ -264,12 +281,13 @@ final class PdaSessionRuntimeState {
   int get runningBackgroundTaskCount =>
       backgroundTasks.where((task) => task.isRunning).length;
 
-  /// Returns IDs (`id` and `toolCallId`) of currently running detached
-  /// background tasks so foreground busy checks and soft-yield settlement do
-  /// not treat detached background tools as blocking foreground turns.
-  Set<String> get runningBackgroundToolCallIds {
+  /// Collects `id` and `toolCallId` values from currently running detached
+  /// background tasks.
+  static Set<String> collectRunningBackgroundToolCallIds(
+    Iterable<PdaBackgroundTask> tasks,
+  ) {
     final ids = <String>{};
-    for (final task in backgroundTasks) {
+    for (final task in tasks) {
       if (!task.isRunning) continue;
       if (task.id.isNotEmpty) ids.add(task.id);
       final tcId = task.toolCallId;
@@ -277,6 +295,12 @@ final class PdaSessionRuntimeState {
     }
     return ids;
   }
+
+  /// Returns IDs (`id` and `toolCallId`) of currently running detached
+  /// background tasks so foreground busy checks and soft-yield settlement do
+  /// not treat detached background tools as blocking foreground turns.
+  Set<String> get runningBackgroundToolCallIds =>
+      collectRunningBackgroundToolCallIds(backgroundTasks);
 
   PdaSessionRuntimeState copyWith({
     String? activityState,

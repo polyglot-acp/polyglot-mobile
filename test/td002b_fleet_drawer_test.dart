@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_mobile/state/local_acpd_service.dart';
 import 'package:polyglot_mobile/state/pda_controller.dart';
+import 'package:polyglot_mobile/state/pda_relay_host_bridge.dart';
 import 'package:polyglot_mobile/state/pda_session_mirror.dart';
 import 'package:polyglot_mobile/state/pda_settings_store.dart';
 import 'package:polyglot_mobile/state/pda_voice_secret_store.dart';
@@ -492,12 +493,26 @@ void main() {
           0,
         );
 
-        // Strict schema validation rejects partial/invalid payloads.
+        // Strict schema validation rejects partial/invalid & non-string payloads (R6).
         expect(
           PdaChildCompletionNotice.tryFromJson(const <String, Object?>{
             'parentSessionId': 'sess-golden-1',
             'childSessionId': 'sess-child-bad',
             'status': 'completed',
+          }),
+          isNull,
+        );
+        expect(
+          PdaChildCompletionNotice.tryFromJson(const <String, Object?>{
+            'parentNodeId': 42,
+            'parentSessionId': 123,
+            'childSessionId': 'sess-child-bad',
+            'sourceNodeId': kLocalPhoneNodeId,
+            'sourceSessionId': 'sess-child-bad',
+            'status': 'completed',
+            'summary': 'bad types',
+            'completedAt': '2026-12-26T08:05:00Z',
+            'notifyParentOnComplete': true,
           }),
           isNull,
         );
@@ -513,7 +528,7 @@ void main() {
             'parentNodeId': 'phone-dual-001',
             'parentSessionId': 'sess-golden-1',
             'childSessionId': 'sess-child-1',
-            'sourceNodeId': 'phone-dual-001',
+            'sourceNodeId': kLocalPhoneNodeId,
             'sourceSessionId': 'sess-child-1',
             'status': 'completed',
             'summary': 'Finished indexing workspace',
@@ -522,6 +537,29 @@ void main() {
           },
         });
         await Future<void>.delayed(const Duration(milliseconds: 20));
+        // Hub echo carrying registered deviceId alias (`phone-dual-001`) MUST dedup (R1).
+        expect(
+          controller.mirrorStore.handleChildCompleted(
+            HubEnvelope(
+              type: LocalHubMessageType.orchestrationChildCompleted,
+              nodeId: 'phone-dual-001',
+              payload: <String, Object?>{
+                'parentNodeId': 'phone-dual-001',
+                'parentSessionId': 'sess-golden-1',
+                'childSessionId': 'sess-child-1',
+                'sourceNodeId': 'phone-dual-001',
+                'sourceSessionId': 'sess-child-1',
+                'status': 'completed',
+                'summary': 'Finished indexing workspace',
+                'completedAt': '2026-12-26T08:05:00Z',
+                'notifyParentOnComplete': true,
+              },
+            ),
+            localDeviceNodeId: 'phone-dual-001',
+            localNodeId: kLocalPhoneNodeId,
+          ),
+          isFalse,
+        );
         final rt = controller.runtimeStateFor(
           kLocalPhoneNodeId,
           'sess-golden-1',
@@ -529,6 +567,123 @@ void main() {
         expect(rt.childCompletions, hasLength(1));
         expect(rt.childCompletionPulseEpoch, 1);
         expect(rt.childCompletions.single.childSessionId, 'sess-child-1');
+
+        // Dual-node PdaRelayHostBridge prevents self-echo & remote bounce-back loops (R1).
+        final outboundToHub = <HubEnvelope>[];
+        final bridge = PdaRelayHostBridge(
+          getLocalAcpd: () => harness.service,
+          getMcpServer: () => controller.mcpServer,
+          isConnected: () => true,
+          isRegisteredAsNode: () => true,
+          isShareEnabled: () => true,
+          getLocalNodeId: () => 'phone-dual-001',
+          getLocalDeviceName: () => 'Phone Dual',
+          getAppVersion: () => '0.1.0-test',
+          isPhoneUseExposed: () => false,
+          sendEnvelope: outboundToHub.add,
+          sendCorrelatedRpc: (env, {timeout = Duration.zero, required timeoutMessage}) async =>
+              const <String, Object?>{'ok': true},
+          markRegisteredAsNode: () {},
+          listLocalSkills: ({workspacePath}) async => const [],
+          availableCommandsForLocal: ({agentId}) => const [],
+          onStateChanged: () {},
+        );
+        addTearDown(bridge.dispose);
+
+        // Local-origin completion forwards once with rewritten registered nodeId.
+        bridge.handleLocalEngineEnvelope(
+          HubEnvelope(
+            type: LocalHubMessageType.orchestrationChildCompleted,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'parentNodeId': kLocalPhoneNodeId,
+              'parentSessionId': 'sess-golden-1',
+              'childSessionId': 'sess-child-1',
+              'sourceNodeId': kLocalPhoneNodeId,
+              'sourceSessionId': 'sess-child-1',
+              'status': 'completed',
+              'summary': 'Local child done',
+              'completedAt': '2026-12-26T08:05:00Z',
+              'notifyParentOnComplete': true,
+            },
+          ),
+        );
+        expect(outboundToHub, hasLength(1));
+        expect(outboundToHub.single.payload['sourceNodeId'], 'phone-dual-001');
+        expect(outboundToHub.single.payload['parentNodeId'], 'phone-dual-001');
+
+        // Remote-origin completion re-emitted by local engine MUST NOT bounce back to Hub.
+        outboundToHub.clear();
+        bridge.handleLocalEngineEnvelope(
+          HubEnvelope(
+            type: LocalHubMessageType.orchestrationChildCompleted,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'parentNodeId': 'phone-dual-001',
+              'parentSessionId': 'sess-golden-1',
+              'childSessionId': 'sess-remote-child',
+              'sourceNodeId': 'node-desktop-1',
+              'sourceSessionId': 'sess-remote-child',
+              'status': 'completed',
+              'summary': 'Remote child done',
+              'completedAt': '2026-12-26T08:06:00Z',
+              'notifyParentOnComplete': true,
+            },
+          ),
+        );
+        expect(outboundToHub, isEmpty);
+
+        // Inbound Hub self-echo MUST return false & NOT forward into local acpd-ffi.
+        harness.sent.clear();
+        expect(
+          bridge.handleIncomingEnvelope(
+            HubEnvelope(
+              type: LocalHubMessageType.orchestrationChildCompleted,
+              nodeId: 'phone-dual-001',
+              payload: <String, Object?>{
+                'parentNodeId': 'phone-dual-001',
+                'parentSessionId': 'sess-golden-1',
+                'childSessionId': 'sess-child-1',
+                'sourceNodeId': 'phone-dual-001',
+                'sourceSessionId': 'sess-child-1',
+                'status': 'completed',
+                'summary': 'Self echo',
+                'completedAt': '2026-12-26T08:05:00Z',
+                'notifyParentOnComplete': true,
+              },
+            ),
+          ),
+          isFalse,
+        );
+        expect(harness.sent, isEmpty);
+
+        // Inbound genuinely remote child completion targeting this phone DOES forward.
+        expect(
+          bridge.handleIncomingEnvelope(
+            HubEnvelope(
+              type: LocalHubMessageType.orchestrationChildCompleted,
+              nodeId: 'node-desktop-1',
+              payload: <String, Object?>{
+                'parentNodeId': 'phone-dual-001',
+                'parentSessionId': 'sess-golden-1',
+                'childSessionId': 'sess-remote-child',
+                'sourceNodeId': 'node-desktop-1',
+                'sourceSessionId': 'sess-remote-child',
+                'status': 'completed',
+                'summary': 'Remote child done',
+                'completedAt': '2026-12-26T08:06:00Z',
+                'notifyParentOnComplete': true,
+              },
+            ),
+          ),
+          isTrue,
+        );
+        expect(
+          harness.sent.any(
+            (e) => e.type == LocalHubMessageType.orchestrationChildCompleted,
+          ),
+          isTrue,
+        );
       },
     );
   });
@@ -610,7 +765,7 @@ void main() {
           0,
         );
 
-        // 4. Genuinely restarted task (`startedAt > completedAt`) stays running.
+        // 4. Genuinely restarted task (`startedAt > completedAt` OR `startedAt == null`) stays running (R4).
         store.handleSessionDelta(
           wireDeltaEnvelope(
             nodeId: nodeId,
@@ -622,10 +777,9 @@ void main() {
                 'tasks': <Map<String, Object?>>[
                   <String, Object?>{
                     'id': childSid,
-                    'title': 'Restarted worker',
+                    'title': 'Restarted worker without timestamp',
                     'kind': 'subagent',
                     'status': 'running',
-                    'startedAt': '2026-12-26T08:15:00Z',
                   },
                 ],
               },
@@ -635,6 +789,94 @@ void main() {
         expect(
           store.runtimeStateFor(nodeId, parentSid).runningBackgroundTaskCount,
           1,
+        );
+
+        // 5. Foreground `status_update(error)` preserves running detached background `tool_call` (R7).
+        store.handleSessionDelta(
+          wireDeltaEnvelope(
+            nodeId: nodeId,
+            sessionId: parentSid,
+            seq: 4,
+            ops: <Map<String, Object?>>[
+              <String, Object?>{
+                'op': 'entry_append',
+                'entry': wireToolCallEntry(
+                  id: 'tc-fg-1',
+                  title: 'Foreground tool',
+                  status: 'in_progress',
+                ),
+              },
+              <String, Object?>{
+                'op': 'entry_append',
+                'entry': wireToolCallEntry(
+                  id: childSid,
+                  title: 'Detached worker',
+                  status: 'in_progress',
+                ),
+              },
+              const <String, Object?>{
+                'op': 'status_update',
+                'status': 'error',
+                'detail': 'Foreground API 500',
+              },
+            ],
+          ),
+        );
+        final mirrorAfterErr = store.mirrorFor(nodeId, parentSid)!;
+        expect(
+          mirrorAfterErr.entries.firstWhere((e) => e.id == 'tc-fg-1').status,
+          'failed',
+        );
+        expect(
+          mirrorAfterErr.entries.firstWhere((e) => e.id == childSid).status,
+          'in_progress',
+        );
+
+        // 6. Live `child_completed` settles running task even under cross-node clock skew (R4).
+        store.handleSessionDelta(
+          wireDeltaEnvelope(
+            nodeId: nodeId,
+            sessionId: parentSid,
+            seq: 5,
+            ops: const <Map<String, Object?>>[
+              <String, Object?>{
+                'op': 'background_tasks_replace',
+                'tasks': <Map<String, Object?>>[
+                  <String, Object?>{
+                    'id': childSid,
+                    'title': 'Skewed clock worker',
+                    'kind': 'subagent',
+                    'status': 'running',
+                    'startedAt': '2026-12-26T08:30:00Z',
+                  },
+                ],
+              },
+            ],
+          ),
+        );
+        expect(
+          store.handleChildCompleted(
+            HubEnvelope(
+              type: LocalHubMessageType.orchestrationChildCompleted,
+              nodeId: nodeId,
+              payload: <String, Object?>{
+                'parentNodeId': nodeId,
+                'parentSessionId': parentSid,
+                'childSessionId': childSid,
+                'sourceNodeId': nodeId,
+                'sourceSessionId': childSid,
+                'status': 'completed',
+                'summary': 'Skewed remote clock completion',
+                'completedAt': '2026-12-26T08:25:00Z',
+                'notifyParentOnComplete': true,
+              },
+            ),
+          ),
+          isTrue,
+        );
+        expect(
+          store.runtimeStateFor(nodeId, parentSid).runningBackgroundTaskCount,
+          0,
         );
       },
     );
@@ -894,6 +1136,17 @@ void main() {
                 find.byKey(const ValueKey<String>('sky-fleet-buoy')),
                 findsNothing,
               );
+              // S2: Settled buoy leaves zero ghost height above idle composer.
+              expect(
+                tester
+                    .getSize(
+                      find.byKey(
+                        const ValueKey<String>('chat-sky-fleet-buoy-slot'),
+                      ),
+                    )
+                    .height,
+                0.0,
+              );
 
               // 8. 1-line completion portal chip renders with title + node cue & navigates on tap.
               final chipFinder = find.byKey(
@@ -983,6 +1236,15 @@ void main() {
                     'startedAt': '2026-12-26T08:00:00Z',
                     'detail': 'Streaming telemetry output smoothly',
                   },
+                  <String, Object?>{
+                    'id': 'sess-gate-1',
+                    'toolCallId': 'tc-self-sub-1',
+                    'title': 'Self-session subagent',
+                    'kind': 'subagent',
+                    'status': 'running',
+                    'startedAt': '2026-12-26T08:00:05Z',
+                    'detail': 'Inline loop without separate child session',
+                  },
                 ],
               },
             ),
@@ -1032,9 +1294,133 @@ void main() {
           await tester.pumpAndSettle();
 
           expect(find.byType(SkyFleetDrawerOverlay), findsOneWidget);
+          // R3/S1: Self-session subagent must NOT synthesize dead Open jump button from toolCallId.
+          expect(
+            find.byKey(const ValueKey<String>('sky-fleet-jump-sess-gate-1')),
+            findsNothing,
+          );
           expect(tester.takeException(), isNull);
         },
       );
     }
+
+    testWidgets(
+      'R2/S2: background_tasks_replace -> 0 before child_completed still pulses buoy and settles to Size.zero',
+      (tester) async {
+        useNarrowPhoneViewport(tester);
+        final tmpDir = Directory.systemTemp.createTempSync('td002b_buoy_pulse_');
+        final harness = FakeLocalEngineHarness(supportDir: tmpDir);
+        final audioBridge = FakeVoiceAudioBridge();
+        addTearDown(() {
+          audioBridge.dispose();
+          harness.dispose();
+          if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+        });
+
+        final controller = PdaController(
+          settingsStore: MemoryPdaSettingsStore(
+            const PdaSettings(
+              uiMode: PdaSettings.uiModeStudio,
+              spatialWorkspaceEnabled: false,
+            ),
+          ),
+          localAcpdService: harness.service,
+          voiceSecretStore: MemoryPdaVoiceSecretStore(),
+          voiceAudioBridge: audioBridge,
+          autoReconnect: false,
+          enableLocalAcpd: true,
+        );
+        addTearDown(controller.dispose);
+        await tester.runAsync<void>(() => controller.init(autoConnect: false));
+
+        controller.mirrorStore.handleSessionSnapshot(
+          wireSnapshotEnvelope(
+            nodeId: kLocalPhoneNodeId,
+            sessionId: 'sess-pulse-1',
+            seq: 1,
+            title: 'Pulse Race Session',
+            extraPayload: const <String, Object?>{
+              'backgroundTasks': <Map<String, Object?>>[
+                <String, Object?>{
+                  'id': 'child-race-1',
+                  'title': 'Race Worker',
+                  'kind': 'subagent',
+                  'status': 'running',
+                  'startedAt': '2026-12-26T08:00:00Z',
+                },
+              ],
+            },
+          ),
+        );
+
+        await tester.pumpWidget(
+          _wrapChat(
+            controller,
+            nodeId: kLocalPhoneNodeId,
+            sessionId: 'sess-pulse-1',
+            disableAnimations: false,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('⚡ 1 running'), findsOneWidget);
+
+        // Delta clears running tasks to 0 one frame BEFORE child_completed arrives.
+        controller.mirrorStore.handleSessionDelta(
+          wireDeltaEnvelope(
+            nodeId: kLocalPhoneNodeId,
+            sessionId: 'sess-pulse-1',
+            seq: 2,
+            ops: const <Map<String, Object?>>[
+              <String, Object?>{
+                'op': 'background_tasks_replace',
+                'tasks': <Map<String, Object?>>[],
+              },
+            ],
+          ),
+        );
+        await tester.pump();
+        expect(
+          tester
+              .getSize(
+                find.byKey(const ValueKey<String>('chat-sky-fleet-buoy-slot')),
+              )
+              .height,
+          0.0,
+        );
+
+        // Now child_completed arrives (pulseEpoch 0 -> 1): buoy MUST still pulse (`⚡ done`).
+        controller.mirrorStore.handleChildCompleted(
+          HubEnvelope(
+            type: LocalHubMessageType.orchestrationChildCompleted,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'parentNodeId': kLocalPhoneNodeId,
+              'parentSessionId': 'sess-pulse-1',
+              'childSessionId': 'child-race-1',
+              'sourceNodeId': kLocalPhoneNodeId,
+              'sourceSessionId': 'child-race-1',
+              'status': 'completed',
+              'summary': 'Finished just after replace',
+              'completedAt': '2026-12-26T08:01:00Z',
+              'notifyParentOnComplete': true,
+            },
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 120));
+        expect(find.text('⚡ done'), findsOneWidget);
+
+        // After one-shot pulse completes, buoy vanishes with zero ghost height.
+        await tester.pumpAndSettle();
+        expect(find.text('⚡ done'), findsNothing);
+        expect(
+          tester
+              .getSize(
+                find.byKey(const ValueKey<String>('chat-sky-fleet-buoy-slot')),
+              )
+              .height,
+          0.0,
+        );
+      },
+    );
   });
 }

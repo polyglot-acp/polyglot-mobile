@@ -89,11 +89,7 @@ extension PdaControllerPrompts on PdaController {
         for (var i = mirror.entries.length - 1; i >= 0; i--) {
           final entry = mirror.entries[i];
           if (!isActiveMainlineTranscriptEntry(entry)) continue;
-          if (detachedBgIds.isNotEmpty &&
-              entry.type == 'tool_call' &&
-              (detachedBgIds.contains(entry.id) ||
-                  (entry.toolCallId != null &&
-                      detachedBgIds.contains(entry.toolCallId!)))) {
+          if (isToolCallMatchingIds(entry, detachedBgIds)) {
             continue;
           }
           if (isMainlineCompactionEntryActive(entry)) {
@@ -428,6 +424,7 @@ extension PdaControllerPrompts on PdaController {
         timeoutMessage: 'Timed out waiting for background task cancel.',
       );
     }
+    if (_disposed) return;
     _mirrors.markBackgroundTaskStopped(
       cleanNodeId,
       cleanSessionId,

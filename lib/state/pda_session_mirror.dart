@@ -282,11 +282,7 @@ final class PdaSessionMirrorStore {
     for (var i = entries.length - 1; i >= 0; i--) {
       final e = entries[i];
       if (!isActiveMainlineTranscriptEntry(e)) continue;
-      if (detachedBgIds.isNotEmpty &&
-          e.type == 'tool_call' &&
-          (detachedBgIds.contains(e.id) ||
-              (e.toolCallId != null &&
-                  detachedBgIds.contains(e.toolCallId!)))) {
+      if (isToolCallMatchingIds(e, detachedBgIds)) {
         continue;
       }
       if (activeCompaction == null && isMainlineCompactionEntryActive(e)) {
@@ -649,16 +645,11 @@ final class PdaSessionMirrorStore {
       final nextActivity = isErrorIncoming ? 'error' : 'idle';
       final hasStaleActivity =
           prevRt != null && prevRt.activityState != nextActivity;
-      final excludedBgIds = (settleAsFailed || prevRt == null)
-          ? const <String>{}
-          : prevRt.runningBackgroundToolCallIds;
+      final excludedBgIds =
+          prevRt?.runningBackgroundToolCallIds ?? const <String>{};
       bool isBlockingActiveEntry(HubRemoteTranscriptEntry e) {
         if (!isActiveMainlineTranscriptEntry(e)) return false;
-        if (excludedBgIds.isNotEmpty &&
-            e.type == 'tool_call' &&
-            (excludedBgIds.contains(e.id) ||
-                (e.toolCallId != null &&
-                    excludedBgIds.contains(e.toolCallId!)))) {
+        if (isToolCallMatchingIds(e, excludedBgIds)) {
           return false;
         }
         return true;

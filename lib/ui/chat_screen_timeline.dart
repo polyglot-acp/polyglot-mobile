@@ -219,25 +219,6 @@ extension _ChatScreenTimeline on _ChatScreenState {
     return items;
   }
 
-  Widget _buildFleetDrawerOverlay({
-    required List<PdaBackgroundTask> runningTasks,
-    required List<HubRemoteTranscriptEntry> parentEntries,
-    required double bottomClearance,
-  }) => SkyFleetDrawerOverlay(
-    controller: widget.controller,
-    nodeId: widget.nodeId,
-    sessionId: widget.sessionId,
-    tasks: runningTasks,
-    parentEntries: parentEntries,
-    bottomClearance: bottomClearance,
-    onCancelTask: (task) => widget.controller.cancelBackgroundTask(
-      nodeId: widget.nodeId,
-      sessionId: widget.sessionId,
-      taskId: task.id,
-    ),
-    onClose: () => _updateState(() => _fleetDrawerOpen = false),
-  );
-
   static bool _isModelOption(HubRemoteConfigOption opt) =>
       opt.category == 'model' || opt.id == 'model';
 

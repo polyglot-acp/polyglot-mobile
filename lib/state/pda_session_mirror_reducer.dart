@@ -154,7 +154,14 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
         normalizedHeaderStatus == 'cancelled' ||
         normalizedHeaderStatus == 'canceled';
     if (isFailedTerminalSnapshot) {
-      settleOpenTranscriptEntries(entries, mode: EntrySettleMode.failed);
+      settleOpenTranscriptEntries(
+        entries,
+        mode: EntrySettleMode.failed,
+        excludedToolCallIds:
+            PdaSessionRuntimeState.collectRunningBackgroundToolCallIds(
+              parsedBackgroundTasks,
+            ),
+      );
     }
     final snapshotCompacting =
         !isFailedTerminalSnapshot &&
@@ -297,10 +304,10 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
     var runtimeState =
         _runtimeStates[key] ?? const PdaSessionRuntimeState();
     final prevCompacting = runtimeState.compactionInProgress;
-    final effectiveBgToolCallIds = <String>{
-      ...runtimeState.runningBackgroundToolCallIds,
-    };
-    for (final rawOp in rawOps) {
+    var effectiveBgToolCallIds = runtimeState.runningBackgroundToolCallIds;
+    final preParsedBgTasks = <int, List<PdaBackgroundTask>>{};
+    for (var i = 0; i < rawOps.length; i++) {
+      final rawOp = rawOps[i];
       if (rawOp is! Map || rawOp['op'] != 'background_tasks_replace') continue;
       final rawTasks = rawOp['tasks'];
       if (rawTasks == null || rawTasks is List) {
@@ -309,17 +316,16 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
               PdaBackgroundTask.listFromJson(rawTasks),
               runtimeState.childCompletions,
             );
-        effectiveBgToolCallIds.clear();
-        for (final task in nextTasks) {
-          if (!task.isRunning) continue;
-          if (task.id.isNotEmpty) effectiveBgToolCallIds.add(task.id);
-          final tcId = task.toolCallId;
-          if (tcId != null && tcId.isNotEmpty) effectiveBgToolCallIds.add(tcId);
-        }
+        preParsedBgTasks[i] = nextTasks;
+        effectiveBgToolCallIds =
+            PdaSessionRuntimeState.collectRunningBackgroundToolCallIds(
+              nextTasks,
+            );
       }
     }
 
-    for (final rawOp in rawOps) {
+    for (var opIndex = 0; opIndex < rawOps.length; opIndex++) {
+      final rawOp = rawOps[opIndex];
       if (rawOp is! Map) continue;
       final op = rawOp.map((k, v) => MapEntry(k.toString(), v));
       switch (op['op']) {
@@ -569,9 +575,7 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
             _settleOpenEntries(
               entries,
               failed: failed,
-              excludedToolCallIds: failed
-                  ? const <String>{}
-                  : effectiveBgToolCallIds,
+              excludedToolCallIds: effectiveBgToolCallIds,
             );
           }
         case 'queue_replace':
@@ -610,13 +614,8 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
             );
           }
         case 'background_tasks_replace':
-          final rawTasks = op['tasks'];
-          if (rawTasks == null || rawTasks is List) {
-            final reconciled =
-                _PdaSessionMirrorBackground.reconcileBackgroundTasksWithCompletions(
-                  PdaBackgroundTask.listFromJson(rawTasks),
-                  runtimeState.childCompletions,
-                );
+          final reconciled = preParsedBgTasks[opIndex];
+          if (reconciled != null) {
             runtimeState = runtimeState.copyWith(backgroundTasks: reconciled);
           }
       }

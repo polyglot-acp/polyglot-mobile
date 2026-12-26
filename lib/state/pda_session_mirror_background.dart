@@ -31,7 +31,10 @@ extension _PdaSessionMirrorBackground on PdaSessionMirrorStore {
       PdaChildCompletionNotice? latestMatch;
       for (final notice in completions) {
         if (!taskMatchesCompletion(task, notice)) continue;
-        if (task.startedAt != null &&
+        // Retroactive snapshot/replace reconciliation requires a known
+        // `startedAt` timestamp <= `completedAt` so a restarted task lacking
+        // `startedAt` is never poisoned by an earlier completion notice.
+        if (task.startedAt == null ||
             task.startedAt!.toUtc().isAfter(notice.completedAt)) {
           continue;
         }
@@ -59,46 +62,40 @@ extension _PdaSessionMirrorBackground on PdaSessionMirrorStore {
     required String localNodeId,
   }) {
     final cleanLocalDevice = localDeviceNodeId?.trim() ?? '';
+    String normalize(String raw) =>
+        (cleanLocalDevice.isNotEmpty && raw == cleanLocalDevice)
+        ? localNodeId
+        : raw;
+
     final rawParent = notice.parentNodeId?.trim() ?? '';
-    if (rawParent.isNotEmpty) {
-      if (cleanLocalDevice.isNotEmpty && rawParent == cleanLocalDevice) {
-        return localNodeId;
-      }
-      return rawParent;
-    }
+    if (rawParent.isNotEmpty) return normalize(rawParent);
     final envNode = (env.nodeId ?? '').trim();
-    if (envNode == localNodeId) return localNodeId;
-    if (cleanLocalDevice.isNotEmpty && envNode == cleanLocalDevice) {
-      final localKey = PdaSessionMirrorStore.mirrorKey(
-        localNodeId,
-        notice.parentSessionId,
+    if (envNode.isNotEmpty) return normalize(envNode);
+    return normalize(notice.sourceNodeId);
+  }
+
+  void _settleMirrorToolCalls(
+    String key,
+    Set<String> matchedIds,
+    EntrySettleMode mode,
+  ) {
+    final mirror = _mirrors[key];
+    if (mirror == null || matchedIds.isEmpty) return;
+    final entries = List<HubRemoteTranscriptEntry>.of(mirror.entries);
+    var entriesChanged = false;
+    for (var i = 0; i < entries.length; i++) {
+      final cur = entries[i];
+      if (!isTranscriptEntryActive(cur)) continue;
+      if (isToolCallMatchingIds(cur, matchedIds)) {
+        entries[i] = settleTranscriptEntry(cur, mode: mode);
+        entriesChanged = true;
+      }
+    }
+    if (entriesChanged) {
+      _mirrors[key] = mirror.copyWith(
+        entries: List<HubRemoteTranscriptEntry>.unmodifiable(entries),
       );
-      if (_mirrors.containsKey(localKey) ||
-          _runtimeStates.containsKey(localKey)) {
-        return localNodeId;
-      }
     }
-    if (envNode.isNotEmpty) {
-      final envKey = PdaSessionMirrorStore.mirrorKey(
-        envNode,
-        notice.parentSessionId,
-      );
-      if (_mirrors.containsKey(envKey) || _runtimeStates.containsKey(envKey)) {
-        return envNode;
-      }
-    }
-    final suffix = '::${notice.parentSessionId}';
-    for (final key in _mirrors.keys) {
-      if (key.endsWith(suffix)) {
-        return key.substring(0, key.length - suffix.length);
-      }
-    }
-    for (final key in _runtimeStates.keys) {
-      if (key.endsWith(suffix)) {
-        return key.substring(0, key.length - suffix.length);
-      }
-    }
-    return envNode.isNotEmpty ? envNode : notice.sourceNodeId;
   }
 
   bool _applyChildCompleted(
@@ -109,34 +106,40 @@ extension _PdaSessionMirrorBackground on PdaSessionMirrorStore {
   }) {
     final parsed = PdaChildCompletionNotice.tryFromJson(env.payload);
     if (parsed == null) return false;
+    final cleanLocalDevice = localDeviceNodeId?.trim() ?? '';
+    final normalizedSourceNodeId =
+        (cleanLocalDevice.isNotEmpty &&
+            parsed.sourceNodeId == cleanLocalDevice)
+        ? localNodeId
+        : parsed.sourceNodeId;
+    final normalizedNotice = normalizedSourceNodeId == parsed.sourceNodeId
+        ? parsed
+        : parsed.copyWith(sourceNodeId: normalizedSourceNodeId);
+
     final targetNodeId = _resolveChildCompletedTargetNodeId(
       env,
-      parsed,
+      normalizedNotice,
       localDeviceNodeId: localDeviceNodeId,
       localNodeId: localNodeId,
     );
     final key = PdaSessionMirrorStore.mirrorKey(
       targetNodeId,
-      parsed.parentSessionId,
+      normalizedNotice.parentSessionId,
     );
     final prevRt = _runtimeStates[key] ?? const PdaSessionRuntimeState();
-    if (prevRt.childCompletions.any((c) => c.dedupKey == parsed.dedupKey)) {
+    if (prevRt.childCompletions.any(
+      (c) => c.dedupKey == normalizedNotice.dedupKey,
+    )) {
       return false;
     }
 
-    final cleanLocalDevice = localDeviceNodeId?.trim() ?? '';
-    final lookupNodeId =
-        (cleanLocalDevice.isNotEmpty &&
-            parsed.sourceNodeId == cleanLocalDevice)
-        ? localNodeId
-        : parsed.sourceNodeId;
     var resolvedTitle = resolveChildTitle?.call(
-      lookupNodeId,
-      parsed.childSessionId,
+      normalizedSourceNodeId,
+      normalizedNotice.childSessionId,
     );
     if (resolvedTitle == null || resolvedTitle.trim().isEmpty) {
       for (final task in prevRt.backgroundTasks) {
-        if (taskMatchesCompletion(task, parsed) &&
+        if (taskMatchesCompletion(task, normalizedNotice) &&
             task.title.trim().isNotEmpty) {
           resolvedTitle = task.title.trim();
           break;
@@ -145,8 +148,8 @@ extension _PdaSessionMirrorBackground on PdaSessionMirrorStore {
     }
     final notice =
         (resolvedTitle != null && resolvedTitle.trim().isNotEmpty)
-        ? parsed.copyWith(childTitle: resolvedTitle.trim())
-        : parsed;
+        ? normalizedNotice.copyWith(childTitle: resolvedTitle.trim())
+        : normalizedNotice;
 
     final nextCompletions = <PdaChildCompletionNotice>[
       ...prevRt.childCompletions,
@@ -160,13 +163,11 @@ extension _PdaSessionMirrorBackground on PdaSessionMirrorStore {
         : nextCompletions;
 
     final matchedToolCallIds = <String>{};
+    // Live completion events settle matching currently-running tasks
+    // unconditionally so cross-node clock skew cannot leave them stuck active.
     final nextTasks = prevRt.backgroundTasks
         .map((task) {
           if (!task.isRunning || !taskMatchesCompletion(task, notice)) {
-            return task;
-          }
-          if (task.startedAt != null &&
-              task.startedAt!.toUtc().isAfter(notice.completedAt)) {
             return task;
           }
           if (task.id.isNotEmpty) matchedToolCallIds.add(task.id);
@@ -184,29 +185,13 @@ extension _PdaSessionMirrorBackground on PdaSessionMirrorStore {
       childCompletionPulseEpoch: prevRt.childCompletionPulseEpoch + 1,
     );
 
-    final mirror = _mirrors[key];
-    if (mirror != null && matchedToolCallIds.isNotEmpty) {
-      final entries = List<HubRemoteTranscriptEntry>.of(mirror.entries);
-      final settleMode = notice.status == 'completed'
+    _settleMirrorToolCalls(
+      key,
+      matchedToolCallIds,
+      notice.status == 'completed'
           ? EntrySettleMode.completed
-          : EntrySettleMode.failed;
-      var entriesChanged = false;
-      for (var i = 0; i < entries.length; i++) {
-        final cur = entries[i];
-        if (cur.type != 'tool_call' || !isTranscriptEntryActive(cur)) continue;
-        if (matchedToolCallIds.contains(cur.id) ||
-            (cur.toolCallId != null &&
-                matchedToolCallIds.contains(cur.toolCallId!))) {
-          entries[i] = settleTranscriptEntry(cur, mode: settleMode);
-          entriesChanged = true;
-        }
-      }
-      if (entriesChanged) {
-        _mirrors[key] = mirror.copyWith(
-          entries: List<HubRemoteTranscriptEntry>.unmodifiable(entries),
-        );
-      }
-    }
+          : EntrySettleMode.failed,
+    );
 
     _coalescer.flushStructural(
       nodeId: targetNodeId,
@@ -248,29 +233,7 @@ extension _PdaSessionMirrorBackground on PdaSessionMirrorStore {
       backgroundTasks: List<PdaBackgroundTask>.unmodifiable(nextTasks),
     );
 
-    final mirror = _mirrors[key];
-    if (mirror != null) {
-      final entries = List<HubRemoteTranscriptEntry>.of(mirror.entries);
-      var entriesChanged = false;
-      for (var i = 0; i < entries.length; i++) {
-        final cur = entries[i];
-        if (cur.type != 'tool_call' || !isTranscriptEntryActive(cur)) continue;
-        if (matchedToolCallIds.contains(cur.id) ||
-            (cur.toolCallId != null &&
-                matchedToolCallIds.contains(cur.toolCallId!))) {
-          entries[i] = settleTranscriptEntry(
-            cur,
-            mode: EntrySettleMode.failed,
-          );
-          entriesChanged = true;
-        }
-      }
-      if (entriesChanged) {
-        _mirrors[key] = mirror.copyWith(
-          entries: List<HubRemoteTranscriptEntry>.unmodifiable(entries),
-        );
-      }
-    }
+    _settleMirrorToolCalls(key, matchedToolCallIds, EntrySettleMode.failed);
 
     _coalescer.flushStructural(nodeId: cleanNode, sessionId: cleanSession);
   }

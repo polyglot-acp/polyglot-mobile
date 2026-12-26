@@ -432,6 +432,25 @@ extension _ChatScreenComposer on _ChatScreenState {
     );
   }
 
+  Widget _buildFleetDrawerOverlay({
+    required List<PdaBackgroundTask> runningTasks,
+    required List<HubRemoteTranscriptEntry> parentEntries,
+    required double bottomClearance,
+  }) => SkyFleetDrawerOverlay(
+    controller: widget.controller,
+    nodeId: widget.nodeId,
+    sessionId: widget.sessionId,
+    tasks: runningTasks,
+    parentEntries: parentEntries,
+    bottomClearance: bottomClearance,
+    onCancelTask: (task) => widget.controller.cancelBackgroundTask(
+      nodeId: widget.nodeId,
+      sessionId: widget.sessionId,
+      taskId: task.id,
+    ),
+    onClose: () => _updateState(() => _fleetDrawerOpen = false),
+  );
+
   List<Widget> _buildTopAccessorySlots(
     BuildContext context, {
     required List<HubRemoteApprovalRequest> pendingApprovals,
@@ -480,25 +499,20 @@ extension _ChatScreenComposer on _ChatScreenState {
           resolvedStatus: resolvedStatus,
         ),
       ),
-    if (pendingApprovals.isEmpty &&
-        (runtimeState.hasRunningBackgroundTasks ||
-            runtimeState.childCompletionPulseEpoch > 0))
-      Padding(
+    if (pendingApprovals.isEmpty)
+      SkyFleetBuoy(
         key: const ValueKey<String>('chat-sky-fleet-buoy-slot'),
-        padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
-        child: SkyFleetBuoy(
-          runningCount: runtimeState.runningBackgroundTaskCount,
-          pulseEpoch: runtimeState.childCompletionPulseEpoch,
-          isDrawerOpen: showFleetDrawer,
-          onTap: () {
-            FocusScope.of(context).unfocus();
-            workspaceStage?.collapseOverlays();
-            _updateState(() {
-              _settingsOpen = false;
-              _fleetDrawerOpen = !_fleetDrawerOpen;
-            });
-          },
-        ),
+        runningCount: runtimeState.runningBackgroundTaskCount,
+        pulseEpoch: runtimeState.childCompletionPulseEpoch,
+        isDrawerOpen: showFleetDrawer,
+        onTap: () {
+          FocusScope.of(context).unfocus();
+          workspaceStage?.collapseOverlays();
+          _updateState(() {
+            _settingsOpen = false;
+            _fleetDrawerOpen = !_fleetDrawerOpen;
+          });
+        },
       ),
     if (pendingApprovals.isEmpty && runtimeState.hasQueuedWork)
       Padding(

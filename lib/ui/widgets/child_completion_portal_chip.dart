@@ -71,15 +71,11 @@ final class ChildCompletionPortalChip extends StatelessWidget {
     );
     final destination = notice.isInternalSelfLoop
         ? null
-        : resolveMobileSessionPortalDestination(
+        : resolveMobileSessionPortalForController(
+            controller: controller,
             target: target,
             currentNodeId: currentNodeId,
             currentSessionId: currentSessionId,
-            nodes: controller.nodes,
-            isRemoteConnected: controller.isConnected,
-            localDeviceNodeId: controller.settings.deviceId,
-            hasCachedMirror: (nodeId, sessionId) =>
-                controller.mirrorFor(nodeId, sessionId) != null,
           );
     final canNavigate =
         !notice.isInternalSelfLoop &&
@@ -102,12 +98,12 @@ final class ChildCompletionPortalChip extends StatelessWidget {
       accentColor: tint,
       rimStrength: canNavigate
           ? SkyIslandTokens.rimStrengthResting
-          : SkyIslandTokens.rimStrengthResting * 0.65,
-      skylightTint: SkyIslandTokens.skylightTintDefault * 0.6,
+          : SkyIslandTokens.rimStrengthSubtle,
+      skylightTint: SkyIslandTokens.skylightTintSubtle,
       showUndersideLip: false,
       padding: const EdgeInsets.symmetric(
         horizontal: SkyIslandTokens.spaceMd,
-        vertical: 7.0,
+        vertical: SkyIslandTokens.spaceXs,
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -174,7 +170,7 @@ final class ChildCompletionPortalChip extends StatelessWidget {
               ? '$titleText $statusWord on $nodeCue, tap to open session'
               : '$titleText $statusWord',
           child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: 40.0),
+            constraints: const BoxConstraints(minHeight: 44.0),
             child: Align(
               alignment: AlignmentDirectional.centerStart,
               widthFactor: 1.0,
