@@ -112,8 +112,7 @@ final class _ChatSettingsConstellationOverlayState
   @override
   void initState() {
     super.initState();
-    _bloomController = AnimationController.unbounded(vsync: this, value: 0.0)
-      ..addListener(_onBloomTick);
+    _bloomController = AnimationController.unbounded(vsync: this, value: 0.0);
   }
 
   @override
@@ -137,14 +136,8 @@ final class _ChatSettingsConstellationOverlayState
 
   @override
   void dispose() {
-    _bloomController
-      ..removeListener(_onBloomTick)
-      ..dispose();
+    _bloomController.dispose();
     super.dispose();
-  }
-
-  void _onBloomTick() {
-    if (mounted) setState(() {});
   }
 
   List<SkyConstellationItem> _buildHeroItems(SkyIslandPalette palette) {
@@ -397,9 +390,13 @@ final class _ChatSettingsConstellationOverlayState
     final palette = SkyIslandPalette.of(context);
     final topInset = MediaQuery.paddingOf(context).top;
     final bottomInset = MediaQuery.paddingOf(context).bottom;
-    final bloom = _bloomController.value.clamp(0.0, 1.0);
-    final scrimAlpha =
-        (palette.isDark ? 0.56 : 0.34) * Curves.easeOutCubic.transform(bloom);
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    final scrimBaseColor = palette.isDark
+        ? palette.shadowColor
+        : palette.surfaceRecessed;
+    final scrimMaxAlpha = palette.isDark
+        ? SkyIslandTokens.settingsScrimAlphaDark
+        : SkyIslandTokens.settingsScrimAlphaLight;
 
     return Positioned.fill(
       child: Stack(
@@ -410,8 +407,18 @@ final class _ChatSettingsConstellationOverlayState
               key: const ValueKey<String>('chat-settings-scrim'),
               behavior: HitTestBehavior.opaque,
               onTap: widget.onClose,
-              child: ColoredBox(
-                color: palette.shadowColor.withValues(alpha: scrimAlpha),
+              child: AnimatedBuilder(
+                animation: _bloomController,
+                builder: (context, _) {
+                  final bloom = disableAnimations
+                      ? 1.0
+                      : _bloomController.value.clamp(0.0, 1.0);
+                  final scrimAlpha =
+                      scrimMaxAlpha * Curves.easeOutCubic.transform(bloom);
+                  return ColoredBox(
+                    color: scrimBaseColor.withValues(alpha: scrimAlpha),
+                  );
+                },
               ),
             ),
           ),
@@ -436,7 +443,7 @@ final class _ChatSettingsConstellationOverlayState
                     standardRows: _buildStandardRows(palette),
                     buoys: _buildBuoys(palette),
                     engagedItemId: _engagedItemId,
-                    bloomProgress: bloom,
+                    bloomAnimation: _bloomController,
                     originOffset: widget.originOffset,
                   ),
                 ),

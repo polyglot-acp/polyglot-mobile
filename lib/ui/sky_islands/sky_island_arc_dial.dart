@@ -67,12 +67,39 @@ final class SkyIslandTopArcDialState extends State<SkyIslandTopArcDial>
   bool _dialActive = false;
   SkyArcTrack? _lockedTrack;
   SkyArcSample? _sample;
+  bool _showTransientModeBadge = false;
+  Timer? _transientModeBadgeTimer;
 
   @visibleForTesting
   bool get isTickerActiveForTesting => _unfoldController.isAnimating;
 
+  @visibleForTesting
+  bool get isTransientModeBadgeVisibleForTesting => _showTransientModeBadge;
+
   SkyIslandMode get _currentMode =>
       widget.isStudioMode ? SkyIslandMode.studio : SkyIslandMode.room;
+
+  double _resolvedRestWidth(double stageWidth, double maxWidth) {
+    final target = SkyIslandTokens.adaptiveCrownRestWidth(stageWidth);
+    if (!maxWidth.isFinite) return target;
+    return target.clamp(
+      SkyIslandTokens.crownRestMinWidth.clamp(0.0, maxWidth),
+      maxWidth,
+    );
+  }
+
+  void _triggerTransientModeBadge() {
+    _transientModeBadgeTimer?.cancel();
+    _showTransientModeBadge = true;
+    _transientModeBadgeTimer = Timer(
+      SkyIslandTokens.crownModeBadgeDuration,
+      () {
+        _transientModeBadgeTimer = null;
+        if (!mounted) return;
+        setState(() => _showTransientModeBadge = false);
+      },
+    );
+  }
 
   @override
   void initState() {
@@ -82,7 +109,17 @@ final class SkyIslandTopArcDialState extends State<SkyIslandTopArcDial>
   }
 
   @override
+  void didUpdateWidget(covariant SkyIslandTopArcDial oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isStudioMode != widget.isStudioMode) {
+      _triggerTransientModeBadge();
+    }
+  }
+
+  @override
   void dispose() {
+    _transientModeBadgeTimer?.cancel();
+    _transientModeBadgeTimer = null;
     _unfoldController
       ..removeListener(_onUnfoldTick)
       ..dispose();
@@ -111,6 +148,7 @@ final class SkyIslandTopArcDialState extends State<SkyIslandTopArcDial>
       unfold: u,
       stageWidth: stageWidth,
       isCurrentlyStudio: widget.isStudioMode,
+      restWidth: _resolvedRestWidth(stageWidth, stageWidth),
     );
     cb(
       SkyArcLivePreview(
@@ -285,6 +323,7 @@ final class SkyIslandTopArcDialState extends State<SkyIslandTopArcDial>
               unfold: _unfoldController.value.clamp(0.0, 1.0),
               stageWidth: stageWidth,
               isCurrentlyStudio: widget.isStudioMode,
+              restWidth: _resolvedRestWidth(stageWidth, stageWidth),
             ).translate
           : Offset.zero;
       _unfoldController.value = 0.0;
@@ -322,71 +361,14 @@ final class SkyIslandTopArcDialState extends State<SkyIslandTopArcDial>
     final sample = _sample;
     final isMorphing = (_dialActive || unfold > 0.01) && sample != null;
     final stageWidth = MediaQuery.sizeOf(context).width;
-
-    final pose = isMorphing
-        ? SkyArcDialSolver.solve(
-            sample: sample,
-            unfold: unfold,
-            stageWidth: stageWidth,
-            isCurrentlyStudio: widget.isStudioMode,
-          )
-        : null;
-
-    final activeMode = pose?.activeMode ?? _currentMode;
-    final activeAccent = activeMode.accentIn(palette);
-    final sideOpacity = (1.0 - unfold * 1.6).clamp(0.0, 1.0);
-    final restRadius = widget.isStudioMode
-        ? SkyIslandTokens.radiusStudioRest
-        : SkyIslandTokens.radiusRoomRest;
-
-    final liveW = pose?.width ?? SkyIslandTokens.crownRestWidth;
-    final liveH = pose?.height ?? SkyIslandTokens.crownRestHeight;
-    final liveR = pose?.borderRadius ?? restRadius;
-    final liveTranslate = pose?.translate ?? Offset.zero;
-    final liveScaleX = pose?.scaleX ?? 1.0;
-    final liveScaleY = pose?.scaleY ?? 1.0;
-    final liveTiltX = pose?.tiltX ?? 0.0;
-    final liveTiltY = pose?.tiltY ?? 0.0;
-    final liveBankZ = pose?.bankZ ?? 0.0;
-    final settingsReveal = pose?.settingsPreviewReveal ?? 0.0;
-    final morphIntensity = pose?.morphIntensity ?? 0.0;
-
-    final Color bodySurface;
-    if (pose != null) {
-      final modeSurface = Color.lerp(
-        Color.lerp(
-          palette.surfaceRoom,
-          palette.surfaceStudio,
-          pose.studioWeight / (pose.studioWeight + pose.roomWeight + 0.0001),
-        )!,
-        palette.surfaceSettings,
-        pose.settingsWeight,
-      )!;
-      bodySurface =
-          Color.lerp(palette.surfaceBase, modeSurface, unfold) ??
-          palette.surfaceBase;
-    } else {
-      bodySurface = palette.surfaceBase;
-    }
-
-    final isStudioShape =
-        (_dialActive && activeMode == SkyIslandMode.studio) ||
-        (!_dialActive && widget.isStudioMode);
-    final hubLabel = _dialActive && sample != null
-        ? sample.activeMode.label
-        : widget.title;
-
-    final matrix = Matrix4.identity()
-      ..setEntry(3, 2, _kArcPerspective)
-      ..translateByDouble(liveTranslate.dx, liveTranslate.dy, 0.0, 1.0)
-      ..rotateZ(liveBankZ)
-      ..rotateX(liveTiltX)
-      ..rotateY(liveTiltY)
-      ..scaleByDouble(liveScaleX, liveScaleY, 1.0, 1.0);
-
     final alternateMode = widget.isStudioMode
         ? SkyIslandMode.room
         : SkyIslandMode.studio;
+    final explicitBadge = widget.badgeText?.trim();
+    final effectiveBadge =
+        (explicitBadge != null && explicitBadge.isNotEmpty)
+        ? explicitBadge
+        : (_showTransientModeBadge ? _currentMode.label : null);
 
     return Semantics(
       button: true,
@@ -403,6 +385,104 @@ final class SkyIslandTopArcDialState extends State<SkyIslandTopArcDial>
           final anchorWidth = constraints.maxWidth.isFinite
               ? constraints.maxWidth
               : stageWidth;
+          final restWidth = _resolvedRestWidth(stageWidth, anchorWidth);
+          final pose = isMorphing
+              ? SkyArcDialSolver.solve(
+                  sample: sample,
+                  unfold: unfold,
+                  stageWidth: stageWidth,
+                  isCurrentlyStudio: widget.isStudioMode,
+                  restWidth: restWidth,
+                )
+              : null;
+
+          final activeMode = pose?.activeMode ?? _currentMode;
+          final activeAccent = activeMode.accentIn(palette);
+          final sideOpacity = (1.0 - unfold * 1.6).clamp(0.0, 1.0);
+          final restRadius = widget.isStudioMode
+              ? SkyIslandTokens.radiusStudioRest
+              : SkyIslandTokens.radiusRoomRest;
+
+          final liveW = pose?.width ?? restWidth;
+          final liveH = pose?.height ?? SkyIslandTokens.crownRestHeight;
+          final liveR = pose?.borderRadius ?? restRadius;
+          final liveTranslate = pose?.translate ?? Offset.zero;
+          final liveScaleX = pose?.scaleX ?? 1.0;
+          final liveScaleY = pose?.scaleY ?? 1.0;
+          final liveTiltX = pose?.tiltX ?? 0.0;
+          final liveTiltY = pose?.tiltY ?? 0.0;
+          final liveBankZ = pose?.bankZ ?? 0.0;
+          final settingsReveal = pose?.settingsPreviewReveal ?? 0.0;
+          final morphIntensity = pose?.morphIntensity ?? 0.0;
+
+          final Color bodySurface;
+          if (pose != null) {
+            final modeSurface = Color.lerp(
+              Color.lerp(
+                palette.surfaceRoom,
+                palette.surfaceStudio,
+                pose.studioWeight /
+                    (pose.studioWeight + pose.roomWeight + 0.0001),
+              )!,
+              palette.surfaceSettings,
+              pose.settingsWeight,
+            )!;
+            bodySurface =
+                Color.lerp(palette.surfaceBase, modeSurface, unfold) ??
+                palette.surfaceBase;
+          } else {
+            bodySurface = palette.surfaceBase;
+          }
+
+          final isStudioShape =
+              (_dialActive && activeMode == SkyIslandMode.studio) ||
+              (!_dialActive && widget.isStudioMode);
+          final hubLabel = _dialActive && sample != null
+              ? sample.activeMode.label
+              : widget.title;
+
+          final matrix = Matrix4.identity()
+            ..setEntry(3, 2, _kArcPerspective)
+            ..translateByDouble(liveTranslate.dx, liveTranslate.dy, 0.0, 1.0)
+            ..rotateZ(liveBankZ)
+            ..rotateX(liveTiltX)
+            ..rotateY(liveTiltY)
+            ..scaleByDouble(liveScaleX, liveScaleY, 1.0, 1.0);
+
+          final showBadge = !_dialActive && effectiveBadge != null;
+          final badgeWidget = showBadge
+              ? Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const SizedBox(width: SkyIslandTokens.spaceXs),
+                    Container(
+                      width: SkyIslandTokens.strokeStandard,
+                      height: SkyIslandTokens.dividerHeightSm,
+                      color: palette.hairline,
+                    ),
+                    const SizedBox(width: SkyIslandTokens.spaceXs),
+                    ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: liveW * 0.34),
+                      child: Text(
+                        effectiveBadge,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: SkyIslandTokens.monoStyle(
+                          _showTransientModeBadge && explicitBadge == null
+                              ? activeAccent
+                              : palette.inkMuted,
+                          size: SkyIslandTokens.textCaption,
+                          weight:
+                              _showTransientModeBadge && explicitBadge == null
+                              ? FontWeight.w600
+                              : FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                  ],
+                )
+              : null;
+
           return Stack(
             clipBehavior: Clip.none,
             alignment: Alignment.topCenter,
@@ -531,28 +611,35 @@ final class SkyIslandTopArcDialState extends State<SkyIslandTopArcDial>
                                   ),
                                 ),
                               ),
-                              if (!_dialActive &&
-                                  widget.badgeText != null &&
-                                  widget.badgeText!.isNotEmpty) ...[
-                                const SizedBox(width: SkyIslandTokens.spaceXs),
-                                Container(
-                                  width: SkyIslandTokens.strokeStandard,
-                                  height: SkyIslandTokens.dividerHeightSm,
-                                  color: palette.hairline,
-                                ),
-                                const SizedBox(width: SkyIslandTokens.spaceXs),
+                              if (badgeWidget != null)
                                 Flexible(
-                                  child: Text(
-                                    widget.badgeText!,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: SkyIslandTokens.monoStyle(
-                                      palette.inkMuted,
-                                      size: SkyIslandTokens.textCaption,
-                                    ),
-                                  ),
+                                  flex: 0,
+                                  child: disableAnimations
+                                      ? badgeWidget
+                                      : TweenAnimationBuilder<double>(
+                                          tween: Tween<double>(
+                                            begin: 0.0,
+                                            end: 1.0,
+                                          ),
+                                          duration: SkyIslandTokens
+                                              .chromeMorphDuration,
+                                          curve: Curves.easeOutCubic,
+                                          child: badgeWidget,
+                                          builder: (context, factor, child) =>
+                                              ClipRect(
+                                                child: Align(
+                                                  alignment:
+                                                      Alignment.centerLeft,
+                                                  widthFactor: factor.clamp(
+                                                    0.0,
+                                                    1.0,
+                                                  ),
+                                                  heightFactor: 1.0,
+                                                  child: child,
+                                                ),
+                                              ),
+                                        ),
                                 ),
-                              ],
                             ],
                           ),
                         ),

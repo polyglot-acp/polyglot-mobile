@@ -118,13 +118,11 @@ extension _ChatScreenActions on _ChatScreenState {
 
   void _onFocusChanged() {
     final focused = _composerFocusNode.hasFocus;
-    if (focused != _composerFocused || (focused && _settingsOpen)) {
-      _updateState(() {
-        _composerFocused = focused;
-        if (focused && _settingsOpen) {
-          _settingsOpen = false;
-        }
-      });
+    if (focused && _settingsOpenNotifier.value) {
+      _settingsOpenNotifier.value = false;
+    }
+    if (focused != _composerFocused) {
+      _updateState(() => _composerFocused = focused);
     }
   }
 
@@ -694,12 +692,10 @@ extension _ChatScreenActions on _ChatScreenState {
         text: nextText,
         selection: TextSelection.collapsed(offset: nextText.length),
       );
-      _updateState(() {
-        if (quoteIncluded) {
-          _quotedSnippet = null;
-        }
-        _settingsOpen = false;
-      });
+      _settingsOpenNotifier.value = false;
+      if (quoteIncluded) {
+        _updateState(() => _quotedSnippet = null);
+      }
       unawaited(HapticFeedback.mediumImpact());
       _composerFocusNode.requestFocus();
     } catch (err) {
@@ -738,7 +734,7 @@ extension _ChatScreenActions on _ChatScreenState {
         sessionId: widget.sessionId,
       );
       if (mounted) {
-        _updateState(() => _settingsOpen = false);
+        _settingsOpenNotifier.value = false;
         Navigator.of(context).pop();
       }
     } catch (err) {

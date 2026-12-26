@@ -5,11 +5,65 @@ import 'package:material_ui/material_ui.dart';
 
 import 'sky_island_tokens.dart';
 
-const double _kMotherMaxWidth = 196.0;
-const double _kShardHeight = 42.0;
+const double _kMotherMaxWidth = 228.0;
+const double _kShardHeight = 48.0;
 const double _kShardMinWidth = 74.0;
-const double _kShardMaxWidth = 118.0;
+const double _kShardMaxWidth = 156.0;
 const double _kGridGap = 8.0;
+
+/// Two-row typographic display parts for a fissioned model shard, mirroring
+/// Standard tile grammar (`kicker` on top, crisp short `title` on bottom).
+@immutable
+final class SkyFissionShardLabel {
+  const SkyFissionShardLabel({this.kicker, required this.title});
+
+  final String? kicker;
+  final String title;
+}
+
+/// A single rendered slot inside a progressive-disclosure fission lattice.
+@immutable
+final class SkyFissionSlot {
+  const SkyFissionSlot.option({
+    required this.option,
+    required this.label,
+    required this.isSelected,
+  }) : isMoreToggle = false,
+       isLessToggle = false,
+       _hiddenCount = 0;
+
+  const SkyFissionSlot.more(int hiddenCount)
+    : option = '__sky_fission_more__',
+      label = const SkyFissionShardLabel(kicker: 'MODELS', title: ''),
+      isSelected = false,
+      isMoreToggle = true,
+      isLessToggle = false,
+      _hiddenCount = hiddenCount;
+
+  const SkyFissionSlot.less()
+    : option = '__sky_fission_less__',
+      label = const SkyFissionShardLabel(kicker: 'MODELS', title: 'LESS'),
+      isSelected = false,
+      isMoreToggle = false,
+      isLessToggle = true,
+      _hiddenCount = 0;
+
+  final String option;
+  final SkyFissionShardLabel label;
+  final bool isSelected;
+  final bool isMoreToggle;
+  final bool isLessToggle;
+  final int _hiddenCount;
+
+  String get displayTitle => isMoreToggle ? 'MORE (+$_hiddenCount)' : label.title;
+  String? get displayKicker => label.kicker;
+  String get semanticLabel => isMoreToggle
+      ? 'Show $_hiddenCount more options'
+      : (isLessToggle ? 'Show fewer options' : option);
+  String get shardKey => isMoreToggle
+      ? 'sky-fission-shard-more'
+      : (isLessToggle ? 'sky-fission-shard-less' : 'sky-fission-shard-$option');
+}
 
 /// Deterministic crystal cleavage fracture polyline inside the mother island.
 @immutable
@@ -108,11 +162,127 @@ abstract final class SkyFissionGeometrySolver {
   static const double cleavageSplitT = 0.22;
   static const double motherMaxWidth = _kMotherMaxWidth;
 
+  static const Map<String, String> _kKnownFamilyKickers = <String, String>{
+    'gemini': 'GEMINI',
+    'claude': 'CLAUDE',
+    'orchestrator': 'ORCH',
+    'orch': 'ORCH',
+    'gpt': 'GPT',
+    'openai': 'OPENAI',
+    'deepseek': 'DEEPSEEK',
+    'qwen': 'QWEN',
+    'llama': 'LLAMA',
+    'grok': 'GROK',
+    'mistral': 'MISTRAL',
+    'kimi': 'KIMI',
+    'glm': 'GLM',
+  };
+
+  /// Formats a model option name into a 2-row micro-kicker + crisp short name
+  /// so siblings like `Orchestrator (Neon)` vs `Orchestrator (Carbon)` never
+  /// truncate identically.
+  static SkyFissionShardLabel formatShardLabel(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return const SkyFissionShardLabel(title: '');
+
+    // Pattern 1: `Family (Variant)` (e.g. `Orchestrator (Neon)` -> `ORCH` / `Neon`).
+    final parenIdx = trimmed.indexOf('(');
+    if (parenIdx > 0 && trimmed.endsWith(')')) {
+      final prefix = trimmed.substring(0, parenIdx).trim();
+      final inside = trimmed.substring(parenIdx + 1, trimmed.length - 1).trim();
+      if (inside.isNotEmpty && !prefix.contains(' ')) {
+        final kicker =
+            _kKnownFamilyKickers[prefix.toLowerCase()] ?? prefix.toUpperCase();
+        return SkyFissionShardLabel(kicker: kicker, title: inside);
+      }
+    }
+
+    // Pattern 2: Known leading family token separated by space or hyphen
+    // (e.g. `Gemini 4 Pro` -> `GEMINI` / `4 Pro`, `Claude Opus 5.5` -> `CLAUDE` / `Opus 5.5`).
+    final sepIdx = trimmed.indexOf(RegExp(r'[\s\-/]'));
+    if (sepIdx > 0 && sepIdx < trimmed.length - 1) {
+      final head = trimmed.substring(0, sepIdx).trim();
+      final rest = trimmed.substring(sepIdx + 1).trim();
+      final mapped = _kKnownFamilyKickers[head.toLowerCase()];
+      if (mapped != null && rest.isNotEmpty) {
+        return SkyFissionShardLabel(kicker: mapped, title: rest);
+      }
+    }
+
+    return SkyFissionShardLabel(title: trimmed);
+  }
+
+  /// Resolves the progressive-disclosure slot list for [options].
+  ///
+  /// When `options.length <= progressiveThreshold` (default `4`), cleaves
+  /// directly. When `options.length > progressiveThreshold` and [!showAll],
+  /// cleaves into a crisp `2×2` grid containing the current selection + top
+  /// primary models (3 total) + a `MORE (+N)` toggle shard.
+  static List<SkyFissionSlot> resolveSlots({
+    required List<String> options,
+    required String selected,
+    required bool showAll,
+    int? progressiveThreshold = SkyIslandTokens.fissionProgressiveThreshold,
+  }) {
+    final shouldCollapse =
+        progressiveThreshold != null &&
+        progressiveThreshold >= 2 &&
+        options.length > progressiveThreshold;
+    if (!shouldCollapse) {
+      return options
+          .map(
+            (opt) => SkyFissionSlot.option(
+              option: opt,
+              label: formatShardLabel(opt),
+              isSelected: opt == selected,
+            ),
+          )
+          .toList(growable: false);
+    }
+
+    if (showAll) {
+      return <SkyFissionSlot>[
+        for (final opt in options)
+          SkyFissionSlot.option(
+            option: opt,
+            label: formatShardLabel(opt),
+            isSelected: opt == selected,
+          ),
+        const SkyFissionSlot.less(),
+      ];
+    }
+
+    final visibleModelCount = progressiveThreshold - 1;
+    final selectedIdx = options.indexOf(selected);
+    final chosen = <String>[];
+    if (selectedIdx >= 0) {
+      chosen.add(options[selectedIdx]);
+    }
+    for (final opt in options) {
+      if (chosen.length >= visibleModelCount) break;
+      if (!chosen.contains(opt)) {
+        chosen.add(opt);
+      }
+    }
+    final hiddenCount = options.length - chosen.length;
+    return <SkyFissionSlot>[
+      for (final opt in chosen)
+        SkyFissionSlot.option(
+          option: opt,
+          label: formatShardLabel(opt),
+          isSelected: opt == selected,
+        ),
+      SkyFissionSlot.more(hiddenCount),
+    ];
+  }
+
   static List<int> computeRowCounts(
     int count, {
     required double availableWidth,
   }) {
     if (count <= 1) return <int>[math.max(1, count)];
+    // Prefer balanced 2×2 grid for 4 shards so double-line labels never cramp.
+    if (count == 4) return const <int>[2, 2];
     final maxPerRow = availableWidth >= SkyIslandTokens.fissionWideBreakpoint
         ? SkyIslandTokens.fissionMaxPerRowWide
         : SkyIslandTokens.fissionMaxPerRowNarrow;

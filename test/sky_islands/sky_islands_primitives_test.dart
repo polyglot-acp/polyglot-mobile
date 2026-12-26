@@ -278,7 +278,16 @@ void main() {
       await tester.tap(find.byKey(const ValueKey<String>('sky-fission-mother-hub')));
       await tester.pumpAndSettle();
       expect(key.currentState!.isExpandedForTesting, isTrue);
+      // Progressive 2x2: N=5 initially cleaves into 3 models + MORE (+2).
+      expect(find.byKey(const ValueKey<String>('sky-fission-shard-more')), findsOneWidget);
+      expect(find.text('MORE (+2)'), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('sky-fission-shard-Delta')), findsNothing);
+
+      // Expand full grid -> reveals Delta + LESS toggle.
+      await tester.tap(find.byKey(const ValueKey<String>('sky-fission-shard-more')));
+      await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey<String>('sky-fission-shard-Delta')), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('sky-fission-shard-less')), findsOneWidget);
 
       await tester.tap(find.byKey(const ValueKey<String>('sky-fission-shard-Delta')));
       await tester.pumpAndSettle();
@@ -746,7 +755,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(singleSelected, 0);
 
-      // R5: N=5 zero-lift press-glide-cancel does not commit; press-glide-release commits.
+      // R5: N=5 (with direct expansion) zero-lift press-glide-cancel does not
+      // commit; press-glide-release commits.
       var selected = 'Alpha';
       await tester.pumpWidget(
         _wrapViewport(
@@ -755,6 +765,7 @@ void main() {
               label: 'MODEL',
               options: const <String>['Alpha', 'Beta', 'Gamma', 'Delta', 'Echo'],
               selected: selected,
+              progressiveThreshold: null,
               onSelected: (v) => setState(() => selected = v),
             ),
           ),

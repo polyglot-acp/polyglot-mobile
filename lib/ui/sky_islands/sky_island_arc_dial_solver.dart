@@ -404,6 +404,7 @@ abstract final class SkyArcDialSolver {
     required double unfold,
     required double stageWidth,
     required bool isCurrentlyStudio,
+    double restWidth = SkyIslandTokens.crownRestWidth,
   }) {
     final u = unfold.clamp(0.0, 1.0);
     final track = sample.track;
@@ -448,7 +449,7 @@ abstract final class SkyArcDialSolver {
         wRoomEff * SkyIslandTokens.radiusRoomMorph +
         gatedSettingsW * SkyIslandTokens.radiusSettingsPreview;
 
-    final width = lerpDouble(SkyIslandTokens.crownRestWidth, morphW, u)!;
+    final width = lerpDouble(restWidth, morphW, u)!;
     final height = lerpDouble(SkyIslandTokens.crownRestHeight, morphH, u)!;
     final borderRadius = lerpDouble(restRadius, morphR, u)!;
     final settingsReveal =
