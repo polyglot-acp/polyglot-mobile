@@ -10,8 +10,10 @@ import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../../state/pda_voice_models.dart';
 import '../../state/singularity_workspace_controller.dart';
+import '../sky_islands/sky_island_composer_intake.dart';
 import '../sky_islands/sky_island_solo_composer.dart';
 import '../sky_islands/sky_island_surface.dart';
+import '../sky_islands/sky_island_tear_off_chip.dart';
 import '../sky_islands/sky_island_tokens.dart';
 import '../widgets/liquid_spring_physics.dart';
 import '../widgets/polyglot_surface_theme.dart';
@@ -79,6 +81,7 @@ final class HomeOmnibar extends StatefulWidget {
     this.onToggleStagedVoicePlay,
     this.onRemoveStagedVoiceClip,
     this.isDropTargetArmed = false,
+    this.swallowPulseEpoch = 0,
     this.singularitySlot,
     this.onHeightChanged,
   });
@@ -120,6 +123,7 @@ final class HomeOmnibar extends StatefulWidget {
   final VoidCallback? onToggleStagedVoicePlay;
   final VoidCallback? onRemoveStagedVoiceClip;
   final bool isDropTargetArmed;
+  final int swallowPulseEpoch;
   final Widget? singularitySlot;
   final ValueChanged<double>? onHeightChanged;
 
@@ -147,6 +151,7 @@ final class HomeOmnibarState extends State<HomeOmnibar>
   bool _thresholdHapticFired = false;
   Offset _reboundFrom = Offset.zero;
   int _reboundSeq = 0;
+  int _effectiveSwallowEpoch = 0;
   Timer? _voiceHoldTimer;
 
   double get _textScrollOffset =>
@@ -211,6 +216,18 @@ final class HomeOmnibarState extends State<HomeOmnibar>
       _axis = HomeOmnibarAxis.none;
       _lastHandsFreeAction = SoloComposerHandsFreeAction.none;
       _springPoseBackToIdle();
+    }
+
+    final stagedVoiceAdded =
+        widget.stagedVoiceClip != null &&
+        widget.stagedVoiceClip?.previewVoiceId !=
+            oldWidget.stagedVoiceClip?.previewVoiceId;
+    final refsAdded =
+        widget.attachedSessionRefs.length > oldWidget.attachedSessionRefs.length;
+    final epochChanged =
+        widget.swallowPulseEpoch != oldWidget.swallowPulseEpoch;
+    if (epochChanged || stagedVoiceAdded || refsAdded) {
+      _effectiveSwallowEpoch++;
     }
   }
 
@@ -477,20 +494,23 @@ final class HomeOmnibarState extends State<HomeOmnibar>
         SkyIslandTokens.composerHorizontalMargin,
         SkyIslandTokens.spaceXs,
       ),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (var i = 0; i < widget.attachedSessionRefs.length; i++) ...[
-              if (i > 0) const SizedBox(width: SkyIslandTokens.spaceXs),
-              _buildSessionRefChip(
-                palette: palette,
-                accent: accent,
-                card: widget.attachedSessionRefs[i],
-              ),
+      child: SkyIslandHorizontalTearOffClip(
+        child: SingleChildScrollView(
+          clipBehavior: Clip.none,
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (var i = 0; i < widget.attachedSessionRefs.length; i++) ...[
+                if (i > 0) const SizedBox(width: SkyIslandTokens.spaceXs),
+                _buildSessionRefChip(
+                  palette: palette,
+                  accent: accent,
+                  card: widget.attachedSessionRefs[i],
+                ),
+              ],
             ],
-          ],
+          ),
         ),
       ),
     );
@@ -516,52 +536,45 @@ final class HomeOmnibarState extends State<HomeOmnibar>
       label = card.title.trim().isNotEmpty ? card.title.trim() : fallback;
       icon = card.isVoice ? Icons.mic_none_rounded : Icons.format_quote_rounded;
     }
-    return SkyIslandSurface(
-      key: ValueKey<String>('home-omnibar-ref-chip-${card.id}'),
-      altitude: SkyIslandAltitude.ephemeralFocus,
-      radius: SkyIslandTokens.composerChipRadius,
-      baseColor: palette.surfaceBase,
-      accentColor: accent,
-      rimStrength: SkyIslandTokens.rimStrengthResting,
-      opacity: SkyIslandTokens.surfaceOpacityElevated,
-      padding: const EdgeInsets.fromLTRB(8, 4, 4, 4),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(
-            icon,
-            size: 12,
-            color: accent,
-          ),
-          const SizedBox(width: 5),
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 180),
-            child: Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: SkyIslandTokens.monoStyle(
-                palette.inkPrimary,
-                size: SkyIslandTokens.textMicro,
-                weight: FontWeight.w600,
+    return SkyIslandTearOffChip(
+      key: ValueKey<String>('home-omnibar-ref-tear-off-${card.id}'),
+      onDismiss: () => widget.onRemoveAttachedRef(card.id),
+      dismissSemanticLabel: 'Remove session reference $label',
+      allowHorizontalScrollCoexistence: true,
+      borderRadius: SkyIslandTokens.composerChipRadius,
+      child: SkyIslandSurface(
+        key: ValueKey<String>('home-omnibar-ref-chip-${card.id}'),
+        altitude: SkyIslandAltitude.ephemeralFocus,
+        radius: SkyIslandTokens.composerChipRadius,
+        baseColor: palette.surfaceBase,
+        accentColor: accent,
+        rimStrength: SkyIslandTokens.rimStrengthResting,
+        opacity: SkyIslandTokens.surfaceOpacityElevated,
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              icon,
+              size: 12,
+              color: accent,
+            ),
+            const SizedBox(width: 5),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 180),
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: SkyIslandTokens.monoStyle(
+                  palette.inkPrimary,
+                  size: SkyIslandTokens.textMicro,
+                  weight: FontWeight.w600,
+                ),
               ),
             ),
-          ),
-          const SizedBox(width: 4),
-          GestureDetector(
-            key: ValueKey<String>('home-omnibar-ref-remove-${card.id}'),
-            behavior: HitTestBehavior.opaque,
-            onTap: () => widget.onRemoveAttachedRef(card.id),
-            child: Padding(
-              padding: const EdgeInsets.all(2),
-              child: Icon(
-                Icons.close_rounded,
-                size: 13,
-                color: palette.inkMuted,
-              ),
-            ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -700,48 +713,64 @@ final class HomeOmnibarState extends State<HomeOmnibar>
         ? SkyIslandTokens.glowStrengthActive
         : SkyIslandTokens.glowStrengthOff;
 
-    final surfaceWidget = SkyIslandAcousticHalo(
-      key: const ValueKey<String>('home-omnibar-acoustic-halo'),
-      active: isRecording,
+    final surfaceWidget = SkyIslandComposerIntake(
+      isDropTargetArmed: widget.isDropTargetArmed && !isRecording,
+      swallowPulseEpoch: _effectiveSwallowEpoch,
       borderRadius: borderRadius,
-      accentColor: recordingAccent,
-      rmsLevel: rms,
-      elapsedMs: widget.voiceSnapshot.elapsedMs,
-      isCancelArmed: widget.voiceSnapshot.inCancelZone,
-      isHandsFree: isHandsFree,
-      child: SkyIslandSurface(
-        key: const ValueKey<String>('home-omnibar-island'),
-        altitude: engaged
-            ? SkyIslandAltitude.ephemeralFocus
-            : SkyIslandAltitude.anchoredChrome,
-        radius: islandRadius,
-        baseColor: palette.surfaceBase,
-        accentColor: activeAccent,
-        rimStrength: rimStrength,
-        rimWidth: engaged
-            ? SkyIslandTokens.rimWidthActive
-            : SkyIslandTokens.rimWidthDefault,
-        skylightTint: engaged
-            ? SkyIslandTokens.skylightTintHero
-            : SkyIslandTokens.skylightTintDefault,
-        glowStrength: glowStrength,
-        opacity: opacity,
-        frostedBlurSigma: SkyIslandTokens.frostedBlurSigmaChrome,
-        foregroundPainter: _HomeOmnibarDynamicRimPainter(
-          poseNotifier: _poseNotifier,
+      accentColor: activeAccent,
+      palette: palette,
+      builder: (context, mouthAnimation, intakeForegroundPainter) {
+        final morphedContent = SkyIslandComposerMouthLipPadding(
+          mouthAnimation: mouthAnimation,
+          child: disableAnimations
+              ? innerContent
+              : AnimatedSize(
+                  duration: SkyIslandTokens.composerSurfaceMorphDuration,
+                  curve: Curves.easeOutCubic,
+                  alignment: Alignment.bottomCenter,
+                  child: innerContent,
+                ),
+        );
+        return SkyIslandAcousticHalo(
+          key: const ValueKey<String>('home-omnibar-acoustic-halo'),
+          active: isRecording,
           borderRadius: borderRadius,
-          palette: palette,
-          accentColor: activeAccent,
-        ),
-        child: disableAnimations
-            ? innerContent
-            : AnimatedSize(
-                duration: SkyIslandTokens.composerSurfaceMorphDuration,
-                curve: Curves.easeOutCubic,
-                alignment: Alignment.bottomCenter,
-                child: innerContent,
-              ),
-      ),
+          accentColor: recordingAccent,
+          rmsLevel: rms,
+          elapsedMs: widget.voiceSnapshot.elapsedMs,
+          isCancelArmed: widget.voiceSnapshot.inCancelZone,
+          isHandsFree: isHandsFree,
+          child: SkyIslandSurface(
+            key: const ValueKey<String>('home-omnibar-island'),
+            altitude: engaged
+                ? SkyIslandAltitude.ephemeralFocus
+                : SkyIslandAltitude.anchoredChrome,
+            radius: islandRadius,
+            baseColor: palette.surfaceBase,
+            accentColor: activeAccent,
+            rimStrength: rimStrength,
+            rimWidth: engaged
+                ? SkyIslandTokens.rimWidthActive
+                : SkyIslandTokens.rimWidthDefault,
+            skylightTint: engaged
+                ? SkyIslandTokens.skylightTintHero
+                : SkyIslandTokens.skylightTintDefault,
+            glowStrength: glowStrength,
+            opacity: opacity,
+            frostedBlurSigma: SkyIslandTokens.frostedBlurSigmaChrome,
+            foregroundPainter: _HomeOmnibarDynamicRimPainter(
+              poseNotifier: _poseNotifier,
+              borderRadius: borderRadius,
+              palette: palette,
+              accentColor: activeAccent,
+            ),
+            child: CustomPaint(
+              foregroundPainter: intakeForegroundPainter,
+              child: morphedContent,
+            ),
+          ),
+        );
+      },
     );
 
     return Semantics(

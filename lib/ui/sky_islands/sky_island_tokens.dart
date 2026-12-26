@@ -657,4 +657,33 @@ abstract final class SkyIslandTokens {
   static const Duration composerSteerDoubleHapticDelay = Duration(
     milliseconds: 75,
   );
+
+  // ---------------------------------------------------------------------------
+  // 8. Composer Swallow-In Mouth Dilation & Unified Tear-Off Chip Tokens
+  // ---------------------------------------------------------------------------
+
+  static const double composerMouthDilationPadTop = 16.0;
+  static const double composerMouthDilationScaleX = 1.028;
+  static const double composerMouthDilationScaleY = 1.06;
+  static const double composerSwallowSquashScaleY = 0.94;
+  static const double composerSwallowSquashScaleX = 1.02;
+  static const double composerSwallowReboundScaleY = 1.025;
+  static const double composerSwallowReboundScaleX = 0.995;
+  static const Duration composerMouthDilationDuration = Duration(
+    milliseconds: 165,
+  );
+  static const Duration composerSwallowReboundDuration = Duration(
+    milliseconds: 220,
+  );
+
+  static const double tearOffChipEngagePx = 10.0;
+  static const double tearOffChipThresholdPx = 40.0;
+  static const double tearOffChipReattachPx = 32.0;
+  static const double tearOffChipMaxPullPx = 72.0;
+  static const double tearOffChipResistancePx = 64.0;
+  static const double tearOffChipMinScale = 0.92;
+  static const double tearOffChipMaxTiltRad = 0.14;
+  static const Duration tearOffChipShatterDuration = Duration(
+    milliseconds: 150,
+  );
 }

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:material_ui/material_ui.dart';
@@ -30,6 +31,7 @@ final class FreeFloatingIslandCard extends StatefulWidget {
     required this.surface,
     required this.isDark,
     required this.isPlayingVoice,
+    this.isComposerDropArmed = false,
     required this.onToggleVoice,
     required this.onTapToggleExpand,
     required this.onDragStart,
@@ -47,6 +49,7 @@ final class FreeFloatingIslandCard extends StatefulWidget {
   final PolyglotSurfaceTheme surface;
   final bool isDark;
   final bool isPlayingVoice;
+  final bool isComposerDropArmed;
   final VoidCallback? onToggleVoice;
   final VoidCallback onTapToggleExpand;
   final void Function(Offset globalPosition) onDragStart;
@@ -213,6 +216,12 @@ final class _FreeFloatingIslandCardState extends State<FreeFloatingIslandCard> {
         surface.accent.withValues(alpha: 0.85),
         tidalVisual,
       )!;
+    } else if (widget.isComposerDropArmed) {
+      borderColor = Color.lerp(
+        baseBorder,
+        surface.accent.withValues(alpha: 0.90),
+        0.78,
+      )!;
     } else if (body.isDragging) {
       borderColor = itemAccent.withValues(alpha: 0.55);
     } else {
@@ -351,13 +360,36 @@ final class _FreeFloatingIslandCardState extends State<FreeFloatingIslandCard> {
           )
         : mainCard;
 
-    final transformedVisual = Transform.rotate(
-      angle: body.tilt.clamp(-0.09, 0.09),
-      child: Transform(
-        alignment: Alignment.center,
-        transform: transform,
-        child: Opacity(opacity: opacity, child: layeredVisual),
-      ),
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    final suctionTarget = widget.isComposerDropArmed ? 1.0 : 0.0;
+    final transformedVisual = TweenAnimationBuilder<double>(
+      tween: Tween<double>(end: suctionTarget),
+      duration: disableAnimations
+          ? Duration.zero
+          : const Duration(milliseconds: 140),
+      curve: Curves.easeOutCubic,
+      child: Opacity(opacity: opacity, child: layeredVisual),
+      builder: (context, suction, child) {
+        final suctionScale = lerpDouble(1.0, 0.90, suction)!;
+        final leanTransform = Matrix4.copy(transform)
+          ..multiply(Matrix4.diagonal3Values(suctionScale, suctionScale, 1.0));
+        if (suction > 0.005) {
+          leanTransform
+            ..setEntry(3, 2, 0.0018 * suction)
+            ..rotateX(0.16 * suction);
+        }
+        return Transform.translate(
+          offset: Offset(0.0, 4.5 * suction),
+          child: Transform.rotate(
+            angle: body.tilt.clamp(-0.09, 0.09),
+            child: Transform(
+              alignment: Alignment.center,
+              transform: leanTransform,
+              child: child,
+            ),
+          ),
+        );
+      },
     );
 
     // When a fused group is expanded, scope drag/collapse strictly to its top

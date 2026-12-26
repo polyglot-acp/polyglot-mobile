@@ -12,6 +12,7 @@ import '../widgets/composer_intellisense.dart';
 import '../widgets/liquid_spring_physics.dart';
 import '../widgets/polyglot_surface_theme.dart';
 import '../widgets/room_style.dart';
+import 'sky_island_composer_intake.dart';
 import 'sky_island_solo_composer_chrome.dart';
 import 'sky_island_solo_composer_solver.dart';
 import 'sky_island_solo_composer_voice.dart';
@@ -98,6 +99,7 @@ final class SkyIslandSoloComposer extends StatefulWidget {
     this.hasContextStrips = false,
     this.isDropTargetArmed = false,
     this.dropTargetHint,
+    this.swallowPulseEpoch = 0,
     this.attachmentStripSlot,
     this.singularitySlot,
     this.topAccessorySlots = const <Widget>[],
@@ -141,6 +143,7 @@ final class SkyIslandSoloComposer extends StatefulWidget {
   final bool hasContextStrips;
   final bool isDropTargetArmed;
   final String? dropTargetHint;
+  final int swallowPulseEpoch;
   final Widget? attachmentStripSlot;
   final Widget? singularitySlot;
   final List<Widget> topAccessorySlots;
@@ -181,6 +184,7 @@ final class SkyIslandSoloComposerState extends State<SkyIslandSoloComposer>
   bool _hasTextDraft = false;
   Offset _reboundFrom = Offset.zero;
   int _reboundSeq = 0;
+  int _effectiveSwallowEpoch = 0;
   Timer? _voiceHoldTimer;
   Timer? _steerSecondHapticTimer;
 
@@ -277,6 +281,23 @@ final class SkyIslandSoloComposerState extends State<SkyIslandSoloComposer>
       _axis = SoloComposerAxis.none;
       _lastHandsFreeAction = SoloComposerHandsFreeAction.none;
       _springPoseBackToIdle();
+    }
+
+    final stagedVoiceAdded =
+        widget.stagedVoiceClip != null &&
+        widget.stagedVoiceClip?.previewVoiceId !=
+            oldWidget.stagedVoiceClip?.previewVoiceId;
+    final attachmentsAdded =
+        widget.hasPendingAttachments && !oldWidget.hasPendingAttachments;
+    final contextStripsAdded =
+        widget.hasContextStrips && !oldWidget.hasContextStrips;
+    final epochChanged =
+        widget.swallowPulseEpoch != oldWidget.swallowPulseEpoch;
+    if (epochChanged ||
+        stagedVoiceAdded ||
+        attachmentsAdded ||
+        contextStripsAdded) {
+      _effectiveSwallowEpoch++;
     }
   }
 
@@ -580,67 +601,6 @@ final class SkyIslandSoloComposerState extends State<SkyIslandSoloComposer>
         );
   }
 
-  Widget _buildCompassCue({
-    required SoloComposerGesturePose pose,
-    required SkyIslandPalette palette,
-    required Color activeAccent,
-  }) {
-    String? label;
-    Color color = activeAccent;
-
-    if (widget.isDropTargetArmed && !_isRecording) {
-      label = widget.dropTargetHint ?? 'DROP TO ATTACH CONTEXT';
-    } else if (pose.axis == SoloComposerAxis.rightSend) {
-      if (pose.sendStage == SoloComposerSendStage.steer && _canQueueOrSteer) {
-        label = 'STEER ⚡';
-        color = palette.roomAccent;
-      } else if (pose.sendStage == SoloComposerSendStage.sendOrQueue) {
-        label = _canQueueOrSteer ? 'QUEUE →' : 'SEND →';
-      } else if (pose.sendProgress > 0.25) {
-        label = _canQueueOrSteer ? 'QUEUE →' : 'SEND →';
-        color = palette.inkSecondary;
-      }
-    } else if (pose.axis == SoloComposerAxis.upDraftLift &&
-        pose.draftLiftProgress > 0.20) {
-      label = '↑ LIFT DRAFT';
-    } else if (pose.axis == SoloComposerAxis.handsFreeDrag) {
-      switch (pose.handsFreeAction) {
-        case SoloComposerHandsFreeAction.send:
-          label = 'SEND VOICE →';
-        case SoloComposerHandsFreeAction.cancel:
-          label = '← DISCARD';
-          color = palette.dangerAccent;
-        case SoloComposerHandsFreeAction.stage:
-          label = '↑ STAGE CLIP';
-          color = palette.settingsAccent;
-        case SoloComposerHandsFreeAction.none:
-          break;
-      }
-    }
-
-    if (label == null) return const SizedBox.shrink();
-    return Align(
-      alignment: AlignmentDirectional.centerStart,
-      child: Padding(
-        key: widget.isDropTargetArmed
-            ? const ValueKey<String>('composer-magnetic-lip-hint')
-            : const ValueKey<String>('solo-composer-compass-cue'),
-        padding: const EdgeInsets.only(bottom: SkyIslandTokens.spaceXs),
-        child: Text(
-          label,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: SkyIslandTokens.monoStyle(
-            color,
-            size: SkyIslandTokens.textMicro,
-            weight: FontWeight.w700,
-            letterSpacing: SkyIslandTokens.letterSpacingArmed,
-          ),
-        ),
-      ),
-    );
-  }
-
   Widget _buildLoneIsland({
     required SkyIslandPalette palette,
     required Color activeAccent,
@@ -655,80 +615,96 @@ final class SkyIslandSoloComposerState extends State<SkyIslandSoloComposer>
     required Widget innerContent,
   }) {
     final borderRadius = BorderRadius.circular(islandRadius);
-    final surfaceWidget = ValueListenableBuilder<bool>(
-      valueListenable: _attachOpenNotifier,
-      builder: (context, attachOpen, child) {
-        final engaged = baseEngaged || attachOpen;
-        final opacity = SkyIslandTokens.translucentChromeOpacity(
-          palette.brightness,
-          active: engaged,
+    final surfaceWidget = SkyIslandComposerIntake(
+      isDropTargetArmed: widget.isDropTargetArmed && !isRecording,
+      swallowPulseEpoch: _effectiveSwallowEpoch,
+      borderRadius: borderRadius,
+      accentColor: activeAccent,
+      palette: palette,
+      builder: (context, mouthAnimation, intakeForegroundPainter) {
+        final morphedContent = SkyIslandComposerMouthLipPadding(
+          mouthAnimation: mouthAnimation,
+          child: disableAnimations
+              ? innerContent
+              : AnimatedSize(
+                  duration: SkyIslandTokens.composerSurfaceMorphDuration,
+                  curve: Curves.easeOutCubic,
+                  alignment: Alignment.bottomCenter,
+                  child: innerContent,
+                ),
         );
-        final rimStrength = isRecording
-            ? lerpDouble(
-                SkyIslandTokens.rimStrengthHero,
-                SkyIslandTokens.rimStrengthArmed,
-                rms,
-              )!
-            : widget.isDropTargetArmed
-            ? SkyIslandTokens.rimStrengthArmed
-            : engaged
-            ? SkyIslandTokens.rimStrengthHero
-            : SkyIslandTokens.rimStrengthResting;
-        final glowStrength = isRecording
-            ? lerpDouble(
-                SkyIslandTokens.glowStrengthSubtle,
-                SkyIslandTokens.glowStrengthActive,
-                rms,
-              )!
-            : widget.isDropTargetArmed
-            ? SkyIslandTokens.glowStrengthActive
-            : SkyIslandTokens.glowStrengthOff;
+        return ValueListenableBuilder<bool>(
+          valueListenable: _attachOpenNotifier,
+          builder: (context, attachOpen, child) {
+            final engaged = baseEngaged || attachOpen;
+            final opacity = SkyIslandTokens.translucentChromeOpacity(
+              palette.brightness,
+              active: engaged,
+            );
+            final rimStrength = isRecording
+                ? lerpDouble(
+                    SkyIslandTokens.rimStrengthHero,
+                    SkyIslandTokens.rimStrengthArmed,
+                    rms,
+                  )!
+                : widget.isDropTargetArmed
+                ? SkyIslandTokens.rimStrengthArmed
+                : engaged
+                ? SkyIslandTokens.rimStrengthHero
+                : SkyIslandTokens.rimStrengthResting;
+            final glowStrength = isRecording
+                ? lerpDouble(
+                    SkyIslandTokens.glowStrengthSubtle,
+                    SkyIslandTokens.glowStrengthActive,
+                    rms,
+                  )!
+                : widget.isDropTargetArmed
+                ? SkyIslandTokens.glowStrengthActive
+                : SkyIslandTokens.glowStrengthOff;
 
-        return SkyIslandAcousticHalo(
-          key: const ValueKey<String>('solo-composer-acoustic-halo'),
-          active: isRecording,
-          borderRadius: borderRadius,
-          accentColor: recordingAccent,
-          rmsLevel: rms,
-          elapsedMs: widget.voiceSnapshot.elapsedMs,
-          isCancelArmed: widget.voiceSnapshot.inCancelZone,
-          isHandsFree: isHandsFree,
-          child: SkyIslandSurface(
-            key: const ValueKey<String>('solo-composer-island'),
-            altitude: engaged
-                ? SkyIslandAltitude.ephemeralFocus
-                : SkyIslandAltitude.anchoredChrome,
-            radius: islandRadius,
-            baseColor: palette.surfaceBase,
-            accentColor: activeAccent,
-            rimStrength: rimStrength,
-            rimWidth: engaged
-                ? SkyIslandTokens.rimWidthActive
-                : SkyIslandTokens.rimWidthDefault,
-            skylightTint: engaged
-                ? SkyIslandTokens.skylightTintHero
-                : SkyIslandTokens.skylightTintDefault,
-            glowStrength: glowStrength,
-            opacity: opacity,
-            frostedBlurSigma: SkyIslandTokens.frostedBlurSigmaChrome,
-            foregroundPainter: _SoloComposerDynamicRimPainter(
-              poseNotifier: _poseNotifier,
+            return SkyIslandAcousticHalo(
+              key: const ValueKey<String>('solo-composer-acoustic-halo'),
+              active: isRecording,
               borderRadius: borderRadius,
-              palette: palette,
-              accentColor: activeAccent,
-            ),
-            child: child!,
-          ),
+              accentColor: recordingAccent,
+              rmsLevel: rms,
+              elapsedMs: widget.voiceSnapshot.elapsedMs,
+              isCancelArmed: widget.voiceSnapshot.inCancelZone,
+              isHandsFree: isHandsFree,
+              child: SkyIslandSurface(
+                key: const ValueKey<String>('solo-composer-island'),
+                altitude: engaged
+                    ? SkyIslandAltitude.ephemeralFocus
+                    : SkyIslandAltitude.anchoredChrome,
+                radius: islandRadius,
+                baseColor: palette.surfaceBase,
+                accentColor: activeAccent,
+                rimStrength: rimStrength,
+                rimWidth: engaged
+                    ? SkyIslandTokens.rimWidthActive
+                    : SkyIslandTokens.rimWidthDefault,
+                skylightTint: engaged
+                    ? SkyIslandTokens.skylightTintHero
+                    : SkyIslandTokens.skylightTintDefault,
+                glowStrength: glowStrength,
+                opacity: opacity,
+                frostedBlurSigma: SkyIslandTokens.frostedBlurSigmaChrome,
+                foregroundPainter: _SoloComposerDynamicRimPainter(
+                  poseNotifier: _poseNotifier,
+                  borderRadius: borderRadius,
+                  palette: palette,
+                  accentColor: activeAccent,
+                ),
+                child: CustomPaint(
+                  foregroundPainter: intakeForegroundPainter,
+                  child: child!,
+                ),
+              ),
+            );
+          },
+          child: morphedContent,
         );
       },
-      child: disableAnimations
-          ? innerContent
-          : AnimatedSize(
-              duration: SkyIslandTokens.composerSurfaceMorphDuration,
-              curve: Curves.easeOutCubic,
-              alignment: Alignment.bottomCenter,
-              child: innerContent,
-            ),
     );
 
     return Listener(

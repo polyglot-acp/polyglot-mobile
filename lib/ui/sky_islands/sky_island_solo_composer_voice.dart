@@ -9,6 +9,7 @@ import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 import '../../state/pda_voice_models.dart';
 import 'sky_island_solo_composer_solver.dart';
 import 'sky_island_surface.dart';
+import 'sky_island_tear_off_chip.dart';
 import 'sky_island_tokens.dart';
 
 /// Organic exterior acoustic perimeter vibration halo painted *outside* the
@@ -474,116 +475,101 @@ final class SkyIslandStagedVoiceChip extends StatelessWidget {
             clip.previewVoiceId,
             fallbackDurationMs: clip.artifact.durationMs,
           );
-          return SkyIslandSurface(
-            key: const ValueKey<String>('staged-voice-capsule-chip'),
-            altitude: SkyIslandAltitude.anchoredChrome,
-            radius: SkyIslandTokens.composerChipRadius,
-            accentColor: accentColor,
-            rimStrength: isPlaying
-                ? SkyIslandTokens.rimStrengthActive
-                : SkyIslandTokens.rimStrengthResting,
-            opacity: SkyIslandTokens.translucentChromeOpacity(
-              palette.brightness,
-              active: isPlaying,
-            ),
-            padding: const EdgeInsets.symmetric(
-              horizontal: SkyIslandTokens.spaceSm,
-              vertical: SkyIslandTokens.spaceXs,
-            ),
-            showUndersideLip: false,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 280.0),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Semantics(
-                    button: true,
-                    label: isPlaying
-                        ? 'Pause staged voice clip'
-                        : 'Play staged voice clip',
-                    child: GestureDetector(
-                      key: const ValueKey<String>('staged-voice-play-button'),
-                      behavior: HitTestBehavior.opaque,
-                      onTap: onTogglePlay,
-                      child: SizedBox(
-                        width: 28.0,
-                        height: 28.0,
-                        child: Center(
-                          child: Icon(
-                            isPlaying
-                                ? Icons.pause_rounded
-                                : Icons.play_arrow_rounded,
-                            size: SkyIslandTokens.iconSizeLg,
-                            color: accentColor,
-                          ),
-                        ),
-                      ),
-                    ),
+          return SkyIslandTearOffChip(
+            key: const ValueKey<String>('staged-voice-tear-off'),
+            onDismiss: onRemove,
+            dismissSemanticLabel: 'Remove staged voice clip',
+            borderRadius: SkyIslandTokens.composerChipRadius,
+            child: Semantics(
+              button: true,
+              label: isPlaying
+                  ? 'Pause staged voice clip'
+                  : 'Play staged voice clip',
+              child: GestureDetector(
+                key: const ValueKey<String>('staged-voice-play-button'),
+                behavior: HitTestBehavior.opaque,
+                onTap: onTogglePlay,
+                child: SkyIslandSurface(
+                  key: const ValueKey<String>('staged-voice-capsule-chip'),
+                  altitude: SkyIslandAltitude.anchoredChrome,
+                  radius: SkyIslandTokens.composerChipRadius,
+                  accentColor: accentColor,
+                  rimStrength: isPlaying
+                      ? SkyIslandTokens.rimStrengthActive
+                      : SkyIslandTokens.rimStrengthResting,
+                  opacity: SkyIslandTokens.translucentChromeOpacity(
+                    palette.brightness,
+                    active: isPlaying,
                   ),
-                  const SizedBox(width: SkyIslandTokens.spaceXs),
-                  SizedBox(
-                    width: 68.0,
-                    height: 20.0,
-                    child: RepaintBoundary(
-                      child: CustomPaint(
-                        painter: _StagedVoiceMiniWavePainter(
-                          peaks: clip.artifact.waveformPeaks,
-                          accent: accentColor,
-                          muted: palette.inkMuted,
-                          progress: progress,
-                        ),
-                      ),
-                    ),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: SkyIslandTokens.spaceSm,
+                    vertical: SkyIslandTokens.spaceXs,
                   ),
-                  const SizedBox(width: SkyIslandTokens.spaceSm),
-                  Flexible(
-                    child: Column(
+                  showUndersideLip: false,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 280.0),
+                    child: Row(
                       mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          timerLabel,
-                          style: SkyIslandTokens.monoStyle(
-                            palette.inkPrimary,
-                            size: SkyIslandTokens.textCaption,
-                            weight: FontWeight.w600,
-                          ),
-                        ),
-                        if (snippet.isNotEmpty)
-                          Text(
-                            snippet,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: PolyglotTypography.uiLabel(
-                              palette.inkMuted,
-                              size: 10.5,
+                        SizedBox(
+                          width: 28.0,
+                          height: 28.0,
+                          child: Center(
+                            child: Icon(
+                              isPlaying
+                                  ? Icons.pause_rounded
+                                  : Icons.play_arrow_rounded,
+                              size: SkyIslandTokens.iconSizeLg,
+                              color: accentColor,
                             ),
                           ),
+                        ),
+                        const SizedBox(width: SkyIslandTokens.spaceXs),
+                        SizedBox(
+                          width: 68.0,
+                          height: 20.0,
+                          child: RepaintBoundary(
+                            child: CustomPaint(
+                              painter: _StagedVoiceMiniWavePainter(
+                                peaks: clip.artifact.waveformPeaks,
+                                accent: accentColor,
+                                muted: palette.inkMuted,
+                                progress: progress,
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: SkyIslandTokens.spaceSm),
+                        Flexible(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                timerLabel,
+                                style: SkyIslandTokens.monoStyle(
+                                  palette.inkPrimary,
+                                  size: SkyIslandTokens.textCaption,
+                                  weight: FontWeight.w600,
+                                ),
+                              ),
+                              if (snippet.isNotEmpty)
+                                Text(
+                                  snippet,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: PolyglotTypography.uiLabel(
+                                    palette.inkMuted,
+                                    size: 10.5,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
                       ],
                     ),
                   ),
-                  const SizedBox(width: SkyIslandTokens.spaceXs),
-                  Semantics(
-                    button: true,
-                    label: 'Remove staged voice clip',
-                    child: GestureDetector(
-                      key: const ValueKey<String>('staged-voice-remove-button'),
-                      behavior: HitTestBehavior.opaque,
-                      onTap: onRemove,
-                      child: SizedBox(
-                        width: 26.0,
-                        height: 26.0,
-                        child: Center(
-                          child: Icon(
-                            Icons.close_rounded,
-                            size: SkyIslandTokens.iconSizeMd,
-                            color: palette.inkMuted,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
+                ),
               ),
             ),
           );

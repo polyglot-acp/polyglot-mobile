@@ -52,8 +52,10 @@ extension _ChatScreenWorkspace on _ChatScreenState {
       final existing = _quotedSnippet?.trim() ?? '';
       if (existing.isEmpty) {
         _quotedSnippet = snippet;
+        _composerSwallowEpoch++;
       } else if (!existing.contains(snippet)) {
         _quotedSnippet = '$existing\n\n$snippet';
+        _composerSwallowEpoch++;
       }
     });
     _composerFocusNode.requestFocus();
@@ -107,6 +109,7 @@ extension _ChatScreenWorkspace on _ChatScreenState {
           text: restored,
           selection: TextSelection.collapsed(offset: restored.length),
         );
+        _updateState(() => _composerSwallowEpoch++);
         _composerFocusNode.requestFocus();
         return;
       }

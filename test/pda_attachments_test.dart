@@ -413,8 +413,9 @@ void main() {
         );
         expect(fakePicker.lastStagingDir, contains('.attachments'));
 
-        await tester.tap(
-          find.byKey(const ValueKey<String>('remove-attachment-img-local-1')),
+        await tester.drag(
+          find.byKey(const ValueKey<String>('tear-off-attachment-img-local-1')),
+          const Offset(0, -64),
         );
         await tester.pumpAndSettle();
         expect(
@@ -577,11 +578,15 @@ void main() {
         expect(capturedTransferId, isNotNull);
         expect(find.text('Uploading 55%'), findsOneWidget);
 
-        // Removing while uploading aborts the remote transfer cleanly.
-        await tester.tap(
-          find.byKey(const ValueKey<String>('remove-attachment-pdf-remote-1')),
+        // Tearing off while uploading aborts the remote transfer cleanly.
+        await tester.drag(
+          find.byKey(
+            const ValueKey<String>('tear-off-attachment-pdf-remote-1'),
+          ),
+          const Offset(0, -64),
         );
         await tester.pump();
+        await tester.pump(const Duration(milliseconds: 220));
 
         expect(abortedTransfers, hasLength(1));
         expect(abortedTransfers.first, contains('user_removed_attachment'));

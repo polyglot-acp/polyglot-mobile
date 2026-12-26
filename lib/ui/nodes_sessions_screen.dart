@@ -119,6 +119,7 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen>
   int? _voiceActiveStartSeq;
   Offset? _voiceHoldOrigin;
   PdaStagedVoiceClip? _stagedVoiceClip;
+  int _omnibarSwallowEpoch = 0;
 
   PdaController get _controller => widget.controller;
 
@@ -506,6 +507,7 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen>
                       isDropTargetArmed:
                           _workspaceStage?.composerDropArmedListenable.value ??
                           false,
+                      swallowPulseEpoch: _omnibarSwallowEpoch,
                       singularitySlot: _buildHomeSingularitySlot(
                         surface: surface,
                         isDark: isDark,

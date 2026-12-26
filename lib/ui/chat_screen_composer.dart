@@ -192,6 +192,7 @@ extension _ChatScreenComposer on _ChatScreenState {
           hasContextStrips: hasQuotedContext || armedFanout != null,
           isDropTargetArmed: isDropArmed,
           dropTargetHint: dropHint,
+          swallowPulseEpoch: _composerSwallowEpoch,
           attachmentStripSlot: attachmentStripSlot,
           topAccessorySlots: accessories,
           singularitySlot: singularitySlot,

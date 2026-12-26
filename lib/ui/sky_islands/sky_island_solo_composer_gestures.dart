@@ -518,6 +518,67 @@ extension _SkyIslandSoloComposerGestures on SkyIslandSoloComposerState {
       ),
     );
   }
+
+  Widget _buildCompassCue({
+    required SoloComposerGesturePose pose,
+    required SkyIslandPalette palette,
+    required Color activeAccent,
+  }) {
+    String? label;
+    Color color = activeAccent;
+
+    if (widget.isDropTargetArmed && !_isRecording) {
+      label = widget.dropTargetHint ?? 'DROP TO ATTACH CONTEXT';
+    } else if (pose.axis == SoloComposerAxis.rightSend) {
+      if (pose.sendStage == SoloComposerSendStage.steer && _canQueueOrSteer) {
+        label = 'STEER ⚡';
+        color = palette.roomAccent;
+      } else if (pose.sendStage == SoloComposerSendStage.sendOrQueue) {
+        label = _canQueueOrSteer ? 'QUEUE →' : 'SEND →';
+      } else if (pose.sendProgress > 0.25) {
+        label = _canQueueOrSteer ? 'QUEUE →' : 'SEND →';
+        color = palette.inkSecondary;
+      }
+    } else if (pose.axis == SoloComposerAxis.upDraftLift &&
+        pose.draftLiftProgress > 0.20) {
+      label = '↑ LIFT DRAFT';
+    } else if (pose.axis == SoloComposerAxis.handsFreeDrag) {
+      switch (pose.handsFreeAction) {
+        case SoloComposerHandsFreeAction.send:
+          label = 'SEND VOICE →';
+        case SoloComposerHandsFreeAction.cancel:
+          label = '← DISCARD';
+          color = palette.dangerAccent;
+        case SoloComposerHandsFreeAction.stage:
+          label = '↑ STAGE CLIP';
+          color = palette.settingsAccent;
+        case SoloComposerHandsFreeAction.none:
+          break;
+      }
+    }
+
+    if (label == null) return const SizedBox.shrink();
+    return Align(
+      alignment: AlignmentDirectional.centerStart,
+      child: Padding(
+        key: widget.isDropTargetArmed
+            ? const ValueKey<String>('composer-magnetic-lip-hint')
+            : const ValueKey<String>('solo-composer-compass-cue'),
+        padding: const EdgeInsets.only(bottom: SkyIslandTokens.spaceXs),
+        child: Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: SkyIslandTokens.monoStyle(
+            color,
+            size: SkyIslandTokens.textMicro,
+            weight: FontWeight.w700,
+            letterSpacing: SkyIslandTokens.letterSpacingArmed,
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 /// Zero-rebuild 120Hz dynamic rim painter driven solely by [poseNotifier] for
