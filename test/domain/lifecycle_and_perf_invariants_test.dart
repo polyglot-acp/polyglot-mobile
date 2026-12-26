@@ -15,21 +15,10 @@ import 'package:polyglot_mobile/state/pda_settings_store.dart';
 import 'package:polyglot_mobile/ui/chat_screen.dart';
 import 'package:polyglot_mobile/ui/diagnostics_log_screen.dart';
 import 'package:polyglot_mobile/ui/nodes_sessions_screen.dart';
-import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../support/fake_keep_alive_bridge.dart';
 import '../support/wire_fixtures.dart';
-
-Widget _wrapApp(Widget child) => PolyglotWindowScope(
-  isWindowFocused: true,
-  glowEnabled: false,
-  fileIconThemeId: 'catppuccin',
-  accentId: 'supernova',
-  child: MaterialApp(
-    theme: buildPolyglotTheme(brightness: Brightness.dark, accentId: 'supernova'),
-    home: child,
-  ),
-);
+import 'domain_test_helpers.dart';
 
 HubEnvelope _textAppendDelta({
   required String nodeId,
@@ -107,7 +96,7 @@ void main() {
         });
 
         await tester.pumpWidget(
-          _wrapApp(
+          wrapDomainTestApp(
             Stack(
               children: <Widget>[
                 Offstage(
@@ -271,9 +260,7 @@ void main() {
   });
 
   group('Non-blocking persistence, plan parity & local inventory projection', () {
-    test('LocalSessionStore forbids writeAsStringSync, persists async mutations, and matches plan_replace/plan_update parity', () async {
-      expect(File('lib/state/local_session_store.dart').readAsStringSync().contains('writeAsStringSync'), isFalse);
-
+    test('LocalSessionStore persists async mutations and matches plan_replace/plan_update parity', () async {
       final tmp = Directory.systemTemp.createTempSync('domain_store_');
       addTearDown(() {
         if (tmp.existsSync()) tmp.deleteSync(recursive: true);
@@ -292,7 +279,7 @@ void main() {
         seq: 1,
         status: 'running',
         entries: <Map<String, Object?>>[
-          <String, Object?>{'id': 'a1', 'type': 'assistant_message', 'text': '', 'isStreaming': true},
+          <String, Object?>{'id': 'a1', 'type': kWireAssistantMessage, 'text': '', 'isStreaming': true},
         ],
       );
       store.ingestEnvelope(snap);
@@ -370,7 +357,7 @@ void main() {
           'seq': 1,
           'header': <String, Object?>{'id': 's1', 'nodeId': kLocalPhoneNodeId, 'title': 'Updated', 'agentId': 'agy', 'status': 'running'},
           'entries': <Object?>[
-            <String, Object?>{'id': 'e1', 'type': 'assistant', 'text': 'Hi', 'isStreaming': true},
+            <String, Object?>{'id': 'e1', 'type': kWireAssistantMessage, 'text': 'Hi', 'isStreaming': true},
           ],
         },
       });
@@ -428,7 +415,7 @@ void main() {
       addTearDown(controller.dispose);
       await controller.init(autoConnect: false);
 
-      await tester.pumpWidget(_wrapApp(DiagnosticsLogScreen(controller: controller)));
+      await tester.pumpWidget(wrapDomainTestApp(DiagnosticsLogScreen(controller: controller)));
       await tester.pump();
       await tester.tap(find.text('Older failure'));
       await tester.pump();

@@ -3,11 +3,14 @@ import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_mobile/state/local_acpd_service.dart';
 import 'package:polyglot_mobile/state/quoted_prompt_parser.dart';
+import 'package:polyglot_mobile/ui/widgets/liquid_spring_physics.dart';
 import 'package:polyglot_mobile/ui/widgets/quoted_context_pill.dart';
 import 'package:polyglot_mobile/ui/widgets/room_style.dart';
 import 'package:polyglot_mobile/ui/workspace/sky_islands_engine.dart';
 import 'package:polyglot_mobile/ui/workspace/sky_islands_models.dart';
-import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
+
+import '../support/wire_fixtures.dart';
+import 'domain_test_helpers.dart';
 
 WorkspaceCardItem _syntheticCard(
   int index, {
@@ -138,7 +141,7 @@ void main() {
         sessionTitle: 'QA',
         entry: HubRemoteTranscriptEntry(
           id: 'u-2',
-          type: 'user_prompt',
+          type: kWireUserPrompt,
           text: '> [Assistant · 21:50]\n> - **Core Fix Plan**\n',
           timestamp: DateTime.utc(2026, 12, 25, 13, 51),
         ),
@@ -157,21 +160,14 @@ void main() {
           ),
       ];
       await tester.pumpWidget(
-        PolyglotWindowScope(
-          isWindowFocused: true,
-          glowEnabled: false,
-          fileIconThemeId: 'catppuccin',
-          accentId: 'supernova',
-          child: MaterialApp(
-            theme: buildPolyglotTheme(brightness: Brightness.dark, accentId: 'supernova'),
-            home: Scaffold(
-              body: SizedBox(
-                width: 320,
-                child: QuotedContextPill(
-                  segments: segments,
-                  isRoomMode: true,
-                  roomStyle: RoomStyle.editorialNight,
-                ),
+        wrapDomainTestApp(
+          Scaffold(
+            body: SizedBox(
+              width: 320,
+              child: QuotedContextPill(
+                segments: segments,
+                isRoomMode: true,
+                roomStyle: RoomStyle.editorialNight,
               ),
             ),
           ),
@@ -327,6 +323,19 @@ void main() {
           expect(slot.dy + grid.cardHeight * 0.5, lessThanOrEqualTo(maxBottomY + 1.0));
         }
       }
+    });
+
+    test('LiquidSpringPhysics enforces monotonic rubber-banding, area-preserving squash/stretch & bounded rebound', () {
+      expect(LiquidSpringPhysics.rubberBand(0), 0.0);
+      expect(LiquidSpringPhysics.rubberBand(-10), 0.0);
+      final r20 = LiquidSpringPhysics.rubberBand(20);
+      final r40 = LiquidSpringPhysics.rubberBand(40);
+      expect(r40, greaterThan(r20));
+      expect(r40 - r20, lessThan(r20));
+      final sq = LiquidSpringPhysics.squashAndStretch(0.5);
+      expect(sq.scaleX * sq.scaleY, closeTo(1.0, 0.03));
+      final sim = LiquidSpringPhysics.createReboundSimulation(start: 48.0, velocity: 180.0);
+      expect(sim.isDone(1.5), isTrue);
     });
   });
 }

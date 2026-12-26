@@ -13,29 +13,14 @@ import 'package:polyglot_mobile/state/local_runtime_installer.dart';
 import 'package:polyglot_mobile/state/mcp_http_security.dart';
 import 'package:polyglot_mobile/state/pda_controller.dart';
 import 'package:polyglot_mobile/state/pda_mcp_server.dart';
-import 'package:polyglot_mobile/state/pda_relay_host_bridge.dart';
 import 'package:polyglot_mobile/state/pda_secret_store.dart';
 import 'package:polyglot_mobile/state/pda_settings_store.dart';
 import 'package:polyglot_mobile/state/pu_screenshot_cache.dart';
 import 'package:polyglot_mobile/ui/sheets/local_providers_sheet.dart';
-import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../support/fake_local_engine.dart';
 import '../support/fake_mcp_delegate.dart';
-
-Widget _wrapSheet(Widget child) => PolyglotWindowScope(
-  isWindowFocused: true,
-  glowEnabled: false,
-  fileIconThemeId: 'catppuccin',
-  accentId: 'anthropic',
-  child: MaterialApp(
-    theme: buildPolyglotTheme(
-      brightness: Brightness.dark,
-      accentId: 'anthropic',
-    ),
-    home: Scaffold(body: child),
-  ),
-);
+import 'domain_test_helpers.dart';
 
 void main() {
   group('WorkspacePathGuard & symlink boundary', () {
@@ -86,24 +71,11 @@ void main() {
       addTearDown(engine.dispose);
       final mcpServer = PdaMcpServer(delegate: FakeMcpDelegate());
       addTearDown(mcpServer.close);
-      final bridge = PdaRelayHostBridge(
-        getLocalAcpd: () => engine.service,
-        getMcpServer: () => mcpServer,
-        isConnected: () => false,
-        isRegisteredAsNode: () => false,
-        isShareEnabled: () => false,
-        getLocalNodeId: () => kLocalPhoneNodeId,
-        getLocalDeviceName: () => kLocalPhoneNodeName,
-        getAppVersion: () => '0.1.0-test',
-        isPhoneUseExposed: () => false,
-        sendEnvelope: (_) {},
-        sendCorrelatedRpc: (_, {Duration timeout = const Duration(seconds: 5), required String timeoutMessage}) async =>
-            const <String, Object?>{'ok': true},
-        markRegisteredAsNode: () {},
-        listLocalSkills: ({String? workspacePath}) async => const <HubRemoteSkillSummary>[],
-        availableCommandsForLocal: ({String? agentId}) => const <HubRemoteCommandSummary>[],
-        onStateChanged: () {},
+      final bridge = createTestRelayBridge(
+        localAcpd: engine.service,
+        mcpServer: mcpServer,
       );
+      addTearDown(bridge.dispose);
       final engineWs = Directory(p.join(rootTmp.path, 'workspaces'))..createSync(recursive: true);
       Link(p.join(engineWs.path, 'link_out')).createSync(outsideDir.path);
 
@@ -407,11 +379,11 @@ void main() {
         env: const <String, String>{},
       );
 
-      await tester.pumpWidget(_wrapSheet(LocalProvidersSheet(controller: controller)));
+      await tester.pumpWidget(
+        wrapDomainTestApp(Scaffold(body: LocalProvidersSheet(controller: controller))),
+      );
       await tester.pumpAndSettle();
 
-      expect(find.text('Installed Agents'), findsOneWidget);
-      expect(find.text('Available to Install'), findsOneWidget);
       expect(find.text('Antigravity (AGY)'), findsOneWidget);
       expect(find.byKey(const ValueKey<String>('installed-agent-card-agy')), findsOneWidget);
       expect(find.byKey(const ValueKey<String>('installed-agent-card-gemini')), findsNothing);

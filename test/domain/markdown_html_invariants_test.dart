@@ -21,35 +21,11 @@ import 'package:polyglot_mobile/ui/widgets/room_style.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../support/wire_fixtures.dart';
+import 'domain_test_helpers.dart';
 
 final List<int> _kTinyPngBytes = base64Decode(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
 );
-
-Widget _wrapApp(
-  Widget child, {
-  Brightness brightness = Brightness.dark,
-  bool disableAnimations = false,
-}) {
-  return PolyglotWindowScope(
-    isWindowFocused: true,
-    glowEnabled: false,
-    fileIconThemeId: 'catppuccin',
-    accentId: 'supernova',
-    child: MaterialApp(
-      theme: buildPolyglotTheme(
-        brightness: brightness,
-        accentId: 'supernova',
-      ),
-      home: disableAnimations
-          ? MediaQuery(
-              data: const MediaQueryData(disableAnimations: true),
-              child: child,
-            )
-          : child,
-    ),
-  );
-}
 
 List<TextSpan> _collectAllTextSpans(WidgetTester tester) {
   List<InlineSpan> walk(InlineSpan root) {
@@ -158,7 +134,7 @@ Normal **bold** with [safe](https://example.com).
 ''';
 
         await tester.pumpWidget(
-          _wrapApp(
+          wrapDomainTestApp(
             Scaffold(
               body: SingleChildScrollView(
                 child: RichInlineMarkdown(
@@ -216,7 +192,7 @@ Normal **bold** with [safe](https://example.com).
         late GptMarkdownThemeData theme2;
 
         await tester.pumpWidget(
-          _wrapApp(
+          wrapDomainTestApp(
             Scaffold(
               body: SizedBox(
                 width: 180,
@@ -258,7 +234,7 @@ Normal **bold** with [safe](https://example.com).
 
         // Unmount disposes cleanly; disableAnimations renders static span.
         await tester.pumpWidget(
-          _wrapApp(
+          wrapDomainTestApp(
             const Scaffold(
               body: RichInlineMarkdown(
                 data: '<span data-effect="shimmer">still starlight</span>',
@@ -339,8 +315,8 @@ Normal **bold** with [safe](https://example.com).
         modelLabel: 'Gemini Pro',
         workspacePath: '/home/dev/app',
         entries: <HubRemoteTranscriptEntry>[
-          HubRemoteTranscriptEntry(id: '1', type: 'user_prompt', text: 'Run tests', timestamp: DateTime.utc(2026, 12, 22, 12, 0)),
-          HubRemoteTranscriptEntry(id: '2', type: 'tool_call', title: 'flutter test', status: 'completed', timestamp: DateTime.utc(2026, 12, 22, 12, 1)),
+          HubRemoteTranscriptEntry(id: '1', type: kWireUserPrompt, text: 'Run tests', timestamp: DateTime.utc(2026, 12, 22, 12, 0)),
+          HubRemoteTranscriptEntry(id: '2', type: kWireToolCall, title: 'flutter test', status: 'completed', timestamp: DateTime.utc(2026, 12, 22, 12, 1)),
           HubRemoteTranscriptEntry(id: '3', type: kWireAssistantMessage, text: 'Passed.', timestamp: DateTime.utc(2026, 12, 22, 12, 2)),
         ],
       );
@@ -349,7 +325,7 @@ Normal **bold** with [safe](https://example.com).
       expect(md, contains('Passed.'));
 
       final preview = extractLatestSessionPreviewFromMaps(const <Map<String, Object?>>[
-        <String, Object?>{'type': 'thought', 'text': 'Hidden thought'},
+        <String, Object?>{'type': kWireThought, 'text': 'Hidden thought'},
         <String, Object?>{'type': kWireAssistantMessage, 'text': '## Ready\n\nAll `42` checks passed on [Hub](https://hub.example.com).'},
       ]);
       expect(preview, contains('Ready'));
@@ -406,7 +382,7 @@ Normal **bold** with [safe](https://example.com).
       );
 
       await tester.pumpWidget(
-        _wrapApp(ChatScreen(controller: controller, nodeId: kLocalPhoneNodeId, sessionId: 'sess-img')),
+        wrapDomainTestApp(ChatScreen(controller: controller, nodeId: kLocalPhoneNodeId, sessionId: 'sess-img')),
       );
       await tester.pumpAndSettle();
 

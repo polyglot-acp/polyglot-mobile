@@ -14,26 +14,9 @@ import 'package:polyglot_mobile/ui/chat_screen.dart';
 import 'package:polyglot_mobile/ui/widgets/room_action_whitelist.dart';
 import 'package:polyglot_mobile/ui/widgets/room_style.dart';
 import 'package:polyglot_mobile/ui/widgets/transcript_entry_card.dart';
-import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../support/wire_fixtures.dart';
-
-Widget _wrapApp(Widget home, {Brightness brightness = Brightness.dark}) {
-  final base = buildPolyglotTheme(
-    brightness: brightness,
-    accentId: 'supernova',
-  );
-  return PolyglotWindowScope(
-    isWindowFocused: true,
-    glowEnabled: false,
-    fileIconThemeId: 'catppuccin',
-    accentId: 'supernova',
-    child: MaterialApp(
-      theme: base,
-      home: home,
-    ),
-  );
-}
+import 'domain_test_helpers.dart';
 
 final class _PassThroughHttpOverrides extends HttpOverrides {}
 
@@ -76,7 +59,7 @@ HubRemoteTranscriptEntry _toolEntry({
 }) {
   return HubRemoteTranscriptEntry(
     id: id,
-    type: 'tool_call',
+    type: kWireToolCall,
     title: title,
     kind: kind,
     status: status,
@@ -328,11 +311,11 @@ void main() {
                 'status': 'needsPermission',
               },
               'entries': <Object?>[
-                <String, Object?>{'id': 'tc-quiet', 'type': 'tool_call', 'title': 'quiet_read_file', 'status': 'completed'},
-                <String, Object?>{'id': 'tc-run', 'type': 'tool_call', 'kind': 'run_command', 'title': 'edit_file', 'toolCallId': 'call-edit', 'status': 'in_progress'},
-                <String, Object?>{'id': 'tc-appr', 'type': 'tool_call', 'toolCallId': 'call-perm', 'title': 'Opaque runner step', 'status': 'pending'},
-                <String, Object?>{'id': 'tc-fail', 'type': 'tool_call', 'title': 'deploy_check_failed', 'status': 'failed'},
-                <String, Object?>{'id': 'th-1', 'type': 'thought', 'text': 'Hidden internal thought'},
+                <String, Object?>{'id': 'tc-quiet', 'type': kWireToolCall, 'title': 'quiet_read_file', 'status': 'completed'},
+                <String, Object?>{'id': 'tc-run', 'type': kWireToolCall, 'kind': 'run_command', 'title': 'edit_file', 'toolCallId': 'call-edit', 'status': 'in_progress'},
+                <String, Object?>{'id': 'tc-appr', 'type': kWireToolCall, 'toolCallId': 'call-perm', 'title': 'Opaque runner step', 'status': 'pending'},
+                <String, Object?>{'id': 'tc-fail', 'type': kWireToolCall, 'title': 'deploy_check_failed', 'status': 'failed'},
+                <String, Object?>{'id': 'th-1', 'type': kWireThought, 'text': 'Hidden internal thought'},
                 <String, Object?>{'id': 'a-1', 'type': kWireAssistantMessage, 'text': 'One check failed.'},
               ],
               'pendingApprovals': <Object?>[
@@ -359,7 +342,7 @@ void main() {
         addTearDown(controller.dispose);
 
         await tester.pumpWidget(
-          _wrapApp(ChatScreen(controller: controller, nodeId: kLocalPhoneNodeId, sessionId: 'sess-room-safety')),
+          wrapDomainTestApp(ChatScreen(controller: controller, nodeId: kLocalPhoneNodeId, sessionId: 'sess-room-safety')),
         );
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 350));
