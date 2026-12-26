@@ -12,6 +12,7 @@ export 'streaming_delta_coalescer.dart'
     show PdaMirrorChangeEvent, kDefaultStreamingCoalesceWindow;
 export 'transcript_entry_lifecycle.dart';
 
+part 'pda_session_mirror_background.dart';
 part 'pda_session_mirror_reducer.dart';
 
 /// Pure-Dart remote session mirror store for Polyglot PDA (ADR 0011).
@@ -272,6 +273,7 @@ final class PdaSessionMirrorStore {
     }
 
     final entries = mirror?.entries ?? const <HubRemoteTranscriptEntry>[];
+    final detachedBgIds = rt.runningBackgroundToolCallIds;
     HubRemoteTranscriptEntry? activeCompaction;
     HubRemoteTranscriptEntry? activeTool;
     HubRemoteTranscriptEntry? activeShell;
@@ -280,6 +282,13 @@ final class PdaSessionMirrorStore {
     for (var i = entries.length - 1; i >= 0; i--) {
       final e = entries[i];
       if (!isActiveMainlineTranscriptEntry(e)) continue;
+      if (detachedBgIds.isNotEmpty &&
+          e.type == 'tool_call' &&
+          (detachedBgIds.contains(e.id) ||
+              (e.toolCallId != null &&
+                  detachedBgIds.contains(e.toolCallId!)))) {
+        continue;
+      }
       if (activeCompaction == null && isMainlineCompactionEntryActive(e)) {
         activeCompaction = e;
       } else if (activeTool == null && e.type == 'tool_call') {
@@ -640,9 +649,23 @@ final class PdaSessionMirrorStore {
       final nextActivity = isErrorIncoming ? 'error' : 'idle';
       final hasStaleActivity =
           prevRt != null && prevRt.activityState != nextActivity;
+      final excludedBgIds = (settleAsFailed || prevRt == null)
+          ? const <String>{}
+          : prevRt.runningBackgroundToolCallIds;
+      bool isBlockingActiveEntry(HubRemoteTranscriptEntry e) {
+        if (!isActiveMainlineTranscriptEntry(e)) return false;
+        if (excludedBgIds.isNotEmpty &&
+            e.type == 'tool_call' &&
+            (excludedBgIds.contains(e.id) ||
+                (e.toolCallId != null &&
+                    excludedBgIds.contains(e.toolCallId!)))) {
+          return false;
+        }
+        return true;
+      }
       final shouldSettleAll =
           canSettleAll &&
-          (mirror.entries.any(isActiveMainlineTranscriptEntry) ||
+          (mirror.entries.any(isBlockingActiveEntry) ||
               (prevRt?.compactionInProgress ?? false) ||
               hasStaleSteer ||
               hasStaleActivity);
@@ -650,7 +673,7 @@ final class PdaSessionMirrorStore {
           canSettleIdleStale &&
           mirror.entries.any(
             (e) =>
-                isActiveMainlineTranscriptEntry(e) &&
+                isBlockingActiveEntry(e) &&
                 !isIdleRunnableEntryType(e.type),
           );
       final headerUnchanged =
@@ -671,6 +694,7 @@ final class PdaSessionMirrorStore {
               ? EntrySettleMode.failed
               : EntrySettleMode.completed,
           preserveIdleRunnable: !shouldSettleAll,
+          excludedToolCallIds: excludedBgIds,
         );
         _mirrors[entry.key] = mirror.copyWith(
           header: incoming,
@@ -787,6 +811,30 @@ final class PdaSessionMirrorStore {
     }
     _coalescer.flushStructural(nodeId: nodeId, sessionId: sessionId);
   }
+
+  /// Handles `orchestration.child_completed` idempotently: settles any matching
+  /// running background task, increments `childCompletionPulseEpoch`, and
+  /// appends a bounded completion notice for the parent session stream.
+  bool handleChildCompleted(
+    HubEnvelope env, {
+    String? localDeviceNodeId,
+    String localNodeId = 'android-local',
+    String? Function(String nodeId, String sessionId)? resolveChildTitle,
+  }) => _applyChildCompleted(
+    env,
+    localDeviceNodeId: localDeviceNodeId,
+    localNodeId: localNodeId,
+    resolveChildTitle: resolveChildTitle,
+  );
+
+  /// Marks a single detached background task as `stopped` after an explicit
+  /// `session.background_task.cancel` RPC succeeds without disturbing active
+  /// foreground turn entries or sibling background tasks.
+  void markBackgroundTaskStopped(
+    String nodeId,
+    String sessionId,
+    String taskId,
+  ) => _applyMarkBackgroundTaskStopped(nodeId, sessionId, taskId);
 
   /// Applies an authoritative `session.snapshot` envelope.
   void handleSessionSnapshot(HubEnvelope env) => _applySessionSnapshot(env);

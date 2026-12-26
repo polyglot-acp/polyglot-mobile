@@ -431,4 +431,101 @@ extension _ChatScreenComposer on _ChatScreenState {
       onClose: () => _updateState(() => _settingsOpen = false),
     );
   }
+
+  List<Widget> _buildTopAccessorySlots(
+    BuildContext context, {
+    required List<HubRemoteApprovalRequest> pendingApprovals,
+    required double approvalMaxHeight,
+    required bool isBypassPermissions,
+    required HubRemoteConfigOption? modeOption,
+    required bool Function(HubApprovalOutcome outcome) submitApproval,
+    required PdaResolvedRunStatus resolvedStatus,
+    required PdaSessionRuntimeState runtimeState,
+    required bool showFleetDrawer,
+    required bool showCompletionPopover,
+    required List<PdaSlashSuggestion> slashSuggestions,
+    required List<PdaAtSuggestion> atSuggestions,
+    required SkyIslandsStageController? workspaceStage,
+  }) => <Widget>[
+    if (pendingApprovals.isNotEmpty)
+      Padding(
+        key: const ValueKey<String>('chat-approval-sheet-slot'),
+        padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+        child: ApprovalSheetCard(
+          request: pendingApprovals.first,
+          pendingCount: pendingApprovals.length,
+          maxHeight: approvalMaxHeight,
+          onDecide: submitApproval,
+          onEnableBypassAndDecide: isBypassPermissions
+              ? null
+              : (outcome) {
+                  if (!submitApproval(outcome)) return;
+                  if (modeOption != null) {
+                    unawaited(
+                      _applyConfigOption(
+                        modeOption,
+                        _ChatScreenState._kBypassPermissionsValue,
+                      ),
+                    );
+                  }
+                },
+        ),
+      ),
+    if (pendingApprovals.isEmpty && _shouldShowLiveStatusBanner(resolvedStatus))
+      Padding(
+        key: const ValueKey<String>('chat-live-status-banner-slot'),
+        padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+        child: _buildLiveStatusBanner(
+          context,
+          resolvedStatus: resolvedStatus,
+        ),
+      ),
+    if (pendingApprovals.isEmpty &&
+        (runtimeState.hasRunningBackgroundTasks ||
+            runtimeState.childCompletionPulseEpoch > 0))
+      Padding(
+        key: const ValueKey<String>('chat-sky-fleet-buoy-slot'),
+        padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+        child: SkyFleetBuoy(
+          runningCount: runtimeState.runningBackgroundTaskCount,
+          pulseEpoch: runtimeState.childCompletionPulseEpoch,
+          isDrawerOpen: showFleetDrawer,
+          onTap: () {
+            FocusScope.of(context).unfocus();
+            workspaceStage?.collapseOverlays();
+            _updateState(() {
+              _settingsOpen = false;
+              _fleetDrawerOpen = !_fleetDrawerOpen;
+            });
+          },
+        ),
+      ),
+    if (pendingApprovals.isEmpty && runtimeState.hasQueuedWork)
+      Padding(
+        key: const ValueKey<String>('chat-sky-queue-rail-slot'),
+        padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+        child: SkyQueueRailIsland(
+          runtimeState: runtimeState,
+          swapInFlight: _queueSwapInFlight,
+          onQueueAction: _handleQueueAction,
+          onAtomicSwap: _handleQueueAtomicSwap,
+          onDropArmedChanged: _setQueueDropArmed,
+        ),
+      ),
+    if (showCompletionPopover)
+      Padding(
+        key: const ValueKey<String>('chat-completion-popover-slot'),
+        padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+        child: PdaComposerCompletionPopover(
+          kind: _activeTrigger!.kind,
+          query: _activeTrigger!.query,
+          slashItems: slashSuggestions,
+          atItems: atSuggestions,
+          loading: _loadingSuggestions,
+          onSelectSlash: (item) => _applyTriggerReplacement(item.insertText),
+          onSelectAt: (item) => _applyTriggerReplacement(item.insertText),
+          onDismiss: _dismissPopover,
+        ),
+      ),
+  ];
 }

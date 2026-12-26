@@ -30,6 +30,10 @@ abstract final class LocalHubMessageType {
   static const String sessionDisconnect = 'session.disconnect';
   static const String sessionDelete = 'session.delete';
   static const String promptQueueControl = 'prompt.queue.control';
+  static const String sessionBackgroundTaskCancel =
+      'session.background_task.cancel';
+  static const String orchestrationChildCompleted =
+      'orchestration.child_completed';
 }
 
 /// Outcome of the in-process `execve()` verification inside `files/runtime/`.

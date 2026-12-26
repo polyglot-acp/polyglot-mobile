@@ -83,11 +83,19 @@ extension PdaControllerPrompts on PdaController {
       }
 
       final mirror = _mirrors.mirrorFor(nodeId, sessionId);
+      final detachedBgIds = rt.runningBackgroundToolCallIds;
       var runningEntryLabel = '';
       if (mirror != null) {
         for (var i = mirror.entries.length - 1; i >= 0; i--) {
           final entry = mirror.entries[i];
           if (!isActiveMainlineTranscriptEntry(entry)) continue;
+          if (detachedBgIds.isNotEmpty &&
+              entry.type == 'tool_call' &&
+              (detachedBgIds.contains(entry.id) ||
+                  (entry.toolCallId != null &&
+                      detachedBgIds.contains(entry.toolCallId!)))) {
+            continue;
+          }
           if (isMainlineCompactionEntryActive(entry)) {
             runningEntryLabel = 'Compacting context…';
             break;
@@ -379,9 +387,53 @@ extension PdaControllerPrompts on PdaController {
       nodeId: nodeId,
       sessionId: sessionId,
       prompt: trimmed,
+      dispatchMode: dispatchMode,
       attachments: attachments,
       senderDeviceName: _settings.deviceName,
+      forceInterrupt: forceInterrupt,
     );
+  }
+
+  /// Cancels a single detached background task (`session.background_task.cancel`)
+  /// symmetrically across both local `acpd-ffi` and remote Relay nodes without
+  /// cancelling the foreground session or sibling background tasks.
+  Future<void> cancelBackgroundTask({
+    required String nodeId,
+    required String sessionId,
+    required String taskId,
+  }) async {
+    final cleanNodeId = nodeId.trim();
+    final cleanSessionId = sessionId.trim();
+    final cleanTaskId = taskId.trim();
+    if (cleanNodeId.isEmpty || cleanSessionId.isEmpty || cleanTaskId.isEmpty) {
+      return;
+    }
+    if (isLocalNode(cleanNodeId)) {
+      await _requireLocalAcpd().cancelBackgroundTask(
+        sessionId: cleanSessionId,
+        taskId: cleanTaskId,
+      );
+    } else {
+      await _transport.sendCorrelatedRpc(
+        HubEnvelope(
+          type: LocalHubMessageType.sessionBackgroundTaskCancel,
+          nodeId: cleanNodeId,
+          payload: <String, Object?>{
+            'nodeId': cleanNodeId,
+            'sessionId': cleanSessionId,
+            'taskId': cleanTaskId,
+          },
+        ),
+        timeout: const Duration(seconds: 12),
+        timeoutMessage: 'Timed out waiting for background task cancel.',
+      );
+    }
+    _mirrors.markBackgroundTaskStopped(
+      cleanNodeId,
+      cleanSessionId,
+      cleanTaskId,
+    );
+    _syncKeepAliveWorkload();
   }
 
   /// Controls the FIFO prompt queue on `(nodeId, sessionId)` (`remove`,

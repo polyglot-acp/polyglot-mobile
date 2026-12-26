@@ -129,12 +129,17 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
     // Authoritative `session.snapshot` omits empty `sideBranches` and
     // `backgroundTasks` arrays (`#[serde(skip_serializing_if = "Vec::is_empty")]`),
     // so absence MUST reset to empty rather than retaining stale running items.
+    final prevRt = _runtimeStates[key];
+    final prevCompletions =
+        prevRt?.childCompletions ?? const <PdaChildCompletionNotice>[];
     final parsedSideBranches = PdaSideBranch.listFromJson(
       env.payload['sideBranches'],
     );
-    final parsedBackgroundTasks = PdaBackgroundTask.listFromJson(
-      env.payload['backgroundTasks'],
-    );
+    final parsedBackgroundTasks =
+        _PdaSessionMirrorBackground.reconcileBackgroundTasksWithCompletions(
+          PdaBackgroundTask.listFromJson(env.payload['backgroundTasks']),
+          prevCompletions,
+        );
     final parsedCommands = env.payload.containsKey('availableCommands')
         ? PdaSessionMirrorStore._parseCommands(env.payload['availableCommands'])
         : (providerChanged
@@ -177,6 +182,8 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
       plan: List<Map<String, Object?>>.unmodifiable(parsedPlan),
       sideBranches: parsedSideBranches,
       backgroundTasks: parsedBackgroundTasks,
+      childCompletions: prevCompletions,
+      childCompletionPulseEpoch: prevRt?.childCompletionPulseEpoch ?? 0,
       availableCommands: parsedCommands,
       compactionInProgress: snapshotCompacting,
     );
@@ -290,6 +297,27 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
     var runtimeState =
         _runtimeStates[key] ?? const PdaSessionRuntimeState();
     final prevCompacting = runtimeState.compactionInProgress;
+    final effectiveBgToolCallIds = <String>{
+      ...runtimeState.runningBackgroundToolCallIds,
+    };
+    for (final rawOp in rawOps) {
+      if (rawOp is! Map || rawOp['op'] != 'background_tasks_replace') continue;
+      final rawTasks = rawOp['tasks'];
+      if (rawTasks == null || rawTasks is List) {
+        final nextTasks =
+            _PdaSessionMirrorBackground.reconcileBackgroundTasksWithCompletions(
+              PdaBackgroundTask.listFromJson(rawTasks),
+              runtimeState.childCompletions,
+            );
+        effectiveBgToolCallIds.clear();
+        for (final task in nextTasks) {
+          if (!task.isRunning) continue;
+          if (task.id.isNotEmpty) effectiveBgToolCallIds.add(task.id);
+          final tcId = task.toolCallId;
+          if (tcId != null && tcId.isNotEmpty) effectiveBgToolCallIds.add(tcId);
+        }
+      }
+    }
 
     for (final rawOp in rawOps) {
       if (rawOp is! Map) continue;
@@ -536,9 +564,14 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
                 : null,
           );
           if (isTerminalStatus) {
+            final failed =
+                normalizedStatus.isNotEmpty && normalizedStatus != 'idle';
             _settleOpenEntries(
               entries,
-              failed: normalizedStatus.isNotEmpty && normalizedStatus != 'idle',
+              failed: failed,
+              excludedToolCallIds: failed
+                  ? const <String>{}
+                  : effectiveBgToolCallIds,
             );
           }
         case 'queue_replace':
@@ -577,11 +610,14 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
             );
           }
         case 'background_tasks_replace':
-          final rawTasks = op['tasks'] ?? op['backgroundTasks'];
+          final rawTasks = op['tasks'];
           if (rawTasks == null || rawTasks is List) {
-            runtimeState = runtimeState.copyWith(
-              backgroundTasks: PdaBackgroundTask.listFromJson(rawTasks),
-            );
+            final reconciled =
+                _PdaSessionMirrorBackground.reconcileBackgroundTasksWithCompletions(
+                  PdaBackgroundTask.listFromJson(rawTasks),
+                  runtimeState.childCompletions,
+                );
+            runtimeState = runtimeState.copyWith(backgroundTasks: reconciled);
           }
       }
     }
@@ -654,10 +690,12 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
   static void _settleOpenEntries(
     List<HubRemoteTranscriptEntry> entries, {
     required bool failed,
+    Set<String> excludedToolCallIds = const <String>{},
   }) {
     settleOpenTranscriptEntries(
       entries,
       mode: failed ? EntrySettleMode.failed : EntrySettleMode.completed,
+      excludedToolCallIds: excludedToolCallIds,
     );
   }
 

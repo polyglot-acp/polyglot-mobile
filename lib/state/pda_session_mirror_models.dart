@@ -51,6 +51,24 @@ final class PdaBackgroundTask {
 
   bool get isRunning => status == 'running';
 
+  PdaBackgroundTask copyWith({
+    String? id,
+    String? toolCallId,
+    String? title,
+    String? kind,
+    String? status,
+    DateTime? startedAt,
+    String? detail,
+  }) => PdaBackgroundTask(
+    id: id ?? this.id,
+    toolCallId: toolCallId ?? this.toolCallId,
+    title: title ?? this.title,
+    kind: kind ?? this.kind,
+    status: status ?? this.status,
+    startedAt: startedAt ?? this.startedAt,
+    detail: detail ?? this.detail,
+  );
+
   factory PdaBackgroundTask.fromJson(Map<String, Object?> json) {
     final startedRaw = json['startedAt'];
     final rawStatus = (json['status'] as String?)?.trim().toLowerCase() ?? '';
@@ -83,6 +101,119 @@ final class PdaBackgroundTask {
   }
 }
 
+/// Canonical `orchestration.child_completed` notification record matching
+/// `ChildCompletedEvent` in `hub-protocol-v1.schema.json`.
+final class PdaChildCompletionNotice {
+  const PdaChildCompletionNotice({
+    required this.parentSessionId,
+    required this.childSessionId,
+    required this.sourceNodeId,
+    required this.sourceSessionId,
+    required this.status,
+    required this.summary,
+    required this.completedAt,
+    required this.notifyParentOnComplete,
+    this.parentNodeId,
+    this.childTitle,
+  });
+
+  static const Set<String> validStatuses = <String>{
+    'completed',
+    'failed',
+    'cancelled',
+  };
+
+  final String? parentNodeId;
+  final String parentSessionId;
+  final String childSessionId;
+  final String sourceNodeId;
+  final String sourceSessionId;
+  final String status;
+  final String summary;
+  final DateTime completedAt;
+  final bool notifyParentOnComplete;
+  final String? childTitle;
+
+  String get dedupKey =>
+      '$parentSessionId::$sourceNodeId::$childSessionId::'
+      '${completedAt.toUtc().toIso8601String()}::$status';
+
+  String get backgroundTaskTerminalStatus => switch (status) {
+    'failed' => 'failed',
+    'cancelled' => 'stopped',
+    _ => 'completed',
+  };
+
+  bool get isInternalSelfLoop =>
+      childSessionId == parentSessionId || sourceSessionId == parentSessionId;
+
+  String get displayTitle {
+    final cleanTitle = childTitle?.trim() ?? '';
+    if (cleanTitle.isNotEmpty) return cleanTitle;
+    final cleanSummary = summary
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (cleanSummary.isNotEmpty) return cleanSummary;
+    return childSessionId;
+  }
+
+  PdaChildCompletionNotice copyWith({String? childTitle}) =>
+      PdaChildCompletionNotice(
+        parentNodeId: parentNodeId,
+        parentSessionId: parentSessionId,
+        childSessionId: childSessionId,
+        sourceNodeId: sourceNodeId,
+        sourceSessionId: sourceSessionId,
+        status: status,
+        summary: summary,
+        completedAt: completedAt,
+        notifyParentOnComplete: notifyParentOnComplete,
+        childTitle: childTitle ?? this.childTitle,
+      );
+
+  static PdaChildCompletionNotice? tryFromJson(
+    Map<String, Object?> json, {
+    String? childTitle,
+  }) {
+    final parentSessionId = (json['parentSessionId'] as String?)?.trim() ?? '';
+    final childSessionId = (json['childSessionId'] as String?)?.trim() ?? '';
+    final sourceNodeId = (json['sourceNodeId'] as String?)?.trim() ?? '';
+    final sourceSessionId = (json['sourceSessionId'] as String?)?.trim() ?? '';
+    final status = (json['status'] as String?)?.trim().toLowerCase() ?? '';
+    final rawSummary = json['summary'];
+    final rawCompletedAt = json['completedAt'];
+    final rawNotify = json['notifyParentOnComplete'];
+    if (parentSessionId.isEmpty ||
+        childSessionId.isEmpty ||
+        sourceNodeId.isEmpty ||
+        sourceSessionId.isEmpty ||
+        !validStatuses.contains(status) ||
+        rawSummary is! String ||
+        rawCompletedAt is! String ||
+        rawNotify is! bool) {
+      return null;
+    }
+    final completedAt = DateTime.tryParse(rawCompletedAt)?.toUtc();
+    if (completedAt == null) return null;
+    final rawParentNodeId = (json['parentNodeId'] as String?)?.trim();
+    return PdaChildCompletionNotice(
+      parentNodeId:
+          (rawParentNodeId != null && rawParentNodeId.isNotEmpty)
+          ? rawParentNodeId
+          : null,
+      parentSessionId: parentSessionId,
+      childSessionId: childSessionId,
+      sourceNodeId: sourceNodeId,
+      sourceSessionId: sourceSessionId,
+      status: status,
+      summary: rawSummary.trim(),
+      completedAt: completedAt,
+      notifyParentOnComplete: rawNotify,
+      childTitle: childTitle?.trim(),
+    );
+  }
+}
+
 /// Sidecar live runtime state tracked alongside [RemoteSessionMirror] for
 /// `acpd-core` activity reporting, FIFO prompt queues, mid-turn steering, and
 /// detached background tasks.
@@ -99,6 +230,8 @@ final class PdaSessionRuntimeState {
     this.plan = const <Map<String, Object?>>[],
     this.sideBranches = const <PdaSideBranch>[],
     this.backgroundTasks = const <PdaBackgroundTask>[],
+    this.childCompletions = const <PdaChildCompletionNotice>[],
+    this.childCompletionPulseEpoch = 0,
     this.availableCommands = const <HubRemoteCommandSummary>[],
     this.compactionInProgress = false,
   });
@@ -114,6 +247,8 @@ final class PdaSessionRuntimeState {
   final List<Map<String, Object?>> plan;
   final List<PdaSideBranch> sideBranches;
   final List<PdaBackgroundTask> backgroundTasks;
+  final List<PdaChildCompletionNotice> childCompletions;
+  final int childCompletionPulseEpoch;
   final List<HubRemoteCommandSummary> availableCommands;
   final bool compactionInProgress;
 
@@ -124,8 +259,24 @@ final class PdaSessionRuntimeState {
       isQueuePaused;
   bool get hasRunningBackgroundTasks =>
       backgroundTasks.any((task) => task.isRunning);
+  List<PdaBackgroundTask> get runningBackgroundTasks =>
+      backgroundTasks.where((task) => task.isRunning).toList(growable: false);
   int get runningBackgroundTaskCount =>
       backgroundTasks.where((task) => task.isRunning).length;
+
+  /// Returns IDs (`id` and `toolCallId`) of currently running detached
+  /// background tasks so foreground busy checks and soft-yield settlement do
+  /// not treat detached background tools as blocking foreground turns.
+  Set<String> get runningBackgroundToolCallIds {
+    final ids = <String>{};
+    for (final task in backgroundTasks) {
+      if (!task.isRunning) continue;
+      if (task.id.isNotEmpty) ids.add(task.id);
+      final tcId = task.toolCallId;
+      if (tcId != null && tcId.isNotEmpty) ids.add(tcId);
+    }
+    return ids;
+  }
 
   PdaSessionRuntimeState copyWith({
     String? activityState,
@@ -142,6 +293,8 @@ final class PdaSessionRuntimeState {
     List<Map<String, Object?>>? plan,
     List<PdaSideBranch>? sideBranches,
     List<PdaBackgroundTask>? backgroundTasks,
+    List<PdaChildCompletionNotice>? childCompletions,
+    int? childCompletionPulseEpoch,
     List<HubRemoteCommandSummary>? availableCommands,
     bool? compactionInProgress,
   }) => PdaSessionRuntimeState(
@@ -160,6 +313,9 @@ final class PdaSessionRuntimeState {
     plan: plan ?? this.plan,
     sideBranches: sideBranches ?? this.sideBranches,
     backgroundTasks: backgroundTasks ?? this.backgroundTasks,
+    childCompletions: childCompletions ?? this.childCompletions,
+    childCompletionPulseEpoch:
+        childCompletionPulseEpoch ?? this.childCompletionPulseEpoch,
     availableCommands: availableCommands ?? this.availableCommands,
     compactionInProgress: compactionInProgress ?? this.compactionInProgress,
   );

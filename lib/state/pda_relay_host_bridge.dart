@@ -382,6 +382,8 @@ final class PdaRelayHostBridge {
       if (matchedCorr || isRelayed) {
         shouldForward = true;
       }
+    } else if (typeStr == LocalHubMessageType.orchestrationChildCompleted) {
+      shouldForward = isRegisteredAsNode();
     }
 
     if (!shouldForward) return;
@@ -389,6 +391,12 @@ final class PdaRelayHostBridge {
     if (localNodeId.isEmpty) return;
 
     final rewrittenPayload = Map<String, Object?>.of(payload);
+    if (typeStr == LocalHubMessageType.orchestrationChildCompleted) {
+      rewrittenPayload['sourceNodeId'] = localNodeId;
+      if (rewrittenPayload['parentNodeId'] == kLocalPhoneNodeId) {
+        rewrittenPayload['parentNodeId'] = localNodeId;
+      }
+    }
     if (typeStr == HubMessageType.sessionSnapshot) {
       _applySnapshotWireBudget(
         rewrittenPayload,
@@ -467,6 +475,28 @@ final class PdaRelayHostBridge {
         return true;
       case HubMessageType.promptQueueControl:
         _handlePromptQueueControl(env);
+        return true;
+      case LocalHubMessageType.sessionBackgroundTaskCancel:
+        _forwardDirectToLocal(env, trackCorrelation: true);
+        return true;
+      case LocalHubMessageType.orchestrationChildCompleted:
+        final localNodeId = getLocalNodeId().trim();
+        final parentNodeId = (env.payload['parentNodeId'] as String?)?.trim();
+        final parentSessionId =
+            (env.payload['parentSessionId'] as String?)?.trim() ?? '';
+        final targetsLocalPhone =
+            (parentNodeId != null &&
+                parentNodeId.isNotEmpty &&
+                localNodeId.isNotEmpty &&
+                parentNodeId == localNodeId) ||
+            ((parentNodeId == null || parentNodeId.isEmpty) &&
+                parentSessionId.isNotEmpty &&
+                (getLocalAcpd()?.sessionStore.records.containsKey(
+                      parentSessionId,
+                    ) ??
+                    false));
+        if (!targetsLocalPhone) return false;
+        _forwardDirectToLocal(env, trackCorrelation: false);
         return true;
       case HubMessageType.sessionUpdate:
       case HubMessageType.sessionConfigSet:

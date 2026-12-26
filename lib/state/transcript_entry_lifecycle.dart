@@ -236,6 +236,7 @@ bool settleOpenTranscriptEntries(
   bool includeSideBranches = false,
   bool includeDetached = false,
   bool preserveIdleRunnable = false,
+  Set<String> excludedToolCallIds = const <String>{},
 }) {
   var changed = false;
   for (var i = 0; i < entries.length; i++) {
@@ -247,6 +248,13 @@ bool settleOpenTranscriptEntries(
       continue;
     }
     if (preserveIdleRunnable && isIdleRunnableEntryType(cur.type)) continue;
+    if (excludedToolCallIds.isNotEmpty &&
+        cur.type == 'tool_call' &&
+        (excludedToolCallIds.contains(cur.id) ||
+            (cur.toolCallId != null &&
+                excludedToolCallIds.contains(cur.toolCallId!)))) {
+      continue;
+    }
     if (!isTranscriptEntryActive(cur)) continue;
     entries[i] = settleTranscriptEntry(cur, mode: mode);
     changed = true;

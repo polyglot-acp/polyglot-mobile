@@ -49,3 +49,9 @@ final class _BranchStripTimelineItem extends _ChatTimelineItem {
   final List<PdaSideBranch> branches;
   final bool isOrphan;
 }
+
+final class _ChildCompletionTimelineItem extends _ChatTimelineItem {
+  const _ChildCompletionTimelineItem(this.notice);
+
+  final PdaChildCompletionNotice notice;
+}
