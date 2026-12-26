@@ -1,11 +1,7 @@
-import 'dart:async';
-
-import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../sky_islands/sky_island_arc_dial.dart';
-import '../sky_islands/sky_island_surface.dart';
 import '../sky_islands/sky_island_tokens.dart';
 import 'polyglot_surface_theme.dart';
 
@@ -28,13 +24,13 @@ double chatFloatingHeaderClearance(
 /// Spatial top header for `ChatScreen` built on the `TD-009`
 /// [SkyIslandTopArcDial] (ADR 0014 §2.1 / `TD-005` & `TD-006`).
 ///
-/// - Left accessory: circular `[←]` Back orb (`44×44` single-thumb target).
-/// - Center crown: [SkyIslandTopArcDial] — tap opens borderless `SETTINGS`,
-///   Stage-1 drag toggles `ROOM <-> STUDIO` (the sole cognitive mode switch),
-///   and Stage-2 drag past `1.85x` resistance opens `SETTINGS`.
-/// - Right accessory: symmetric live status indicator slot (`44×44`) keeping
-///   the crown dead-center on `360dp` with zero standalone CoT button or legacy
-///   Studio 3-orb cluster.
+/// - Center crown: lone floating [SkyIslandTopArcDial] centered horizontally
+///   with zero left visual mass (system / predictive back is handled by
+///   `ChatScreen`'s `PopScope`). Tap opens borderless `SETTINGS`, Stage-1 drag
+///   toggles `ROOM <-> STUDIO` (the sole cognitive mode switch), and Stage-2
+///   drag past `1.85x` resistance opens `SETTINGS`.
+/// - Right accessory: subtle live status indicator slot (`44×44`) rendered only
+///   when pulsing or needing attention.
 final class ChatFloatingHeader extends StatefulWidget {
   const ChatFloatingHeader({
     super.key,
@@ -44,7 +40,6 @@ final class ChatFloatingHeader extends StatefulWidget {
     required this.statusDotColor,
     required this.statusPulsing,
     required this.statusAttention,
-    required this.onBack,
     required this.onModeChanged,
     required this.onOpenSettings,
     this.badgeText,
@@ -58,7 +53,6 @@ final class ChatFloatingHeader extends StatefulWidget {
   final Color statusDotColor;
   final bool statusPulsing;
   final bool statusAttention;
-  final VoidCallback onBack;
   final ValueChanged<SkyIslandMode> onModeChanged;
   final ValueChanged<Offset> onOpenSettings;
   final String? badgeText;
@@ -72,51 +66,9 @@ final class ChatFloatingHeader extends StatefulWidget {
 final class _ChatFloatingHeaderState extends State<ChatFloatingHeader> {
   bool _arcActive = false;
 
-  Widget _buildBackOrb(BuildContext context) {
-    final palette = SkyIslandPalette.of(context);
-    return Semantics(
-      button: true,
-      label: 'Back',
-      child: Tooltip(
-        message: 'Back',
-        child: SkyIslandSurface(
-          width: 44.0,
-          height: 44.0,
-          radius: 999.0,
-          altitude: SkyIslandAltitude.anchoredChrome,
-          baseColor: palette.surfaceBase,
-          accentColor: palette.hairline,
-          rimStrength: SkyIslandTokens.rimStrengthSubtle,
-          skylightTint: SkyIslandTokens.skylightTintSubtle,
-          opacity: SkyIslandTokens.surfaceOpacityResting,
-          showUndersideLip: false,
-          child: Material(
-            color: Colors.transparent,
-            shape: const CircleBorder(),
-            child: InkWell(
-              key: const ValueKey<String>('chat-back-button'),
-              customBorder: const CircleBorder(),
-              onTap: () {
-                unawaited(HapticFeedback.selectionClick());
-                widget.onBack();
-              },
-              child: Center(
-                child: Icon(
-                  Icons.arrow_back_rounded,
-                  size: 19.5,
-                  color: widget.surface.inkPrimary,
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
   Widget _buildTrailingStatusSlot() {
     if (!widget.statusPulsing && !widget.statusAttention) {
-      return const SizedBox(width: 44.0, height: 44.0);
+      return const SizedBox.shrink();
     }
     return SizedBox(
       width: 44.0,
@@ -171,31 +123,20 @@ final class _ChatFloatingHeaderState extends State<ChatFloatingHeader> {
             alignment: Alignment.center,
             children: [
               SizedBox(
+                width: double.infinity,
                 height: 44.0,
-                child: Row(
-                  children: [
-                    IgnorePointer(
-                      ignoring: _arcActive,
-                      child: AnimatedOpacity(
-                        opacity: sideOpacity,
-                        duration: disableAnimations
-                            ? Duration.zero
-                            : SkyIslandTokens.chromeMorphDuration,
-                        child: _buildBackOrb(context),
-                      ),
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: IgnorePointer(
+                    ignoring: _arcActive,
+                    child: AnimatedOpacity(
+                      opacity: sideOpacity,
+                      duration: disableAnimations
+                          ? Duration.zero
+                          : SkyIslandTokens.chromeMorphDuration,
+                      child: _buildTrailingStatusSlot(),
                     ),
-                    const Spacer(),
-                    IgnorePointer(
-                      ignoring: _arcActive,
-                      child: AnimatedOpacity(
-                        opacity: sideOpacity,
-                        duration: disableAnimations
-                            ? Duration.zero
-                            : SkyIslandTokens.chromeMorphDuration,
-                        child: _buildTrailingStatusSlot(),
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
               ),
               SkyIslandTopArcDial(

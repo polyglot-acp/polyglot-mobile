@@ -775,8 +775,6 @@ final class _ChatScreenState extends State<ChatScreen>
                             resolvedStatus.isSyncing ||
                             resolvedStatus.phase == PdaRunPhase.needsApproval,
                         statusAttention: resolvedStatus.isAttention,
-                        onBack: () =>
-                            unawaited(Navigator.of(context).maybePop()),
                         onModeChanged: (mode) => unawaited(
                           widget.controller.setUiMode(
                             mode == SkyIslandMode.room ? 'room' : 'studio',
