@@ -5,6 +5,7 @@ import 'dart:ui' show lerpDouble;
 import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:material_ui/material_ui.dart';
 
+import 'sky_island_fission_painters.dart';
 import 'sky_island_fission_solver.dart';
 import 'sky_island_surface.dart';
 import 'sky_island_tokens.dart';
@@ -13,8 +14,6 @@ export 'sky_island_fission_solver.dart';
 
 const double _kHoverInflatePx = 8.0;
 const double _kFissionPerspective = 0.0020;
-const double _kCleavedEdgeInset = 0.85;
-const double _kShockwaveMaxRadius = 48.0;
 
 /// Parametric `N`-Shard Obsidian Crystal Fission selector (ADR 0014 §2.2).
 ///
@@ -30,6 +29,7 @@ final class SkyIslandFissionChoice extends StatefulWidget {
     required this.onSelected,
     this.accentColor,
     this.onEngagedChanged,
+    this.progressiveThreshold = SkyIslandTokens.fissionProgressiveThreshold,
   });
 
   final String label;
@@ -38,6 +38,11 @@ final class SkyIslandFissionChoice extends StatefulWidget {
   final ValueChanged<String> onSelected;
   final Color? accentColor;
   final ValueChanged<bool>? onEngagedChanged;
+
+  /// When non-null and `options.length > progressiveThreshold`, initially
+  /// cleaves into a `2×2` grid (`current + top primary + MORE (+N)`) and
+  /// expands the full set on demand.
+  final int? progressiveThreshold;
 
   @override
   State<SkyIslandFissionChoice> createState() => SkyIslandFissionChoiceState();
@@ -50,11 +55,13 @@ final class SkyIslandFissionChoiceState extends State<SkyIslandFissionChoice>
 
   bool _fissioned = false;
   bool _reFusing = false;
+  bool _showAllOptions = false;
   bool _zeroLiftActive = false;
   bool _cleaveHapticFired = false;
   int _nucleusIndex = 0;
   int? _hoveredIndex;
   SkyFissionLayout? _lastLayout;
+  List<SkyFissionSlot> _lastSlots = const <SkyFissionSlot>[];
 
   @visibleForTesting
   bool get isTickerActiveForTesting => _controller.isAnimating;
@@ -65,16 +72,22 @@ final class SkyIslandFissionChoiceState extends State<SkyIslandFissionChoice>
   bool get _canFission =>
       widget.options.length >= SkyIslandTokens.fissionMinOptions;
 
-  int get _selectedIdx {
-    if (widget.options.isEmpty) return 0;
-    final idx = widget.options.indexOf(widget.selected);
+  List<SkyFissionSlot> _currentSlots() => SkyFissionGeometrySolver.resolveSlots(
+    options: widget.options,
+    selected: widget.selected,
+    showAll: _showAllOptions,
+    progressiveThreshold: widget.progressiveThreshold,
+  );
+
+  int _selectedSlotIdx(List<SkyFissionSlot> slots) {
+    final idx = slots.indexWhere((s) => s.isSelected);
     return idx >= 0 ? idx : 0;
   }
 
   @override
   void initState() {
     super.initState();
-    _nucleusIndex = _selectedIdx;
+    _nucleusIndex = 0;
     _controller = AnimationController(
       vsync: this,
       duration: SkyIslandTokens.fissionExpandDuration,
@@ -110,6 +123,7 @@ final class SkyIslandFissionChoiceState extends State<SkyIslandFissionChoice>
       setState(() {
         _reFusing = false;
         _fissioned = false;
+        _showAllOptions = false;
         _hoveredIndex = null;
       });
       widget.onEngagedChanged?.call(false);
@@ -118,10 +132,12 @@ final class SkyIslandFissionChoiceState extends State<SkyIslandFissionChoice>
 
   void _triggerFission() {
     if (!_canFission || (_fissioned && !_reFusing)) return;
+    final slots = _currentSlots();
     _fissioned = true;
     _reFusing = false;
+    _showAllOptions = false;
     _cleaveHapticFired = false;
-    _nucleusIndex = _selectedIdx;
+    _nucleusIndex = _selectedSlotIdx(slots);
     widget.onEngagedChanged?.call(true);
     if (!mounted) return;
     unawaited(HapticFeedback.selectionClick());
@@ -134,19 +150,29 @@ final class SkyIslandFissionChoiceState extends State<SkyIslandFissionChoice>
   }
 
   void _commitShard(int index) {
-    if (widget.options.isEmpty || !_fissioned) return;
-    final clamped = index.clamp(0, widget.options.length - 1);
-    final option = widget.options[clamped];
+    final slots = _lastSlots.isNotEmpty ? _lastSlots : _currentSlots();
+    if (slots.isEmpty || !_fissioned) return;
+    final clamped = index.clamp(0, slots.length - 1);
+    final slot = slots[clamped];
+    if (slot.isMoreToggle || slot.isLessToggle) {
+      unawaited(HapticFeedback.selectionClick());
+      setState(() {
+        _showAllOptions = slot.isMoreToggle;
+        _hoveredIndex = null;
+      });
+      return;
+    }
     _nucleusIndex = clamped;
     _reFusing = true;
     _hoveredIndex = null;
     unawaited(HapticFeedback.mediumImpact());
-    widget.onSelected(option);
+    widget.onSelected(slot.option);
     if (!mounted) return;
     if (MediaQuery.disableAnimationsOf(context)) {
       _controller.value = 0.0;
       _reFusing = false;
       _fissioned = false;
+      _showAllOptions = false;
       widget.onEngagedChanged?.call(false);
       if (!mounted) return;
     } else {
@@ -212,8 +238,10 @@ final class SkyIslandFissionChoiceState extends State<SkyIslandFissionChoice>
     final options = widget.options;
     if (options.isEmpty) return const SizedBox.shrink();
 
+    final slots = _currentSlots();
+    _lastSlots = slots;
     final t = _controller.value.clamp(0.0, 1.0);
-    final selectedIdx = _selectedIdx;
+    final selectedIdx = _selectedSlotIdx(slots);
     const splitT = SkyFissionGeometrySolver.cleavageSplitT;
 
     return LayoutBuilder(
@@ -222,7 +250,7 @@ final class SkyIslandFissionChoiceState extends State<SkyIslandFissionChoice>
             ? constraints.maxWidth
             : SkyFissionGeometrySolver.motherMaxWidth;
         final layout = SkyFissionGeometrySolver.solveLayout(
-          count: options.length,
+          count: slots.length,
           availableWidth: availableW,
         );
         _lastLayout = layout;
@@ -239,13 +267,13 @@ final class SkyIslandFissionChoiceState extends State<SkyIslandFissionChoice>
         )!;
 
         final poses = List<SkyFissionShardPose>.generate(
-          math.min(options.length, layout.shards.length),
+          math.min(slots.length, layout.shards.length),
           (i) => SkyFissionGeometrySolver.evaluateShard(
             spec: layout.shards[i],
             layout: layout,
             t: t,
             reFusing: _reFusing,
-            nucleusIndex: _nucleusIndex,
+            nucleusIndex: _nucleusIndex.clamp(0, layout.shards.length - 1),
             hoveredIndex: _hoveredIndex,
             selectedIndex: selectedIdx,
           ),
@@ -289,7 +317,7 @@ final class SkyIslandFissionChoiceState extends State<SkyIslandFissionChoice>
                     Positioned.fill(
                       child: IgnorePointer(
                         child: CustomPaint(
-                          painter: _SkyFissionFieldPainter(
+                          painter: SkyFissionFieldPainter(
                             layout: layout,
                             poses: poses,
                             t: t,
@@ -305,8 +333,7 @@ final class SkyIslandFissionChoiceState extends State<SkyIslandFissionChoice>
                       _buildShard(
                         spec: layout.shards[idx],
                         pose: poses[idx],
-                        option: options[idx],
-                        isSelected: idx == selectedIdx,
+                        slot: slots[idx],
                         isHovered: idx == _hoveredIndex,
                         palette: palette,
                         accent: accent,
@@ -381,7 +408,7 @@ final class SkyIslandFissionChoiceState extends State<SkyIslandFissionChoice>
                   opacity: SkyIslandTokens.surfaceOpacityHero,
                   padding: SkyIslandTokens.heroPadding,
                   foregroundPainter: seamProgress > 0.01
-                      ? _SkyCrystalCleavagePainter(
+                      ? SkyCrystalCleavagePainter(
                           motherRect: layout.motherRect,
                           seams: layout.seams,
                           progress: seamProgress,
@@ -451,13 +478,15 @@ final class SkyIslandFissionChoiceState extends State<SkyIslandFissionChoice>
   Widget _buildShard({
     required SkyFissionShardSpec spec,
     required SkyFissionShardPose pose,
-    required String option,
-    required bool isSelected,
+    required SkyFissionSlot slot,
     required bool isHovered,
     required SkyIslandPalette palette,
     required Color accent,
   }) {
-    final highlighted = isHovered || pose.isNucleus || isSelected;
+    final isToggle = slot.isMoreToggle || slot.isLessToggle;
+    final highlighted =
+        isHovered || pose.isNucleus || slot.isSelected;
+    final shardAccent = isToggle ? palette.settingsAccent : accent;
     final matrix = Matrix4.identity()
       ..setEntry(3, 2, _kFissionPerspective)
       ..rotateX(pose.tiltX)
@@ -481,6 +510,15 @@ final class SkyIslandFissionChoiceState extends State<SkyIslandFissionChoice>
         spec.cleavedRight || spec.cleavedBottom ? innerR : outerR,
       ),
     );
+    final kicker = slot.displayKicker;
+    final titleColor = highlighted
+        ? shardAccent
+        : (isToggle ? shardAccent : palette.inkPrimary);
+
+    final innerW = math.max(
+      SkyIslandTokens.iconSizeSm * 2.0,
+      pose.rect.width - SkyIslandTokens.spaceSm * 2.0,
+    );
 
     return Positioned.fromRect(
       rect: pose.rect,
@@ -491,22 +529,24 @@ final class SkyIslandFissionChoiceState extends State<SkyIslandFissionChoice>
           transform: matrix,
           child: Semantics(
             button: true,
-            selected: isSelected,
-            label: option,
+            selected: slot.isSelected,
+            label: slot.semanticLabel,
             child: GestureDetector(
-              key: ValueKey<String>('sky-fission-shard-$option'),
+              key: ValueKey<String>(slot.shardKey),
               behavior: HitTestBehavior.opaque,
               onTap: _reFusing ? null : () => _commitShard(spec.index),
               child: SkyIslandSurface(
                 baseColor: highlighted
                     ? (Color.lerp(
                           palette.surfaceBase,
-                          accent,
+                          shardAccent,
                           isHovered || pose.isNucleus ? 0.22 : 0.14,
                         ) ??
                         palette.surfaceBase)
                     : palette.surfaceBase,
-                accentColor: highlighted ? accent : palette.hairline,
+                accentColor: highlighted || isToggle
+                    ? shardAccent
+                    : palette.hairline,
                 altitude: isHovered || pose.isNucleus
                     ? SkyIslandAltitude.ephemeralFocus
                     : SkyIslandAltitude.anchoredChrome,
@@ -515,7 +555,9 @@ final class SkyIslandFissionChoiceState extends State<SkyIslandFissionChoice>
                     ? (isHovered || pose.isNucleus
                           ? SkyIslandTokens.rimStrengthArmed
                           : SkyIslandTokens.rimStrengthActive)
-                    : SkyIslandTokens.rimStrengthSubtle,
+                    : (isToggle
+                          ? SkyIslandTokens.rimStrengthResting
+                          : SkyIslandTokens.rimStrengthSubtle),
                 rimWidth: highlighted
                     ? SkyIslandTokens.rimWidthActive
                     : SkyIslandTokens.rimWidthSubtle,
@@ -527,46 +569,106 @@ final class SkyIslandFissionChoiceState extends State<SkyIslandFissionChoice>
                     : SkyIslandTokens.glowStrengthOff,
                 opacity: SkyIslandTokens.surfaceOpacityHero,
                 padding: const EdgeInsets.symmetric(
-                  horizontal: SkyIslandTokens.spaceXs,
+                  horizontal: SkyIslandTokens.spaceSm,
+                  vertical: SkyIslandTokens.spaceXxs,
                 ),
                 foregroundPainter: pose.cleaveGlow > 0.02
-                    ? _SkyCleavedEdgeGlowPainter(
+                    ? SkyCleavedEdgeGlowPainter(
                         spec: spec,
                         glow: pose.cleaveGlow,
-                        accent: accent,
+                        accent: shardAccent,
                         highlight: palette.crestHighlight,
                       )
                     : null,
-                child: Center(
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      if (highlighted) ...[
-                        Container(
-                          width: SkyIslandTokens.statusDotSm,
-                          height: SkyIslandTokens.statusDotSm,
-                          decoration: BoxDecoration(
-                            color: accent,
-                            shape: BoxShape.circle,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: kicker != null
+                      ? Alignment.centerLeft
+                      : Alignment.center,
+                  child: SizedBox(
+                    width: innerW,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: kicker != null
+                          ? CrossAxisAlignment.start
+                          : CrossAxisAlignment.center,
+                      children: [
+                        if (kicker != null)
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  kicker,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: SkyIslandTokens.monoStyle(
+                                    highlighted
+                                        ? shardAccent
+                                        : palette.inkMuted,
+                                    size: SkyIslandTokens.textMicro,
+                                    weight: FontWeight.w600,
+                                    letterSpacing:
+                                        SkyIslandTokens.letterSpacingKicker,
+                                  ),
+                                ),
+                              ),
+                              if (highlighted)
+                                Container(
+                                  width: SkyIslandTokens.statusDotSm,
+                                  height: SkyIslandTokens.statusDotSm,
+                                  decoration: BoxDecoration(
+                                    color: shardAccent,
+                                    shape: BoxShape.circle,
+                                  ),
+                                )
+                              else if (isToggle)
+                                Icon(
+                                  slot.isMoreToggle
+                                      ? Icons.unfold_more_rounded
+                                      : Icons.unfold_less_rounded,
+                                  size: SkyIslandTokens.iconSizeSm,
+                                  color: shardAccent,
+                                ),
+                            ],
                           ),
+                        Row(
+                          mainAxisSize: kicker != null
+                              ? MainAxisSize.max
+                              : MainAxisSize.min,
+                          mainAxisAlignment: kicker != null
+                              ? MainAxisAlignment.start
+                              : MainAxisAlignment.center,
+                          children: [
+                            if (kicker == null && highlighted) ...[
+                              Container(
+                                width: SkyIslandTokens.statusDotSm,
+                                height: SkyIslandTokens.statusDotSm,
+                                decoration: BoxDecoration(
+                                  color: shardAccent,
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                              const SizedBox(width: SkyIslandTokens.spaceXxs),
+                            ],
+                            Flexible(
+                              child: Text(
+                                slot.displayTitle,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: SkyIslandTokens.monoStyle(
+                                  titleColor,
+                                  size: SkyIslandTokens.textLabel,
+                                  weight: highlighted || isToggle
+                                      ? FontWeight.w700
+                                      : FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
-                        const SizedBox(width: SkyIslandTokens.spaceXxs),
                       ],
-                      Flexible(
-                        child: Text(
-                          option,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: SkyIslandTokens.monoStyle(
-                            highlighted ? accent : palette.inkSecondary,
-                            size: SkyIslandTokens.textLabel,
-                            weight: highlighted
-                                ? FontWeight.w700
-                                : FontWeight.w500,
-                          ),
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
                 ),
               ),
@@ -576,195 +678,4 @@ final class SkyIslandFissionChoiceState extends State<SkyIslandFissionChoice>
       ),
     );
   }
-}
-
-final class _SkyCrystalCleavagePainter extends CustomPainter {
-  const _SkyCrystalCleavagePainter({
-    required this.motherRect,
-    required this.seams,
-    required this.progress,
-    required this.accent,
-    required this.highlight,
-  });
-
-  final Rect motherRect;
-  final List<SkyCrystalSeam> seams;
-  final double progress;
-  final Color accent;
-  final Color highlight;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final p = Curves.easeOutQuad.transform(progress.clamp(0.0, 1.0));
-    final corePaint = Paint()
-      ..color = Color.lerp(accent, highlight, 0.55)!
-          .withValues(alpha: SkyIslandTokens.alphaActiveLabel * p)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = SkyIslandTokens.strokeStandard
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.miter;
-    final haloPaint = Paint()
-      ..color = accent.withValues(alpha: SkyIslandTokens.alphaTetherRest * p)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = SkyIslandTokens.strokeHalo
-      ..strokeCap = StrokeCap.round;
-
-    for (final seam in seams) {
-      if (seam.points.length < 2) continue;
-      final full = Path();
-      for (var i = 0; i < seam.points.length; i++) {
-        final local = seam.points[i] - motherRect.topLeft;
-        if (i == 0) {
-          full.moveTo(local.dx, local.dy);
-        } else {
-          full.lineTo(local.dx, local.dy);
-        }
-      }
-      for (final metric in full.computeMetrics()) {
-        if (metric.length <= 1e-3) continue;
-        final half = metric.length * 0.5 * p;
-        final mid = metric.length * 0.5;
-        final partial = metric.extractPath(
-          (mid - half).clamp(0.0, metric.length),
-          (mid + half).clamp(0.0, metric.length),
-        );
-        canvas.drawPath(partial, haloPaint);
-        canvas.drawPath(partial, corePaint);
-      }
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _SkyCrystalCleavagePainter old) =>
-      (old.progress - progress).abs() > 0.005 || old.accent != accent;
-}
-
-final class _SkyCleavedEdgeGlowPainter extends CustomPainter {
-  const _SkyCleavedEdgeGlowPainter({
-    required this.spec,
-    required this.glow,
-    required this.accent,
-    required this.highlight,
-  });
-
-  final SkyFissionShardSpec spec;
-  final double glow;
-  final Color accent;
-  final Color highlight;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = Color.lerp(accent, highlight, 0.42)!.withValues(
-        alpha: SkyIslandTokens.alphaSecondaryLabel * glow.clamp(0.0, 1.0),
-      )
-      ..strokeWidth = SkyIslandTokens.rimWidthArmed
-      ..strokeCap = StrokeCap.round;
-
-    const inset = SkyIslandTokens.spaceXs;
-    const e = _kCleavedEdgeInset;
-    final segments = <(bool, Offset, Offset)>[
-      (spec.cleavedLeft, const Offset(e, inset), Offset(e, size.height - inset)),
-      (
-        spec.cleavedRight,
-        Offset(size.width - e, inset),
-        Offset(size.width - e, size.height - inset),
-      ),
-      (spec.cleavedTop, const Offset(inset, e), Offset(size.width - inset, e)),
-      (
-        spec.cleavedBottom,
-        Offset(inset, size.height - e),
-        Offset(size.width - inset, size.height - e),
-      ),
-    ];
-    for (final (active, a, b) in segments) {
-      if (active) canvas.drawLine(a, b, paint);
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _SkyCleavedEdgeGlowPainter old) =>
-      (old.glow - glow).abs() > 0.01 || old.accent != accent;
-}
-
-final class _SkyFissionFieldPainter extends CustomPainter {
-  const _SkyFissionFieldPainter({
-    required this.layout,
-    required this.poses,
-    required this.t,
-    required this.reFusing,
-    required this.nucleusIndex,
-    required this.accent,
-  });
-
-  final SkyFissionLayout layout;
-  final List<SkyFissionShardPose> poses;
-  final double t;
-  final bool reFusing;
-  final int nucleusIndex;
-  final Color accent;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    if (!reFusing) {
-      final burstT = ((t - SkyFissionGeometrySolver.cleavageSplitT) / 0.48)
-          .clamp(0.0, 1.0);
-      final alpha = math.sin(burstT * math.pi) * SkyIslandTokens.alphaDimmedLabel;
-      if (alpha <= 0.01) return;
-      final paint = Paint()
-        ..color = accent.withValues(alpha: alpha)
-        ..strokeWidth = SkyIslandTokens.strokeHairline;
-      for (final tether in layout.tethers) {
-        if (tether.a >= poses.length || tether.b >= poses.length) continue;
-        canvas.drawLine(
-          poses[tether.a].rect.center,
-          poses[tether.b].rect.center,
-          paint,
-        );
-      }
-      return;
-    }
-
-    final collapseP = (1.0 - t).clamp(0.0, 1.0);
-    if (poses.isEmpty) return;
-    final nucleusPose = poses[nucleusIndex.clamp(0, poses.length - 1)];
-    final nCenter = nucleusPose.rect.center;
-
-    final infallAlpha =
-        math.sin(collapseP * math.pi) * SkyIslandTokens.alphaTetherRest;
-    if (infallAlpha > 0.01) {
-      final threadPaint = Paint()
-        ..color = accent.withValues(alpha: infallAlpha)
-        ..strokeWidth = SkyIslandTokens.strokeHairline;
-      for (var i = 0; i < poses.length; i++) {
-        if (i == nucleusIndex || poses[i].opacity < 0.05) continue;
-        canvas.drawLine(poses[i].rect.center, nCenter, threadPaint);
-      }
-    }
-
-    final ringP = ((collapseP - 0.18) / 0.72).clamp(0.0, 1.0);
-    if (ringP > 0.01 && ringP < 0.99) {
-      final radius = lerpDouble(
-        SkyIslandTokens.spaceLg,
-        _kShockwaveMaxRadius,
-        Curves.easeOutCubic.transform(ringP),
-      )!;
-      final ringAlpha = (1.0 - ringP) * SkyIslandTokens.alphaHairlineStrong;
-      canvas.drawCircle(
-        nCenter,
-        radius,
-        Paint()
-          ..color = accent.withValues(alpha: ringAlpha)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = SkyIslandTokens.strokeStandard,
-      );
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _SkyFissionFieldPainter old) =>
-      (old.t - t).abs() > 0.005 ||
-      old.reFusing != reFusing ||
-      old.nucleusIndex != nucleusIndex ||
-      old.accent != accent;
 }

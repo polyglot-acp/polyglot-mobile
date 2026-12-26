@@ -67,6 +67,9 @@ final class ChatScreen extends StatefulWidget {
   final String sessionId;
   final String? initialQuotedSnippet;
 
+  @visibleForTesting
+  static int debugTimelineBuildCount = 0;
+
   @override
   State<ChatScreen> createState() => _ChatScreenState();
 }
@@ -78,6 +81,14 @@ final class _ChatScreenState extends State<ChatScreen>
   final FocusNode _composerFocusNode = FocusNode();
   final GlobalKey _stackKey = GlobalKey();
   final ValueNotifier<bool> _queueDropArmed = ValueNotifier<bool>(false);
+  final ValueNotifier<bool> _settingsOpenNotifier = ValueNotifier<bool>(false);
+  final ValueNotifier<bool> _fleetDrawerOpenNotifier = ValueNotifier<bool>(
+    false,
+  );
+  final ValueNotifier<bool> _arcRecedeCanvas = ValueNotifier<bool>(false);
+  late final Listenable _overlayRecedeListenable;
+  late final Listenable _altitude2OverlayListenable;
+  late Listenable _popScopeListenable;
 
   static const String _kBypassPermissionsValue = 'bypass-permissions';
 
@@ -90,11 +101,8 @@ final class _ChatScreenState extends State<ChatScreen>
   bool _branchActionInFlight = false;
   bool _creatingWorkspaceSession = false;
   bool _queueSwapInFlight = false;
-  bool _settingsOpen = false;
-  bool _fleetDrawerOpen = false;
   bool _wasKeyboardOpen = false;
   Offset _settingsOriginOffset = Offset.zero;
-  SkyArcLivePreview _arcPreview = SkyArcLivePreview.idle;
   String _dispatchMode = 'normal';
   String? _replyBranchId;
   String? _quotedSnippet;
@@ -136,6 +144,15 @@ final class _ChatScreenState extends State<ChatScreen>
       _quotedSnippet = initialQuote;
     }
     _chatListenable = _createChatListenable();
+    _overlayRecedeListenable = Listenable.merge(<Listenable>[
+      _settingsOpenNotifier,
+      _fleetDrawerOpenNotifier,
+      _arcRecedeCanvas,
+    ]);
+    _altitude2OverlayListenable = Listenable.merge(<Listenable>[
+      _fleetDrawerOpenNotifier,
+      _settingsOpenNotifier,
+    ]);
     _syncWorkspaceController();
     widget.controller.settingsListenable.addListener(
       _onWorkspaceSettingChanged,
@@ -177,9 +194,9 @@ final class _ChatScreenState extends State<ChatScreen>
       _chatListenable = _createChatListenable();
       final nextInitialQuote = widget.initialQuotedSnippet?.trim() ?? '';
       _quotedSnippet = nextInitialQuote.isNotEmpty ? nextInitialQuote : null;
-      _settingsOpen = false;
-      _fleetDrawerOpen = false;
-      _arcPreview = SkyArcLivePreview.idle;
+      _setBoolNotifier(_settingsOpenNotifier, false);
+      _setBoolNotifier(_fleetDrawerOpenNotifier, false);
+      _setBoolNotifier(_arcRecedeCanvas, false);
       _setQueueDropArmed(false);
       if (!identical(oldWidget.controller, widget.controller)) {
         _disposeWorkspaceController();
@@ -229,6 +246,9 @@ final class _ChatScreenState extends State<ChatScreen>
     _composerFocusNode.removeListener(_onFocusChanged);
     _scrollController.removeListener(_onScroll);
     _disposeWorkspaceController();
+    _settingsOpenNotifier.dispose();
+    _fleetDrawerOpenNotifier.dispose();
+    _arcRecedeCanvas.dispose();
     _queueDropArmed.dispose();
     _scrollController.dispose();
     _composerController.dispose();
@@ -240,19 +260,22 @@ final class _ChatScreenState extends State<ChatScreen>
     false,
   );
 
-  void _setQueueDropArmed(bool armed) {
-    if (!mounted || _queueDropArmed.value == armed) return;
+  void _setBoolNotifier(ValueNotifier<bool> notifier, bool value) {
+    if (!mounted || notifier.value == value) return;
     if (SchedulerBinding.instance.schedulerPhase != SchedulerPhase.idle) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        if (_queueDropArmed.value != armed) {
-          _queueDropArmed.value = armed;
+        if (notifier.value != value) {
+          notifier.value = value;
         }
       });
       return;
     }
-    _queueDropArmed.value = armed;
+    notifier.value = value;
   }
+
+  void _setQueueDropArmed(bool armed) =>
+      _setBoolNotifier(_queueDropArmed, armed);
 
   void _updateState(VoidCallback fn) => setState(fn);
 
@@ -366,6 +389,7 @@ final class _ChatScreenState extends State<ChatScreen>
           pendingApprovalNames: pendingApprovalNames,
           isRoomMode: isRoomMode,
         );
+        ChatScreen.debugTimelineBuildCount++;
         final showRoomFooter = isRoomMode && roomStyle.hasFooterDecoration;
         final hasLoadMore = mirror?.hasMoreBefore ?? false;
         final effectiveOptions = _effectiveConfigOptions(mirror);
@@ -434,28 +458,16 @@ final class _ChatScreenState extends State<ChatScreen>
               )
             : const <PdaAtSuggestion>[];
         final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 80;
+        final overlaysAllowed = !keyboardOpen && pendingApprovals.isEmpty;
         // ADR 0014 §6.2 & Altitude-2 Priority: soft keyboard rising or a
         // high-priority Approval card immediately auto-collapses Altitude-2 overlays.
-        if ((_settingsOpen || _fleetDrawerOpen) &&
+        if ((_settingsOpenNotifier.value || _fleetDrawerOpenNotifier.value) &&
             ((keyboardOpen && !_wasKeyboardOpen) ||
                 pendingApprovals.isNotEmpty)) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted && (_settingsOpen || _fleetDrawerOpen)) {
-              setState(() {
-                _settingsOpen = false;
-                _fleetDrawerOpen = false;
-              });
-            }
-          });
+          _setBoolNotifier(_settingsOpenNotifier, false);
+          _setBoolNotifier(_fleetDrawerOpenNotifier, false);
         }
         _wasKeyboardOpen = keyboardOpen;
-        final showSettings =
-            _settingsOpen && !keyboardOpen && pendingApprovals.isEmpty;
-        final showFleetDrawer =
-            _fleetDrawerOpen &&
-            !showSettings &&
-            !keyboardOpen &&
-            pendingApprovals.isEmpty;
         final disableAnimations = MediaQuery.disableAnimationsOf(context);
         final scaffoldBg = surface.paperBackground;
         final roomDotColor = resolvedStatus.isAttention
@@ -524,35 +536,38 @@ final class _ChatScreenState extends State<ChatScreen>
           submitApproval: submitApproval,
           resolvedStatus: resolvedStatus,
           runtimeState: runtimeState,
-          showFleetDrawer: showFleetDrawer,
+          overlaysAllowed: overlaysAllowed,
           showCompletionPopover: showCompletionPopover,
           slashSuggestions: slashSuggestions,
           atSuggestions: atSuggestions,
           workspaceStage: workspaceStage,
         );
 
-        final recedeCanvas =
-            showSettings ||
-            showFleetDrawer ||
-            _arcPreview.canvasDepthT > 0.15;
-
-        return ValueListenableBuilder<bool>(
-          valueListenable:
-              workspaceStage?.deckOpenListenable ?? _kAlwaysFalseDeckOpen,
-          builder: (context, deckOpen, child) => PopScope(
-            canPop: !showSettings && !showFleetDrawer && !deckOpen,
-            onPopInvokedWithResult: (didPop, _) {
-              if (didPop) return;
-              if (_settingsOpen) {
-                setState(() => _settingsOpen = false);
-              } else if (_fleetDrawerOpen) {
-                setState(() => _fleetDrawerOpen = false);
-              } else if (workspaceStage?.deckOpen ?? false) {
-                workspaceStage!.closeDeck();
-              }
-            },
-            child: child!,
-          ),
+        return ListenableBuilder(
+          listenable: _popScopeListenable,
+          builder: (context, child) {
+            final settingsActive =
+                overlaysAllowed && _settingsOpenNotifier.value;
+            final fleetActive =
+                overlaysAllowed &&
+                !settingsActive &&
+                _fleetDrawerOpenNotifier.value;
+            final deckOpen = workspaceStage?.deckOpenListenable.value ?? false;
+            return PopScope(
+              canPop: !settingsActive && !fleetActive && !deckOpen,
+              onPopInvokedWithResult: (didPop, _) {
+                if (didPop) return;
+                if (settingsActive) {
+                  _settingsOpenNotifier.value = false;
+                } else if (fleetActive) {
+                  _fleetDrawerOpenNotifier.value = false;
+                } else if (workspaceStage?.deckOpen ?? false) {
+                  workspaceStage!.closeDeck();
+                }
+              },
+              child: child!,
+            );
+          },
           child: Scaffold(
             backgroundColor: scaffoldBg,
             body: ColoredBox(
@@ -576,30 +591,45 @@ final class _ChatScreenState extends State<ChatScreen>
                     clipBehavior: Clip.none,
                     children: [
                   // Layer 1 (Altitude 0): Full-bleed scrollable timeline
-                  // receding gently (`0.985`) when Altitude-2 overlays open.
+                  // isolated behind a RepaintBoundary + ValueNotifier-driven
+                  // recede scale so arc drags and SETTINGS toggles composite
+                  // a cached texture at 120Hz without rebuilding timeline rows.
                   Positioned.fill(
-                    child: AnimatedScale(
-                      key: const ValueKey<String>('chat-canvas-recede-scale'),
-                      scale: recedeCanvas
-                          ? SkyIslandTokens.canvasRecedeScale
-                          : 1.0,
-                      duration: disableAnimations
-                          ? Duration.zero
-                          : SkyIslandTokens.coFieldDuration,
-                      curve: Curves.easeOutCubic,
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.translucent,
-                        onTap: () {
-                          FocusScope.of(context).unfocus();
-                          workspaceStage?.collapseOverlays();
-                          if (_settingsOpen || _fleetDrawerOpen) {
-                            setState(() {
-                              _settingsOpen = false;
-                              _fleetDrawerOpen = false;
-                            });
-                          }
-                        },
-                    child: timelineItems.isEmpty
+                    child: ListenableBuilder(
+                      listenable: _overlayRecedeListenable,
+                      builder: (context, child) {
+                        final recedeCanvas =
+                            _arcRecedeCanvas.value ||
+                            (overlaysAllowed &&
+                                (_settingsOpenNotifier.value ||
+                                    _fleetDrawerOpenNotifier.value));
+                        return AnimatedScale(
+                          key: const ValueKey<String>(
+                            'chat-canvas-recede-scale',
+                          ),
+                          scale: recedeCanvas
+                              ? SkyIslandTokens.canvasRecedeScale
+                              : 1.0,
+                          duration: disableAnimations
+                              ? Duration.zero
+                              : SkyIslandTokens.coFieldDuration,
+                          curve: Curves.easeOutCubic,
+                          child: child,
+                        );
+                      },
+                      child: RepaintBoundary(
+                        key: const ValueKey<String>(
+                          'chat-timeline-repaint-boundary',
+                        ),
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.translucent,
+                          onTap: () {
+                            FocusScope.of(context).unfocus();
+                            workspaceStage?.collapseOverlays();
+                            _settingsOpenNotifier.value = false;
+                            _fleetDrawerOpenNotifier.value = false;
+                          },
+                          child: timelineItems.isEmpty
                         ? _buildTimelineEmptyState(
                             context,
                             mirror: mirror,
@@ -747,47 +777,15 @@ final class _ChatScreenState extends State<ChatScreen>
                             },
                           ),
                           ),
+                        ),
                       ),
                     ),
                   ),
                 // Layer 2: Scroll-to-bottom floating orb hovering above dock.
                 if (!_atBottom && timelineItems.isNotEmpty)
-                  Positioned(
-                    right: 14,
-                    bottom: bottomClearance + 4,
-                    child: Semantics(
-                      button: true,
-                      label: 'Scroll to latest message',
-                      child: FloatingIsland(
-                        borderRadius: BorderRadius.circular(999),
-                        padding: EdgeInsets.zero,
-                        elevation: 8.0,
-                        backgroundColor: surface.cardSurface,
-                        borderColor: surface.hairlineBorder,
-                        child: Material(
-                          color: Colors.transparent,
-                          shape: const CircleBorder(),
-                          child: InkWell(
-                            customBorder: const CircleBorder(),
-                            onTap: () {
-                              setState(() => _atBottom = true);
-                              _scrollToBottom();
-                            },
-                            child: SizedBox(
-                              width: 44,
-                              height: 44,
-                              child: Center(
-                                child: Icon(
-                                  Icons.arrow_downward_rounded,
-                                  size: 18,
-                                  color: surface.inkPrimary,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
+                  _buildScrollToBottomOrb(
+                    surface: surface,
+                    bottomClearance: bottomClearance,
                   ),
                 // Layer 3 (Altitude 1): Spatial Adaptive Top Arc Header.
                 Positioned(
@@ -800,7 +798,7 @@ final class _ChatScreenState extends State<ChatScreen>
                     title: title,
                     badgeText: resolvedStatus.phase != PdaRunPhase.idle
                         ? resolvedStatus.label
-                        : (isRoomMode ? 'ROOM' : 'STUDIO'),
+                        : null,
                     settingsPreviewSummary: settingsPreviewSummary,
                     statusDotColor: isRoomMode ? roomDotColor : statusColor,
                     statusPulsing:
@@ -817,19 +815,21 @@ final class _ChatScreenState extends State<ChatScreen>
                     onOpenSettings: (originOffset) {
                       FocusScope.of(context).unfocus();
                       workspaceStage?.collapseOverlays();
-                      setState(() {
-                        _settingsOriginOffset = originOffset;
-                        _fleetDrawerOpen = false;
-                        _settingsOpen = !_settingsOpen;
-                      });
+                      if (pendingApprovals.isNotEmpty) {
+                        _settingsOpenNotifier.value = false;
+                        _fleetDrawerOpenNotifier.value = false;
+                        return;
+                      }
+                      _settingsOriginOffset = originOffset;
+                      _fleetDrawerOpenNotifier.value = false;
+                      _settingsOpenNotifier.value =
+                          !_settingsOpenNotifier.value;
                     },
                     onPreviewChanged: (preview) {
                       if (!mounted) return;
-                      if ((preview.canvasDepthT - _arcPreview.canvasDepthT)
-                              .abs() >
-                          0.05 ||
-                          preview.active != _arcPreview.active) {
-                        setState(() => _arcPreview = preview);
+                      final shouldRecede = preview.canvasDepthT > 0.15;
+                      if (_arcRecedeCanvas.value != shouldRecede) {
+                        _arcRecedeCanvas.value = shouldRecede;
                       }
                     },
                   ),
@@ -898,35 +898,63 @@ final class _ChatScreenState extends State<ChatScreen>
                       onCopyMarkdown: _handleWorkspaceCopyMarkdown,
                     ),
                   ),
-                // Layer 4.8 (Altitude 2): Sky Islands Fleet Drawer.
-                if (showFleetDrawer)
-                  _buildFleetDrawerOverlay(
-                    runningTasks: runtimeState.runningBackgroundTasks,
-                    parentEntries: allEntries,
-                    bottomClearance: _dockHeight + 8.0,
-                  ),
-                // Layer 5 (Altitude 2): Borderless SETTINGS Constellation.
-                if (showSettings)
-                  _buildSettingsOverlay(
-                    context,
-                    isRoomMode: isRoomMode,
-                    isBypassPermissions: isBypassPermissions,
-                    isRunning: isRunning,
-                    isLocal: isLocal,
-                    modelOption: modelOption,
-                    effortOption: effortOption,
-                    modeOption: modeOption,
-                    extraConfigOptions: extraConfigOptions,
-                    hasNodeAgents: nodeAgents.isNotEmpty,
-                    currentAgentId: currentAgentId,
-                    currentAgentLabel: currentAgentLabel,
-                    title: title,
-                    nodeName: node?.name ?? widget.nodeId,
-                    workspacePath: header?.workspacePath ?? '',
-                    entryCount: header?.entryCount ?? mainlineEntries.length,
-                    fallbackSpeakerLabel: fallbackSpeakerLabel,
-                    mainlineEntries: mainlineEntries,
-                    statusLabel: resolvedStatus.label,
+                // Layers 4.8 & 5 (Altitude 2): Fleet Drawer & Borderless
+                // SETTINGS Constellation isolated behind a single
+                // Positioned.fill ListenableBuilder so toggling either overlay
+                // never rebuilds ChatScreen's timeline rows or disrupts outer
+                // Stack sizing.
+                if (overlaysAllowed)
+                  Positioned.fill(
+                    child: ListenableBuilder(
+                      listenable: _altitude2OverlayListenable,
+                      builder: (context, _) {
+                        final settingsOpen = _settingsOpenNotifier.value;
+                        final fleetOpen =
+                            !settingsOpen && _fleetDrawerOpenNotifier.value;
+                        if (!settingsOpen && !fleetOpen) {
+                          return const IgnorePointer(
+                            ignoring: true,
+                            child: SizedBox.shrink(),
+                          );
+                        }
+                        return Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            if (fleetOpen)
+                              _buildFleetDrawerOverlay(
+                                runningTasks:
+                                    runtimeState.runningBackgroundTasks,
+                                parentEntries: allEntries,
+                                bottomClearance: _dockHeight + 8.0,
+                              ),
+                            if (settingsOpen)
+                              _buildSettingsOverlay(
+                                context,
+                                isRoomMode: isRoomMode,
+                                isBypassPermissions: isBypassPermissions,
+                                isRunning: isRunning,
+                                isLocal: isLocal,
+                                modelOption: modelOption,
+                                effortOption: effortOption,
+                                modeOption: modeOption,
+                                extraConfigOptions: extraConfigOptions,
+                                hasNodeAgents: nodeAgents.isNotEmpty,
+                                currentAgentId: currentAgentId,
+                                currentAgentLabel: currentAgentLabel,
+                                title: title,
+                                nodeName: node?.name ?? widget.nodeId,
+                                workspacePath: header?.workspacePath ?? '',
+                                entryCount:
+                                    header?.entryCount ??
+                                    mainlineEntries.length,
+                                fallbackSpeakerLabel: fallbackSpeakerLabel,
+                                mainlineEntries: mainlineEntries,
+                                statusLabel: resolvedStatus.label,
+                              ),
+                          ],
+                        );
+                      },
+                    ),
                   ),
               ],
             );

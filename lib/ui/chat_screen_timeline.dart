@@ -613,6 +613,47 @@ extension _ChatScreenTimeline on _ChatScreenState {
     );
   }
 
+  Widget _buildScrollToBottomOrb({
+    required PolyglotSurfaceTheme surface,
+    required double bottomClearance,
+  }) => Positioned(
+    right: 14,
+    bottom: bottomClearance + 4,
+    child: Semantics(
+      button: true,
+      label: 'Scroll to latest message',
+      child: FloatingIsland(
+        borderRadius: BorderRadius.circular(999),
+        padding: EdgeInsets.zero,
+        elevation: 8.0,
+        backgroundColor: surface.cardSurface,
+        borderColor: surface.hairlineBorder,
+        child: Material(
+          color: Colors.transparent,
+          shape: const CircleBorder(),
+          child: InkWell(
+            customBorder: const CircleBorder(),
+            onTap: () {
+              _updateState(() => _atBottom = true);
+              _scrollToBottom();
+            },
+            child: SizedBox(
+              width: 44,
+              height: 44,
+              child: Center(
+                child: Icon(
+                  Icons.arrow_downward_rounded,
+                  size: 18,
+                  color: surface.inkPrimary,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+
   Widget _buildTimelineEmptyState(
     BuildContext context, {
     required RemoteSessionMirror? mirror,

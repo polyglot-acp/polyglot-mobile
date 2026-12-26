@@ -218,10 +218,29 @@ abstract final class SkyIslandTokens {
   /// Resting collapsed height of a [SkyIslandSizeClass.hero] fission hub.
   static const double heroCollapsedHeight = 48.0;
 
-  /// Resting top crown island dimensions.
+  /// Resting top crown island dimensions & adaptive width bounds.
   static const double crownRestWidth = 152.0;
+  static const double crownRestMinWidth = crownRestWidth;
+  static const double crownRestMaxWidth = 300.0;
+  static const double crownHeaderHorizontalPadding = 12.0;
+  static const double crownSideSlotExtent = 44.0;
+  static const double crownSideClearance = 6.0;
   static const double crownRestHeight = 34.0;
   static const double crownExpandedWidth = 224.0;
+
+  /// Adaptive resting crown width spanning the open space between the left
+  /// `[<-]` Back orb (`44dp`) and right status slot (`44dp`) with clean
+  /// horizontal breathing margins (`236dp` on a `360dp` phone viewport, capped
+  /// sensibly at `300dp` on tablets).
+  static double adaptiveCrownRestWidth(double stageWidth) {
+    final usable =
+        stageWidth -
+        (crownHeaderHorizontalPadding +
+                crownSideSlotExtent +
+                crownSideClearance) *
+            2.0;
+    return usable.clamp(crownRestMinWidth, crownRestMaxWidth);
+  }
 
   /// Minimum touch height for an [SkyIslandSizeClass.openSkyBuoy] trigger.
   static const double buoyMinTouchHeight = 36.0;
@@ -358,6 +377,12 @@ abstract final class SkyIslandTokens {
   static const double alphaSecondaryLabel = 0.72;
   static const double alphaActiveLabel = 0.88;
 
+  /// Altitude-2 `SETTINGS` scrim opacity & low-altitude buoy backing opacity.
+  static const double settingsScrimAlphaDark = 0.62;
+  static const double settingsScrimAlphaLight = 0.84;
+  static const double buoyBackingAlphaDark = 0.72;
+  static const double buoyBackingAlphaLight = 0.92;
+
   static const double strokeHairline = 0.85;
   static const double strokeStandard = 1.0;
   static const double strokeActive = 1.4;
@@ -462,6 +487,7 @@ abstract final class SkyIslandTokens {
 
   static const Duration coFieldDuration = Duration(milliseconds: 190);
   static const Duration chromeMorphDuration = Duration(milliseconds: 200);
+  static const Duration crownModeBadgeDuration = Duration(milliseconds: 1800);
   static const Duration feedbackDisplayDuration = Duration(milliseconds: 1400);
   static const Duration hintDisplayDuration = Duration(milliseconds: 900);
   static const Duration doubleBeatHapticDelay = Duration(milliseconds: 75);
@@ -484,6 +510,7 @@ abstract final class SkyIslandTokens {
 
   /// Parametric `N`-shard fission topology bounds (`<= 3` per row on `360dp`).
   static const int fissionMinOptions = 2;
+  static const int fissionProgressiveThreshold = 4;
   static const int fissionMaxPerRowWide = 3;
   static const int fissionMaxPerRowNarrow = 2;
   static const double fissionWideBreakpoint = 300.0;

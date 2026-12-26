@@ -168,11 +168,13 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Starts in Room mode despite non-empty workspacePath.
+        // Starts in Room mode despite non-empty workspacePath; idle crown
+        // hides the ROOM badge at rest and reveals mode badges transiently.
         expect(controller.uiMode, PdaSettings.uiModeRoom);
-        expect(find.text('ROOM'), findsOneWidget);
+        expect(find.text('ROOM'), findsNothing);
 
-        // Stage-1 drag on Top Arc dial switches ROOM -> STUDIO.
+        // Stage-1 drag on Top Arc dial switches ROOM -> STUDIO and reveals
+        // the transient STUDIO confirmation badge.
         await tester.drag(
           find.byKey(const ValueKey<String>('chat-top-arc-dial')),
           const Offset(0, 72),
@@ -196,9 +198,9 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Global Studio mode survives navigation/remount.
+        // Global Studio mode survives navigation/remount (idle badge hidden).
         expect(controller.uiMode, PdaSettings.uiModeStudio);
-        expect(find.text('STUDIO'), findsOneWidget);
+        expect(find.text('STUDIO'), findsNothing);
 
         // Stage-1 drag again returns to Room mode and verifies persistence.
         await tester.drag(
@@ -207,6 +209,7 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(controller.uiMode, PdaSettings.uiModeRoom);
+        expect(find.text('ROOM'), findsOneWidget);
         final saved = await store.load();
         expect(saved.uiMode, PdaSettings.uiModeRoom);
       },

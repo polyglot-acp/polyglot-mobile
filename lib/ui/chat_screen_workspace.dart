@@ -15,6 +15,15 @@ extension _ChatScreenWorkspace on _ChatScreenState {
     }
   }
 
+  void _refreshPopScopeListenable() {
+    _popScopeListenable = Listenable.merge(<Listenable>[
+      _workspaceStage?.deckOpenListenable ??
+          _ChatScreenState._kAlwaysFalseDeckOpen,
+      _settingsOpenNotifier,
+      _fleetDrawerOpenNotifier,
+    ]);
+  }
+
   void _syncWorkspaceController() {
     final enabled = widget.controller.spatialWorkspaceEnabled;
     if (enabled && _workspaceStage == null) {
@@ -28,14 +37,17 @@ extension _ChatScreenWorkspace on _ChatScreenState {
       _workspaceStage!.dispose();
       _workspaceStage = null;
     }
+    _refreshPopScopeListenable();
   }
 
   void _disposeWorkspaceController() {
     _workspaceStage?.dispose();
     _workspaceStage = null;
+    _refreshPopScopeListenable();
   }
 
   void _appendQuotedSnippetToComposer(String snippet) {
+    _settingsOpenNotifier.value = false;
     _updateState(() {
       final existing = _quotedSnippet?.trim() ?? '';
       if (existing.isEmpty) {
@@ -43,7 +55,6 @@ extension _ChatScreenWorkspace on _ChatScreenState {
       } else if (!existing.contains(snippet)) {
         _quotedSnippet = '$existing\n\n$snippet';
       }
-      _settingsOpen = false;
     });
     _composerFocusNode.requestFocus();
   }

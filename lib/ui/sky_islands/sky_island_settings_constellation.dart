@@ -35,10 +35,11 @@ final class SkyConstellationItem {
 /// 3. **Open-Sky Buoys** (`SkyIslandSizeClass.openSkyBuoy`): borderless ambient
 ///    text triggers floating below the archipelago.
 ///
-/// Event-driven **Co-Field Recoil**: engaging any island (or setting
-/// [engagedItemId] while a Hero fission hub is expanded) gently recoils sibling
-/// islands outward (`3.5dp`, `scale 0.965`, `opacity 0.62`) with zero idle
-/// tickers.
+/// Event-driven **Co-Field Recoil & Focus Hide**: engaging a tile gently
+/// recoils siblings (`3.5dp`, `scale 0.965`, `opacity 0.62`), while an
+/// expanded Hero fission hub ([engagedItemId] non-null) fades sibling islands
+/// and open-sky buoys cleanly to `opacity: 0.0` (pointer-ignored) with zero
+/// idle tickers.
 final class SkyIslandSettingsConstellation extends StatefulWidget {
   const SkyIslandSettingsConstellation({
     super.key,
@@ -51,6 +52,7 @@ final class SkyIslandSettingsConstellation extends StatefulWidget {
     this.buoys = const <Widget>[],
     this.engagedItemId,
     this.bloomProgress = 1.0,
+    this.bloomAnimation,
     this.originOffset = Offset.zero,
   });
 
@@ -73,6 +75,10 @@ final class SkyIslandSettingsConstellation extends StatefulWidget {
 
   /// Optional bloom animation progress (`0.0..1.0`, default `1.0`).
   final double bloomProgress;
+
+  /// Optional live bloom animation driven via [AnimatedBuilder] so 120Hz bloom
+  /// transforms composite cached slot layers without rebuilding children.
+  final Animation<double>? bloomAnimation;
 
   /// Optional translation origin captured when opening from the top arc dial.
   final Offset originOffset;
@@ -102,71 +108,116 @@ final class _SkyIslandSettingsConstellationState
     });
   }
 
-  double _stagger(double start, double end) {
-    final t = widget.bloomProgress.clamp(0.0, 1.0);
+  double _staggerFor(double rawBloom, double start, double end) {
+    final t = rawBloom.clamp(0.0, 1.0);
     if (t >= 1.0) return 1.0;
     final span = (end - start).clamp(0.01, 1.0);
     return Curves.easeOutCubic.transform(((t - start) / span).clamp(0.0, 1.0));
   }
 
-  Widget _wrapBloom({
-    required double slotT,
-    required Offset fromOffset,
+  Widget _wrapBloomSlot({
+    required double start,
+    required double end,
+    required Offset Function(double crownDx) fromOffsetBuilder,
+    required double targetOpacity,
     required bool disableAnimations,
     required Widget child,
   }) {
-    if (disableAnimations || slotT >= 0.999) return child;
-    final dx = lerpDouble(fromOffset.dx, 0.0, slotT)!;
-    final dy = lerpDouble(fromOffset.dy, 0.0, slotT)!;
-    final scale = lerpDouble(0.72, 1.0, slotT)!;
-    final tiltX = lerpDouble(-_kBloomTiltRad, 0.0, slotT)!;
-    final opacity = (slotT * 1.35).clamp(0.0, 1.0);
-    final matrix = Matrix4.identity()
-      ..setEntry(3, 2, _kBloomPerspective)
-      ..translateByDouble(dx, dy, 0.0, 1.0)
-      ..rotateX(tiltX)
-      ..scaleByDouble(scale, scale, 1.0, 1.0);
+    final cachedChild = RepaintBoundary(child: child);
+    final anim = widget.bloomAnimation;
+    final animDuration = disableAnimations
+        ? Duration.zero
+        : SkyIslandTokens.coFieldDuration;
 
-    return Opacity(
-      opacity: opacity,
-      child: Transform(
-        alignment: Alignment.topCenter,
-        transform: matrix,
-        child: child,
-      ),
+    Widget buildAnimated(double rawBloom, Widget inner) {
+      final slotT = disableAnimations
+          ? 1.0
+          : _staggerFor(rawBloom, start, end);
+      final bloomT = disableAnimations ? 1.0 : rawBloom.clamp(0.0, 1.0);
+      final crownDx = lerpDouble(widget.originOffset.dx, 0.0, bloomT)!;
+      final isBlooming = slotT < 0.999;
+      final bloomOpacity = isBlooming ? (slotT * 1.35).clamp(0.0, 1.0) : 1.0;
+      final combinedOpacity = (bloomOpacity * targetOpacity).clamp(0.0, 1.0);
+
+      final Matrix4 matrix;
+      if (isBlooming) {
+        final fromOffset = fromOffsetBuilder(crownDx);
+        final dx = lerpDouble(fromOffset.dx, 0.0, slotT)!;
+        final dy = lerpDouble(fromOffset.dy, 0.0, slotT)!;
+        final scale = lerpDouble(0.72, 1.0, slotT)!;
+        final tiltX = lerpDouble(-_kBloomTiltRad, 0.0, slotT)!;
+        matrix = Matrix4.identity()
+          ..setEntry(3, 2, _kBloomPerspective)
+          ..translateByDouble(dx, dy, 0.0, 1.0)
+          ..rotateX(tiltX)
+          ..scaleByDouble(scale, scale, 1.0, 1.0);
+      } else {
+        matrix = Matrix4.identity();
+      }
+
+      // Keep one invariant widget topology across bloom and settled states so
+      // stateful slots (e.g. SkyIslandFissionChoice) and RepaintBoundary caches
+      // never unmount when slotT crosses 0.999, while keeping a single opacity
+      // layer during bloom (zero nested saveLayer storm).
+      return AnimatedOpacity(
+        duration: isBlooming ? Duration.zero : animDuration,
+        curve: Curves.easeOutCubic,
+        opacity: combinedOpacity,
+        child: Transform(
+          alignment: Alignment.topCenter,
+          transform: matrix,
+          child: inner,
+        ),
+      );
+    }
+
+    if (anim == null || disableAnimations) {
+      return buildAnimated(widget.bloomProgress, cachedChild);
+    }
+    return AnimatedBuilder(
+      animation: anim,
+      child: cachedChild,
+      builder: (context, c) => buildAnimated(anim.value, c!),
     );
   }
 
   Widget _wrapCoFieldSlot({
     required String id,
-    required double slotT,
-    required Offset bloomFrom,
+    required double start,
+    required double end,
+    required Offset Function(double crownDx) fromOffsetBuilder,
     required Offset recoilShift,
     required bool disableAnimations,
     required Widget child,
   }) {
+    final focusHidden =
+        widget.engagedItemId != null && widget.engagedItemId != id;
     final activeId = _activeId;
-    final isReceding = activeId != null && activeId != id;
-    final offset = isReceding ? recoilShift : Offset.zero;
-    final scale = isReceding ? SkyIslandTokens.coFieldRecedeScale : 1.0;
-    final opacity = isReceding ? SkyIslandTokens.alphaRecededIsland : 1.0;
+    final isReceding = !focusHidden && activeId != null && activeId != id;
+    final offset = (focusHidden || isReceding) ? recoilShift : Offset.zero;
+    final scale = (focusHidden || isReceding)
+        ? SkyIslandTokens.coFieldRecedeScale
+        : 1.0;
+    final opacity = focusHidden
+        ? 0.0
+        : (isReceding ? SkyIslandTokens.alphaRecededIsland : 1.0);
     final animDuration = disableAnimations
         ? Duration.zero
         : SkyIslandTokens.coFieldDuration;
 
-    return _wrapBloom(
-      slotT: slotT,
-      fromOffset: bloomFrom,
-      disableAnimations: disableAnimations,
-      child: Listener(
-        behavior: HitTestBehavior.translucent,
-        onPointerDown: (_) => _setPointerItem(id),
-        onPointerUp: (_) => _clearPointerItem(id),
-        onPointerCancel: (_) => _clearPointerItem(id),
-        child: AnimatedOpacity(
-          duration: animDuration,
-          curve: Curves.easeOutCubic,
-          opacity: opacity,
+    return IgnorePointer(
+      ignoring: focusHidden,
+      child: _wrapBloomSlot(
+        start: start,
+        end: end,
+        fromOffsetBuilder: fromOffsetBuilder,
+        targetOpacity: opacity,
+        disableAnimations: disableAnimations,
+        child: Listener(
+          behavior: HitTestBehavior.translucent,
+          onPointerDown: (_) => _setPointerItem(id),
+          onPointerUp: (_) => _clearPointerItem(id),
+          onPointerCancel: (_) => _clearPointerItem(id),
           child: AnimatedContainer(
             duration: animDuration,
             curve: Curves.easeOutCubic,
@@ -181,115 +232,154 @@ final class _SkyIslandSettingsConstellationState
     );
   }
 
+  Widget _buildCrown(
+    SkyIslandPalette palette,
+    Color crownAccent,
+    bool disableAnimations,
+  ) {
+    final crownInner = Semantics(
+      button: true,
+      label: 'Collapse ${widget.crownTitle}',
+      child: GestureDetector(
+        key: const ValueKey<String>('sky-constellation-crown-collapse'),
+        behavior: HitTestBehavior.opaque,
+        onTap: () {
+          unawaited(HapticFeedback.selectionClick());
+          widget.onCollapse();
+        },
+        onVerticalDragEnd: (details) {
+          if ((details.primaryVelocity ?? 0.0) < -180.0) {
+            unawaited(HapticFeedback.selectionClick());
+            widget.onCollapse();
+          }
+        },
+        child: SkyIslandSurface(
+          width: SkyIslandTokens.crownExpandedWidth,
+          height: SkyIslandTokens.crownRestHeight,
+          padding: const EdgeInsets.symmetric(
+            horizontal: SkyIslandTokens.spaceMd,
+          ),
+          accentColor: crownAccent,
+          altitude: SkyIslandAltitude.ephemeralFocus,
+          radius: SkyIslandTokens.radiusPocket,
+          rimStrength: SkyIslandTokens.rimStrengthHero,
+          skylightTint: SkyIslandTokens.skylightTintHero,
+          opacity: SkyIslandTokens.surfaceOpacityHero,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Container(
+                width: SkyIslandTokens.statusDotMd,
+                height: SkyIslandTokens.statusDotMd,
+                decoration: BoxDecoration(
+                  color: crownAccent,
+                  borderRadius: BorderRadius.circular(
+                    SkyIslandTokens.radiusMicroDot,
+                  ),
+                ),
+              ),
+              const SizedBox(width: SkyIslandTokens.spaceXs),
+              Flexible(
+                child: Text(
+                  widget.crownTitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: SkyIslandTokens.monoStyle(
+                    palette.inkPrimary,
+                    size: SkyIslandTokens.textLabel,
+                    weight: FontWeight.w600,
+                    letterSpacing: SkyIslandTokens.letterSpacingKicker,
+                  ),
+                ),
+              ),
+              if (widget.crownBadge != null &&
+                  widget.crownBadge!.isNotEmpty) ...[
+                const SizedBox(width: SkyIslandTokens.spaceXs),
+                Flexible(
+                  child: Text(
+                    widget.crownBadge!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: SkyIslandTokens.monoStyle(
+                      palette.inkMuted,
+                      size: SkyIslandTokens.textCaption,
+                    ),
+                  ),
+                ),
+              ],
+              const SizedBox(width: SkyIslandTokens.spaceXxs),
+              Icon(
+                Icons.keyboard_arrow_up_rounded,
+                size: SkyIslandTokens.iconSizeLg,
+                color: crownAccent.withValues(
+                  alpha: SkyIslandTokens.alphaActiveLabel,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    final cachedCrown = RepaintBoundary(child: crownInner);
+    Widget transformCrown(double rawBloom, Widget child) {
+      final t = disableAnimations ? 1.0 : rawBloom.clamp(0.0, 1.0);
+      final Matrix4 matrix;
+      if (t >= 0.999) {
+        matrix = Matrix4.identity();
+      } else {
+        final crownDx = lerpDouble(widget.originOffset.dx, 0.0, t)!;
+        final crownDy = lerpDouble(widget.originOffset.dy, 0.0, t)!;
+        final scaleX = lerpDouble(
+          SkyIslandTokens.crownRestWidth / SkyIslandTokens.crownExpandedWidth,
+          1.0,
+          t,
+        )!;
+        matrix = Matrix4.identity()
+          ..translateByDouble(crownDx, crownDy, 0.0, 1.0)
+          ..scaleByDouble(scaleX, 1.0, 1.0, 1.0);
+      }
+      return Transform(
+        alignment: Alignment.center,
+        transform: matrix,
+        child: child,
+      );
+    }
+
+    final anim = widget.bloomAnimation;
+    if (anim == null || disableAnimations) {
+      return Center(child: transformCrown(widget.bloomProgress, cachedCrown));
+    }
+    return Center(
+      child: AnimatedBuilder(
+        animation: anim,
+        child: cachedCrown,
+        builder: (context, c) => transformCrown(anim.value, c!),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = SkyIslandPalette.of(context);
     final disableAnimations = MediaQuery.disableAnimationsOf(context);
-    final t = disableAnimations ? 1.0 : widget.bloomProgress.clamp(0.0, 1.0);
     final crownAccent = widget.crownAccent ?? palette.settingsAccent;
-    final crownDx = lerpDouble(widget.originOffset.dx, 0.0, t)!;
-    final crownDy = lerpDouble(widget.originOffset.dy, 0.0, t)!;
-    final crownW = lerpDouble(
-      SkyIslandTokens.crownRestWidth,
-      SkyIslandTokens.crownExpandedWidth,
-      t,
-    )!;
     const shift = SkyIslandTokens.coFieldRecoilShiftPx;
-    final buoysReceding = _activeId != null;
+    final focusHidden = widget.engagedItemId != null;
+    final buoysReceding = !focusHidden && _activeId != null;
+    final buoysTargetOpacity = focusHidden
+        ? 0.0
+        : (buoysReceding ? SkyIslandTokens.alphaTetherRest : 1.0);
+    final buoyBackingAlpha = palette.isDark
+        ? SkyIslandTokens.buoyBackingAlphaDark
+        : SkyIslandTokens.buoyBackingAlphaLight;
 
     return Column(
       key: const ValueKey<String>('sky-settings-constellation'),
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Center(
-          child: Transform.translate(
-            offset: Offset(crownDx, crownDy),
-            child: Semantics(
-              button: true,
-              label: 'Collapse ${widget.crownTitle}',
-              child: GestureDetector(
-                key: const ValueKey<String>('sky-constellation-crown-collapse'),
-                behavior: HitTestBehavior.opaque,
-                onTap: () {
-                  unawaited(HapticFeedback.selectionClick());
-                  widget.onCollapse();
-                },
-                onVerticalDragEnd: (details) {
-                  if ((details.primaryVelocity ?? 0.0) < -180.0) {
-                    unawaited(HapticFeedback.selectionClick());
-                    widget.onCollapse();
-                  }
-                },
-                child: SkyIslandSurface(
-                  width: crownW,
-                  height: SkyIslandTokens.crownRestHeight,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: SkyIslandTokens.spaceMd,
-                  ),
-                  accentColor: crownAccent,
-                  altitude: SkyIslandAltitude.ephemeralFocus,
-                  radius: SkyIslandTokens.radiusPocket,
-                  rimStrength: SkyIslandTokens.rimStrengthHero,
-                  skylightTint: SkyIslandTokens.skylightTintHero,
-                  opacity: SkyIslandTokens.surfaceOpacityHero,
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Container(
-                        width: SkyIslandTokens.statusDotMd,
-                        height: SkyIslandTokens.statusDotMd,
-                        decoration: BoxDecoration(
-                          color: crownAccent,
-                          borderRadius: BorderRadius.circular(
-                            SkyIslandTokens.radiusMicroDot,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: SkyIslandTokens.spaceXs),
-                      Flexible(
-                        child: Text(
-                          widget.crownTitle,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: SkyIslandTokens.monoStyle(
-                            palette.inkPrimary,
-                            size: SkyIslandTokens.textLabel,
-                            weight: FontWeight.w600,
-                            letterSpacing: SkyIslandTokens.letterSpacingKicker,
-                          ),
-                        ),
-                      ),
-                      if (widget.crownBadge != null &&
-                          widget.crownBadge!.isNotEmpty) ...[
-                        const SizedBox(width: SkyIslandTokens.spaceXs),
-                        Flexible(
-                          child: Text(
-                            widget.crownBadge!,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: SkyIslandTokens.monoStyle(
-                              palette.inkMuted,
-                              size: SkyIslandTokens.textCaption,
-                            ),
-                          ),
-                        ),
-                      ],
-                      const SizedBox(width: SkyIslandTokens.spaceXxs),
-                      Icon(
-                        Icons.keyboard_arrow_up_rounded,
-                        size: SkyIslandTokens.iconSizeLg,
-                        color: crownAccent.withValues(
-                          alpha: SkyIslandTokens.alphaActiveLabel,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
+        _buildCrown(palette, crownAccent, disableAnimations),
         for (var i = 0; i < widget.heroItems.length; i++) ...[
           const SizedBox(height: SkyIslandTokens.clusterVerticalGap),
           Padding(
@@ -298,8 +388,10 @@ final class _SkyIslandSettingsConstellationState
             ),
             child: _wrapCoFieldSlot(
               id: widget.heroItems[i].id,
-              slotT: _stagger(0.04 + i * 0.04, 0.78),
-              bloomFrom: Offset(crownDx * 0.5, -SkyIslandTokens.crownRestHeight),
+              start: 0.04 + i * 0.04,
+              end: 0.78,
+              fromOffsetBuilder: (crownDx) =>
+                  Offset(crownDx * 0.5, -SkyIslandTokens.crownRestHeight),
               recoilShift: const Offset(0.0, -shift),
               disableAnimations: disableAnimations,
               child: widget.heroItems[i].child,
@@ -313,7 +405,6 @@ final class _SkyIslandSettingsConstellationState
               children: _buildStandardRowChildren(
                 row: widget.standardRows[r],
                 rowIndex: r,
-                crownDx: crownDx,
                 shift: shift,
                 disableAnimations: disableAnimations,
               ),
@@ -322,21 +413,44 @@ final class _SkyIslandSettingsConstellationState
         ],
         if (widget.buoys.isNotEmpty) ...[
           const SizedBox(height: SkyIslandTokens.spaceLg),
-          _wrapBloom(
-            slotT: _stagger(0.28, 1.0),
-            fromOffset: Offset(crownDx * 0.25, -SkyIslandTokens.standardHeight),
-            disableAnimations: disableAnimations,
-            child: AnimatedOpacity(
-              duration: disableAnimations
-                  ? Duration.zero
-                  : SkyIslandTokens.coFieldDuration,
-              opacity: buoysReceding ? SkyIslandTokens.alphaTetherRest : 1.0,
-              child: Wrap(
-                alignment: WrapAlignment.center,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: SkyIslandTokens.spaceMd,
-                runSpacing: SkyIslandTokens.spaceXxs,
-                children: _interleaveBuoys(palette),
+          IgnorePointer(
+            ignoring: focusHidden,
+            child: _wrapBloomSlot(
+              start: 0.28,
+              end: 1.0,
+              fromOffsetBuilder: (crownDx) =>
+                  Offset(crownDx * 0.25, -SkyIslandTokens.standardHeight),
+              targetOpacity: buoysTargetOpacity,
+              disableAnimations: disableAnimations,
+              child: Center(
+                child: DecoratedBox(
+                  key: const ValueKey<String>('sky-constellation-buoy-backing'),
+                  decoration: BoxDecoration(
+                    color: palette.surfaceBase.withValues(
+                      alpha: buoyBackingAlpha,
+                    ),
+                    borderRadius: BorderRadius.circular(
+                      SkyIslandTokens.radiusHero,
+                    ),
+                    border: Border.all(
+                      color: palette.hairline,
+                      width: SkyIslandTokens.strokeHairline,
+                    ),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: SkyIslandTokens.spaceSm,
+                      vertical: SkyIslandTokens.spaceXxs,
+                    ),
+                    child: Wrap(
+                      alignment: WrapAlignment.center,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: SkyIslandTokens.spaceSm,
+                      runSpacing: SkyIslandTokens.spaceXxs,
+                      children: _interleaveBuoys(palette),
+                    ),
+                  ),
+                ),
               ),
             ),
           ),
@@ -348,7 +462,6 @@ final class _SkyIslandSettingsConstellationState
   List<Widget> _buildStandardRowChildren({
     required List<SkyConstellationItem> row,
     required int rowIndex,
-    required double crownDx,
     required double shift,
     required bool disableAnimations,
   }) {
@@ -367,8 +480,9 @@ final class _SkyIslandSettingsConstellationState
         Expanded(
           child: _wrapCoFieldSlot(
             id: row[c].id,
-            slotT: _stagger(start, end),
-            bloomFrom: Offset(
+            start: start,
+            end: end,
+            fromOffsetBuilder: (crownDx) => Offset(
               -horizontalSign * SkyIslandTokens.spaceXl + crownDx * 0.35,
               -SkyIslandTokens.standardHeight * (rowIndex + 1),
             ),
