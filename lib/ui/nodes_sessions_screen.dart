@@ -22,6 +22,8 @@ import 'home/home_projects_overlay.dart';
 import 'home/home_session_feed_rows.dart';
 import 'home/home_session_models.dart';
 import 'home/home_settings_constellation.dart';
+import 'knowledge/knowledge_folder_sheet.dart';
+import 'knowledge/knowledge_home_filter_bar.dart';
 import 'pairing_screen.dart';
 import 'settings/settings_automation_cards.dart';
 import 'sheets/local_providers_sheet.dart';
@@ -100,6 +102,7 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen>
 
   String _searchQuery = '';
   String _selectedDeviceFilter = kHomeDeviceFilterAll;
+  KnowledgeHomeFilterState _knowledgeFilter = const KnowledgeHomeFilterState();
   HomeOmnibarTarget? _selectedTarget;
   Offset _settingsOriginOffset = Offset.zero;
   bool _omnibarFocused = false;
@@ -139,6 +142,7 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen>
     _homeListenable = Listenable.merge(<Listenable>[
       widget.controller.nodesListenable,
       widget.controller.settingsListenable,
+      widget.controller.knowledgeService,
       widget.controller.selfUpdater,
     ]);
     _overlayRecedeListenable = Listenable.merge(<Listenable>[
@@ -168,6 +172,7 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen>
       _homeListenable = Listenable.merge(<Listenable>[
         widget.controller.nodesListenable,
         widget.controller.settingsListenable,
+        widget.controller.knowledgeService,
         widget.controller.selfUpdater,
       ]);
       widget.controller.settingsListenable.addListener(
@@ -287,10 +292,16 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen>
         ? _selectedDeviceFilter
         : kHomeDeviceFilterAll;
     final queryLower = _searchQuery.trim().toLowerCase();
+    final knowledgeService = _controller.knowledgeService;
+    final aliasResolver = knowledgeService.engine.aliasResolver;
+    final allowCrossNodeInRoom =
+        _knowledgeFilter.viewMode == KnowledgeHomeViewMode.topics ||
+        _knowledgeFilter.hasTagFilter;
 
-    final visibleItems = canonicalItems
+    final baseItems = canonicalItems
         .where((item) {
           if (isRoomMode &&
+              !allowCrossNodeInRoom &&
               effectiveDeviceFilter == kHomeDeviceFilterAll &&
               queryLower.isEmpty) {
             if (!item.isLocal && !item.isPinned) return false;
@@ -299,15 +310,40 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen>
               item.node.nodeId != effectiveDeviceFilter) {
             return false;
           }
-          return _matchesQuery(item, queryLower);
+          return _matchesQuery(item, queryLower, aliasResolver: aliasResolver);
         })
+        .toList(growable: false);
+
+    var inboxCount = 0;
+    final folderSessionCounts = <String, int>{};
+    for (final item in baseItems) {
+      final fid = item.knowledgeOverlay?.folderId?.trim();
+      if (fid == null || fid.isEmpty) {
+        inboxCount++;
+      } else {
+        folderSessionCounts[fid] = (folderSessionCounts[fid] ?? 0) + 1;
+      }
+    }
+
+    final now = DateTime.now();
+    final visibleItems = baseItems
+        .where(
+          (item) => matchesKnowledgeHomeFilter(
+            filter: _knowledgeFilter,
+            updatedAt: item.updatedAt,
+            overlay: item.knowledgeOverlay,
+            aliasResolver: aliasResolver,
+            now: now,
+          ),
+        )
         .toList(growable: false);
 
     final hiddenRemoteCount =
         (isRoomMode &&
+            !allowCrossNodeInRoom &&
             effectiveDeviceFilter == kHomeDeviceFilterAll &&
             queryLower.isEmpty)
-        ? canonicalItems.length - visibleItems.length
+        ? canonicalItems.length - baseItems.length
         : 0;
 
     final aliveItems = visibleItems
@@ -417,6 +453,10 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen>
                       queryLower: queryLower,
                       hasActiveDeviceFilter:
                           effectiveDeviceFilter != kHomeDeviceFilterAll,
+                      hasActiveKnowledgeFilter:
+                          _knowledgeFilter.hasNarrowingFilter,
+                      inboxCount: inboxCount,
+                      folderSessionCounts: folderSessionCounts,
                       hiddenRemoteCount: hiddenRemoteCount,
                       topClearance: topClearance,
                     ),

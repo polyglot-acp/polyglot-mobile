@@ -52,6 +52,21 @@ extension _NodesSessionsScreenFeed on _NodesSessionsScreenState {
     final branch = session.worktreeBranch?.trim();
     final branchLabel = (branch != null && branch.isNotEmpty) ? branch : null;
 
+    final knowledgeService = _controller.knowledgeService;
+    final overlay = knowledgeService.findOverlayForSessionId(
+      session.id,
+      preferredNodeId: node.nodeId,
+    );
+    final folder =
+        (overlay?.folderId != null && overlay!.folderId!.trim().isNotEmpty)
+        ? knowledgeService.getFolder(overlay.folderId!)
+        : null;
+    final digestSummary = overlay?.digestSummary?.trim();
+    final knowledgeTagLabels = (overlay?.topicTags ?? const <String>[])
+        .map((id) => displayKnowledgeTagName(knowledgeService, id))
+        .where((name) => name.isNotEmpty)
+        .toList(growable: false);
+
     return HomeSessionItem(
       node: node,
       session: session,
@@ -66,14 +81,43 @@ extension _NodesSessionsScreenFeed on _NodesSessionsScreenState {
       modelLabel: modelLabel,
       workspaceLabel: workspaceLabel,
       branchLabel: branchLabel,
+      knowledgeOverlay: overlay,
+      digestSummary: (digestSummary != null && digestSummary.isNotEmpty)
+          ? digestSummary
+          : null,
+      knowledgeFolderName: folder?.name,
+      knowledgeFolderScope: folder?.policy.scope,
+      knowledgeTagLabels: knowledgeTagLabels,
+      isKnowledgePinned: overlay?.userPinned ?? false,
     );
   }
 
-  bool _matchesQuery(HomeSessionItem item, String queryLower) {
+  bool _matchesQuery(
+    HomeSessionItem item,
+    String queryLower, {
+    required AliasResolver aliasResolver,
+  }) {
     if (queryLower.isEmpty) return true;
     if (item.title.toLowerCase().contains(queryLower)) return true;
     if (item.node.name.toLowerCase().contains(queryLower)) return true;
     if ((item.excerpt ?? '').toLowerCase().contains(queryLower)) return true;
+    if ((item.digestSummary ?? '').toLowerCase().contains(queryLower)) {
+      return true;
+    }
+    if ((item.knowledgeFolderName ?? '').toLowerCase().contains(queryLower)) {
+      return true;
+    }
+    if (item.knowledgeTagLabels.any(
+      (t) => t.toLowerCase().contains(queryLower),
+    )) {
+      return true;
+    }
+    final canonicalQueryTag = aliasResolver.resolveToCanonicalTagId(queryLower);
+    if (canonicalQueryTag.isNotEmpty &&
+        (item.knowledgeOverlay?.topicTags.contains(canonicalQueryTag) ??
+            false)) {
+      return true;
+    }
     if ((item.modelLabel ?? '').toLowerCase().contains(queryLower)) return true;
     if ((item.workspaceLabel ?? '').toLowerCase().contains(queryLower)) {
       return true;
@@ -103,6 +147,9 @@ extension _NodesSessionsScreenFeed on _NodesSessionsScreenState {
     required bool isConnectionError,
     required String queryLower,
     required bool hasActiveDeviceFilter,
+    required bool hasActiveKnowledgeFilter,
+    required int inboxCount,
+    required Map<String, int> folderSessionCounts,
     required int hiddenRemoteCount,
     required double topClearance,
   }) {
@@ -130,6 +177,16 @@ extension _NodesSessionsScreenFeed on _NodesSessionsScreenState {
                 !isLocalOnly &&
                 connState != HubRelayConnectionState.connected)
               _buildConnectionBanner(context, surface),
+            KnowledgeHomeFilterBar(
+              knowledgeService: _controller.knowledgeService,
+              filter: _knowledgeFilter,
+              onFilterChanged: (next) =>
+                  _updateState(() => _knowledgeFilter = next),
+              surface: surface,
+              isRoomMode: isRoomMode,
+              inboxCount: inboxCount,
+              folderSessionCounts: folderSessionCounts,
+            ),
             if (aliveItems.isEmpty && editorialItems.isEmpty)
               _buildEmptyBody(
                 context,
@@ -142,6 +199,7 @@ extension _NodesSessionsScreenFeed on _NodesSessionsScreenState {
                 isConnectionError: isConnectionError,
                 isSearching: queryLower.isNotEmpty,
                 hasActiveDeviceFilter: hasActiveDeviceFilter,
+                hasActiveKnowledgeFilter: hasActiveKnowledgeFilter,
                 hiddenRemoteCount: hiddenRemoteCount,
               )
             else ...[
@@ -231,21 +289,21 @@ extension _NodesSessionsScreenFeed on _NodesSessionsScreenState {
   }) {
     if (items.isEmpty) return const <Widget>[];
     final now = DateTime.now();
-    final grouped = <HomeTemporalBucket, List<HomeSessionItem>>{};
+    final grouped = <KnowledgeTimeBucket, List<HomeSessionItem>>{};
     for (final item in items) {
-      final bucket = classifyHomeTemporalBucket(item.updatedAt, now: now);
+      final bucket = classifyKnowledgeTimeBucket(item.updatedAt, now: now);
       grouped.putIfAbsent(bucket, () => <HomeSessionItem>[]).add(item);
     }
 
     final widgets = <Widget>[];
-    for (final bucket in HomeTemporalBucket.values) {
+    for (final bucket in KnowledgeTimeBucket.values) {
       final bucketItems = grouped[bucket];
       if (bucketItems == null || bucketItems.isEmpty) continue;
       if (widgets.isNotEmpty) {
         widgets.add(const SizedBox(height: 12));
       }
       widgets.add(
-        HomeTemporalChapterHeader(bucket: bucket, surface: surface),
+        _buildKnowledgeTimeChapterHeader(bucket: bucket, surface: surface),
       );
       for (var i = 0; i < bucketItems.length; i++) {
         final item = bucketItems[i];
@@ -276,6 +334,37 @@ extension _NodesSessionsScreenFeed on _NodesSessionsScreenState {
       }
     }
     return widgets;
+  }
+
+  Widget _buildKnowledgeTimeChapterHeader({
+    required KnowledgeTimeBucket bucket,
+    required PolyglotSurfaceTheme surface,
+  }) {
+    final label = labelForKnowledgeTimeBucket(bucket);
+    return Padding(
+      key: ValueKey<String>('home-temporal-header-${bucket.name}'),
+      padding: const EdgeInsets.fromLTRB(2, 10, 2, 6),
+      child: Row(
+        children: [
+          Text(
+            label,
+            style: SkyIslandTokens.monoStyle(
+              surface.inkMuted,
+              size: SkyIslandTokens.textMicro,
+              weight: FontWeight.w600,
+              letterSpacing: SkyIslandTokens.letterSpacingArmed,
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Container(
+              height: 0.5,
+              color: surface.hairlineBorder.withValues(alpha: 0.42),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _buildQuietRemoteCue(
@@ -397,10 +486,42 @@ extension _NodesSessionsScreenFeed on _NodesSessionsScreenState {
     required bool isConnectionError,
     required bool isSearching,
     required bool hasActiveDeviceFilter,
+    required bool hasActiveKnowledgeFilter,
     required int hiddenRemoteCount,
   }) {
     final colors = context.colors;
     final accent = isRoomMode ? roomStyle.accentWarm : colors.accentPrimary;
+
+    if (hasActiveKnowledgeFilter) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 40),
+        child: Column(
+          children: [
+            Icon(Icons.folder_open_rounded, size: 34, color: surface.inkMuted),
+            const SizedBox(height: 10),
+            Text(
+              'No conversations match this filter',
+              textAlign: TextAlign.center,
+              style: PolyglotTypography.uiLabel(
+                surface.inkPrimary,
+                size: 15,
+                weight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 10),
+            OutlinedButton(
+              key: const ValueKey<String>('home-empty-clear-knowledge-filter'),
+              onPressed: () => _updateState(
+                () => _knowledgeFilter = KnowledgeHomeFilterState(
+                  viewMode: _knowledgeFilter.viewMode,
+                ),
+              ),
+              child: const Text('Show all sessions'),
+            ),
+          ],
+        ),
+      );
+    }
 
     if (isSearching) {
       return Padding(

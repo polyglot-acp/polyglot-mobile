@@ -16,6 +16,7 @@ import '../state/pda_voice_audio_bridge.dart';
 import '../state/pda_voice_models.dart';
 import '../state/pda_voice_stt.dart';
 import '../state/quoted_prompt_parser.dart';
+import 'knowledge/session_curation_pill.dart';
 import 'sheets/branch_fanout_sheet.dart';
 import 'sheets/switch_provider_sheet.dart';
 import 'sky_islands/sky_island_arc_dial.dart';
@@ -645,7 +646,7 @@ final class _ChatScreenState extends State<ChatScreen>
                               reverse: true,
                             padding: EdgeInsets.fromLTRB(
                               14,
-                              topClearance,
+                              topClearance + (overlaysAllowed ? 32.0 : 0.0),
                               14,
                               bottomClearance,
                             ),
@@ -785,61 +786,22 @@ final class _ChatScreenState extends State<ChatScreen>
                     surface: surface,
                     bottomClearance: bottomClearance,
                   ),
-                // Layer 3 (Altitude 1): Spatial Adaptive Top Arc Header.
-                Positioned(
-                  left: 0,
-                  right: 0,
-                  top: 0,
-                  child: ListenableBuilder(
-                    listenable: _headerCrownListenable,
-                    builder: (context, _) {
-                      final settingsPreviewSummary =
-                          _buildSettingsPreviewSummary(
-                            mirror,
-                            fallbackSpeakerLabel: fallbackSpeakerLabel,
-                          );
-                      return ChatFloatingHeader(
-                        surface: surface,
-                        isRoomMode: isRoomMode,
-                        isSettingsOpen:
-                            overlaysAllowed && _settingsOpenNotifier.value,
-                        title: title,
-                        badgeText: _crownAlertBadgeText(resolvedStatus),
-                        settingsPreviewSummary: settingsPreviewSummary,
-                        statusDotColor: isRoomMode ? roomDotColor : statusColor,
-                        statusPulsing:
-                            resolvedStatus.isActive ||
-                            resolvedStatus.isSyncing ||
-                            resolvedStatus.phase == PdaRunPhase.needsApproval,
-                        statusAttention: resolvedStatus.isAttention,
-                        onModeChanged: (mode) => unawaited(
-                          widget.controller.setUiMode(
-                            mode == SkyIslandMode.room ? 'room' : 'studio',
-                          ),
-                        ),
-                        onOpenSettings: (originOffset) {
-                          FocusScope.of(context).unfocus();
-                          workspaceStage?.collapseOverlays();
-                          if (pendingApprovals.isNotEmpty) {
-                            _settingsOpenNotifier.value = false;
-                            _fleetDrawerOpenNotifier.value = false;
-                            return;
-                          }
-                          _settingsOriginOffset = originOffset;
-                          _fleetDrawerOpenNotifier.value = false;
-                          _settingsOpenNotifier.value =
-                              !_settingsOpenNotifier.value;
-                        },
-                        onPreviewChanged: (preview) {
-                          if (!mounted) return;
-                          final shouldRecede = preview.canvasDepthT > 0.15;
-                          if (_arcRecedeCanvas.value != shouldRecede) {
-                            _arcRecedeCanvas.value = shouldRecede;
-                          }
-                        },
-                      );
-                    },
-                  ),
+                // Layer 3 (Altitude 1): Spatial Adaptive Top Arc Header +
+                // compact non-chat Session Curation Pill below the crown.
+                ..._buildHeaderAndCurationLayers(
+                  context,
+                  mirror: mirror,
+                  surface: surface,
+                  isRoomMode: isRoomMode,
+                  overlaysAllowed: overlaysAllowed,
+                  topClearance: topClearance,
+                  title: title,
+                  resolvedStatus: resolvedStatus,
+                  roomDotColor: roomDotColor,
+                  statusColor: statusColor,
+                  fallbackSpeakerLabel: fallbackSpeakerLabel,
+                  pendingApprovals: pendingApprovals,
+                  workspaceStage: workspaceStage,
                 ),
                 // Layer 4 (Altitude 1): Solo Translucent Sky Island Composer.
                 Positioned(

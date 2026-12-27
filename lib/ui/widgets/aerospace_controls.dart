@@ -80,12 +80,16 @@ final class AerospacePillOption extends StatelessWidget {
                     Icon(Icons.check_rounded, size: 14, color: activeColor),
                     const SizedBox(width: 5),
                   ],
-                  Text(
-                    label,
-                    style: PolyglotTypography.uiLabel(
-                      selected ? colors.textPrimary : colors.textSecondary,
-                      size: 12.5,
-                      weight: selected ? FontWeight.w600 : FontWeight.w500,
+                  Flexible(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: PolyglotTypography.uiLabel(
+                        selected ? colors.textPrimary : colors.textSecondary,
+                        size: 12.5,
+                        weight: selected ? FontWeight.w600 : FontWeight.w500,
+                      ),
                     ),
                   ),
                 ],
