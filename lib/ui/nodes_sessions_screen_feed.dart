@@ -131,7 +131,100 @@ extension _NodesSessionsScreenFeed on _NodesSessionsScreenState {
     return false;
   }
 
-  Widget _buildScrollableFeed(
+  Widget _buildPeerWorldPager(
+    BuildContext context, {
+    required PolyglotSurfaceTheme surface,
+    required RoomStyle roomStyle,
+    required bool isRoomMode,
+    required HubNodeInfo? localNode,
+    required List<HomeSessionItem> aliveItems,
+    required List<HomeSessionItem> editorialItems,
+    required List<KnowledgeCard> knowledgeCards,
+    required bool isLocalOnly,
+    required HubRelayConnectionState connState,
+    required bool isConnecting,
+    required bool isOffline,
+    required bool isConnectionError,
+    required String queryLower,
+    required bool hasActiveDeviceFilter,
+    required bool hasActiveKnowledgeFilter,
+    required int hiddenRemoteCount,
+    required double topClearance,
+  }) {
+    final stageLock = _workspaceStage?.scrollLockedListenable;
+    final pagerListenables = <Listenable>[
+      _omnibarDockHeightNotifier,
+      _peelLiftLockedNotifier,
+      ?stageLock,
+    ];
+
+    return ListenableBuilder(
+      listenable: Listenable.merge(pagerListenables),
+      builder: (context, _) {
+        final locked =
+            (stageLock?.value ?? false) || _peelLiftLockedNotifier.value;
+        final dockHeight = _omnibarDockHeightNotifier.value;
+        final scrollPhysics = locked
+            ? const NeverScrollableScrollPhysics()
+            : const AlwaysScrollableScrollPhysics();
+        final pagePhysics = locked
+            ? const NeverScrollableScrollPhysics()
+            : const PageScrollPhysics();
+
+        return PageView(
+          key: const ValueKey<String>('home-world-pager'),
+          controller: _worldPageController,
+          physics: pagePhysics,
+          onPageChanged: (index) {
+            final nextWorld = index == 0
+                ? HomeWorld.sessions
+                : HomeWorld.knowledge;
+            if (nextWorld != _activeWorld) {
+              unawaited(HapticFeedback.selectionClick());
+              _updateState(() => _activeWorld = nextWorld);
+              _pulseCrownMorph();
+            }
+          },
+          children: [
+            _buildSessionsWorldPage(
+              context,
+              surface: surface,
+              roomStyle: roomStyle,
+              isRoomMode: isRoomMode,
+              localNode: localNode,
+              aliveItems: aliveItems,
+              editorialItems: editorialItems,
+              isLocalOnly: isLocalOnly,
+              connState: connState,
+              isConnecting: isConnecting,
+              isOffline: isOffline,
+              isConnectionError: isConnectionError,
+              queryLower: queryLower,
+              hasActiveDeviceFilter: hasActiveDeviceFilter,
+              hasActiveKnowledgeFilter: hasActiveKnowledgeFilter,
+              hiddenRemoteCount: hiddenRemoteCount,
+              topClearance: topClearance,
+              dockHeight: dockHeight,
+              physics: scrollPhysics,
+            ),
+            _buildKnowledgeWorldPage(
+              context,
+              surface: surface,
+              roomStyle: roomStyle,
+              isRoomMode: isRoomMode,
+              cards: knowledgeCards,
+              hasActiveKnowledgeFilter: hasActiveKnowledgeFilter,
+              topClearance: topClearance,
+              dockHeight: dockHeight,
+              physics: scrollPhysics,
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildSessionsWorldPage(
     BuildContext context, {
     required PolyglotSurfaceTheme surface,
     required RoomStyle roomStyle,
@@ -147,110 +240,141 @@ extension _NodesSessionsScreenFeed on _NodesSessionsScreenState {
     required String queryLower,
     required bool hasActiveDeviceFilter,
     required bool hasActiveKnowledgeFilter,
-    required int inboxCount,
-    required Map<String, int> folderSessionCounts,
     required int hiddenRemoteCount,
     required double topClearance,
+    required double dockHeight,
+    required ScrollPhysics physics,
   }) {
     final colors = context.colors;
-    final listPhysics = _workspaceStage?.scrollLockedListenable;
-
-    Widget buildList(ScrollPhysics physics, double dockHeight) {
-      return RefreshIndicator(
-        color: isRoomMode ? roomStyle.accentWarm : colors.accentPrimary,
-        backgroundColor: surface.cardSurface,
-        edgeOffset: topClearance,
-        onRefresh: _handleRefresh,
-        child: ListView(
-          key: const ValueKey<String>('home-archipelago-list'),
-          controller: _scrollController,
-          physics: physics,
-          padding: EdgeInsets.fromLTRB(
-            16,
-            topClearance,
-            16,
-            dockHeight + 24.0,
-          ),
-          children: [
-            if (!isRoomMode &&
-                !isLocalOnly &&
-                connState != HubRelayConnectionState.connected)
-              _buildConnectionBanner(context, surface),
-            KnowledgeHomeFilterBar(
-              knowledgeService: _controller.knowledgeService,
-              filter: _knowledgeFilter,
-              onFilterChanged: (next) =>
-                  _updateState(() => _knowledgeFilter = next),
+    return RefreshIndicator(
+      color: isRoomMode ? roomStyle.accentWarm : colors.accentPrimary,
+      backgroundColor: surface.cardSurface,
+      edgeOffset: topClearance,
+      onRefresh: _handleRefresh,
+      child: ListView(
+        key: const ValueKey<String>('home-archipelago-list'),
+        controller: _scrollController,
+        physics: physics,
+        padding: EdgeInsets.fromLTRB(
+          16,
+          topClearance,
+          16,
+          dockHeight + 24.0,
+        ),
+        children: [
+          if (!isRoomMode &&
+              !isLocalOnly &&
+              connState != HubRelayConnectionState.connected)
+            _buildConnectionBanner(context, surface),
+          if (aliveItems.isEmpty && editorialItems.isEmpty)
+            _buildEmptyBody(
+              context,
               surface: surface,
+              roomStyle: roomStyle,
               isRoomMode: isRoomMode,
-              inboxCount: inboxCount,
-              folderSessionCounts: folderSessionCounts,
-              onOpenIndexLens: _openHomeKnowledgeIndexLens,
-              onConsolidationApplied: _knowledgeUi.showConsolidationFeedback,
-            ),
-            if (aliveItems.isEmpty && editorialItems.isEmpty)
-              _buildEmptyBody(
+              localNode: localNode,
+              isConnecting: isConnecting,
+              isOffline: isOffline,
+              isConnectionError: isConnectionError,
+              isSearching: queryLower.isNotEmpty,
+              hasActiveDeviceFilter: hasActiveDeviceFilter,
+              hasActiveKnowledgeFilter: hasActiveKnowledgeFilter,
+              hiddenRemoteCount: hiddenRemoteCount,
+            )
+          else ...[
+            // Alive Islands (Running / Needs-Approval / Pinned ONLY).
+            for (var i = 0; i < aliveItems.length; i++) ...[
+              if (i > 0) const SizedBox(height: 10),
+              _buildAliveRow(
                 context,
-                surface: surface,
-                roomStyle: roomStyle,
-                isRoomMode: isRoomMode,
-                localNode: localNode,
-                isConnecting: isConnecting,
-                isOffline: isOffline,
-                isConnectionError: isConnectionError,
-                isSearching: queryLower.isNotEmpty,
-                hasActiveDeviceFilter: hasActiveDeviceFilter,
-                hasActiveKnowledgeFilter: hasActiveKnowledgeFilter,
-                hiddenRemoteCount: hiddenRemoteCount,
-              )
-            else ...[
-              // Alive Islands (Running / Needs-Approval / Pinned ONLY).
-              for (var i = 0; i < aliveItems.length; i++) ...[
-                if (i > 0) const SizedBox(height: 10),
-                _buildAliveRow(
-                  context,
-                  item: aliveItems[i],
-                  surface: surface,
-                  isRoomMode: isRoomMode,
-                ),
-              ],
-              if (aliveItems.isNotEmpty && editorialItems.isNotEmpty)
-                const SizedBox(height: 8),
-              // Airy Editorial Temporal Directory (Today / Yesterday / Earlier).
-              ..._buildTemporalDirectory(
-                context,
-                items: editorialItems,
+                item: aliveItems[i],
                 surface: surface,
                 isRoomMode: isRoomMode,
               ),
-              if (isRoomMode && hiddenRemoteCount > 0)
-                _buildQuietRemoteCue(
-                  context,
-                  surface: surface,
-                  count: hiddenRemoteCount,
-                ),
             ],
-            if (isRoomMode && roomStyle.hasFooterDecoration)
-              RoomFooterMark(roomStyle: roomStyle),
+            if (aliveItems.isNotEmpty && editorialItems.isNotEmpty)
+              const SizedBox(height: 8),
+            // Airy Editorial Temporal Directory (Today / Yesterday / Earlier).
+            ..._buildTemporalDirectory(
+              context,
+              items: editorialItems,
+              surface: surface,
+              isRoomMode: isRoomMode,
+            ),
+            if (isRoomMode && hiddenRemoteCount > 0)
+              _buildQuietRemoteCue(
+                context,
+                surface: surface,
+                count: hiddenRemoteCount,
+              ),
           ],
-        ),
-      );
-    }
+          if (isRoomMode && roomStyle.hasFooterDecoration)
+            RoomFooterMark(roomStyle: roomStyle),
+        ],
+      ),
+    );
+  }
 
-    return ListenableBuilder(
-      listenable: Listenable.merge(<Listenable>[
-        _omnibarDockHeightNotifier,
-        ?listPhysics,
-      ]),
-      builder: (context, _) {
-        final locked = listPhysics?.value ?? false;
-        return buildList(
-          locked
-              ? const NeverScrollableScrollPhysics()
-              : const AlwaysScrollableScrollPhysics(),
-          _omnibarDockHeightNotifier.value,
-        );
+  Widget _buildKnowledgeWorldPage(
+    BuildContext context, {
+    required PolyglotSurfaceTheme surface,
+    required RoomStyle roomStyle,
+    required bool isRoomMode,
+    required List<KnowledgeCard> cards,
+    required bool hasActiveKnowledgeFilter,
+    required double topClearance,
+    required double dockHeight,
+    required ScrollPhysics physics,
+  }) {
+    final colors = context.colors;
+    return RefreshIndicator(
+      color: isRoomMode ? roomStyle.accentWarm : colors.accentPrimary,
+      backgroundColor: surface.cardSurface,
+      edgeOffset: topClearance,
+      onRefresh: () async {
+        await _controller.knowledgeService.syncWithAuthority();
       },
+      child: ListView(
+        key: const ValueKey<String>('home-knowledge-list'),
+        controller: _knowledgeScrollController,
+        physics: physics,
+        padding: EdgeInsets.fromLTRB(
+          16,
+          topClearance,
+          16,
+          dockHeight + 24.0,
+        ),
+        children: [
+          if (cards.isEmpty)
+            HomeKnowledgeEmptyBody(
+              surface: surface,
+              hasActiveFilters: hasActiveKnowledgeFilter,
+              searchQuery: _searchQuery,
+              onClearFilters:
+                  (hasActiveKnowledgeFilter || _searchQuery.trim().isNotEmpty)
+                  ? _handleClearAllHomeFilters
+                  : null,
+            )
+          else
+            for (var i = 0; i < cards.length; i++)
+              _wrapPeelableHomeKnowledgeCard(
+                card: cards[i],
+                surface: surface,
+                childBuilder: (context, canTriggerTap) =>
+                    HomeEditorialKnowledgeCardRow(
+                      card: cards[i],
+                      knowledgeService: _controller.knowledgeService,
+                      surface: surface,
+                      isRoomMode: isRoomMode,
+                      showDivider: i < cards.length - 1,
+                      canTriggerTap: canTriggerTap,
+                      onTap: () => _handleHomeInspectKnowledgeCard(cards[i].id),
+                    ),
+              ),
+          if (isRoomMode && roomStyle.hasFooterDecoration)
+            RoomFooterMark(roomStyle: roomStyle),
+        ],
+      ),
     );
   }
 

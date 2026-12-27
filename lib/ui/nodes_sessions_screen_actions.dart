@@ -98,6 +98,78 @@ extension _NodesSessionsScreenActions on _NodesSessionsScreenState {
     _searchModeNotifier.value = false;
   }
 
+  void _handleSelectFolderFilter(String? folderId) {
+    final clean = folderId?.trim();
+    final nextId = (clean == null || clean.isEmpty) ? null : clean;
+    if (_knowledgeFilter.selectedFolderId == nextId) return;
+    _updateState(
+      () => _knowledgeFilter = _knowledgeFilter.copyWith(
+        selectedFolderId: nextId,
+      ),
+    );
+    _pulseCrownMorph();
+  }
+
+  void _handleAddTagFilter(String rawTagOrId) {
+    final resolved = _controller.knowledgeService.engine.aliasResolver
+        .resolveToCanonicalTagId(rawTagOrId);
+    final canonicalId = resolved.isNotEmpty ? resolved : rawTagOrId.trim();
+    if (canonicalId.isEmpty) return;
+    _updateState(
+      () => _knowledgeFilter = _knowledgeFilter.withAddedTag(canonicalId),
+    );
+  }
+
+  void _handleRemoveTagFilter(String tagId) {
+    _updateState(
+      () => _knowledgeFilter = _knowledgeFilter.withRemovedTag(tagId),
+    );
+  }
+
+  void _handleClearTagFilters() {
+    if (!_knowledgeFilter.hasTagFilter) return;
+    _updateState(() => _knowledgeFilter = _knowledgeFilter.clearedTags());
+  }
+
+  void _handleClearAllHomeFilters() {
+    _searchController.clear();
+    _updateState(() {
+      _searchQuery = '';
+      _knowledgeFilter = const KnowledgeHomeFilterState();
+    });
+    _pulseCrownMorph();
+  }
+
+  void _handleOpenCreateFolderSheet() {
+    unawaited(
+      showKnowledgeFolderSheet(
+        context,
+        knowledgeService: _controller.knowledgeService,
+      ),
+    );
+  }
+
+  void _handleOpenEditFolderSheet(TopicFolder folder) {
+    unawaited(
+      showKnowledgeFolderSheet(
+        context,
+        knowledgeService: _controller.knowledgeService,
+        existingFolder: folder,
+      ),
+    );
+  }
+
+  void _handleOpenOrganizeSheet() {
+    unawaited(
+      showKnowledgeCompactionSheet(
+        context,
+        knowledgeService: _controller.knowledgeService,
+        callerFolderId: _homeKnowledgeCallerFolderId(),
+        onConsolidationApplied: _knowledgeUi.showConsolidationFeedback,
+      ),
+    );
+  }
+
   /// Preserves an unsent inline voice clip into [_stagedVoiceClip] so retries
   /// stay lossless, or deletes the temp `.m4a` cleanly if the screen already
   /// unmounted.

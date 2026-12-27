@@ -177,14 +177,86 @@ extension _NodesSessionsScreenWorkspace on _NodesSessionsScreenState {
             isInBlackHole: stage.isCardInSingularity(card.id),
             onPeelStart: stage.onPeelStart,
             onTapDetached: () => stage.onTapDetachedPlaceholder(card),
+            onLiftStateChanged: (lifted) {
+              if (_peelLiftLockedNotifier.value != lifted) {
+                _peelLiftLockedNotifier.value = lifted;
+              }
+            },
             onStationaryLongPress: canManage
                 ? () => _showSessionActions(context, item)
                 : null,
+            semanticsPeelLabel: 'Peel session reference',
             childBuilder: childBuilder,
           ),
         );
       },
     );
+  }
+
+  WorkspaceCardItem _workspaceCardForKnowledge(KnowledgeCard card) {
+    final folder =
+        (card.folderId != null && card.folderId!.trim().isNotEmpty)
+        ? _controller.knowledgeService.getFolder(card.folderId!.trim())
+        : null;
+    final firstAnchor = card.anchors.isNotEmpty ? card.anchors.first : null;
+    final sessionTitle = firstAnchor != null
+        ? _resolveHomeSessionTitle(firstAnchor.nodeId, firstAnchor.sessionId)
+        : null;
+    return WorkspaceCardItem.fromKnowledgeCard(
+      card,
+      folderName: folder?.name,
+      sessionTitle: sessionTitle,
+    );
+  }
+
+  Widget _wrapPeelableHomeKnowledgeCard({
+    required KnowledgeCard card,
+    required PolyglotSurfaceTheme surface,
+    required Widget Function(
+      BuildContext context,
+      bool Function() canTriggerTap,
+    )
+    childBuilder,
+  }) {
+    final stage = _workspaceStage;
+    if (stage == null) {
+      return Builder(builder: (ctx) => childBuilder(ctx, () => true));
+    }
+    final workspaceCard = _workspaceCardForKnowledge(card);
+    return ValueListenableBuilder<int>(
+      valueListenable: stage.membershipListenable,
+      builder: (context, _, _) {
+        return KeyedSubtree(
+          key: stage.slotKeyForCard(workspaceCard.id),
+          child: HomePeelableSessionWrapper(
+            cardItem: workspaceCard,
+            surface: surface,
+            isFloating: stage.isCardFloating(workspaceCard.id),
+            isInBlackHole: stage.isCardInSingularity(workspaceCard.id),
+            onPeelStart: stage.onPeelStart,
+            onTapDetached: () => stage.onTapDetachedPlaceholder(workspaceCard),
+            onLiftStateChanged: (lifted) {
+              if (_peelLiftLockedNotifier.value != lifted) {
+                _peelLiftLockedNotifier.value = lifted;
+              }
+            },
+            semanticsPeelLabel: 'Peel knowledge note',
+            childBuilder: childBuilder,
+          ),
+        );
+      },
+    );
+  }
+
+  void _handleHomeFloatKnowledgeCard(KnowledgeCard card) {
+    final stage = _workspaceStage;
+    if (stage == null) return;
+    final workspaceCard = _workspaceCardForKnowledge(card);
+    final box = _stackKey.currentContext?.findRenderObject() as RenderBox?;
+    final origin = box != null && box.hasSize
+        ? box.localToGlobal(Offset(box.size.width * 0.5, box.size.height * 0.36))
+        : const Offset(180.0, 260.0);
+    stage.onPeelStart(workspaceCard, origin, -1);
   }
 
   Widget? _buildHomeSingularitySlot({
@@ -256,23 +328,6 @@ extension _NodesSessionsScreenWorkspace on _NodesSessionsScreenState {
     }
   }
 
-  void _openHomeKnowledgeIndexLens() {
-    _workspaceStage?.collapseOverlays();
-    _targetConstellationOpenNotifier.value = false;
-    _settingsOpenNotifier.value = false;
-    _projectsOpenNotifier.value = false;
-    unawaited(
-      showKnowledgeIndexLensSheet(
-        context,
-        knowledgeService: _controller.knowledgeService,
-        callerFolderId: _homeKnowledgeCallerFolderId(),
-        sessionTitleResolver: _resolveHomeSessionTitle,
-        onJumpToAnchor: _handleHomeJumpToAnchor,
-        onTearOffToFloatingIsland: _knowledgeUi.floatingCards.floatCard,
-      ),
-    );
-  }
-
   void _handleHomeInspectKnowledgeCard(String cardId) {
     unawaited(
       showKnowledgeCardSheet(
@@ -282,7 +337,7 @@ extension _NodesSessionsScreenWorkspace on _NodesSessionsScreenState {
         callerFolderId: _homeKnowledgeCallerFolderId(),
         sessionTitleResolver: _resolveHomeSessionTitle,
         onJumpToAnchor: _handleHomeJumpToAnchor,
-        onTearOffToFloatingIsland: _knowledgeUi.floatingCards.floatCard,
+        onTearOffToFloatingIsland: _handleHomeFloatKnowledgeCard,
       ),
     );
   }
@@ -332,30 +387,6 @@ extension _NodesSessionsScreenWorkspace on _NodesSessionsScreenState {
                   : null,
             );
           },
-        ),
-      ),
-    );
-  }
-
-  Widget _buildHomeKnowledgeFloatingOverlay({
-    required PolyglotSurfaceTheme surface,
-    required Size stageSize,
-    required double topClearance,
-  }) {
-    return Positioned.fill(
-      child: ValueListenableBuilder<double>(
-        valueListenable: _omnibarDockHeightNotifier,
-        builder: (context, dockHeight, _) => KnowledgeFloatingIslandOverlay(
-          controller: _knowledgeUi.floatingCards,
-          knowledgeService: _controller.knowledgeService,
-          surface: surface,
-          stageSize: stageSize,
-          topClearance: topClearance + 24.0,
-          bottomClearance: dockHeight + 8.0,
-          callerFolderId: _homeKnowledgeCallerFolderId(),
-          sessionTitleResolver: _resolveHomeSessionTitle,
-          onInspectCard: (card) => _handleHomeInspectKnowledgeCard(card.id),
-          onJumpToAnchor: _handleHomeJumpToAnchor,
         ),
       ),
     );

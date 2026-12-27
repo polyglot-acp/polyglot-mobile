@@ -19,6 +19,7 @@ import '../widgets/liquid_spring_physics.dart';
 import '../widgets/polyglot_surface_theme.dart';
 import '../widgets/room_style.dart';
 import 'home_omnibar_solver.dart';
+import 'home_omnibar_tag_strip.dart';
 import 'home_session_models.dart';
 import 'home_target_constellation.dart';
 
@@ -80,6 +81,11 @@ final class HomeOmnibar extends StatefulWidget {
     this.stagedVoiceClip,
     this.onToggleStagedVoicePlay,
     this.onRemoveStagedVoiceClip,
+    this.activeWorld = HomeWorld.sessions,
+    this.availableTags = const <TagEntry>[],
+    this.tagAliases = const <TagAlias>[],
+    this.activeTagIds = const <String>[],
+    this.onSelectTagFilter,
     this.isDropTargetArmed = false,
     this.swallowPulseEpoch,
     this.singularitySlot,
@@ -122,6 +128,11 @@ final class HomeOmnibar extends StatefulWidget {
   final PdaStagedVoiceClip? stagedVoiceClip;
   final VoidCallback? onToggleStagedVoicePlay;
   final VoidCallback? onRemoveStagedVoiceClip;
+  final HomeWorld activeWorld;
+  final List<TagEntry> availableTags;
+  final List<TagAlias> tagAliases;
+  final List<String> activeTagIds;
+  final ValueChanged<String>? onSelectTagFilter;
   final bool isDropTargetArmed;
   final int? swallowPulseEpoch;
   final Widget? singularitySlot;
@@ -148,6 +159,7 @@ final class HomeOmnibarState extends State<HomeOmnibar>
       SoloComposerHandsFreeAction.none;
   bool _downStartedOnRim = false;
   bool _hasTextDraft = false;
+  String? _activeHashQuery;
   bool _thresholdHapticFired = false;
   Offset _reboundFrom = Offset.zero;
   int _reboundSeq = 0;
@@ -170,11 +182,47 @@ final class HomeOmnibarState extends State<HomeOmnibar>
   bool get _hasSendableContent =>
       _hasTextDraft || widget.stagedVoiceClip != null;
 
+  String? _computeActiveHashQuery() {
+    final activeText = widget.isSearchMode
+        ? widget.searchController.text
+        : widget.textController.text;
+    return extractTrailingHashQuery(activeText);
+  }
+
   void _onTextChanged() {
-    final next = widget.textController.text.trim().isNotEmpty;
-    if (next != _hasTextDraft) {
-      setState(() => _hasTextDraft = next);
+    final nextDraft = widget.textController.text.trim().isNotEmpty;
+    final nextHash = _computeActiveHashQuery();
+    if (nextDraft != _hasTextDraft || nextHash != _activeHashQuery) {
+      setState(() {
+        _hasTextDraft = nextDraft;
+        _activeHashQuery = nextHash;
+      });
     }
+  }
+
+  void _onSearchTextChanged() {
+    final nextHash = _computeActiveHashQuery();
+    if (nextHash != _activeHashQuery) {
+      setState(() => _activeHashQuery = nextHash);
+    }
+  }
+
+  void _handleTagSuggestionTap(TagEntry tag) {
+    final activeCtrl = widget.isSearchMode
+        ? widget.searchController
+        : widget.textController;
+    final currentText = activeCtrl.text;
+    final cleaned = stripTrailingHashToken(currentText);
+    if (cleaned != currentText) {
+      activeCtrl.value = TextEditingValue(
+        text: cleaned,
+        selection: TextSelection.collapsed(offset: cleaned.length),
+      );
+      if (widget.isSearchMode) {
+        widget.onSearchChanged(cleaned);
+      }
+    }
+    widget.onSelectTagFilter?.call(tag.id);
   }
 
   @override
@@ -182,7 +230,9 @@ final class HomeOmnibarState extends State<HomeOmnibar>
     super.initState();
     _reboundController = AnimationController.unbounded(vsync: this, value: 0.0);
     _hasTextDraft = widget.textController.text.trim().isNotEmpty;
+    _activeHashQuery = _computeActiveHashQuery();
     widget.textController.addListener(_onTextChanged);
+    widget.searchController.addListener(_onSearchTextChanged);
   }
 
   @override
@@ -203,6 +253,13 @@ final class HomeOmnibarState extends State<HomeOmnibar>
       oldWidget.textController.removeListener(_onTextChanged);
       _hasTextDraft = widget.textController.text.trim().isNotEmpty;
       widget.textController.addListener(_onTextChanged);
+    }
+    if (!identical(oldWidget.searchController, widget.searchController)) {
+      oldWidget.searchController.removeListener(_onSearchTextChanged);
+      widget.searchController.addListener(_onSearchTextChanged);
+    }
+    if (oldWidget.isSearchMode != widget.isSearchMode) {
+      _activeHashQuery = _computeActiveHashQuery();
     }
     final voiceEndedExternally =
         ((oldWidget.voiceSnapshot.isRecording || oldWidget.isVoiceStarting) &&
@@ -241,6 +298,7 @@ final class HomeOmnibarState extends State<HomeOmnibar>
   void dispose() {
     _voiceHoldTimer?.cancel();
     widget.textController.removeListener(_onTextChanged);
+    widget.searchController.removeListener(_onSearchTextChanged);
     _textScrollController.dispose();
     _poseNotifier.dispose();
     _reboundController.dispose();
@@ -341,6 +399,21 @@ final class HomeOmnibarState extends State<HomeOmnibar>
             activeAccent: activeAccent,
           );
 
+    final showTagSuggestions =
+        !isRecording &&
+        !widget.isTargetConstellationOpen &&
+        widget.onSelectTagFilter != null &&
+        widget.availableTags.isNotEmpty &&
+        (widget.isFocused || widget.isSearchMode || _activeHashQuery != null);
+    final suggestedTags = showTagSuggestions
+        ? resolveOmnibarTagSuggestions(
+            availableTags: widget.availableTags,
+            aliases: widget.tagAliases,
+            activeTagIds: widget.activeTagIds,
+            hashQuery: _activeHashQuery,
+          )
+        : const <TagEntry>[];
+
     return TapRegion(
       onTapOutside: (_) {
         if (widget.isTargetConstellationOpen) {
@@ -399,6 +472,13 @@ final class HomeOmnibarState extends State<HomeOmnibar>
                           onClose: () =>
                               widget.onToggleTargetConstellation(false),
                           onManageProjects: widget.onManageProjects,
+                        ),
+                      if (suggestedTags.isNotEmpty)
+                        HomeOmnibarTagStrip(
+                          tags: suggestedTags,
+                          isRoomMode: widget.isRoomMode,
+                          accent: activeAccent,
+                          onSelectTag: _handleTagSuggestionTap,
                         ),
                       if ((widget.attachedSessionRefs.isNotEmpty ||
                               widget.stagedVoiceClip != null) &&
@@ -555,6 +635,12 @@ final class HomeOmnibarState extends State<HomeOmnibar>
           : card.sessionReferenceToken;
       label = '@session · $title';
       icon = Icons.forum_outlined;
+    } else if (card.isKnowledgeCard) {
+      final title = card.title.trim().isNotEmpty
+          ? card.title.trim()
+          : 'Knowledge note';
+      label = 'Note · $title';
+      icon = Icons.auto_stories_outlined;
     } else {
       final fallback = card.preview.trim().isNotEmpty
           ? card.preview.trim()

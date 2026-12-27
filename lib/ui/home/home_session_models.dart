@@ -6,6 +6,9 @@ import '../../state/singularity_workspace_controller.dart';
 /// Sentinel device filter value matching sessions across all connected nodes.
 const String kHomeDeviceFilterAll = '__all__';
 
+/// First-class peer worlds navigated via horizontal swipe on Home.
+enum HomeWorld { sessions, knowledge }
+
 /// Returns whether [session] is currently executing or connecting.
 bool isSessionRunning(HubRemoteSession session) =>
     session.status == 'running' || session.status == 'connecting';

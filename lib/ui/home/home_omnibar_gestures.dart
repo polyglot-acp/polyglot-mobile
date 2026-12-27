@@ -469,7 +469,9 @@ extension _HomeOmnibarGestures on HomeOmnibarState {
                     size: 14.0,
                   ).copyWith(height: 1.42),
                   decoration: InputDecoration(
-                    hintText: 'Search sessions…',
+                    hintText: widget.activeWorld == HomeWorld.knowledge
+                        ? 'Search notes…'
+                        : 'Search sessions…',
                     hintMaxLines: 1,
                     hintStyle: PolyglotTypography.body(
                       surface.inkMuted,
