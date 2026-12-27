@@ -214,6 +214,8 @@ extension LocalAcpdRuntime on LocalAcpdService {
       'NPM_CONFIG_CACHE': '$rtDir/tmp/npm-cache',
       'HOME': '$rtDir/home',
       'TMPDIR': '$rtDir/tmp',
+      'GIT_PAGER': 'cat',
+      'PAGER': 'cat',
     };
 
     final merged = <String, String>{...base};

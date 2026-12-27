@@ -100,11 +100,29 @@ void main() {
     expect(spec.arguments, contains('/data/user/0/dev.polyglot.polyglot_mobile/files/runtime/home:/root'));
     expect(spec.arguments, contains('/usr/bin/env'));
     expect(spec.arguments, contains('-i'));
+    expect(spec.arguments, contains('GIT_PAGER=cat'));
+    expect(spec.arguments, contains('PAGER=cat'));
     expect(spec.arguments.last, 'uname -a');
     expect(spec.environment['PROOT_LOADER'], '/data/app/lib/arm64/libproot_loader.so');
     expect(spec.environment['PROOT_NO_SECCOMP'], '1');
     expect(spec.environment.containsKey('LD_LIBRARY_PATH'), isFalse);
     expect(spec.environment.containsKey('SSL_CERT_FILE'), isFalse);
+
+    final customSpec = LocalLinuxContainer.buildLaunchSpec(
+      status: status,
+      runtimeDir: '/data/user/0/dev.polyglot.polyglot_mobile/files/runtime',
+      workspacesDir:
+          '/data/user/0/dev.polyglot.polyglot_mobile/files/workspaces',
+      command: const <String>['/bin/bash', '-lc', 'git log -n 1'],
+      extraEnv: const <String, String>{
+        'GIT_PAGER': 'less -FRX',
+        'PAGER': 'more',
+      },
+    );
+    expect(customSpec.arguments, contains('GIT_PAGER=less -FRX'));
+    expect(customSpec.arguments, contains('PAGER=more'));
+    expect(customSpec.arguments, isNot(contains('GIT_PAGER=cat')));
+    expect(customSpec.arguments, isNot(contains('PAGER=cat')));
   });
 
   test('LocalLinuxContainer.installRootfs verifies SHA-256, extracts via proot, and configures APT/DNS', () async {
@@ -219,6 +237,21 @@ void main() {
     expect(bashShim, contains('unset LD_LIBRARY_PATH'));
     expect(bashShim, contains('PROOT_LOADER'));
     expect(bashShim, contains(r'-b "$RT/home:/root"'));
+    expect(bashShim, contains(r'GIT_PAGER="${GIT_PAGER:-cat}"'));
+    expect(bashShim, contains(r'PAGER="${PAGER:-cat}"'));
+
+    final defaultEnv = service.envOverlay();
+    expect(defaultEnv['GIT_PAGER'], 'cat');
+    expect(defaultEnv['PAGER'], 'cat');
+
+    final customEnv = service.envOverlay(
+      userEnv: const <String, String>{
+        'GIT_PAGER': 'less -FRX',
+        'PAGER': 'less',
+      },
+    );
+    expect(customEnv['GIT_PAGER'], 'less -FRX');
+    expect(customEnv['PAGER'], 'less');
   });
 
   testWidgets('TerminalScreen shows setup CTA before install and quick presets when ready', (tester) async {

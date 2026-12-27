@@ -759,5 +759,287 @@ void main() {
         expect(localBody['nodeName'], delegate.localDeviceName);
       },
     );
+
+    test(
+      'polyglot_create_session supports empty-shell and atomic initialPrompt+reasoningEffort for local and remote nodes',
+      () async {
+        const remoteNodeId = 'node-desktop-1';
+        final delegate = FakeMcpDelegate(
+          allNodes: const <HubNodeInfo>[
+            HubNodeInfo(
+              nodeId: kLocalPhoneNodeId,
+              name: kLocalPhoneNodeName,
+              kind: 'local',
+              online: true,
+            ),
+            HubNodeInfo(
+              nodeId: remoteNodeId,
+              name: 'Workstation',
+              kind: 'desktop',
+              online: true,
+            ),
+          ],
+          localNode: const HubNodeInfo(
+            nodeId: kLocalPhoneNodeId,
+            name: kLocalPhoneNodeName,
+            kind: 'local',
+            online: true,
+          ),
+        );
+        delegate.sessionConfigOptions['$kLocalPhoneNodeId::sess_created_1'] =
+            const <HubRemoteConfigOption>[
+              HubRemoteConfigOption(
+                id: 'thought_level',
+                name: 'Reasoning',
+                category: 'thought_level',
+                currentValue: 'medium',
+                options: <HubRemoteConfigChoice>[
+                  HubRemoteConfigChoice(value: 'low', name: 'Low'),
+                  HubRemoteConfigChoice(value: 'medium', name: 'Medium'),
+                  HubRemoteConfigChoice(value: 'high', name: 'High'),
+                ],
+              ),
+            ];
+
+        final server = PdaMcpServer(delegate: delegate);
+        await server.ensureStarted();
+        addTearDown(server.close);
+        final url = Uri.parse('http://127.0.0.1:${server.port}/mcp');
+        final auth = 'Bearer ${server.authTokenForTesting}';
+
+        // 0. Tool schema advertises initialPrompt and reasoningEffort.
+        final listResp = await _postJson(
+          url,
+          authHeader: auth,
+          payload: const <String, Object?>{
+            'jsonrpc': '2.0',
+            'id': 100,
+            'method': 'tools/list',
+          },
+        );
+        final tools =
+            ((((jsonDecode(listResp.body) as Map<String, Object?>)['result']!
+                        as Map<String, Object?>)['tools']!)
+                    as List<Object?>)
+                .cast<Map<Object?, Object?>>();
+        final createTool = tools.firstWhere(
+          (t) => t['name'] == 'polyglot_create_session',
+        );
+        final createProps =
+            ((createTool['inputSchema']! as Map<Object?, Object?>)['properties']!
+                as Map<Object?, Object?>);
+        expect(createProps.containsKey('initialPrompt'), isTrue);
+        expect(createProps.containsKey('reasoningEffort'), isTrue);
+
+        // 1. Local empty-shell session (backwards-compatible when omitted).
+        final localEmptyResp = await _postJson(
+          url,
+          authHeader: auth,
+          payload: const <String, Object?>{
+            'jsonrpc': '2.0',
+            'id': 101,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'polyglot_create_session',
+              'arguments': <String, Object?>{'title': 'Empty Local'},
+            },
+          },
+        );
+        final localEmpty = _decodeToolResultJson(localEmptyResp.body);
+        expect(localEmpty['ok'], isTrue);
+        expect(localEmpty['sessionId'], 'sess_created_1');
+        expect(localEmpty['dispatched'], isFalse);
+        expect(delegate.sentLocalPrompts, isEmpty);
+
+        // 2. Local atomic create + reasoningEffort + initialPrompt.
+        final localAtomicResp = await _postJson(
+          url,
+          authHeader: auth,
+          payload: const <String, Object?>{
+            'jsonrpc': '2.0',
+            'id': 102,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'polyglot_create_session',
+              'arguments': <String, Object?>{
+                'title': 'Atomic Local',
+                'initialPrompt': 'Analyze test failures',
+                'reasoningEffort': 'high',
+              },
+            },
+          },
+        );
+        final localAtomic = _decodeToolResultJson(localAtomicResp.body);
+        expect(localAtomic['ok'], isTrue);
+        expect(localAtomic['sessionId'], 'sess_created_1');
+        expect(localAtomic['dispatched'], isTrue);
+        expect(localAtomic['nodeId'], kLocalPhoneNodeId);
+        expect(delegate.createdSessions.last.reasoningEffort, 'high');
+        expect(delegate.configOptionCalls.single.configId, 'thought_level');
+        expect(delegate.configOptionCalls.single.value, 'high');
+        expect(delegate.sentLocalPrompts.single.sessionId, 'sess_created_1');
+        expect(
+          delegate.sentLocalPrompts.single.prompt,
+          'Analyze test failures',
+        );
+
+        // 3. Disabling reasoningEffort is rejected cleanly before creating.
+        final badEffortResp = await _postJson(
+          url,
+          authHeader: auth,
+          payload: const <String, Object?>{
+            'jsonrpc': '2.0',
+            'id': 103,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'polyglot_create_session',
+              'arguments': <String, Object?>{
+                'initialPrompt': 'Hi',
+                'reasoningEffort': 'off',
+              },
+            },
+          },
+        );
+        expect(_decodeToolResultJson(badEffortResp.body)['ok'], isFalse);
+
+        // 4. Remote Desktop returning dispatched=true: zero second RTT.
+        delegate.forwardedRemoteCalls.clear();
+        delegate.sentRemotePrompts.clear();
+        delegate.remoteMcpHandler = (nodeId, toolName, args, caller) async =>
+            const PdaMcpToolResult.created(<String, Object?>{
+              'ok': true,
+              'sessionId': 'desk-atomic-1',
+              'dispatched': true,
+              'session': <String, Object?>{
+                'id': 'desk-atomic-1',
+                'title': 'Atomic Desktop',
+              },
+            });
+        final remoteModernResp = await _postJson(
+          url,
+          authHeader: auth,
+          payload: const <String, Object?>{
+            'jsonrpc': '2.0',
+            'id': 104,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'polyglot_create_session',
+              'arguments': <String, Object?>{
+                'nodeId': remoteNodeId,
+                'title': 'Atomic Desktop',
+                'initialPrompt': 'Run full check',
+                'reasoningEffort': 'high',
+              },
+            },
+          },
+        );
+        final remoteModern = _decodeToolResultJson(remoteModernResp.body);
+        expect(remoteModern['ok'], isTrue);
+        expect(remoteModern['sessionId'], 'desk-atomic-1');
+        expect(remoteModern['dispatched'], isTrue);
+        expect(remoteModern['nodeId'], remoteNodeId);
+        expect(delegate.forwardedRemoteCalls, hasLength(1));
+        expect(delegate.sentRemotePrompts, isEmpty);
+
+        // 5. Older remote Desktop returning dispatched=false: falls back to dispatch.
+        delegate.forwardedRemoteCalls.clear();
+        delegate.sentRemotePrompts.clear();
+        delegate.remoteMcpHandler = (nodeId, toolName, args, caller) async {
+          if (toolName == 'polyglot_create_session') {
+            return const PdaMcpToolResult.created(<String, Object?>{
+              'ok': true,
+              'session': <String, Object?>{
+                'id': 'desk-legacy-1',
+                'title': 'Legacy Desktop',
+              },
+            });
+          }
+          return const PdaMcpToolResult.ok(<String, Object?>{'ok': true});
+        };
+        final remoteLegacyResp = await _postJson(
+          url,
+          authHeader: auth,
+          payload: const <String, Object?>{
+            'jsonrpc': '2.0',
+            'id': 105,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'polyglot_create_session',
+              'arguments': <String, Object?>{
+                'nodeId': remoteNodeId,
+                'initialPrompt': 'Legacy fallback prompt',
+                'reasoningEffort': 'medium',
+              },
+            },
+          },
+        );
+        final remoteLegacy = _decodeToolResultJson(remoteLegacyResp.body);
+        expect(remoteLegacy['ok'], isTrue);
+        expect(remoteLegacy['sessionId'], 'desk-legacy-1');
+        expect(remoteLegacy['dispatched'], isTrue);
+        expect(delegate.sentRemotePrompts.single.nodeId, remoteNodeId);
+        expect(delegate.sentRemotePrompts.single.sessionId, 'desk-legacy-1');
+        expect(
+          delegate.sentRemotePrompts.single.prompt,
+          'Legacy fallback prompt',
+        );
+
+        // 6. Headless remote fallback (local_api_unavailable): respects dispatched=true (1 RTT) and dispatched=false (fallback).
+        delegate.sentRemotePrompts.clear();
+        delegate.remoteMcpHandler = (nodeId, toolName, args, caller) async =>
+            PdaMcpToolResult.error(
+              HttpStatus.badGateway,
+              'Local Polyglot API service is unavailable on this node.',
+            );
+        delegate.remoteCreateReturnsDispatched = true;
+        final headlessModernResp = await _postJson(
+          url,
+          authHeader: auth,
+          payload: const <String, Object?>{
+            'jsonrpc': '2.0',
+            'id': 106,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'polyglot_create_session',
+              'arguments': <String, Object?>{
+                'nodeId': remoteNodeId,
+                'initialPrompt': 'Headless 1-RTT prompt',
+                'reasoningEffort': 'high',
+              },
+            },
+          },
+        );
+        final headlessModern = _decodeToolResultJson(headlessModernResp.body);
+        expect(headlessModern['ok'], isTrue);
+        expect(headlessModern['dispatched'], isTrue);
+        expect(headlessModern['sessionId'], 'sess_created_1');
+        expect(delegate.sentRemotePrompts, isEmpty);
+
+        delegate.remoteCreateReturnsDispatched = false;
+        final headlessLegacyResp = await _postJson(
+          url,
+          authHeader: auth,
+          payload: const <String, Object?>{
+            'jsonrpc': '2.0',
+            'id': 107,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'polyglot_create_session',
+              'arguments': <String, Object?>{
+                'nodeId': remoteNodeId,
+                'initialPrompt': 'Headless fallback prompt',
+              },
+            },
+          },
+        );
+        final headlessLegacy = _decodeToolResultJson(headlessLegacyResp.body);
+        expect(headlessLegacy['ok'], isTrue);
+        expect(headlessLegacy['dispatched'], isTrue);
+        expect(
+          delegate.sentRemotePrompts.single.prompt,
+          'Headless fallback prompt',
+        );
+      },
+    );
   });
 }

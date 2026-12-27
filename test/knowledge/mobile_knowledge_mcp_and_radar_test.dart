@@ -638,5 +638,166 @@ void main() {
         expect(text, endsWith('Hello world'));
       },
     );
+
+    test(
+      'deduplicates strictly per (sessionId, rev) across turns 1..4 and re-injects once on rev bump, compaction, or provider handoff while keeping prompt null',
+      () async {
+        final standalonePipeline = MobileSessionHookPipeline(
+          runners: <LifecycleHookRunner>[radarHook],
+        );
+
+        Future<HostHookResultPayload> sendTurn(
+          String sessionId,
+          int turnNum,
+          String userText,
+        ) => standalonePipeline.evaluateProtocolHook(
+          HostHookInvokePayload(
+            invocationId: 'inv-$sessionId-$turnNum',
+            event: ProtocolHookEvent.beforePrompt,
+            sessionId: sessionId,
+            agentId: 'agy',
+            timeoutMs: defaultBeforePromptHookTimeoutMs,
+            prompt: userText,
+            blocks: <ContentBlock>[TextContent(userText)],
+          ),
+        );
+
+        // Authoritative rev 1 snapshot with personalMesh folder & digest.
+        knowledgeService.store.replaceFromSnapshot(
+          KnowledgeSnapshot(
+            rev: 1,
+            authorityNodeId: 'node-desktop-1',
+            generatedAtMs: 1700006001000,
+            folders: const <TopicFolder>[
+              TopicFolder(
+                id: 'fld-mesh',
+                name: 'Mesh',
+                policy: FolderPolicy(
+                  scope: FolderScope.personalMesh,
+                  radarEligible: true,
+                ),
+                anchorTags: <String>['tennis'],
+                createdAtMs: 1,
+                updatedAtMs: 1,
+              ),
+            ],
+            tags: const <TagEntry>[],
+            aliases: const <TagAlias>[],
+            overlays: const <SessionOverlay>[
+              SessionOverlay(
+                anchor: SourceAnchor(
+                  nodeId: 'node-desktop-1',
+                  sessionId: 'desk-1',
+                ),
+                folderId: 'fld-mesh',
+                topicTags: <String>['tag-tennis'],
+                digestSummary: 'Rev-1 tennis drill notes',
+                updatedAtMs: 100,
+              ),
+            ],
+          ),
+        );
+
+        // Turn 1 at rev=1: injects once in blocks ONLY (prompt stays null).
+        final t1 = await sendTurn('mob-rev', 1, 'Turn 1 question');
+        expect(t1.prompt, isNull);
+        expect(t1.toJson().containsKey('prompt'), isFalse);
+        expect(t1.blocks, isNotNull);
+        expect(
+          (t1.blocks!.single as TextContent).text,
+          contains('Rev-1 tennis drill notes'),
+        );
+        expect(radarHook.lastInjectedRevision('mob-rev'), 1);
+        expect(radarHook.isArmed('mob-rev'), isFalse);
+
+        // Turns 2, 3, 4 at same rev=1: zero repeat injections.
+        for (var turn = 2; turn <= 4; turn++) {
+          final res = await sendTurn('mob-rev', turn, 'Turn $turn follow-up');
+          expect(res.prompt, isNull, reason: 'Turn $turn must not mutate prompt');
+          expect(res.blocks, isNull, reason: 'Turn $turn must stay deduped at rev=1');
+        }
+
+        // Authoritative rev advances 1 -> 2 with updated digest -> re-arms once.
+        knowledgeService.store.replaceFromSnapshot(
+          KnowledgeSnapshot(
+            rev: 2,
+            authorityNodeId: 'node-desktop-1',
+            generatedAtMs: 1700006002000,
+            folders: const <TopicFolder>[
+              TopicFolder(
+                id: 'fld-mesh',
+                name: 'Mesh',
+                policy: FolderPolicy(
+                  scope: FolderScope.personalMesh,
+                  radarEligible: true,
+                ),
+                anchorTags: <String>['tennis'],
+                createdAtMs: 1,
+                updatedAtMs: 2,
+              ),
+            ],
+            tags: const <TagEntry>[],
+            aliases: const <TagAlias>[],
+            overlays: const <SessionOverlay>[
+              SessionOverlay(
+                anchor: SourceAnchor(
+                  nodeId: 'node-desktop-1',
+                  sessionId: 'desk-1',
+                ),
+                folderId: 'fld-mesh',
+                topicTags: <String>['tag-tennis'],
+                digestSummary: 'Rev-2 updated serve breakdown',
+                updatedAtMs: 200,
+              ),
+            ],
+          ),
+        );
+        expect(radarHook.isArmed('mob-rev'), isTrue);
+
+        final t5 = await sendTurn('mob-rev', 5, 'Turn 5 after rev bump');
+        expect(t5.prompt, isNull);
+        expect(t5.blocks, isNotNull);
+        expect(
+          (t5.blocks!.single as TextContent).text,
+          contains('Rev-2 updated serve breakdown'),
+        );
+        expect(radarHook.lastInjectedRevision('mob-rev'), 2);
+        expect(radarHook.isArmed('mob-rev'), isFalse);
+
+        // Turn 6 at rev=2: deduped again.
+        final t6 = await sendTurn('mob-rev', 6, 'Turn 6 at rev 2');
+        expect(t6.blocks, isNull);
+
+        // Compaction resets dedupe state -> injects once at rev=2, then dedupes.
+        standalonePipeline.notifyCompactionCompleted(
+          'mob-rev',
+          compactionEntryId: 'cmp-rev-1',
+        );
+        final t7 = await sendTurn('mob-rev', 7, 'Turn 7 post-compaction');
+        expect(t7.prompt, isNull);
+        expect(t7.blocks, isNotNull);
+        expect(
+          (t7.blocks!.single as TextContent).text,
+          contains('<polyglot_context_radar>'),
+        );
+        final t8 = await sendTurn('mob-rev', 8, 'Turn 8 post-compaction');
+        expect(t8.blocks, isNull);
+
+        // Provider handoff resets dedupe state -> injects once at rev=2, then dedupes.
+        standalonePipeline.notifyProviderSwitched(
+          'mob-rev',
+          handoffEntryId: 'ho-rev-1',
+        );
+        final t9 = await sendTurn('mob-rev', 9, 'Turn 9 post-handoff');
+        expect(t9.prompt, isNull);
+        expect(t9.blocks, isNotNull);
+        expect(
+          (t9.blocks!.single as TextContent).text,
+          contains('<polyglot_context_radar>'),
+        );
+        final t10 = await sendTurn('mob-rev', 10, 'Turn 10 post-handoff');
+        expect(t10.blocks, isNull);
+      },
+    );
   });
 }

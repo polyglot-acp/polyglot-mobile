@@ -1,3 +1,4 @@
+import 'tool_call_normalizer.dart';
 import 'transcript_entry_lifecycle.dart';
 
 /// Persisted on-device session snapshot matching `acpd-core`'s
@@ -172,6 +173,10 @@ final class LocalSessionRecord {
     final sessionId = (json['sessionId'] as String?)?.trim() ?? '';
     if (sessionId.isEmpty) return null;
     final agentId = (json['agentId'] as String?)?.trim() ?? '';
+    final entries = copyLocalSessionMapList(json['entries']);
+    for (final entry in entries) {
+      normalizeRawToolCallEntryInPlace(entry);
+    }
     return LocalSessionRecord(
       sessionId: sessionId,
       agentId: agentId,
@@ -184,7 +189,7 @@ final class LocalSessionRecord {
       updatedAt: json['updatedAt'] as String?,
       seq: json['seq'] is num ? (json['seq']! as num).toInt() : 0,
       bypassPermissions: json['bypassPermissions'] == true,
-      entries: copyLocalSessionMapList(json['entries']),
+      entries: entries,
       plan: copyLocalSessionMapList(json['plan']),
       configOptions: copyLocalSessionMapList(json['configOptions']),
       availableCommands: copyLocalSessionMapList(json['availableCommands']),
@@ -203,6 +208,7 @@ final class LocalSessionRecord {
     Map<String, Object?> raw,
   ) {
     final copy = deepCopyLocalSessionMap(raw);
+    normalizeRawToolCallEntryInPlace(copy);
     settleRawTranscriptEntryInPlace(
       copy,
       mode: EntrySettleMode.coldRestore,

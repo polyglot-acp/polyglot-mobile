@@ -69,6 +69,35 @@ final class FakeMcpDelegate implements PdaMcpDelegate {
       <String, List<Map<String, Object?>>>{};
   final List<({String sessionId, String prompt})> sentLocalPrompts =
       <({String sessionId, String prompt})>[];
+  final List<({String nodeId, String sessionId, String prompt})>
+  sentRemotePrompts =
+      <({String nodeId, String sessionId, String prompt})>[];
+  final List<
+    ({
+      String nodeId,
+      String? agentId,
+      String? projectId,
+      String? workspacePath,
+      String? title,
+      String? initialPrompt,
+      String? reasoningEffort,
+      bool bypassPermissions,
+    })
+  >
+  createdSessions =
+      <
+        ({
+          String nodeId,
+          String? agentId,
+          String? projectId,
+          String? workspacePath,
+          String? title,
+          String? initialPrompt,
+          String? reasoningEffort,
+          bool bypassPermissions,
+        })
+      >[];
+  bool remoteCreateReturnsDispatched = true;
   final List<({String nodeId, String toolName, Map<String, Object?> args})>
   forwardedRemoteCalls =
       <({String nodeId, String toolName, Map<String, Object?> args})>[];
@@ -178,16 +207,59 @@ final class FakeMcpDelegate implements PdaMcpDelegate {
     String? projectId,
     String? workspacePath,
     String? title,
+    String? initialPrompt,
+    String? reasoningEffort,
     bool bypassPermissions = false,
-  }) async => HubRemoteSession(
-    id: 'sess_created_1',
-    nodeId: nodeId,
-    title: title ?? 'New Session',
-    agentId: agentId ?? 'agy',
-    status: 'idle',
-    workspacePath: workspacePath ?? localWorkspacesDir,
-    projectId: projectId,
-  );
+  }) async {
+    final result = await createSessionWithResult(
+      nodeId: nodeId,
+      agentId: agentId,
+      projectId: projectId,
+      workspacePath: workspacePath,
+      title: title,
+      initialPrompt: initialPrompt,
+      reasoningEffort: reasoningEffort,
+      bypassPermissions: bypassPermissions,
+    );
+    return result.session;
+  }
+
+  @override
+  Future<({HubRemoteSession session, bool dispatched})>
+  createSessionWithResult({
+    required String nodeId,
+    String? agentId,
+    String? projectId,
+    String? workspacePath,
+    String? title,
+    String? initialPrompt,
+    String? reasoningEffort,
+    bool bypassPermissions = false,
+  }) async {
+    createdSessions.add((
+      nodeId: nodeId,
+      agentId: agentId,
+      projectId: projectId,
+      workspacePath: workspacePath,
+      title: title,
+      initialPrompt: initialPrompt,
+      reasoningEffort: reasoningEffort,
+      bypassPermissions: bypassPermissions,
+    ));
+    final created = HubRemoteSession(
+      id: 'sess_created_1',
+      nodeId: nodeId,
+      title: title ?? 'New Session',
+      agentId: agentId ?? 'agy',
+      status: 'idle',
+      workspacePath: workspacePath ?? localWorkspacesDir,
+      projectId: projectId,
+    );
+    final hasPrompt =
+        initialPrompt != null && initialPrompt.trim().isNotEmpty;
+    final dispatched = hasPrompt && remoteCreateReturnsDispatched;
+    return (session: created, dispatched: dispatched);
+  }
 
   @override
   Future<void> deleteLocalSession(String sessionId) async {
@@ -213,6 +285,19 @@ final class FakeMcpDelegate implements PdaMcpDelegate {
     required String prompt,
   }) async {
     sentLocalPrompts.add((sessionId: sessionId, prompt: prompt));
+  }
+
+  @override
+  Future<void> sendRemotePrompt({
+    required String nodeId,
+    required String sessionId,
+    required String prompt,
+  }) async {
+    sentRemotePrompts.add((
+      nodeId: nodeId,
+      sessionId: sessionId,
+      prompt: prompt,
+    ));
   }
 
   @override

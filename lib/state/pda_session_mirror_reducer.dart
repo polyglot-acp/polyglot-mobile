@@ -26,7 +26,7 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
       for (final raw in rawEntries) {
         if (raw is! Map) continue;
         final map = raw.map((k, v) => MapEntry(k.toString(), v));
-        final parsed = HubRemoteTranscriptEntry.fromJson(map);
+        final parsed = parseNormalizedTranscriptEntry(map);
         entries.add(parsed);
         _recordEntryAttachments(key, parsed.id, map['attachments']);
       }
@@ -333,7 +333,7 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
           final entryRaw = op['entry'];
           if (entryRaw is Map) {
             final entryMap = entryRaw.map((k, v) => MapEntry(k.toString(), v));
-            final parsed = HubRemoteTranscriptEntry.fromJson(entryMap);
+            final parsed = parseNormalizedTranscriptEntry(entryMap);
             _recordEntryAttachments(key, parsed.id, entryMap['attachments']);
             final existingIdx = entries.indexWhere((e) => e.id == parsed.id);
             if (existingIdx >= 0) {
@@ -434,27 +434,7 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
                 (toolCallId != null && e.toolCallId == toolCallId),
           );
           if (idx >= 0) {
-            final cur = entries[idx];
-            final termDelta = op['terminalOutputDelta'] as String?;
-            var nextOutput = cur.output;
-            if (termDelta != null && termDelta.isNotEmpty) {
-              nextOutput = '${cur.output ?? ''}$termDelta';
-            } else if (op['rawOutput'] is String &&
-                (op['rawOutput']! as String).isNotEmpty) {
-              nextOutput = op['rawOutput']! as String;
-            }
-            entries[idx] = cur.copyWith(
-              title: op['title'] is String ? op['title']! as String : null,
-              status: op['status'] is String ? op['status']! as String : null,
-              output: nextOutput,
-              rawInput: op['rawInput'],
-              updateRawInput:
-                  op.containsKey('rawInput') && op['rawInput'] != null,
-              isStreaming: op['status'] == 'completed' ||
-                      op['status'] == 'failed'
-                  ? false
-                  : cur.isStreaming,
-            );
+            entries[idx] = patchToolCallTranscriptEntry(entries[idx], op);
           }
         case 'config_options_replace':
           final rawOpts = op['configOptions'];
@@ -480,7 +460,7 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
           final entryRaw = op['entry'];
           if (entryRaw is Map) {
             final entryMap = entryRaw.map((k, v) => MapEntry(k.toString(), v));
-            final parsed = HubRemoteTranscriptEntry.fromJson(entryMap);
+            final parsed = parseNormalizedTranscriptEntry(entryMap);
             final targetId = entryId ?? parsed.id;
             _recordEntryAttachments(key, targetId, entryMap['attachments']);
             final idx = entries.indexWhere((e) => e.id == targetId);
@@ -806,8 +786,15 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
       final id = (raw['id'] as String?) ?? '';
       _recordEntryAttachments(key, id, raw['attachments']);
     }
+    final normalizedPageEntries =
+        page.rawEntries.length == page.entries.length &&
+            page.rawEntries.isNotEmpty
+        ? page.rawEntries
+              .map(parseNormalizedTranscriptEntry)
+              .toList(growable: false)
+        : page.entries;
     final prepended = <HubRemoteTranscriptEntry>[
-      for (final e in page.entries)
+      for (final e in normalizedPageEntries)
         if (e.id.isEmpty || !existingIds.contains(e.id)) e,
     ];
     _mirrors[key] = cur.copyWith(

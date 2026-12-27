@@ -86,6 +86,20 @@ abstract interface class PdaMcpDelegate {
     String? projectId,
     String? workspacePath,
     String? title,
+    String? initialPrompt,
+    String? reasoningEffort,
+    bool bypassPermissions = false,
+  });
+
+  Future<({HubRemoteSession session, bool dispatched})>
+  createSessionWithResult({
+    required String nodeId,
+    String? agentId,
+    String? projectId,
+    String? workspacePath,
+    String? title,
+    String? initialPrompt,
+    String? reasoningEffort,
     bool bypassPermissions = false,
   });
 
@@ -105,6 +119,12 @@ abstract interface class PdaMcpDelegate {
   });
 
   Future<void> sendLocalPrompt({
+    required String sessionId,
+    required String prompt,
+  });
+
+  Future<void> sendRemotePrompt({
+    required String nodeId,
     required String sessionId,
     required String prompt,
   });

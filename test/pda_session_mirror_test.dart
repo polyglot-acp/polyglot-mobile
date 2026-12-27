@@ -765,6 +765,159 @@ void main() {
         expect(store.mirrorFor('node-cloud-1', 's-remote'), isNull);
       },
     );
+
+    test(
+      'normalizes execute tool_call command and output across snapshot, entry_append, and tool_call_patch',
+      () {
+        final store = PdaSessionMirrorStore();
+
+        // 1. Snapshot with raw execute tool_call (Map rawInput['CommandLine'] + Map rawOutput).
+        store.handleSessionSnapshot(
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: 'android-local',
+            payload: <String, Object?>{
+              'sessionId': 's-norm',
+              'seq': 1,
+              'entries': <Object?>[
+                <String, Object?>{
+                  'id': 'tc-snap-1',
+                  'type': 'tool_call',
+                  'toolCallId': 'call-snap-1',
+                  'kind': 'execute',
+                  'title': 'run_command',
+                  'status': 'completed',
+                  'rawInput': <String, Object?>{
+                    'CommandLine': 'git status --short',
+                  },
+                  'rawOutput': <String, Object?>{
+                    'stdout': 'M lib/state/tool_call_normalizer.dart\n',
+                    'stderr': '',
+                    'exitCode': 0,
+                  },
+                  'timestamp': '2026-12-27T10:00:00Z',
+                },
+              ],
+            },
+          ),
+        );
+
+        var mirror = store.mirrorFor('android-local', 's-norm')!;
+        expect(mirror.entries.single.command, 'git status --short');
+        expect(
+          mirror.entries.single.output,
+          'M lib/state/tool_call_normalizer.dart\n',
+        );
+
+        // 2. Live entry_append with kind='execute' & title fallback (no rawInput yet),
+        //    then tool_call_patch supplying Map rawInput['cmd'] + content blocks + Map rawOutput.
+        store.handleSessionDelta(
+          HubEnvelope(
+            type: HubMessageType.sessionDelta,
+            nodeId: 'android-local',
+            payload: <String, Object?>{
+              'nodeId': 'android-local',
+              'sessionId': 's-norm',
+              'seq': 2,
+              'ops': <Object?>[
+                <String, Object?>{
+                  'op': 'entry_append',
+                  'entry': <String, Object?>{
+                    'id': 'tc-live-2',
+                    'type': 'tool_call',
+                    'toolCallId': 'call-live-2',
+                    'kind': 'execute',
+                    'title': 'flutter test',
+                    'status': 'in_progress',
+                    'timestamp': '2026-12-27T10:00:05Z',
+                  },
+                },
+              ],
+            },
+          ),
+        );
+
+        mirror = store.mirrorFor('android-local', 's-norm')!;
+        expect(mirror.entries[1].command, 'flutter test');
+
+        store.handleSessionDelta(
+          HubEnvelope(
+            type: HubMessageType.sessionDelta,
+            nodeId: 'android-local',
+            payload: <String, Object?>{
+              'nodeId': 'android-local',
+              'sessionId': 's-norm',
+              'seq': 3,
+              'ops': <Object?>[
+                <String, Object?>{
+                  'op': 'tool_call_patch',
+                  'toolCallId': 'call-live-2',
+                  'status': 'completed',
+                  'rawInput': <String, Object?>{
+                    'cmd': <String>['flutter', 'test', 'test/state'],
+                  },
+                  'content': <Object?>[
+                    <String, Object?>{
+                      'type': 'content',
+                      'content': <String, Object?>{
+                        'type': 'text',
+                        'text': '00:01 +12: All tests passed!',
+                      },
+                    },
+                  ],
+                },
+              ],
+            },
+          ),
+        );
+
+        mirror = store.mirrorFor('android-local', 's-norm')!;
+        expect(mirror.entries[1].command, 'flutter test test/state');
+        expect(mirror.entries[1].output, '00:01 +12: All tests passed!');
+        expect(mirror.entries[1].status, 'completed');
+
+        // 3. tool_call_patch with Map rawOutput (stdout + stderr) & rawInput['command'].
+        store.handleSessionDelta(
+          HubEnvelope(
+            type: HubMessageType.sessionDelta,
+            nodeId: 'android-local',
+            payload: <String, Object?>{
+              'nodeId': 'android-local',
+              'sessionId': 's-norm',
+              'seq': 4,
+              'ops': <Object?>[
+                <String, Object?>{
+                  'op': 'entry_append',
+                  'entry': <String, Object?>{
+                    'id': 'tc-live-3',
+                    'type': 'tool_call',
+                    'toolCallId': 'call-live-3',
+                    'kind': 'execute',
+                    'title': 'shell',
+                    'status': 'in_progress',
+                    'rawInput': <String, Object?>{'command': 'dart analyze'},
+                    'timestamp': '2026-12-27T10:00:08Z',
+                  },
+                },
+                <String, Object?>{
+                  'op': 'tool_call_patch',
+                  'toolCallId': 'call-live-3',
+                  'status': 'completed',
+                  'rawOutput': <String, Object?>{
+                    'stdout': 'Analyzing...',
+                    'stderr': 'No issues found!',
+                  },
+                },
+              ],
+            },
+          ),
+        );
+
+        mirror = store.mirrorFor('android-local', 's-norm')!;
+        expect(mirror.entries[2].command, 'dart analyze');
+        expect(mirror.entries[2].output, 'Analyzing...\nNo issues found!');
+      },
+    );
   });
 
   group('PdaSettings', () {

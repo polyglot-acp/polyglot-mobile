@@ -15,6 +15,7 @@ abstract base class OneShotResetAwarePromptHook extends BaseLifecycleHookRunner
 
   final Set<String> _armedSessions = <String>{};
   final Set<String> _disarmedSessions = <String>{};
+  final Map<String, Object> _lastInjectedRevisionBySession = <String, Object>{};
   final Map<String, Set<String>> _seenCompletedCompactionIds =
       <String, Set<String>>{};
   final Map<String, Set<String>> _seenProviderHandoffIds =
@@ -29,9 +30,45 @@ abstract base class OneShotResetAwarePromptHook extends BaseLifecycleHookRunner
     ),
   ];
 
+  /// Optional revision key for envelope deduplication.
+  ///
+  /// Subclasses whose envelope content is versioned (such as
+  /// `MobileContextRadarHook` tracking `MobileKnowledgeService.currentRev`)
+  /// can override this to return the current revision token. When non-null:
+  /// - The same revision is injected at most once per session across turns.
+  /// - When the revision advances, the hook automatically re-arms once for
+  ///   the new revision.
+  /// - Context resets (compaction, provider handoff, session start/reset)
+  ///   clear the recorded revision so the next turn re-injects cleanly.
+  ///
+  /// Returning `null` preserves classic one-shot armed/disarmed behavior.
+  Object? currentEnvelopeRevision(String sessionId) => null;
+
+  /// Returns the last injected revision recorded for [sessionId], if any.
+  Object? lastInjectedRevision(String sessionId) =>
+      _lastInjectedRevisionBySession[sessionId.trim()];
+
+  /// Clears all armed, disarmed, revision, and reset-dedupe tracking state for
+  /// [sessionId].
+  void resetSession(String sessionId) {
+    final sid = sessionId.trim();
+    if (sid.isEmpty) return;
+    _clearSession(sid);
+  }
+
   /// Whether [sessionId] is currently armed for one-shot envelope injection on
   /// its next mainline `before_prompt` invocation.
-  bool isArmed(String sessionId) => _armedSessions.contains(sessionId.trim());
+  bool isArmed(String sessionId) {
+    final sid = sessionId.trim();
+    if (sid.isEmpty) return false;
+    if (_armedSessions.contains(sid)) return true;
+    if (_disarmedSessions.contains(sid)) {
+      final rev = currentEnvelopeRevision(sid);
+      final lastRev = _lastInjectedRevisionBySession[sid];
+      return rev != null && lastRev != null && lastRev != rev;
+    }
+    return false;
+  }
 
   /// Builds the prompt envelope to prepend for [sessionId], or returns `null`
   /// to pass the turn through unmodified.
@@ -56,7 +93,7 @@ abstract base class OneShotResetAwarePromptHook extends BaseLifecycleHookRunner
     if (sid.isEmpty) return null;
     final hasTranscript = hasExistingTranscriptProvider?.call(sid) ?? false;
     if (hasTranscript) {
-      _disarm(sid);
+      _disarm(sid, revision: currentEnvelopeRevision(sid));
     } else {
       _arm(sid);
     }
@@ -126,7 +163,7 @@ abstract base class OneShotResetAwarePromptHook extends BaseLifecycleHookRunner
       seedSeenCompactions(sid, completedCompactionIds);
       seedSeenProviderHandoffs(sid, providerHandoffIds);
       if (hasTranscript) {
-        _disarm(sid);
+        _disarm(sid, revision: currentEnvelopeRevision(sid));
       }
       return;
     }
@@ -142,10 +179,7 @@ abstract base class OneShotResetAwarePromptHook extends BaseLifecycleHookRunner
   Future<void> onSessionEnd(SessionEndHookContext context) async {
     final sid = context.sessionId.trim();
     if (sid.isEmpty) return;
-    _armedSessions.remove(sid);
-    _disarmedSessions.remove(sid);
-    _seenCompletedCompactionIds.remove(sid);
-    _seenProviderHandoffIds.remove(sid);
+    _clearSession(sid);
   }
 
   @override
@@ -156,9 +190,11 @@ abstract base class OneShotResetAwarePromptHook extends BaseLifecycleHookRunner
     if (invoke.branchScope != HookBranchScope.mainline) return null;
 
     final sid = invoke.sessionId.trim();
-    if (sid.isEmpty || !_shouldInject(sid)) return null;
+    if (sid.isEmpty) return null;
+    final rev = currentEnvelopeRevision(sid);
+    if (!_shouldInject(sid, revision: rev)) return null;
 
-    _disarm(sid);
+    _disarm(sid, revision: rev);
 
     final envelope = buildPromptEnvelope(sid);
     if (envelope == null || envelope.trim().isEmpty) return null;
@@ -177,13 +213,19 @@ abstract base class OneShotResetAwarePromptHook extends BaseLifecycleHookRunner
     );
   }
 
-  bool _shouldInject(String sessionId) {
+  bool _shouldInject(String sessionId, {Object? revision}) {
     if (_armedSessions.contains(sessionId)) return true;
-    if (_disarmedSessions.contains(sessionId)) return false;
+    if (_disarmedSessions.contains(sessionId)) {
+      if (revision != null) {
+        final lastRev = _lastInjectedRevisionBySession[sessionId];
+        if (lastRev != null && lastRev != revision) return true;
+      }
+      return false;
+    }
     final hasTranscript =
         hasExistingTranscriptProvider?.call(sessionId) ?? false;
     if (hasTranscript) {
-      _disarm(sessionId);
+      _disarm(sessionId, revision: revision);
       return false;
     }
     return true;
@@ -191,12 +233,26 @@ abstract base class OneShotResetAwarePromptHook extends BaseLifecycleHookRunner
 
   void _arm(String sessionId) {
     _disarmedSessions.remove(sessionId);
+    _lastInjectedRevisionBySession.remove(sessionId);
     _armedSessions.add(sessionId);
   }
 
-  void _disarm(String sessionId) {
+  void _disarm(String sessionId, {Object? revision}) {
     _armedSessions.remove(sessionId);
     _disarmedSessions.add(sessionId);
+    if (revision != null) {
+      _lastInjectedRevisionBySession[sessionId] = revision;
+    } else {
+      _lastInjectedRevisionBySession.remove(sessionId);
+    }
+  }
+
+  void _clearSession(String sessionId) {
+    _armedSessions.remove(sessionId);
+    _disarmedSessions.remove(sessionId);
+    _lastInjectedRevisionBySession.remove(sessionId);
+    _seenCompletedCompactionIds.remove(sessionId);
+    _seenProviderHandoffIds.remove(sessionId);
   }
 
   /// Prepends [envelope] onto [existingBlocks] (or [fallbackPrompt] when

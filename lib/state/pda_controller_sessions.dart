@@ -53,8 +53,52 @@ extension PdaControllerSessions on PdaController {
     String? title,
     String? modelId,
     String? thoughtLevel,
+    String? initialPrompt,
+    String? reasoningEffort,
     bool bypassPermissions = false,
   }) async {
+    final result = await createRemoteSessionWithResult(
+      nodeId: nodeId,
+      agentId: agentId,
+      projectId: projectId,
+      workspacePath: workspacePath,
+      title: title,
+      modelId: modelId,
+      thoughtLevel: thoughtLevel,
+      initialPrompt: initialPrompt,
+      reasoningEffort: reasoningEffort,
+      bypassPermissions: bypassPermissions,
+    );
+    return result.session;
+  }
+
+  /// Creates a new session on [nodeId] (local FFI or remote Relay Hub),
+  /// immediately subscribes, and optionally dispatches [initialPrompt]
+  /// atomically (with safe fallback when targeting an older remote host).
+  Future<({HubRemoteSession session, bool dispatched})>
+  createRemoteSessionWithResult({
+    required String nodeId,
+    String? agentId,
+    String? projectId,
+    String? workspacePath,
+    String? title,
+    String? modelId,
+    String? thoughtLevel,
+    String? initialPrompt,
+    String? reasoningEffort,
+    bool bypassPermissions = false,
+  }) async {
+    final cleanInitialPrompt = initialPrompt?.trim();
+    final hasInitialPrompt =
+        cleanInitialPrompt != null && cleanInitialPrompt.isNotEmpty;
+    final cleanReasoningEffort = reasoningEffort?.trim();
+    final effectiveThoughtLevel =
+        (thoughtLevel != null && thoughtLevel.trim().isNotEmpty)
+        ? thoughtLevel.trim()
+        : ((cleanReasoningEffort != null && cleanReasoningEffort.isNotEmpty)
+              ? cleanReasoningEffort
+              : null);
+
     if (isLocalNode(nodeId)) {
       final created = await _requireLocalAcpd().createSession(
         agentId: agentId,
@@ -62,20 +106,67 @@ extension PdaControllerSessions on PdaController {
         workspacePath: workspacePath,
         title: title,
         modelId: modelId,
-        thoughtLevel: thoughtLevel,
+        thoughtLevel: effectiveThoughtLevel,
         bypassPermissions: bypassPermissions,
       );
       subscribeSession(nodeId, created.id);
-      return created;
+      if (hasInitialPrompt) {
+        await _requireLocalAcpd().sendPrompt(
+          sessionId: created.id,
+          prompt: cleanInitialPrompt,
+          senderDeviceName: _settings.deviceName,
+        );
+        _syncKeepAliveWorkload();
+        return (session: created, dispatched: true);
+      }
+      return (session: created, dispatched: false);
     }
-    final created = await _transport.createRemoteSession(
+
+    final result = await _transport.createRemoteSessionWithResult(
       nodeId: nodeId,
       agentId: agentId,
       projectId: projectId,
       workspacePath: workspacePath,
       title: title,
+      modelId: modelId,
+      thoughtLevel: effectiveThoughtLevel,
+      modeId: bypassPermissions ? 'bypass-permissions' : null,
+      initialPrompt: hasInitialPrompt ? cleanInitialPrompt : null,
+      reasoningEffort:
+          (cleanReasoningEffort != null && cleanReasoningEffort.isNotEmpty)
+          ? cleanReasoningEffort
+          : null,
     );
+    final created = result.session;
     subscribeSession(nodeId, created.id);
+
+    if (hasInitialPrompt) {
+      if (result.dispatched) {
+        return (session: created, dispatched: true);
+      }
+      if (effectiveThoughtLevel != null && effectiveThoughtLevel.isNotEmpty) {
+        try {
+          await setSessionConfig(
+            nodeId: nodeId,
+            sessionId: created.id,
+            configId: 'thought_level',
+            value: effectiveThoughtLevel,
+          );
+        } catch (err) {
+          debugPrint(
+            '[PdaController] Failed setting initial reasoning effort before fallback dispatch: $err',
+          );
+        }
+      }
+      _transport.sendRemotePrompt(
+        nodeId: nodeId,
+        sessionId: created.id,
+        prompt: cleanInitialPrompt,
+        senderDeviceName: _settings.deviceName,
+      );
+      return (session: created, dispatched: true);
+    }
+
     if (modelId != null && modelId.trim().isNotEmpty) {
       unawaited(
         setSessionConfig(
@@ -88,13 +179,13 @@ extension PdaControllerSessions on PdaController {
         }),
       );
     }
-    if (thoughtLevel != null && thoughtLevel.trim().isNotEmpty) {
+    if (effectiveThoughtLevel != null && effectiveThoughtLevel.isNotEmpty) {
       unawaited(
         setSessionConfig(
           nodeId: nodeId,
           sessionId: created.id,
           configId: 'thought_level',
-          value: thoughtLevel.trim(),
+          value: effectiveThoughtLevel,
         ).catchError((Object err) {
           debugPrint(
             '[PdaController] Failed setting initial thought level: $err',
@@ -114,7 +205,7 @@ extension PdaControllerSessions on PdaController {
         }),
       );
     }
-    return created;
+    return (session: created, dispatched: false);
   }
 
   /// Returns the advertised providers on [nodeId], ordered with installed
