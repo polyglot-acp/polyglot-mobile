@@ -170,8 +170,12 @@ final class LocalSessionStore {
           decoded.map((k, v) => MapEntry(k.toString(), v)),
         );
         if (rec == null || rec.sessionId.isEmpty) continue;
+        final migrated = rec.migrateIfNeeded();
         _records[rec.sessionId] = rec;
         _rebuildEntryIndex(rec.sessionId, rec);
+        if (migrated) {
+          _markDirtyAndFlush(rec.sessionId, immediate: true);
+        }
         loaded.add(rec);
       } catch (err) {
         PdaDiagnosticsLog.instance.warn(
@@ -227,7 +231,9 @@ final class LocalSessionStore {
       if (configOptions.isNotEmpty && existing.configOptions.isEmpty) {
         existing.configOptions = _copyMapList(configOptions);
       }
-      existing.updatedAt = nowIso;
+      if (existing.updatedAt == null || existing.updatedAt!.trim().isEmpty) {
+        existing.updatedAt = session.updatedAt?.toUtc().toIso8601String() ?? nowIso;
+      }
     } else {
       _records[session.id] = LocalSessionRecord(
         sessionId: session.id,
@@ -299,7 +305,9 @@ final class LocalSessionStore {
     if (pinned != null) {
       rec.pinned = pinned;
     }
-    rec.updatedAt = DateTime.now().toUtc().toIso8601String();
+    if (rec.updatedAt == null || rec.updatedAt!.trim().isEmpty) {
+      rec.updatedAt = DateTime.now().toUtc().toIso8601String();
+    }
     _markDirtyAndFlush(sessionId, immediate: true);
   }
 
@@ -331,7 +339,9 @@ final class LocalSessionStore {
       changed = true;
     }
     if (changed) {
-      rec.updatedAt = nowIso;
+      if (rec.updatedAt == null || rec.updatedAt!.trim().isEmpty) {
+        rec.updatedAt = nowIso;
+      }
       _markDirtyAndFlush(sessionId, immediate: true);
     }
   }
@@ -375,7 +385,6 @@ final class LocalSessionStore {
         : (existing?.pinned ?? false);
     final createdAt =
         (header['createdAt'] as String?) ?? existing?.createdAt ?? nowIso;
-    final updatedAt = (header['updatedAt'] as String?) ?? nowIso;
     final seq = payload['seq'] is num
         ? (payload['seq']! as num).toInt()
         : (existing?.seq ?? 0);
@@ -389,6 +398,26 @@ final class LocalSessionStore {
         : (existing?.entries ?? <Map<String, Object?>>[]);
     for (final entry in entries) {
       normalizeRawToolCallEntryInPlace(entry);
+    }
+
+    final headerUpdatedAt = (header['updatedAt'] as String?)?.trim();
+    final existingUpdatedAt = existing?.updatedAt?.trim();
+    final hasNewActivity =
+        existing == null ||
+        seq > existing.seq ||
+        entries.length > existing.entries.length;
+    final String updatedAt;
+    if (existingUpdatedAt != null &&
+        existingUpdatedAt.isNotEmpty &&
+        !hasNewActivity) {
+      updatedAt = existingUpdatedAt;
+    } else if (headerUpdatedAt != null && headerUpdatedAt.isNotEmpty) {
+      updatedAt = headerUpdatedAt;
+    } else if (existing != null && hasNewActivity) {
+      updatedAt = nowIso;
+    } else {
+      updatedAt =
+          (header['createdAt'] as String?) ?? existing?.createdAt ?? nowIso;
     }
 
     final rec = LocalSessionRecord(
@@ -525,6 +554,7 @@ final class LocalSessionStore {
     }
 
     var changed = false;
+    var bumpUpdatedAt = false;
     var flushImmediately = false;
 
     for (final rawOp in rawOps) {
@@ -551,6 +581,7 @@ final class LocalSessionStore {
               _indexEntry(sessionId, entryId, rec.entries.length - 1);
             }
             changed = true;
+            bumpUpdatedAt = true;
             if (entry['type'] == 'user_prompt' ||
                 entry['type'] == 'local_shell') {
               flushImmediately = true;
@@ -572,6 +603,7 @@ final class LocalSessionStore {
               cur['isStreaming'] = op['isStreaming'];
             }
             changed = true;
+            bumpUpdatedAt = true;
           }
         case 'tool_output_append':
           final entryId = op['entryId'] as String?;
@@ -604,6 +636,7 @@ final class LocalSessionStore {
                 cur['output'] = '$prevOutput$delta';
               }
               changed = true;
+              bumpUpdatedAt = true;
             }
           }
         case 'entry_finalize':
@@ -642,6 +675,7 @@ final class LocalSessionStore {
               nowIso: nowIso,
             );
             changed = true;
+            bumpUpdatedAt = true;
             flushImmediately = true;
           }
         case 'tool_call_patch':
@@ -696,6 +730,7 @@ final class LocalSessionStore {
                   op.containsKey('rawOutput') || op.containsKey('content'),
             );
             changed = true;
+            bumpUpdatedAt = true;
             if (op['status'] == 'completed' || op['status'] == 'failed') {
               flushImmediately = true;
             }
@@ -717,6 +752,7 @@ final class LocalSessionStore {
               }
             }
             changed = true;
+            bumpUpdatedAt = true;
             flushImmediately = true;
           }
         case 'plan_replace' || 'plan_update':
@@ -726,6 +762,7 @@ final class LocalSessionStore {
           if (parsedPlan != null) {
             rec.plan = _copyMapList(parsedPlan);
             changed = true;
+            bumpUpdatedAt = true;
           }
         case 'usage_update':
           if (op['usage'] is Map) {
@@ -781,6 +818,7 @@ final class LocalSessionStore {
               rec.usage = settleUsageForTerminalState(rec.usage);
             }
             changed = true;
+            bumpUpdatedAt = true;
             flushImmediately = true;
           }
         case 'queue_replace':
@@ -792,6 +830,7 @@ final class LocalSessionStore {
               ? reason
               : null;
           changed = true;
+          bumpUpdatedAt = true;
           flushImmediately = true;
         case 'affinities_replace':
           if (op['providerAffinities'] is Map) {
@@ -804,6 +843,7 @@ final class LocalSessionStore {
           if (rawBranches == null || rawBranches is List) {
             rec.sideBranches = _copyMapList(rawBranches);
             changed = true;
+            bumpUpdatedAt = true;
             flushImmediately = true;
           }
       }
@@ -811,7 +851,11 @@ final class LocalSessionStore {
 
     if (changed) {
       rec.refreshLatestPreview();
-      rec.updatedAt = nowIso;
+      if (bumpUpdatedAt ||
+          rec.updatedAt == null ||
+          rec.updatedAt!.trim().isEmpty) {
+        rec.updatedAt = nowIso;
+      }
       _markDirtyAndFlush(sessionId, immediate: flushImmediately);
     }
   }
@@ -854,10 +898,13 @@ final class LocalSessionStore {
         rec.bypassPermissions = true;
         changed = true;
       }
-      final updatedAt = map['updatedAt'] as String?;
-      if (updatedAt != null &&
-          updatedAt.isNotEmpty &&
-          updatedAt != rec.updatedAt) {
+      // LocalSessionStore is authoritative for persisted session `updatedAt`.
+      // Only backfill from `node.inventory` when missing to prevent stateless
+      // engine hydrate/update broadcasts from clobbering historical timestamps.
+      final updatedAt = (map['updatedAt'] as String?)?.trim();
+      if ((rec.updatedAt == null || rec.updatedAt!.trim().isEmpty) &&
+          updatedAt != null &&
+          updatedAt.isNotEmpty) {
         rec.updatedAt = updatedAt;
         changed = true;
       }

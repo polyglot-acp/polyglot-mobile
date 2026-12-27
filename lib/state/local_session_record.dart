@@ -31,6 +31,7 @@ final class LocalSessionRecord {
     this.isQueuePaused = false,
     this.queuePauseReason,
     this.usage,
+    this.schemaVersion = currentSchemaVersion,
     String? cachedLatestPreview,
   }) : entries = entries ?? <Map<String, Object?>>[],
        plan = plan ?? <Map<String, Object?>>[],
@@ -45,8 +46,9 @@ final class LocalSessionRecord {
              entries ?? const <Map<String, Object?>>[],
            );
 
-  static const int currentSchemaVersion = 1;
+  static const int currentSchemaVersion = 2;
 
+  int schemaVersion;
   String sessionId;
   String agentId;
   String? projectId;
@@ -78,13 +80,62 @@ final class LocalSessionRecord {
     cachedLatestPreview = extractLatestSessionPreviewFromMaps(entries);
   }
 
+  /// True when either [updatedAt] or [createdAt] holds a valid ISO-8601 timestamp.
+  bool get hasAuthoritativeTimestamp {
+    final raw = (updatedAt != null && updatedAt!.trim().isNotEmpty)
+        ? updatedAt!.trim()
+        : createdAt?.trim();
+    return raw != null && raw.isNotEmpty && DateTime.tryParse(raw) != null;
+  }
+
   DateTime sortTimestamp() {
-    final raw = updatedAt ?? createdAt;
+    final raw = (updatedAt != null && updatedAt!.trim().isNotEmpty)
+        ? updatedAt!.trim()
+        : createdAt?.trim();
     if (raw != null && raw.isNotEmpty) {
       final parsed = DateTime.tryParse(raw);
       if (parsed != null) return parsed.toUtc();
     }
     return DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
+  }
+
+  /// Scans mainline [entries] and any [sideBranches] entries for the latest
+  /// valid ISO-8601 `timestamp`.
+  DateTime? latestTranscriptTimestamp() {
+    DateTime? latest;
+    void scan(Object? rawList) {
+      if (rawList is! List) return;
+      for (final item in rawList) {
+        if (item is! Map) continue;
+        final rawTs = item['timestamp'];
+        if (rawTs is! String || rawTs.trim().isEmpty) continue;
+        final parsed = DateTime.tryParse(rawTs.trim())?.toUtc();
+        if (parsed != null && (latest == null || parsed.isAfter(latest!))) {
+          latest = parsed;
+        }
+      }
+    }
+
+    scan(entries);
+    for (final branch in sideBranches) {
+      scan(branch['entries']);
+    }
+    return latest;
+  }
+
+  /// One-shot `schemaVersion: 1 -> 2` self-healing migration: recovers
+  /// `updatedAt` from the latest transcript entry timestamp (or `createdAt`
+  /// when no dated entries exist) to undo prior cold-start overwrites.
+  bool migrateIfNeeded() {
+    if (schemaVersion >= currentSchemaVersion) return false;
+    final latestEntryTs = latestTranscriptTimestamp();
+    if (latestEntryTs != null) {
+      updatedAt = latestEntryTs.toUtc().toIso8601String();
+    } else if (createdAt != null && createdAt!.trim().isNotEmpty) {
+      updatedAt = createdAt!.trim();
+    }
+    schemaVersion = currentSchemaVersion;
+    return true;
   }
 
   Map<String, Object?> toJson() => <String, Object?>{
@@ -177,7 +228,11 @@ final class LocalSessionRecord {
     for (final entry in entries) {
       normalizeRawToolCallEntryInPlace(entry);
     }
+    final schemaVersion = json['schemaVersion'] is num
+        ? (json['schemaVersion']! as num).toInt()
+        : 1;
     return LocalSessionRecord(
+      schemaVersion: schemaVersion,
       sessionId: sessionId,
       agentId: agentId,
       projectId: json['projectId'] as String?,

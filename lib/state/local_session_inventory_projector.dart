@@ -2,6 +2,43 @@ import 'dart:math' as math;
 
 import 'package:polyglot_core/polyglot_core.dart';
 
+import 'local_session_record.dart';
+
+/// Returns a copy of [session] with [updatedAt] replaced by the store's
+/// authoritative timestamp.
+HubRemoteSession withAuthoritativeUpdatedAt(
+  HubRemoteSession session,
+  DateTime updatedAt,
+) => _rebuildSession(session, updatedAt: updatedAt);
+
+/// Reconciles an incoming `node.inventory` snapshot against persisted
+/// [LocalSessionRecord] timestamps and returns sessions sorted newest-first
+/// with a deterministic ID tie-breaker.
+HubNodeInfo reconcileLocalNodeInventory(
+  HubNodeInfo incoming,
+  Map<String, LocalSessionRecord> records,
+) {
+  final reconciled = incoming.sessions
+      .map((s) {
+        final rec = records[s.id];
+        if (rec != null && rec.hasAuthoritativeTimestamp) {
+          return _rebuildSession(s, updatedAt: rec.sortTimestamp());
+        }
+        return s;
+      })
+      .toList();
+  DateTime ts(HubRemoteSession s) =>
+      s.updatedAt?.toUtc() ?? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
+  reconciled.sort((a, b) {
+    final cmp = ts(b).compareTo(ts(a));
+    return cmp != 0 ? cmp : a.id.compareTo(b.id);
+  });
+  return incoming.copyWith(
+    sessions: List<HubRemoteSession>.unmodifiable(reconciled),
+    activeSessionCount: reconciled.length,
+  );
+}
+
 /// Pure projection of live local engine session and approval envelopes onto
 /// `LocalAcpdService`'s cached `HubNodeInfo` inventory (ADR 0012 Wave 1).
 ///
@@ -14,6 +51,7 @@ HubNodeInfo? projectLocalSessionEnvelope({
   required HubEnvelope envelope,
   required Map<String, Map<String, String>> pendingApprovalsBySession,
   int? storeEntryCount,
+  DateTime? storeUpdatedAt,
   required String localNodeId,
 }) {
   final payload = envelope.payload;
@@ -28,6 +66,7 @@ HubNodeInfo? projectLocalSessionEnvelope({
         sessionId: sessionId,
         pendingApprovalsBySession: pendingApprovalsBySession,
         storeEntryCount: storeEntryCount,
+        storeUpdatedAt: storeUpdatedAt,
         localNodeId: localNodeId,
       );
     case HubMessageType.sessionDelta:
@@ -63,6 +102,7 @@ HubNodeInfo? _projectSnapshot({
   required String sessionId,
   required Map<String, Map<String, String>> pendingApprovalsBySession,
   required int? storeEntryCount,
+  required DateTime? storeUpdatedAt,
   required String localNodeId,
 }) {
   final payload = envelope.payload;
@@ -128,7 +168,8 @@ HubNodeInfo? _projectSnapshot({
           _nonEmpty(parsed.currentModelLabel) ?? configModel.label,
       hasPendingPermission: hasPerm,
       hasPendingQuestion: hasQuest,
-      updatedAt: parsed.updatedAt ?? _parseEnvelopeTimestamp(envelope),
+      updatedAt:
+          storeUpdatedAt ?? parsed.updatedAt ?? _parseEnvelopeTimestamp(envelope),
     );
     sessions.insert(0, inserted);
     return currentNode.copyWith(
@@ -172,11 +213,14 @@ HubNodeInfo? _projectSnapshot({
       nextHasPerm != existing.hasPendingPermission ||
       nextHasQuest != existing.hasPendingQuestion;
 
-  final nextUpdatedAt =
-      headerUpdatedAt ??
-      (metadataChanged
-          ? _parseEnvelopeTimestamp(envelope)
-          : existing.updatedAt);
+  final hasTranscriptGrowth = computedEntryCount > existing.entryCount;
+  final DateTime? nextUpdatedAt;
+  if (existing.updatedAt != null && !hasTranscriptGrowth) {
+    nextUpdatedAt = storeUpdatedAt ?? existing.updatedAt;
+  } else {
+    nextUpdatedAt =
+        storeUpdatedAt ?? headerUpdatedAt ?? _parseEnvelopeTimestamp(envelope);
+  }
 
   final updated = _rebuildSession(
     existing,
@@ -309,6 +353,11 @@ HubNodeInfo? _projectDelta({
 
   if (!metadataChanged) return null;
 
+  final hasActivityUpdate =
+      appendedCount > 0 ||
+      nextEntryCount > existing.entryCount ||
+      nextStatus != existing.status;
+
   sessions[idx] = _rebuildSession(
     existing,
     title: nextTitle,
@@ -316,7 +365,9 @@ HubNodeInfo? _projectDelta({
     entryCount: nextEntryCount,
     currentModelId: nextModelId,
     currentModelLabel: nextModelLabel,
-    updatedAt: _parseEnvelopeTimestamp(envelope),
+    updatedAt: hasActivityUpdate
+        ? _parseEnvelopeTimestamp(envelope)
+        : existing.updatedAt,
   );
   return currentNode.copyWith(
     sessions: List<HubRemoteSession>.unmodifiable(sessions),

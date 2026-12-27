@@ -431,10 +431,13 @@ extension LocalAcpdRuntime on LocalAcpdService {
         final rawSession = ack['session'];
         final HubRemoteSession header;
         if (rawSession is Map) {
-          header = HubRemoteSession.fromJson(
+          final parsed = HubRemoteSession.fromJson(
             rawSession.map((k, v) => MapEntry(k.toString(), v)),
             fallbackNodeId: kLocalPhoneNodeId,
           );
+          header = rec.hasAuthoritativeTimestamp
+              ? withAuthoritativeUpdatedAt(parsed, rec.sortTimestamp())
+              : parsed;
         } else {
           header = HubRemoteSession(
             id: rec.sessionId,
@@ -671,7 +674,7 @@ extension LocalAcpdRuntime on LocalAcpdService {
           'online': true,
           'status': 'online',
         });
-        _localNode = updated;
+        _localNode = reconcileLocalNodeInventory(updated, _sessionStore.records);
         _notify();
       } else if (_localNode != null &&
           (env.type == HubMessageType.sessionSnapshot ||
@@ -679,12 +682,14 @@ extension LocalAcpdRuntime on LocalAcpdService {
               env.type == HubMessageType.approvalRequested ||
               env.type == HubMessageType.approvalResolved)) {
         final sid = (env.payload['sessionId'] as String?)?.trim() ?? '';
+        final storeRec = sid.isNotEmpty ? _sessionStore.records[sid] : null;
         final projected = projectLocalSessionEnvelope(
           currentNode: _localNode!,
           envelope: env,
           pendingApprovalsBySession: _pendingApprovalsBySession,
-          storeEntryCount: sid.isNotEmpty
-              ? _sessionStore.records[sid]?.entries.length
+          storeEntryCount: storeRec?.entries.length,
+          storeUpdatedAt: storeRec != null && storeRec.hasAuthoritativeTimestamp
+              ? storeRec.sortTimestamp()
               : null,
           localNodeId: kLocalPhoneNodeId,
         );

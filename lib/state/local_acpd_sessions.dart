@@ -369,7 +369,7 @@ extension LocalAcpdSessions on LocalAcpdService {
             currentThoughtLevelLabel: s.currentThoughtLevelLabel,
             mainlineEpoch: s.mainlineEpoch,
             activeBranchCount: s.activeBranchCount,
-            updatedAt: DateTime.now().toUtc(),
+            updatedAt: s.updatedAt,
           );
         })
         .toList(growable: false);
