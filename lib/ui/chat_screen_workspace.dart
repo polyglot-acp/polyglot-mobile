@@ -344,14 +344,20 @@ extension _ChatScreenWorkspace on _ChatScreenState {
       onTapLink: (url, _) => unawaited(_openExternalUrl(url)),
     );
 
+    final annotatedCard = _wrapEntryWithKnowledgeAnchorDot(
+      entry: entry,
+      sessionTitle: sessionTitle,
+      child: card,
+    );
+
     if (stage == null || wholeCard == null || isMultiBlockAssistant) {
-      return card;
+      return annotatedCard;
     }
     return _wrapSingleCardPeel(
       stage: stage,
       cardItem: wholeCard,
       surface: surface,
-      child: card,
+      child: annotatedCard,
     );
   }
 
@@ -378,9 +384,17 @@ extension _ChatScreenWorkspace on _ChatScreenState {
   }) {
     final stage = _workspaceStage;
     if (stage == null) return null;
+    final kbService = widget.controller.knowledgeService;
     return ListenableBuilder(
-      listenable: stage,
+      listenable: Listenable.merge(<Listenable>[stage, kbService]),
       builder: (context, _) {
+        final kbCount = kbService
+            .searchCards(
+              '',
+              callerFolderId: _callerFolderIdForCurrentSession(),
+              limit: 200,
+            )
+            .length;
         return SingularityMassSlot(
           surface: surface,
           isDark: isDark,
@@ -388,6 +402,9 @@ extension _ChatScreenWorkspace on _ChatScreenState {
           floatingCount: stage.activeFloatingCount,
           massPulse: stage.singularity.massPulse,
           deckOpen: stage.deckOpen,
+          activeDeckTab: stage.singularity.store.activeDeckTab,
+          knowledgeCount: kbCount,
+          onToggleDeckTab: stage.toggleDeckTab,
           onTap: stage.toggleDeck,
           onWhiteHoleJetPop: stage.whiteHoleJetPopLatest,
           onVacuumAllFloating: stage.vacuumAllToSingularity,

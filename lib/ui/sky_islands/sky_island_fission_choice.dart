@@ -30,6 +30,7 @@ final class SkyIslandFissionChoice extends StatefulWidget {
     this.accentColor,
     this.onEngagedChanged,
     this.progressiveThreshold = SkyIslandTokens.fissionProgressiveThreshold,
+    this.motherHubKey = const ValueKey<String>('sky-fission-mother-hub'),
   });
 
   final String label;
@@ -43,6 +44,10 @@ final class SkyIslandFissionChoice extends StatefulWidget {
   /// cleaves into a `2×2` grid (`current + top primary + MORE (+N)`) and
   /// expands the full set on demand.
   final int? progressiveThreshold;
+
+  /// Optional key override for the mother hub gesture target when multiple
+  /// [SkyIslandFissionChoice] tiles appear inside the same constellation.
+  final Key motherHubKey;
 
   @override
   State<SkyIslandFissionChoice> createState() => SkyIslandFissionChoiceState();
@@ -383,7 +388,7 @@ final class SkyIslandFissionChoiceState extends State<SkyIslandFissionChoice>
               hint:
                   'Tap or drag to choose from ${widget.options.length} options',
               child: GestureDetector(
-                key: const ValueKey<String>('sky-fission-mother-hub'),
+                key: widget.motherHubKey,
                 behavior: HitTestBehavior.opaque,
                 onTap: _canFission ? _triggerFission : null,
                 child: SkyIslandSurface(

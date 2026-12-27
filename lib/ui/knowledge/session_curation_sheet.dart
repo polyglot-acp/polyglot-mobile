@@ -110,7 +110,7 @@ final class _SessionCurationSheetBodyState
       );
       if (outcome.hitCap) {
         _errorText =
-            'Up to ${KnowledgeGuardrails.maxTagsPerItem} canonical tags per session.';
+            'Up to ${KnowledgeGuardrails.maxTagsPerItem} tags per session.';
       }
       _aliasFeedback = outcome.aliasFeedback;
       _tagInputController.clear();
@@ -290,7 +290,7 @@ final class _SessionCurationSheetBodyState
                 const SizedBox(height: 14),
                 KnowledgeTagEditorSection(
                   knowledgeService: service,
-                  title: 'Canonical Tags',
+                  title: 'Tags',
                   selectedTagIds: _selectedTagIds,
                   inputController: _tagInputController,
                   hintText: 'Add tag (aliases fold automatically)…',

@@ -251,12 +251,29 @@ extension _NodesSessionsScreenWorkspace on _NodesSessionsScreenState {
   void _handleHomeFloatKnowledgeCard(KnowledgeCard card) {
     final stage = _workspaceStage;
     if (stage == null) return;
-    final workspaceCard = _workspaceCardForKnowledge(card);
-    final box = _stackKey.currentContext?.findRenderObject() as RenderBox?;
-    final origin = box != null && box.hasSize
-        ? box.localToGlobal(Offset(box.size.width * 0.5, box.size.height * 0.36))
-        : const Offset(180.0, 260.0);
-    stage.onPeelStart(workspaceCard, origin, -1);
+    final folder =
+        (card.folderId != null && card.folderId!.trim().isNotEmpty)
+        ? _controller.knowledgeService.getFolder(card.folderId!.trim())
+        : null;
+    final firstAnchor = card.anchors.isNotEmpty ? card.anchors.first : null;
+    final sessionTitle = firstAnchor != null
+        ? _resolveHomeSessionTitle(firstAnchor.nodeId, firstAnchor.sessionId)
+        : null;
+    stage.launchKnowledgeCard(
+      card,
+      folderName: folder?.name,
+      sessionTitle: sessionTitle,
+      closeDeck: true,
+    );
+  }
+
+  Future<MobileKnowledgeMutationResult?> _saveSingleHomeEntryToKb(
+    SingularityCollectedEntry entry,
+  ) {
+    return _knowledgeUi.crystallizeBlackHoleEntries(
+      <SingularityCollectedEntry>[entry],
+      callerFolderId: _homeKnowledgeCallerFolderId(),
+    );
   }
 
   Widget? _buildHomeSingularitySlot({
@@ -265,9 +282,17 @@ extension _NodesSessionsScreenWorkspace on _NodesSessionsScreenState {
   }) {
     final stage = _workspaceStage;
     if (stage == null) return null;
+    final kbService = _controller.knowledgeService;
     return ListenableBuilder(
-      listenable: stage,
+      listenable: Listenable.merge(<Listenable>[stage, kbService]),
       builder: (context, _) {
+        final kbCount = kbService
+            .searchCards(
+              '',
+              callerFolderId: _homeKnowledgeCallerFolderId(),
+              limit: 200,
+            )
+            .length;
         return SingularityMassSlot(
           surface: surface,
           isDark: isDark,
@@ -275,6 +300,9 @@ extension _NodesSessionsScreenWorkspace on _NodesSessionsScreenState {
           floatingCount: stage.activeFloatingCount,
           massPulse: stage.singularity.massPulse,
           deckOpen: stage.deckOpen,
+          activeDeckTab: stage.singularity.store.activeDeckTab,
+          knowledgeCount: kbCount,
+          onToggleDeckTab: stage.toggleDeckTab,
           onTap: () {
             if (!stage.deckOpen) {
               _targetConstellationOpenNotifier.value = false;

@@ -637,7 +637,7 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // 1. Direct horizontal peel (zero hold wait, >= 52dp) peels Home session row into a Floating Session Reference Card and drops it into Home's bottom-right Black Hole.
+        // 1. Symmetrical ~200ms long-press lift-off peels Home session row into a Floating Session Reference Card and drops it into Home's bottom-right Black Hole.
         final row1 = find.byKey(
           const ValueKey<String>(
             'home-session-row-$kLocalPhoneNodeId-sess-ref-1',
@@ -649,6 +649,7 @@ void main() {
         final peelToHole = await tester.startGesture(
           tester.getCenter(row1) - const Offset(40, 0),
         );
+        await tester.pump(const Duration(milliseconds: 240));
         await peelToHole.moveBy(const Offset(24, 0));
         await tester.pump(const Duration(milliseconds: 16));
         await peelToHole.moveBy(const Offset(36, 0));
@@ -676,10 +677,13 @@ void main() {
         expect(find.byType(ChatScreen), findsOneWidget);
         expect(rig.controller.singularityWorkspace.totalCardCount, 1);
 
-        // Open Singularity deck inside ChatScreen and quote -> injects @session:sess-ref-1 cleanly.
+        // Open Singularity deck inside ChatScreen and ↓ swipe down to quote -> injects @session:sess-ref-1 cleanly.
         await tester.tap(find.byType(SingularityMassSlot));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('带去引用'));
+        await tester.drag(
+          find.byKey(ValueKey<String>('deck-card-${stashed.id}')),
+          const Offset(0, 110),
+        );
         await tester.pumpAndSettle();
         expect(find.textContaining('@session:sess-ref-1'), findsOneWidget);
 
@@ -688,13 +692,14 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byType(NodesSessionsScreen), findsOneWidget);
 
-        // 3. Direct horizontal peel (zero hold wait) and drop directly onto Home's Omnibar island -> floating @session chip attaches above Omnibar!
+        // 3. Symmetrical ~200ms long-press lift-off and drop directly onto Home's Omnibar island -> floating @session chip attaches above Omnibar!
         final omnibarCenter = tester.getCenter(
           find.byKey(const ValueKey<String>('home-omnibar-island')),
         );
         final peelToOmnibar = await tester.startGesture(
           tester.getCenter(row1) - const Offset(40, 0),
         );
+        await tester.pump(const Duration(milliseconds: 240));
         await peelToOmnibar.moveBy(const Offset(24, 0));
         await tester.pump(const Duration(milliseconds: 16));
         await peelToOmnibar.moveBy(const Offset(36, 0));

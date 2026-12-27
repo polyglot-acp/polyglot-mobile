@@ -327,15 +327,16 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Eject fused group via Singularity Deck.
+        // Eject fused group via Singularity Deck (↑ swipe up).
         await tester.tap(find.byKey(const ValueKey<String>('composer-mass-slot')));
         await tester.pumpAndSettle();
-        await tester.tap(
+        await tester.drag(
           find.byKey(
             ValueKey<String>(
-              'deck-eject-$kLocalPhoneNodeId::sess-exp-group::item-1',
+              'deck-card-$kLocalPhoneNodeId::sess-exp-group::item-1',
             ),
           ),
+          const Offset(0, -110),
         );
         await tester.pumpAndSettle();
 
@@ -467,15 +468,16 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // 1. Eject & expand fused group.
+        // 1. Eject & expand fused group (↑ swipe up on card).
         await tester.tap(find.byKey(const ValueKey<String>('composer-mass-slot')));
         await tester.pumpAndSettle();
-        await tester.tap(
+        await tester.drag(
           find.byKey(
             ValueKey<String>(
-              'deck-eject-$kLocalPhoneNodeId::sess-multitouch::item-1',
+              'deck-card-$kLocalPhoneNodeId::sess-multitouch::item-1',
             ),
           ),
+          const Offset(0, -110),
         );
         await tester.pumpAndSettle();
         await tester.tap(find.byType(FreeFloatingIslandCard));
@@ -577,12 +579,13 @@ void main() {
         await tester.tap(find.byKey(const ValueKey<String>('composer-mass-slot')));
         await tester.pumpAndSettle();
         expect(find.byType(SingularityDeckSheet), findsOneWidget);
-        await tester.tap(
+        await tester.drag(
           find.byKey(
             ValueKey<String>(
-              'deck-eject-$kLocalPhoneNodeId::sess-studio-light::item-1',
+              'deck-card-$kLocalPhoneNodeId::sess-studio-light::item-1',
             ),
           ),
+          const Offset(0, -110),
         );
         await tester.pumpAndSettle();
         expect(find.byType(FreeFloatingIslandCard), findsOneWidget);
@@ -675,10 +678,13 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Eject fused group onto the stage.
+        // Eject fused group onto the stage (↑ swipe up).
         await tester.tap(find.byKey(const ValueKey<String>('composer-mass-slot')));
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(ValueKey<String>('deck-eject-$headId')));
+        await tester.drag(
+          find.byKey(ValueKey<String>('deck-card-$headId')),
+          const Offset(0, -110),
+        );
         await tester.pumpAndSettle();
 
         final groupFinder = find.byType(FreeFloatingIslandCard);
@@ -772,16 +778,13 @@ void main() {
         await tester.tap(find.byKey(const ValueKey<String>('composer-mass-slot')));
         await tester.pumpAndSettle();
 
-        // Invoke deck-eject-all twice synchronously before the next frame rebuild
-        // (simulating a same-frame two-finger tap on the Eject All button).
-        final ejectAllBtn = tester.widget<GestureDetector>(
-          find.descendant(
-            of: find.byKey(const ValueKey<String>('deck-eject-all')),
-            matching: find.byType(GestureDetector),
-          ),
+        // Invoke onEjectAllViaWhiteHole twice synchronously before the next frame
+        // rebuild (verifying salvo timer idempotency & zero stranded Ticker).
+        final deck = tester.widget<SingularityDeckSheet>(
+          find.byType(SingularityDeckSheet),
         );
-        ejectAllBtn.onTap!.call();
-        ejectAllBtn.onTap!.call();
+        deck.onEjectAllViaWhiteHole();
+        deck.onEjectAllViaWhiteHole();
 
         await tester.pumpAndSettle();
         expect(controller.singularityWorkspace.isEmpty, isTrue);

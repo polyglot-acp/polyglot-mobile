@@ -52,6 +52,8 @@ final class ChatSettingsConstellationOverlay extends StatefulWidget {
     this.showDispatchToggle = false,
     this.isSteerMode = false,
     this.onToggleDispatchMode,
+    this.onOrganizeSession,
+    this.organizeLabel,
     this.originOffset = Offset.zero,
   });
 
@@ -78,6 +80,8 @@ final class ChatSettingsConstellationOverlay extends StatefulWidget {
   final bool showDispatchToggle;
   final bool isSteerMode;
   final VoidCallback? onToggleDispatchMode;
+  final VoidCallback? onOrganizeSession;
+  final String? organizeLabel;
   final Offset originOffset;
 
   /// Filters out disabling / zero-reasoning choices using the canonical
@@ -320,6 +324,22 @@ final class _ChatSettingsConstellationOverlayState
           active: widget.isSteerMode,
           accentColor: palette.roomAccent,
           onTap: widget.onToggleDispatchMode!,
+        ),
+      );
+    }
+    if (widget.onOrganizeSession != null) {
+      final cleanOrganize = widget.organizeLabel?.trim() ?? '';
+      buoys.add(
+        SkyIslandOpenSkyBuoy(
+          key: const ValueKey<String>('settings-buoy-organize'),
+          icon: Icons.folder_outlined,
+          label: cleanOrganize.isNotEmpty ? cleanOrganize : 'Organize',
+          active: cleanOrganize.isNotEmpty && cleanOrganize != 'Inbox',
+          accentColor: palette.roomAccent,
+          onTap: () {
+            widget.onClose();
+            widget.onOrganizeSession!();
+          },
         ),
       );
     }

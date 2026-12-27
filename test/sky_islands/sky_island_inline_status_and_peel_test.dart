@@ -483,9 +483,29 @@ void main() {
           findsNothing,
         );
 
-        // 2. Direct single-finger horizontal drag (52dp, ZERO 220ms wait!) peels immediately into a Floating Card.
+        // 2. Direct horizontal drag yields to Sessions ⇄ Knowledge world swipe (never accidentally peels),
+        //    while ~200ms long-press lift-off + drag peels cleanly into a Floating Card.
+        final quickSwipe = await tester.startGesture(
+          tester.getCenter(row0) + const Offset(60, 0),
+        );
+        await quickSwipe.moveBy(const Offset(-160, 0));
+        await tester.pump(const Duration(milliseconds: 32));
+        await quickSwipe.up();
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(ValueKey<String>('home-peeled-badge-$expectedCardId')),
+          findsNothing,
+        );
+        // Swipe back to Sessions world.
+        await tester.drag(
+          find.byType(PageView),
+          const Offset(220, 0),
+        );
+        await tester.pumpAndSettle();
+
         final peelStart = tester.getCenter(row0) - const Offset(40, 0);
         final peelGesture = await tester.startGesture(peelStart);
+        await tester.pump(const Duration(milliseconds: 240));
         await peelGesture.moveBy(const Offset(24, 0));
         await tester.pump(const Duration(milliseconds: 16));
         await peelGesture.moveBy(const Offset(34, 0));
@@ -500,9 +520,9 @@ void main() {
           findsOneWidget,
         );
 
-        // 3. Stationary long-press (>= 380ms, < 12px drift) opens Pin/Rename/Delete actions cleanly.
+        // 3. Stationary long-press (>= 560ms, < 12px drift) opens Pin/Rename/Delete actions cleanly.
         final holdGesture = await tester.startGesture(tester.getCenter(row1));
-        await tester.pump(const Duration(milliseconds: 420));
+        await tester.pump(const Duration(milliseconds: 600));
         await holdGesture.up();
         await tester.pumpAndSettle();
 

@@ -8,7 +8,6 @@ import 'package:polyglot_mobile/state/pda_controller.dart';
 import 'package:polyglot_mobile/state/pda_settings_store.dart';
 import 'package:polyglot_mobile/state/pda_voice_secret_store.dart';
 import 'package:polyglot_mobile/ui/knowledge/floating_tag_island.dart';
-import 'package:polyglot_mobile/ui/knowledge/knowledge_floating_island.dart';
 import 'package:polyglot_mobile/ui/nodes_sessions_screen.dart';
 import 'package:polyglot_mobile/ui/sky_islands/sky_island_arc_dial.dart';
 import 'package:polyglot_mobile/ui/workspace/singularity_mass_slot.dart';
@@ -278,7 +277,6 @@ void main() {
         // Zero Material 3 clutter rows or legacy floating KB overlay on Home.
         expect(find.byType(FilterChip), findsNothing);
         expect(find.byType(SegmentedButton<Object?>), findsNothing);
-        expect(find.byType(KnowledgeFloatingIslandOverlay), findsNothing);
         expect(
           find.byKey(const ValueKey<String>('knowledge-home-filter-bar')),
           findsNothing,

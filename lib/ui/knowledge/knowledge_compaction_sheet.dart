@@ -30,10 +30,10 @@ final class UndoableKnowledgePatch {
 
   String get displayTitle {
     if (patch.reason == 'stage2_auto_moc_consolidation') {
-      return 'Auto-MOC Consolidation';
+      return 'Topic Overview Organization';
     }
     if (patch.reason == 'black_hole_crystallize') {
-      return 'Crystallized Knowledge Card';
+      return 'Saved Knowledge Card';
     }
     if (patch.reason == 'counter_triggered_compaction') {
       return 'Taxonomy Compaction';

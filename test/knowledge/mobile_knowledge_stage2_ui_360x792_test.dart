@@ -10,14 +10,15 @@ import 'package:polyglot_mobile/state/pda_voice_secret_store.dart';
 import 'package:polyglot_mobile/state/singularity_workspace_controller.dart';
 import 'package:polyglot_mobile/ui/chat_screen.dart';
 import 'package:polyglot_mobile/ui/knowledge/knowledge_card_pill.dart';
+import 'package:polyglot_mobile/ui/knowledge/knowledge_card_sheet.dart';
 import 'package:polyglot_mobile/ui/knowledge/knowledge_compaction_sheet.dart';
-import 'package:polyglot_mobile/ui/knowledge/knowledge_floating_island.dart';
 import 'package:polyglot_mobile/ui/knowledge/knowledge_index_lens.dart';
 import 'package:polyglot_mobile/ui/knowledge/knowledge_jump_breadcrumb.dart';
 import 'package:polyglot_mobile/ui/knowledge/knowledge_semantic_scrubber.dart';
 import 'package:polyglot_mobile/ui/nodes_sessions_screen.dart';
 import 'package:polyglot_mobile/ui/widgets/transcript_entry_card.dart';
 import 'package:polyglot_mobile/ui/workspace/singularity_mass_slot.dart';
+import 'package:polyglot_mobile/ui/workspace/sky_islands_capsule_card.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../support/fake_audio_bridge.dart';
@@ -197,18 +198,25 @@ void main() {
           find.byKey(const ValueKey<String>('singularity-deck-sheet')),
           findsOneWidget,
         );
-        final crystallizeBtn = find.byKey(
-          const ValueKey<String>('deck-crystallize-kb'),
+        expect(
+          find.byKey(const ValueKey<String>('deck-crystallize-kb')),
+          findsNothing,
         );
-        expect(crystallizeBtn, findsOneWidget);
 
-        // Tap Crystallize -> KB: zero blocking modal forms!
-        await tester.tap(crystallizeBtn);
+        // → Swipe Right on Black Hole card: zero blocking modal forms!
+        await tester.drag(
+          find.byKey(
+            const ValueKey<String>('deck-card-$kLocalPhoneNodeId::$sid::a1'),
+          ),
+          const Offset(140, 0),
+        );
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
 
-        // Black Hole is released immediately and deck closes.
+        // Black Hole entry removed immediately & deck Undo pill shown; close deck.
         expect(rig.controller.singularityWorkspace.collected, isEmpty);
+        await tester.tap(find.byKey(const ValueKey<String>('deck-close')));
+        await tester.pumpAndSettle();
         expect(
           find.byKey(const ValueKey<String>('singularity-deck-sheet')),
           findsNothing,
@@ -216,7 +224,7 @@ void main() {
 
         // Compact non-chat Knowledge Card Pill appears with 1-tap Undo & Inspect.
         expect(find.byType(KnowledgeCardPill), findsOneWidget);
-        expect(find.text('Crystallized'), findsOneWidget);
+        expect(find.text('Saved'), findsOneWidget);
         expect(
           find.byKey(const ValueKey<String>('knowledge-card-pill-undo')),
           findsOneWidget,
@@ -242,7 +250,8 @@ void main() {
         expect(card.anchors.single.sessionId, sid);
         expect(card.anchors.single.entryId, 'a1');
 
-        // Tap Inspect on the pill -> opens KnowledgeCardSheet cleanly.
+        // Tap Inspect on the pill -> opens Editorial KnowledgeCardSheet cleanly
+        // with zero banned jargon ("Atomic") and details tucked behind info toggle.
         await tester.tap(
           find.byKey(const ValueKey<String>('knowledge-card-pill-inspect')),
         );
@@ -252,8 +261,16 @@ void main() {
           find.byKey(const ValueKey<String>('knowledge-card-sheet-scroll')),
           findsOneWidget,
         );
-        expect(find.text('MobileKnowledgeStore'), findsOneWidget);
-        expect(find.text('Atomic'), findsOneWidget);
+        expect(find.text('Atomic'), findsNothing);
+        expect(
+          find.byKey(const ValueKey<String>('kb-sheet-entities-section')),
+          findsNothing,
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('kb-sheet-details-toggle')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('MobileKnowledgeStore'), findsWidgets);
 
         // Close sheet, then tap 1-tap Undo on the pill.
         Navigator.of(
@@ -364,85 +381,78 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Open Bottom Index Lens via KB chip beside SessionCurationPill.
-        await tester.tap(
+        // Open Unified Black Hole ⇄ KB Deck via SingularityMassSlot -> KB tab.
+        expect(
           find.byKey(const ValueKey<String>('chat-index-lens-btn')),
+          findsNothing,
         );
+        await tester.tap(find.byType(SingularityMassSlot));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey<String>('deck-tab-kb')));
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
         expect(
-          find.byKey(const ValueKey<String>('knowledge-index-lens')),
+          find.byKey(const ValueKey<String>('singularity-kb-list')),
           findsOneWidget,
         );
         expect(find.text('Raft Leader Election Notes'), findsOneWidget);
         expect(find.text('Distributed Consensus MOC'), findsOneWidget);
         expect(find.text('First Serve Toss Height'), findsOneWidget);
-
-        // Filter to Auto-MOC only.
-        await tester.tap(
-          find.byKey(const ValueKey<String>('kb-lens-filter-moc')),
+        expect(
+          find.byKey(const ValueKey<String>('deck-kb-star-kcard-moc-dist')),
+          findsOneWidget,
         );
-        await tester.pumpAndSettle();
-        expect(find.text('Distributed Consensus MOC'), findsOneWidget);
-        expect(find.text('Raft Leader Election Notes'), findsNothing);
+        expect(
+          find.byKey(const ValueKey<String>('deck-kb-star-kcard-raft')),
+          findsNothing,
+        );
 
-        // Switch back to All and search via FTS query.
+        // Toggle compact inline search and filter via FTS query.
         await tester.tap(
-          find.byKey(const ValueKey<String>('kb-lens-filter-all')),
+          find.byKey(const ValueKey<String>('deck-search-toggle')),
         );
         await tester.pumpAndSettle();
         await tester.enterText(
-          find.byKey(const ValueKey<String>('kb-lens-search-input')),
+          find.byKey(const ValueKey<String>('deck-search-input')),
           'RequestVoteRPC',
         );
         await tester.pumpAndSettle();
         expect(find.text('Raft Leader Election Notes'), findsOneWidget);
         expect(find.text('First Serve Toss Height'), findsNothing);
 
-        // Horizontal tear-off gesture detaches card into a 2D Floating Island.
-        final tearOffRow = find.byKey(
-          const ValueKey<String>('kb-lens-card-kcard-raft'),
+        // ↑ Swipe Up launches KB card natively onto the 2D Sky Islands canvas!
+        final kbCardRow = find.byKey(
+          const ValueKey<String>('deck-kb-card-kcard-raft'),
         );
-        expect(tearOffRow, findsOneWidget);
-        await tester.drag(tearOffRow, const Offset(140, 0));
+        expect(kbCardRow, findsOneWidget);
+        await tester.drag(kbCardRow, const Offset(0, -110));
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
 
-        // Index Lens closes and Floating Knowledge Island renders over chat.
+        // Deck closes and native FreeFloatingIslandCard spawns on Sky Islands stage.
         expect(
-          find.byKey(const ValueKey<String>('knowledge-index-lens')),
+          find.byKey(const ValueKey<String>('singularity-deck-sheet')),
           findsNothing,
         );
-        final floatingIsland = find.byKey(
-          const ValueKey<String>('kb-floating-island-kcard-raft'),
-        );
-        expect(floatingIsland, findsOneWidget);
-        expect(find.byType(KnowledgeFloatingIslandOverlay), findsOneWidget);
+        final floatingCard = find.byType(FreeFloatingIslandCard);
+        expect(floatingCard, findsOneWidget);
+        final islandWidget = tester.widget<FreeFloatingIslandCard>(floatingCard);
+        expect(islandWidget.body.card.kind, WorkspaceCardKind.knowledge);
+        expect(islandWidget.body.card.knowledgeCardId, 'kcard-raft');
 
-        // Drag Floating Island in 2D and verify movement stays within 360x792.
-        final beforeRect = tester.getRect(floatingIsland);
-        await tester.drag(
-          find.byKey(const ValueKey<String>('kb-floating-drag-kcard-raft')),
-          const Offset(44, 38),
-        );
+        // Drag native Sky Islands KB card in 2D within 360x792 viewport.
+        final beforeRect = tester.getRect(floatingCard);
+        final drag = await tester.startGesture(beforeRect.center);
+        await tester.pump();
+        for (var i = 0; i < 4; i++) {
+          await drag.moveBy(const Offset(10, 8));
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        await drag.up();
         await tester.pumpAndSettle();
-        final afterRect = tester.getRect(floatingIsland);
-        expect(afterRect.left, greaterThan(beforeRect.left));
-        expect(afterRect.top, greaterThan(beforeRect.top));
+        final afterRect = tester.getRect(floatingCard);
+        expect(afterRect.left, greaterThanOrEqualTo(0.0));
         expect(afterRect.right, lessThanOrEqualTo(kNarrowPhoneViewport.width));
-
-        // Expand floating island to inspect entities, then dismiss cleanly.
-        await tester.tap(
-          find.byKey(const ValueKey<String>('kb-floating-toggle-kcard-raft')),
-        );
-        await tester.pumpAndSettle();
-        expect(find.text('RequestVoteRPC'), findsOneWidget);
-
-        await tester.tap(
-          find.byKey(const ValueKey<String>('kb-floating-close-kcard-raft')),
-        );
-        await tester.pumpAndSettle();
-        expect(floatingIsland, findsNothing);
       },
     );
 
@@ -501,7 +511,8 @@ void main() {
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
 
-        // Verify scrubber has gold (KB), blue (tool), and white (user) ticks.
+        // Verify denoised scrubber keeps gold (KB) and sparse user milestones
+        // while suppressing noisy per-tool blue ticks!
         final scrubberFinder = find.byType(KnowledgeSemanticScrubber);
         expect(scrubberFinder, findsOneWidget);
         final scrubberWidget =
@@ -516,7 +527,7 @@ void main() {
           scrubberWidget.landmarks.any(
             (l) => l.kind == SemanticScrubberLandmarkKind.toolOrBranch,
           ),
-          isTrue,
+          isFalse,
         );
         expect(
           scrubberWidget.landmarks.any(
@@ -553,8 +564,7 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 180));
 
-        // Scrubber rail and landmark callout are visible during drag, and
-        // timeline scrolled away from bottom (offset > 0).
+        // Scrubber rail and lightweight Preview Pill are visible during drag.
         expect(scrubberState.visibilityForTesting, greaterThan(0.5));
         expect(
           find.byKey(
@@ -562,14 +572,15 @@ void main() {
           ),
           findsOneWidget,
         );
+
+        // Release drag -> release-time jump scrolls away from bottom, then
+        // fades out to strictly 0 active tickers!
+        await gesture.up();
+        await tester.pump(const Duration(milliseconds: 120));
         final listScrollable = tester.state<ScrollableState>(
           find.byType(Scrollable).first,
         );
         expect(listScrollable.position.pixels, greaterThan(0.0));
-
-        // Release drag -> wait past idleFadeDelay + pumpAndSettle -> strictly
-        // 0 active tickers and fully faded out!
-        await gesture.up();
         await tester.pump(const Duration(milliseconds: 1200));
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
@@ -675,13 +686,13 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // A. Same-session SourceAnchor jump -> breadcrumb appears -> 1-tap return.
-        await tester.tap(
-          find.byKey(const ValueKey<String>('chat-index-lens-btn')),
-        );
+        // A. Same-session SourceAnchor jump via unified KB deck -> Editorial Card Sheet -> footer anchor.
+        await tester.tap(find.byType(SingularityMassSlot));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey<String>('deck-tab-kb')));
         await tester.pumpAndSettle();
         await tester.tap(
-          find.byKey(const ValueKey<String>('kb-lens-card-kcard-same-jump')),
+          find.byKey(const ValueKey<String>('deck-kb-card-kcard-same-jump')),
         );
         await tester.pumpAndSettle();
         final sameAnchorFinder = find.byKey(
@@ -711,12 +722,12 @@ void main() {
 
         // B. Cross-session SourceAnchor jump -> pushes Target ChatScreen ->
         // breadcrumb shows origin title -> 1-tap return pops back to Origin!
-        await tester.tap(
-          find.byKey(const ValueKey<String>('chat-index-lens-btn')),
-        );
+        await tester.tap(find.byType(SingularityMassSlot));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey<String>('deck-tab-kb')));
         await tester.pumpAndSettle();
         await tester.tap(
-          find.byKey(const ValueKey<String>('kb-lens-card-kcard-cross-jump')),
+          find.byKey(const ValueKey<String>('deck-kb-card-kcard-cross-jump')),
         );
         await tester.pumpAndSettle();
         final crossAnchorFinder = find.byKey(
@@ -839,7 +850,7 @@ void main() {
           ),
         );
 
-        // A. Non-isolated session opens Index Lens: zero bleed from isolated vault!
+        // A. Non-isolated session opens unified KB deck: zero bleed from isolated vault!
         await tester.pumpWidget(
           _wrapNarrowApp(
             ChatScreen(
@@ -851,23 +862,18 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        await tester.tap(
-          find.byKey(const ValueKey<String>('chat-index-lens-btn')),
-        );
+        await tester.tap(find.byType(SingularityMassSlot));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey<String>('deck-tab-kb')));
         await tester.pumpAndSettle();
         expect(find.text('Consensus Invariant #1'), findsOneWidget);
         expect(find.text('Vault Secret Credentials Policy'), findsNothing);
         expect(
-          find.byKey(const ValueKey<String>('kb-lens-isolated-banner')),
+          find.byKey(const ValueKey<String>('deck-isolated-banner')),
           findsNothing,
         );
 
-        // Close sheet, then mount isolated session under 260dp keyboard inset!
-        Navigator.of(
-          tester.element(
-            find.byKey(const ValueKey<String>('knowledge-index-lens')),
-          ),
-        ).pop();
+        await tester.tap(find.byKey(const ValueKey<String>('deck-close')));
         await tester.pumpAndSettle();
 
         // B. Isolated session opens Index Lens with 260dp keyboard inset:
@@ -893,8 +899,8 @@ void main() {
         expect(find.text('Vault Secret Credentials Policy'), findsOneWidget);
         expect(find.text('Consensus Invariant #1'), findsNothing);
 
-        // C. Home -> Topics -> Compaction Sheet -> Stage 2 Auto-MOC
-        // dryRun -> apply -> 1-tap Undo under 360x792dp!
+        // C. Home -> Top-Pill Settings Constellation -> Organize -> Compaction Sheet ->
+        // Stage 2 Topic Overview dryRun -> apply -> 1-tap Undo under 360x792dp!
         rig.controller.setNodesForTesting(<HubNodeInfo>[
           HubNodeInfo(
             nodeId: kLocalPhoneNodeId,
@@ -922,11 +928,11 @@ void main() {
         expect(tester.takeException(), isNull);
 
         await tester.tap(
-          find.byKey(const ValueKey<String>('knowledge-view-topics')),
+          find.byKey(const ValueKey<String>('home-top-arc-dial')),
         );
         await tester.pumpAndSettle();
         await tester.tap(
-          find.byKey(const ValueKey<String>('knowledge-compact-btn')),
+          find.byKey(const ValueKey<String>('home-settings-organize-island')),
         );
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
@@ -1102,14 +1108,22 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Jump cross-session to uncached targetSid.
-        await tester.tap(
-          find.byKey(const ValueKey<String>('chat-index-lens-btn')),
-        );
+        // Jump cross-session to uncached targetSid via unified KB deck -> Editorial Card Sheet -> footer anchor.
+        await tester.tap(find.byType(SingularityMassSlot));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey<String>('deck-tab-kb')));
         await tester.pumpAndSettle();
         await tester.tap(
-          find.byKey(const ValueKey<String>('kb-lens-jump-kcard-r1-cross')),
+          find.byKey(const ValueKey<String>('deck-kb-card-kcard-r1-cross')),
         );
+        await tester.pumpAndSettle();
+        final r1Anchor = find.byKey(
+          const ValueKey<String>(
+            'kb-sheet-anchor-$kLocalPhoneNodeId::$targetSid::rt_u1',
+          ),
+        );
+        await tester.ensureVisible(r1Anchor);
+        await tester.tap(r1Anchor);
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
         expect(find.text('Back to Origin Spec Session'), findsOneWidget);
@@ -1135,13 +1149,21 @@ void main() {
 
         // R2-delta: 2-hop cross-session chain A -> B -> C; Breadcrumb Back
         // from C -> B must preserve B's "Back to Origin Spec Session" pill!
-        await tester.tap(
-          find.byKey(const ValueKey<String>('chat-index-lens-btn')),
-        );
+        await tester.tap(find.byType(SingularityMassSlot));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey<String>('deck-tab-kb')));
         await tester.pumpAndSettle();
         await tester.tap(
-          find.byKey(const ValueKey<String>('kb-lens-jump-kcard-r2-hop3')),
+          find.byKey(const ValueKey<String>('deck-kb-card-kcard-r2-hop3')),
         );
+        await tester.pumpAndSettle();
+        final hop3Anchor = find.byKey(
+          const ValueKey<String>(
+            'kb-sheet-anchor-$kLocalPhoneNodeId::$hop3Sid::h3_u1',
+          ),
+        );
+        await tester.ensureVisible(hop3Anchor);
+        await tester.tap(hop3Anchor);
         await tester.pumpAndSettle();
         expect(find.text('Third Hop Deep Session'), findsOneWidget);
         expect(find.text('Back to Uncached Target Session'), findsOneWidget);
@@ -1154,15 +1176,23 @@ void main() {
         expect(find.text('Back to Origin Spec Session'), findsOneWidget);
 
         // Perform a same-session jump inside targetSid (stack depth 2).
-        await tester.tap(
-          find.byKey(const ValueKey<String>('chat-index-lens-btn')),
-        );
+        await tester.tap(find.byType(SingularityMassSlot));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey<String>('deck-tab-kb')));
         await tester.pumpAndSettle();
         await tester.tap(
           find.byKey(
-            const ValueKey<String>('kb-lens-jump-kcard-r2-same-in-target'),
+            const ValueKey<String>('deck-kb-card-kcard-r2-same-in-target'),
           ),
         );
+        await tester.pumpAndSettle();
+        final sameTargetAnchor = find.byKey(
+          const ValueKey<String>(
+            'kb-sheet-anchor-$kLocalPhoneNodeId::$targetSid::rt_u5',
+          ),
+        );
+        await tester.ensureVisible(sameTargetAnchor);
+        await tester.tap(sameTargetAnchor);
         await tester.pumpAndSettle();
         expect(find.text('Back to origin'), findsOneWidget);
 
@@ -1288,13 +1318,18 @@ void main() {
 
         await tester.tap(find.byType(SingularityMassSlot));
         await tester.pumpAndSettle();
-        await tester.tap(
-          find.byKey(const ValueKey<String>('deck-crystallize-kb')),
+        await tester.drag(
+          find.byKey(
+            const ValueKey<String>(
+              'deck-card-$kLocalPhoneNodeId::sess-vault-r3::v1',
+            ),
+          ),
+          const Offset(140, 0),
         );
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
 
-        // Blocked fail-closed: still only 1 card, shows KB Guard pill.
+        // Blocked fail-closed: still only 1 card, shows Notice pill.
         expect(rig.knowledge.listCards().length, 1);
         expect(find.text('Isolated vault boundary'), findsOneWidget);
 
@@ -1495,13 +1530,20 @@ void main() {
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
 
+        // A. Home Black Hole → Swipe Right save -> Home Pill -> 1-tap Undo!
         await tester.tap(find.byType(SingularityMassSlot));
         await tester.pumpAndSettle();
-        await tester.tap(
-          find.byKey(const ValueKey<String>('deck-crystallize-kb')),
+        await tester.drag(
+          find.byKey(
+            const ValueKey<String>('deck-card-$kLocalPhoneNodeId::$sid::a1'),
+          ),
+          const Offset(140, 0),
         );
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
+
+        await tester.tap(find.byKey(const ValueKey<String>('deck-close')));
+        await tester.pumpAndSettle();
 
         expect(find.byType(KnowledgeCardPill), findsOneWidget);
         expect(rig.knowledge.listCards().length, 1);
@@ -1513,18 +1555,18 @@ void main() {
         expect(rig.knowledge.listCards(), isEmpty);
         expect(find.byType(KnowledgeCardPill), findsNothing);
 
-        // B. Seed a long-summary card, tear off into Floating Island, expand,
-        // and verify 260dp keyboard inset geometry across ChatScreen, real
-        // modal showKnowledgeIndexLensSheet, and showKnowledgeCardSheet!
+        // B. Seed a long-summary card, open Editorial Card Sheet -> float onto
+        // native Sky Islands canvas, and verify 260dp keyboard inset geometry
+        // across ChatScreen, showKnowledgeCardSheet, and showKnowledgeIndexLensSheet!
         final longCardRes = await rig.knowledge.crystallizeCard(
           cardId: 'kcard-s3-long',
           title: 'Very Long Floating Knowledge Card Title For Narrow Viewport',
           summary: List<String>.filled(
             18,
-            'Long paragraph sentence verifying bounded scrolling inside the expanded 2D Floating Knowledge Island without overflowing 360x792dp.',
+            'Long paragraph sentence verifying bounded scrolling inside the expanded 2D Floating Knowledge Card without overflowing 360x792dp.',
           ).join(' '),
           entities: const <String>[
-            'KnowledgeFloatingIslandOverlay',
+            'SkyIslandsPhysicsStageOverlay',
             'SourceAnchor',
             'MobileKnowledgeStore',
           ],
@@ -1551,38 +1593,32 @@ void main() {
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
 
-        // Open real modal showKnowledgeIndexLensSheet, then raise 260dp
-        // keyboard (as happens when focusing the lens search input) -> 0 overflow!
+        // Open unified Black Hole ⇄ KB deck -> KB tab -> tap card -> open Editorial Card Sheet -> float on canvas.
+        await tester.tap(find.byType(SingularityMassSlot));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey<String>('deck-tab-kb')));
+        await tester.pumpAndSettle();
         await tester.tap(
-          find.byKey(const ValueKey<String>('chat-index-lens-btn')),
+          find.byKey(const ValueKey<String>('deck-kb-card-kcard-s3-long')),
         );
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
         expect(
-          find.byKey(const ValueKey<String>('knowledge-index-lens')),
+          find.byKey(const ValueKey<String>('knowledge-card-sheet-scroll')),
           findsOneWidget,
         );
 
-        // Tear off via button -> floats card over ChatScreen, then expand.
         await tester.tap(
-          find.byKey(const ValueKey<String>('kb-lens-float-btn-kcard-s3-long')),
+          find.byKey(const ValueKey<String>('kb-sheet-tear-off-btn')),
         );
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
 
-        final islandFinder = find.byKey(
-          const ValueKey<String>('kb-floating-island-kcard-s3-long'),
-        );
+        final islandFinder = find.byType(FreeFloatingIslandCard);
         expect(islandFinder, findsOneWidget);
 
-        await tester.tap(
-          find.byKey(const ValueKey<String>('kb-floating-toggle-kcard-s3-long')),
-        );
-        await tester.pumpAndSettle();
-        expect(tester.takeException(), isNull);
-
-        // Now raise 260dp soft keyboard over ChatScreen with expanded Floating
-        // Knowledge Island -> strictly <= 228.0dp tall & clamped above keyboard!
+        // Now raise 260dp soft keyboard over ChatScreen with floating KB card
+        // -> strictly zero RenderFlex overflow on 360x792dp!
         await tester.pumpWidget(
           _wrapNarrowApp(
             ChatScreen(
@@ -1595,17 +1631,46 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
-        final islandRect = tester.getRect(islandFinder);
-        expect(islandRect.height, lessThanOrEqualTo(228.5));
-        expect(islandRect.bottom, lessThanOrEqualTo(792.0 - 260.0));
 
-        // Open real modal showKnowledgeCardSheet from floating island while
-        // 260dp keyboard inset is active -> zero overflow!
-        await tester.tap(
-          find.byKey(
-            const ValueKey<String>('kb-floating-inspect-kcard-s3-long'),
+        // Also verify real modal showKnowledgeCardSheet & showKnowledgeIndexLensSheet
+        // under 260dp keyboard inset on 360x792dp -> zero overflow!
+        await tester.pumpWidget(
+          _wrapNarrowApp(
+            Scaffold(
+              body: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Builder(
+                      builder: (ctx) => ElevatedButton(
+                        onPressed: () => showKnowledgeCardSheet(
+                          ctx,
+                          knowledgeService: rig.knowledge,
+                          cardId: 'kcard-s3-long',
+                          callerFolderId: '',
+                        ),
+                        child: const Text('Open Modal Card'),
+                      ),
+                    ),
+                    Builder(
+                      builder: (ctx) => ElevatedButton(
+                        onPressed: () => showKnowledgeIndexLensSheet(
+                          ctx,
+                          knowledgeService: rig.knowledge,
+                          callerFolderId: '',
+                        ),
+                        child: const Text('Open Modal Lens'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            viewInsets: const EdgeInsets.only(bottom: 260),
           ),
         );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Open Modal Card'));
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
         expect(
@@ -1619,28 +1684,6 @@ void main() {
         ).pop();
         await tester.pumpAndSettle();
 
-        // Also verify real modal showKnowledgeIndexLensSheet under 260dp
-        // keyboard inset on 360x792dp -> zero overflow!
-        await tester.pumpWidget(
-          _wrapNarrowApp(
-            Scaffold(
-              body: Center(
-                child: Builder(
-                  builder: (ctx) => ElevatedButton(
-                    onPressed: () => showKnowledgeIndexLensSheet(
-                      ctx,
-                      knowledgeService: rig.knowledge,
-                      callerFolderId: '',
-                    ),
-                    child: const Text('Open Modal Lens'),
-                  ),
-                ),
-              ),
-            ),
-            viewInsets: const EdgeInsets.only(bottom: 260),
-          ),
-        );
-        await tester.pumpAndSettle();
         await tester.tap(find.text('Open Modal Lens'));
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);

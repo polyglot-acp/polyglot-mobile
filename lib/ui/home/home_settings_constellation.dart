@@ -205,6 +205,7 @@ final class _HomeSettingsConstellationOverlayState
           id: 'folder',
           child: SkyIslandFissionChoice(
             key: const ValueKey<String>('home-settings-folder-fission'),
+            motherHubKey: const ValueKey<String>('sky-fission-folder-hub'),
             label: 'FOLDER',
             options: folderLabels,
             selected: selectedFolderLabel,

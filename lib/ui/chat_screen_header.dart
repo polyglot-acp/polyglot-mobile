@@ -1,7 +1,13 @@
 part of 'chat_screen.dart';
 
-/// Layer 3 top floating header and compact non-chat Session Curation Pill
-/// builders for [_ChatScreenState].
+/// Layer 3 top floating header and transient knowledge feedback builders for
+/// [_ChatScreenState].
+///
+/// The persistent translucent `SessionCurationPill` and standalone `KB` box
+/// have been removed from the reading area; session folder/tag organization
+/// lives cleanly inside the top-pill session menu and actions sheet, while
+/// transient feedback (jump return breadcrumb / undo pill) occupies 0 dp at
+/// rest.
 extension _ChatScreenHeader on _ChatScreenState {
   List<Widget> _buildHeaderAndCurationLayers(
     BuildContext context, {
@@ -18,45 +24,18 @@ extension _ChatScreenHeader on _ChatScreenState {
     required List<HubRemoteApprovalRequest> pendingApprovals,
     required SkyIslandsStageController? workspaceStage,
   }) => <Widget>[
-    // Place the compact curation pill, Index Lens trigger, Jump Breadcrumb,
-    // and non-chat Knowledge Card Pill beneath ChatFloatingHeader so pulling
-    // down the header's arc-dial preview renders cleanly above them.
+    // Transient jump return breadcrumb & undoable KB feedback pill beneath
+    // ChatFloatingHeader (strictly 0 dp when idle so scrolled chat text is
+    // never obscured).
     if (overlaysAllowed)
       Positioned(
         left: 14,
         right: 14,
-        top: topClearance - 4.0,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Flexible(
-                  child: SessionCurationPill(
-                    knowledgeService: widget.controller.knowledgeService,
-                    nodeId: widget.nodeId,
-                    sessionId: widget.sessionId,
-                    sessionTitle: title,
-                    surface: surface,
-                    isRoomMode: isRoomMode,
-                  ),
-                ),
-                const SizedBox(width: 6),
-                _buildKnowledgeIndexLensTrigger(
-                  surface: surface,
-                  isRoomMode: isRoomMode,
-                  title: title,
-                ),
-              ],
-            ),
-            _buildKnowledgeHeaderFeedbackStack(
-              surface: surface,
-              isRoomMode: isRoomMode,
-              title: title,
-            ),
-          ],
+        top: topClearance - 2.0,
+        child: _buildKnowledgeHeaderFeedbackStack(
+          surface: surface,
+          isRoomMode: isRoomMode,
+          title: title,
         ),
       ),
     Positioned(

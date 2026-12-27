@@ -137,7 +137,14 @@ void main() {
           find.byKey(const ValueKey<String>('sky-fission-mother-hub')),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.text('ALL'));
+        await tester.tap(
+          find.descendant(
+            of: find.byKey(
+              const ValueKey<String>('home-settings-device-fission'),
+            ),
+            matching: find.text('ALL'),
+          ),
+        );
         await tester.pumpAndSettle();
         await tester.tap(
           find.byKey(

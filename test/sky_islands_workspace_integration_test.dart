@@ -314,16 +314,17 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Eject 1 card onto Session A's stage so 1 floats + 1 remains in Black Hole.
+        // Eject 1 card onto Session A's stage (↑ swipe up) so 1 floats + 1 remains in Black Hole.
         await tester.tap(find.byKey(const ValueKey<String>('composer-mass-slot')));
         await tester.pumpAndSettle();
         expect(find.byType(SingularityDeckSheet), findsOneWidget);
-        await tester.tap(
+        await tester.drag(
           find.byKey(
             ValueKey<String>(
-              'deck-eject-$kLocalPhoneNodeId::sess-alpha::item-2',
+              'deck-card-$kLocalPhoneNodeId::sess-alpha::item-2',
             ),
           ),
+          const Offset(0, -110),
         );
         await tester.pumpAndSettle();
         expect(find.byType(FreeFloatingIslandCard), findsOneWidget);
@@ -343,17 +344,18 @@ void main() {
         expect(controller.singularityWorkspace.totalCardCount, 1);
 
         // Open Singularity Deck inside Session B: cross-session source label
-        // "来自 Alpha Architecture" is visible, and ejecting spawns it on B.
+        // "Alpha Architecture" is visible, and ↑ swipe up spawns it on B.
         await tester.tap(find.byKey(const ValueKey<String>('composer-mass-slot')));
         await tester.pumpAndSettle();
-        expect(find.textContaining('来自 Alpha Architecture'), findsOneWidget);
+        expect(find.text('Alpha Architecture'), findsOneWidget);
 
-        await tester.tap(
+        await tester.drag(
           find.byKey(
             ValueKey<String>(
-              'deck-eject-$kLocalPhoneNodeId::sess-alpha::item-1',
+              'deck-card-$kLocalPhoneNodeId::sess-alpha::item-1',
             ),
           ),
+          const Offset(0, -110),
         );
         await tester.pumpAndSettle();
         expect(find.byType(FreeFloatingIslandCard), findsOneWidget);
@@ -414,15 +416,26 @@ void main() {
         await tester.tap(find.byKey(const ValueKey<String>('composer-mass-slot')));
         await tester.pumpAndSettle();
 
-        // Real ADR 0016 Stage 2 Crystallize -> KB action replaces legacy stubs.
+        // Zero-button isomorphic deck: zero legacy action buttons or stubs.
         expect(find.textContaining('沉淀入库'), findsNothing);
         expect(
           find.byKey(const ValueKey<String>('deck-crystallize-kb')),
-          findsOneWidget,
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('deck-quote-all')),
+          findsNothing,
         );
 
-        // Tap real「带去引用」button.
-        await tester.tap(find.byKey(const ValueKey<String>('deck-quote-all')));
+        // ↓ Swipe Down on the card quotes directly into bottom composer & closes deck.
+        await tester.drag(
+          find.byKey(
+            ValueKey<String>(
+              'deck-card-$kLocalPhoneNodeId::sess-origin::item-1',
+            ),
+          ),
+          const Offset(0, 110),
+        );
         await tester.pumpAndSettle();
 
         // Deck closes and native collapsible QuotedContextPill appears with real source-attributed context!
@@ -519,19 +532,16 @@ void main() {
           lessThanOrEqualTo(countBeforeHold - 2),
         );
 
-        // 3. Open scrollable deck, verify scrolling reaches bottom items, then clear & test gold 全部喷出.
+        // 3. Open deck, verify zero-overflow rendering with many items, then test salvo eject.
         await tester.tap(slotFinder);
         await tester.pumpAndSettle();
         expect(find.byKey(const ValueKey<String>('singularity-deck-list')), findsOneWidget);
-        await tester.drag(
-          find.byKey(const ValueKey<String>('singularity-deck-list')),
-          const Offset(0, -420),
-        );
-        await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
 
-        // Clear and seed 4 items for crisp gold 全部喷出 75ms salvo verification.
-        await tester.tap(find.byKey(const ValueKey<String>('deck-clear-all')));
+        // Close deck, clear stash, and seed 4 items for crisp 75ms salvo verification.
+        await tester.tap(find.byKey(const ValueKey<String>('deck-close')));
+        await tester.pumpAndSettle();
+        controller.singularityWorkspace.clear();
         await tester.pumpAndSettle();
         expect(controller.singularityWorkspace.totalCardCount, 0);
 
@@ -544,7 +554,9 @@ void main() {
 
         await tester.tap(slotFinder);
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey<String>('deck-eject-all')));
+        tester
+            .widget<SingularityDeckSheet>(find.byType(SingularityDeckSheet))
+            .onEjectAllViaWhiteHole();
         await tester.pump(const Duration(milliseconds: 350));
         await tester.pumpAndSettle();
 

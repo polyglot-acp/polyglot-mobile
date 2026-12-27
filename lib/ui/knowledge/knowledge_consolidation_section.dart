@@ -64,7 +64,7 @@ final class _KnowledgeConsolidationSectionState
       } else {
         _statusIsError = false;
         _statusMessage =
-            'Knowledge cards are already organized (0 Auto-MOC changes needed).';
+            'Knowledge cards are already organized (0 topic overview updates needed).';
       }
     });
   }
@@ -96,7 +96,7 @@ final class _KnowledgeConsolidationSectionState
         final createdCount = outcome.report.createdMocIds.length;
         final attachedCount = outcome.report.attachedCardIds.length;
         _statusMessage =
-            'Applied: $createdCount Auto-MOC${createdCount == 1 ? '' : 's'}, '
+            'Applied: $createdCount topic overview${createdCount == 1 ? '' : 's'}, '
             '$attachedCount card link${attachedCount == 1 ? '' : 's'}. 1-tap Undo ready.';
       }
     });
@@ -119,7 +119,7 @@ final class _KnowledgeConsolidationSectionState
         _lastAppliedPatchId = null;
         _preview = null;
         _statusIsError = false;
-        _statusMessage = 'Reverted Auto-MOC consolidation.';
+        _statusMessage = 'Reverted topic overview organization.';
       } else {
         _statusIsError = true;
         _statusMessage = res.error ?? 'Could not revert consolidation patch.';
@@ -170,7 +170,7 @@ final class _KnowledgeConsolidationSectionState
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  'Knowledge Base & Auto-MOC',
+                  'Knowledge Organization',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: PolyglotTypography.uiLabel(
@@ -188,7 +188,7 @@ final class _KnowledgeConsolidationSectionState
           ),
           const SizedBox(height: 4),
           Text(
-            'Synthesizes grounded Auto-MOC topic hubs (O(1) local funnel) and links unclustered Atomic Cards without touching pinned items.',
+            'Groups related notes into topic overviews and links unclustered cards without touching pinned items.',
             style: PolyglotTypography.body(c.textSecondary, size: 11.8),
           ),
           if (report != null && funnel != null) ...[
@@ -198,7 +198,7 @@ final class _KnowledgeConsolidationSectionState
               runSpacing: 6,
               children: [
                 _CompactStat(
-                  label: 'New MOCs',
+                  label: 'New Overviews',
                   value: '${report.createdMocIds.length}',
                 ),
                 _CompactStat(

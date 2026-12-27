@@ -97,21 +97,13 @@ extension _ChatScreenKnowledge on _ChatScreenState {
     }
   }
 
-  void _openKnowledgeIndexLens(String currentTitle) {
-    FocusScope.of(context).unfocus();
-    _workspaceStage?.collapseOverlays();
-    _settingsOpenNotifier.value = false;
-    _fleetDrawerOpenNotifier.value = false;
-    unawaited(
-      showKnowledgeIndexLensSheet(
-        context,
-        knowledgeService: widget.controller.knowledgeService,
-        callerFolderId: _callerFolderIdForCurrentSession(),
-        sessionTitleResolver: _resolveSessionTitleForAnchor,
-        onJumpToAnchor: (anchor) =>
-            _handleJumpToSourceAnchor(anchor, currentTitle: currentTitle),
-        onTearOffToFloatingIsland: _handleTearOffKnowledgeCard,
-      ),
+  Future<MobileKnowledgeMutationResult?> _saveSingleBlackHoleEntryToKb(
+    SingularityCollectedEntry entry,
+  ) async {
+    return _knowledgeUi.crystallizeBlackHoleEntries(
+      <SingularityCollectedEntry>[entry],
+      fallbackNodeId: widget.nodeId,
+      callerFolderId: _callerFolderIdForCurrentSession(),
     );
   }
 
@@ -136,7 +128,127 @@ extension _ChatScreenKnowledge on _ChatScreenState {
   }
 
   void _handleTearOffKnowledgeCard(KnowledgeCard card) {
-    _knowledgeUi.floatingCards.floatCard(card);
+    final stage = _workspaceStage;
+    if (stage == null) return;
+    final kbService = widget.controller.knowledgeService;
+    final folder =
+        (card.folderId != null && card.folderId!.trim().isNotEmpty)
+        ? kbService.getFolder(card.folderId!.trim())
+        : null;
+    final firstAnchor = card.anchors.isNotEmpty ? card.anchors.first : null;
+    final sessionTitle = firstAnchor == null
+        ? null
+        : _resolveSessionTitleForAnchor(
+            firstAnchor.nodeId,
+            firstAnchor.sessionId,
+          );
+    stage.launchKnowledgeCard(
+      card,
+      folderName: folder?.name,
+      sessionTitle: sessionTitle,
+      closeDeck: true,
+    );
+  }
+
+  String? _anchoredKnowledgeCardIdForEntry(String entryId) {
+    final cleanId = entryId.trim();
+    if (cleanId.isEmpty) return null;
+    final kbService = widget.controller.knowledgeService;
+    final callerFolderId = _callerFolderIdForCurrentSession();
+    final cards = kbService.listCardsForSession(widget.sessionId);
+    for (final card in cards) {
+      final matchesEntry = card.anchors.any(
+        (anchor) =>
+            anchor.sessionId == widget.sessionId &&
+            anchor.entryId?.trim() == cleanId,
+      );
+      if (!matchesEntry) continue;
+      if (kbService.readCardWithGraph(
+            card.id,
+            includeEdges: false,
+            includeAnchors: false,
+            callerFolderId: callerFolderId,
+          ) !=
+          null) {
+        return card.id;
+      }
+    }
+    return null;
+  }
+
+  Widget _wrapEntryWithKnowledgeAnchorDot({
+    required HubRemoteTranscriptEntry entry,
+    required String sessionTitle,
+    required Widget child,
+  }) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final starGold = isDark
+        ? const Color(0xFFE5BE6B)
+        : const Color(0xFFB8862B);
+    return ListenableBuilder(
+      listenable: widget.controller.knowledgeService,
+      builder: (context, innerChild) {
+        final anchoredCardId = _anchoredKnowledgeCardIdForEntry(entry.id);
+        if (anchoredCardId == null) {
+          return innerChild!;
+        }
+        return Stack(
+          clipBehavior: Clip.none,
+          children: [
+            innerChild!,
+            Positioned(
+              top: 6,
+              right: 4,
+              child: Tooltip(
+                message: 'Open saved note',
+                child: Semantics(
+                  button: true,
+                  label: 'Open linked knowledge note',
+                  child: GestureDetector(
+                    key: ValueKey<String>('entry-kb-anchor-dot-${entry.id}'),
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => _handleInspectKnowledgeCard(
+                      anchoredCardId,
+                      currentTitle: sessionTitle,
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.all(4),
+                      child: Container(
+                        width: 14,
+                        height: 14,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: starGold.withValues(alpha: 0.16),
+                          border: Border.all(
+                            color: starGold.withValues(alpha: 0.55),
+                            width: 0.7,
+                          ),
+                        ),
+                        child: Icon(
+                          Icons.star_rounded,
+                          size: 9.5,
+                          color: starGold,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+      child: child,
+    );
+  }
+
+  static String? _formatScrubberTimestamp(DateTime? timestamp) {
+    if (timestamp == null) return null;
+    final local = timestamp.toLocal();
+    final hh = local.hour.toString().padLeft(2, '0');
+    final mm = local.minute.toString().padLeft(2, '0');
+    return '$hh:$mm';
   }
 
   void _handleJumpToSourceAnchor(
@@ -289,7 +401,7 @@ extension _ChatScreenKnowledge on _ChatScreenState {
                 .replaceAll(_kScrubberWhitespacePattern, ' ')
                 .trim();
             final label = clean.isEmpty
-                ? 'User turn'
+                ? 'Message'
                 : (clean.length > 26
                       ? '${clean.substring(0, 25)}…'
                       : clean);
@@ -299,16 +411,7 @@ extension _ChatScreenKnowledge on _ChatScreenState {
                 kind: SemanticScrubberLandmarkKind.userTurn,
                 label: label,
                 entryId: row.entry.id,
-              ),
-            );
-          } else if (row.entry.type == 'tool_call') {
-            final title = (row.entry.title ?? row.entry.kind ?? '').trim();
-            landmarks.add(
-              SemanticScrubberLandmark(
-                fraction: fraction,
-                kind: SemanticScrubberLandmarkKind.toolOrBranch,
-                label: title.isNotEmpty ? title : 'Tool step',
-                entryId: row.entry.id,
+                timestampLabel: _formatScrubberTimestamp(row.entry.timestamp),
               ),
             );
           }
@@ -316,48 +419,16 @@ extension _ChatScreenKnowledge on _ChatScreenState {
           for (final e in entries) {
             entryFractions[e.id] = fraction;
           }
-          landmarks.add(
-            SemanticScrubberLandmark(
-              fraction: fraction,
-              kind: SemanticScrubberLandmarkKind.toolOrBranch,
-              label: '${entries.length} tool step${entries.length == 1 ? '' : 's'}',
-              entryId: entries.first.id,
-            ),
-          );
         case _RoomActionGroupTimelineItem(:final entries):
           for (final e in entries) {
             entryFractions[e.id] = fraction;
           }
-          landmarks.add(
-            SemanticScrubberLandmark(
-              fraction: fraction,
-              kind: SemanticScrubberLandmarkKind.toolOrBranch,
-              label: 'Action step',
-              entryId: entries.first.id,
-            ),
-          );
-        case _BranchStripTimelineItem(:final anchorEntryId, :final branches):
+        case _BranchStripTimelineItem(:final anchorEntryId):
           if (anchorEntryId.isNotEmpty) {
             entryFractions.putIfAbsent(anchorEntryId, () => fraction);
           }
-          landmarks.add(
-            SemanticScrubberLandmark(
-              fraction: fraction,
-              kind: SemanticScrubberLandmarkKind.toolOrBranch,
-              label:
-                  '${branches.length} branch${branches.length == 1 ? '' : 'es'}',
-              entryId: anchorEntryId.isEmpty ? null : anchorEntryId,
-            ),
-          );
-        case _ChildCompletionTimelineItem(:final notice):
-          final childTitle = notice.childTitle?.trim() ?? '';
-          landmarks.add(
-            SemanticScrubberLandmark(
-              fraction: fraction,
-              kind: SemanticScrubberLandmarkKind.toolOrBranch,
-              label: childTitle.isNotEmpty ? childTitle : 'Sub-session done',
-            ),
-          );
+        case _ChildCompletionTimelineItem():
+          break;
       }
     }
 
@@ -385,6 +456,9 @@ extension _ChatScreenKnowledge on _ChatScreenState {
           break;
         }
       }
+      final updatedAt = card.updatedAtMs > 0
+          ? DateTime.fromMillisecondsSinceEpoch(card.updatedAtMs)
+          : null;
       landmarks.add(
         SemanticScrubberLandmark(
           fraction: matchedFraction ?? 0.5,
@@ -392,63 +466,13 @@ extension _ChatScreenKnowledge on _ChatScreenState {
           label: card.title,
           entryId: matchedEntryId,
           cardId: card.id,
+          timestampLabel: _formatScrubberTimestamp(updatedAt),
         ),
       );
     }
 
     landmarks.sort((a, b) => a.fraction.compareTo(b.fraction));
     return List<SemanticScrubberLandmark>.unmodifiable(landmarks);
-  }
-
-  Widget _buildKnowledgeIndexLensTrigger({
-    required PolyglotSurfaceTheme surface,
-    required bool isRoomMode,
-    required String title,
-  }) {
-    final palette = SkyIslandPalette.of(context);
-    final accent = isRoomMode ? palette.roomAccent : palette.studioAccent;
-    return Tooltip(
-      message: 'Open Knowledge Base Index Lens',
-      child: Material(
-        color: surface.cardSurface.withValues(alpha: 0.90),
-        borderRadius: BorderRadius.circular(999),
-        child: InkWell(
-          key: const ValueKey<String>('chat-index-lens-btn'),
-          borderRadius: BorderRadius.circular(999),
-          onTap: () => _openKnowledgeIndexLens(title),
-          child: Container(
-            constraints: const BoxConstraints(minHeight: 30),
-            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(999),
-              border: Border.all(
-                color: accent.withValues(alpha: 0.45),
-                width: 0.85,
-              ),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  Icons.auto_awesome_mosaic_outlined,
-                  size: 13,
-                  color: accent,
-                ),
-                const SizedBox(width: 4),
-                Text(
-                  'KB',
-                  style: SkyIslandTokens.monoStyle(
-                    accent,
-                    size: 10.2,
-                    weight: FontWeight.w700,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
   }
 
   Widget _buildKnowledgeHeaderFeedbackStack({
@@ -549,36 +573,12 @@ extension _ChatScreenKnowledge on _ChatScreenState {
     );
   }
 
-  Widget _buildKnowledgeFloatingIslandLayer({
-    required PolyglotSurfaceTheme surface,
-    required Size stageSize,
-    required double topClearance,
-    required double bottomClearance,
-    required String title,
-  }) {
-    return Positioned.fill(
-      child: KnowledgeFloatingIslandOverlay(
-        controller: _knowledgeUi.floatingCards,
-        knowledgeService: widget.controller.knowledgeService,
-        surface: surface,
-        stageSize: stageSize,
-        topClearance: topClearance + 36.0,
-        bottomClearance: bottomClearance,
-        callerFolderId: _callerFolderIdForCurrentSession(),
-        sessionTitleResolver: _resolveSessionTitleForAnchor,
-        onInspectCard: (card) =>
-            _handleInspectKnowledgeCard(card.id, currentTitle: title),
-        onJumpToAnchor: (anchor) =>
-            _handleJumpToSourceAnchor(anchor, currentTitle: title),
-      ),
-    );
-  }
-
   Widget _buildWorkspaceDeckLayer({
     required SkyIslandsStageController workspaceStage,
     required PolyglotSurfaceTheme surface,
     required bool isDark,
     required Size stageSize,
+    required String title,
   }) {
     return Positioned.fill(
       child: ValueListenableBuilder<bool>(
@@ -598,6 +598,14 @@ extension _ChatScreenKnowledge on _ChatScreenState {
           onCrystallizeToKb: () => unawaited(_handleWorkspaceCrystallizeToKb()),
           crystallizingToKb: crystallizing,
           onCopyMarkdown: _handleWorkspaceCopyMarkdown,
+          knowledgeService: widget.controller.knowledgeService,
+          callerFolderId: _callerFolderIdForCurrentSession(),
+          sessionTitleResolver: _resolveSessionTitleForAnchor,
+          onInspectKnowledgeCard: (card) =>
+              _handleInspectKnowledgeCard(card.id, currentTitle: title),
+          onJumpToAnchor: (anchor) =>
+              _handleJumpToSourceAnchor(anchor, currentTitle: title),
+          onSaveEntryToKb: _saveSingleBlackHoleEntryToKb,
         ),
       ),
     );

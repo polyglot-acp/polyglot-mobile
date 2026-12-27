@@ -11,10 +11,8 @@ import 'package:polyglot_mobile/ui/chat_screen.dart';
 import 'package:polyglot_mobile/ui/knowledge/knowledge_home_filter_bar.dart';
 import 'package:polyglot_mobile/ui/knowledge/session_curation_pill.dart';
 import 'package:polyglot_mobile/ui/nodes_sessions_screen.dart';
-import 'package:polyglot_mobile/ui/sky_islands/sky_island_solo_composer.dart';
 import 'package:polyglot_mobile/ui/sky_islands/sky_island_surface.dart';
 import 'package:polyglot_mobile/ui/widgets/aerospace_controls.dart';
-import 'package:polyglot_mobile/ui/widgets/chat_floating_header.dart';
 import 'package:polyglot_mobile/ui/widgets/transcript_entry_card.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
@@ -193,13 +191,9 @@ void main() {
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
 
-        // Filter bar stays strictly inside 360dp viewport width.
-        expect(find.byType(KnowledgeHomeFilterBar), findsOneWidget);
-        final filterBarRect = tester.getRect(
-          find.byKey(const ValueKey<String>('knowledge-home-filter-bar')),
-        );
-        expect(filterBarRect.left, greaterThanOrEqualTo(0.0));
-        expect(filterBarRect.right, lessThanOrEqualTo(kNarrowPhoneViewport.width));
+        // Zero legacy Material 3 chip filter bar beneath the Home top pill.
+        expect(find.byType(KnowledgeHomeFilterBar), findsNothing);
+        expect(find.byType(FilterChip), findsNothing);
 
         // 1-line digestSummary and subtle userPinned badge render on feed rows
         // without injecting SkyIslandSurface into editorial rows.
@@ -229,97 +223,96 @@ void main() {
         expect(find.textContaining('__inbox__'), findsNothing);
         expect(find.textContaining('fld-work-infra'), findsNothing);
 
-        // Dynamic Time filter: Today hides 3-day-old & 45-day-old sessions.
+        // Filter to Inbox via Top-Pill Settings Constellation FOLDER fission.
         await tester.tap(
-          find.byKey(const ValueKey<String>('knowledge-time-chip-today')),
+          find.byKey(const ValueKey<String>('home-top-arc-dial')),
         );
         await tester.pumpAndSettle();
-        expect(find.text('Ingress Timeout Investigation'), findsOneWidget);
-        expect(find.text('Serve Practice Review'), findsNothing);
-        expect(find.text('Old Unfiled Scratch Chat'), findsNothing);
-
-        // Reset back to All time.
         await tester.tap(
-          find.byKey(const ValueKey<String>('knowledge-time-chip-all')),
+          find.byKey(const ValueKey<String>('sky-fission-folder-hub')),
         );
         await tester.pumpAndSettle();
-        expect(find.text('Old Unfiled Scratch Chat'), findsOneWidget);
-
-        // Switch Recent -> Topics view.
-        await tester.tap(
-          find.byKey(const ValueKey<String>('knowledge-view-topics')),
-        );
+        await tester.tap(find.text('INBOX'));
         await tester.pumpAndSettle();
-        expect(tester.takeException(), isNull);
-
-        // Verify isolated vs personalMesh policy indicators exist on folder chips.
-        expect(
+        await tester.tap(
           find.byKey(
-            const ValueKey<String>(
-              'knowledge-folder-policy-fld-work-infra-isolated',
-            ),
+            const ValueKey<String>('sky-constellation-crown-collapse'),
           ),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(
-            const ValueKey<String>(
-              'knowledge-folder-policy-fld-tennis-personalMesh',
-            ),
-          ),
-          findsOneWidget,
-        );
-
-        // Filter to Inbox -> only unfiled session remains.
-        await tester.tap(
-          find.byKey(const ValueKey<String>('knowledge-folder-chip-inbox')),
         );
         await tester.pumpAndSettle();
         expect(find.text('Old Unfiled Scratch Chat'), findsOneWidget);
         expect(find.text('Ingress Timeout Investigation'), findsNothing);
         expect(find.text('Serve Practice Review'), findsNothing);
 
-        // Filter to Cluster Ops folder -> only filed session remains.
+        // Filter to Cluster Ops folder via Top-Pill Settings Constellation.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('home-top-arc-dial')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('sky-fission-folder-hub')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('CLUSTER OPS'));
+        await tester.pumpAndSettle();
         await tester.tap(
           find.byKey(
-            const ValueKey<String>('knowledge-folder-chip-fld-work-infra'),
+            const ValueKey<String>('sky-constellation-crown-collapse'),
           ),
         );
         await tester.pumpAndSettle();
         expect(find.text('Ingress Timeout Investigation'), findsOneWidget);
         expect(find.text('Old Unfiled Scratch Chat'), findsNothing);
 
-        // Switch back to All folders, then filter by alias "k8s" -> folds to
-        // canonical "#kubernetes" and matches only the kubernetes session.
+        // Reset to ALL folders, then filter by alias "#k8s" via Omnibar
+        // Floating Tag Island -> folds to "#kubernetes" and matches only that session.
         await tester.tap(
-          find.byKey(const ValueKey<String>('knowledge-folder-chip-all')),
+          find.byKey(const ValueKey<String>('home-top-arc-dial')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('sky-fission-folder-hub')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.descendant(
+            of: find.byKey(
+              const ValueKey<String>('home-settings-folder-fission'),
+            ),
+            matching: find.text('ALL'),
+          ),
         );
         await tester.pumpAndSettle();
         await tester.tap(
           find.byKey(
-            const ValueKey<String>('knowledge-tag-alias-input-toggle'),
+            const ValueKey<String>('sky-constellation-crown-collapse'),
           ),
         );
         await tester.pumpAndSettle();
+
         await tester.enterText(
-          find.byKey(const ValueKey<String>('knowledge-tag-alias-input')),
-          'k8s',
-        );
-        await tester.tap(
-          find.byKey(const ValueKey<String>('knowledge-tag-alias-apply-btn')),
+          find.byKey(const ValueKey<String>('home-omnibar-text-field')),
+          '#k8s',
         );
         await tester.pumpAndSettle();
-        expect(find.text('#kubernetes ×'), findsOneWidget);
+        await tester.tap(
+          find.byKey(
+            const ValueKey<String>(
+              'home-omnibar-tag-suggestion-tag-kubernetes',
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
         expect(find.text('Ingress Timeout Investigation'), findsOneWidget);
         expect(find.text('Serve Practice Review'), findsNothing);
 
-        // Clear tag filter, then create a new Topic Folder via sheet.
+        // Create a new Topic Folder via Top-Pill Settings Constellation.
         await tester.tap(
-          find.byKey(const ValueKey<String>('knowledge-tag-chip-tag-kubernetes')),
+          find.byKey(const ValueKey<String>('home-top-arc-dial')),
         );
         await tester.pumpAndSettle();
         await tester.tap(
-          find.byKey(const ValueKey<String>('knowledge-new-folder-btn')),
+          find.byKey(const ValueKey<String>('home-settings-new-folder-island')),
         );
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
@@ -408,23 +401,22 @@ void main() {
             find.byType(TranscriptEntryCard).evaluate().length;
         expect(initialTranscriptCards, 2);
 
-        // Curation pill renders cleanly within 360x792 bounds and does not
-        // collide with ChatFloatingHeader or SkyIslandSoloComposer.
-        expect(find.byType(SessionCurationPill), findsOneWidget);
-        final pillFinder = find.byKey(
-          const ValueKey<String>('session-curation-pill-$sid'),
+        // Persistent SessionCurationPill & standalone KB box are removed from
+        // ChatScreen header; session curation lives inside the top-pill menu.
+        expect(find.byType(SessionCurationPill), findsNothing);
+        expect(
+          find.byKey(const ValueKey<String>('chat-index-lens-btn')),
+          findsNothing,
         );
-        expect(pillFinder, findsOneWidget);
-        final pillRect = tester.getRect(pillFinder);
-        final headerRect = tester.getRect(find.byType(ChatFloatingHeader));
-        final composerRect = tester.getRect(find.byType(SkyIslandSoloComposer));
-        expect(pillRect.left, greaterThanOrEqualTo(0.0));
-        expect(pillRect.right, lessThanOrEqualTo(kNarrowPhoneViewport.width));
-        expect(pillRect.top, greaterThanOrEqualTo(headerRect.bottom - 12.0));
-        expect(pillRect.bottom, lessThan(composerRect.top));
 
-        // Tap pill to open Session Curation Sheet.
-        await tester.tap(pillFinder);
+        // Tap top-pill settings constellation -> Organize buoy opens Session Curation Sheet.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('chat-top-arc-dial')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('settings-buoy-organize')),
+        );
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
 
@@ -472,7 +464,8 @@ void main() {
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
 
-        // Verify persisted overlay & offline outbox badge on pill.
+        // Verify persisted overlay & queued offline outbox patch (with zero
+        // persistent SessionCurationPill clutter).
         final overlay = rig.knowledge.findOverlayForSessionId(
           sid,
           preferredNodeId: kLocalPhoneNodeId,
@@ -485,16 +478,8 @@ void main() {
           overlay.digestSummary,
           'Verified compact non-chat curation pill on narrow phone viewport.',
         );
-
-        expect(find.text('Architecture'), findsOneWidget);
-        expect(
-          find.byKey(const ValueKey<String>('curation-pill-pin-icon')),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(const ValueKey<String>('curation-pill-outbox-badge')),
-          findsOneWidget,
-        );
+        expect(rig.knowledge.pendingOutboxCount, greaterThan(0));
+        expect(find.byType(SessionCurationPill), findsNothing);
 
         // Hard guardrail: zero synthetic chat bubbles injected into transcript.
         expect(
@@ -586,13 +571,13 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Switch to Topics bar -> tap Tidy button to open Compaction sheet.
+        // Open Top-Pill Settings Constellation -> tap Organize tile to open Compaction sheet.
         await tester.tap(
-          find.byKey(const ValueKey<String>('knowledge-view-topics')),
+          find.byKey(const ValueKey<String>('home-top-arc-dial')),
         );
         await tester.pumpAndSettle();
         await tester.tap(
-          find.byKey(const ValueKey<String>('knowledge-compact-btn')),
+          find.byKey(const ValueKey<String>('home-settings-organize-island')),
         );
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);

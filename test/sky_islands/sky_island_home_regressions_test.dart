@@ -272,10 +272,29 @@ void main() {
         await tester.pumpWidget(_wrapHomeApp(rig.controller));
         await tester.pumpAndSettle();
 
-        // Open Singularity Deck on Home and Quote All onto Omnibar.
+        // Open Singularity Deck on Home and ↓ Swipe Down both cards onto Omnibar.
         await tester.tap(find.byType(SingularityMassSlot));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('带去引用'));
+        await tester.drag(
+          find.byKey(
+            const ValueKey<String>(
+              'deck-card-node-pc::sess-shared::entry-2::b1',
+            ),
+          ),
+          const Offset(0, 110),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byType(SingularityMassSlot));
+        await tester.pumpAndSettle();
+        await tester.drag(
+          find.byKey(
+            const ValueKey<String>(
+              'deck-card-node-pc::sess-shared::entry-1::b0',
+            ),
+          ),
+          const Offset(0, 110),
+        );
         await tester.pumpAndSettle();
 
         expect(tester.takeException(), isNull);
@@ -505,7 +524,10 @@ void main() {
           find.byKey(const ValueKey<String>('home-target-constellation')),
           findsNothing,
         );
-        expect(find.text('带去引用'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('singularity-deck-sheet')),
+          findsOneWidget,
+        );
 
         // Swiping up on Home Omnibar while Deck is open closes Deck and blooms Target Constellation.
         await tester.drag(
@@ -513,7 +535,10 @@ void main() {
           const Offset(0, -90),
         );
         await tester.pumpAndSettle();
-        expect(find.text('带去引用'), findsNothing);
+        expect(
+          find.byKey(const ValueKey<String>('singularity-deck-sheet')),
+          findsNothing,
+        );
         expect(
           find.byKey(const ValueKey<String>('home-target-constellation')),
           findsOneWidget,

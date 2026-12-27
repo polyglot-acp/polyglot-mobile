@@ -383,6 +383,19 @@ extension _ChatScreenComposer on _ChatScreenState {
     required List<HubRemoteTranscriptEntry> mainlineEntries,
     required String statusLabel,
   }) {
+    final sessionOverlay = widget.controller.knowledgeService
+        .findOverlayForSessionId(
+          widget.sessionId,
+          preferredNodeId: widget.nodeId,
+        );
+    final sessionFolder =
+        (sessionOverlay?.folderId != null &&
+            sessionOverlay!.folderId!.trim().isNotEmpty)
+        ? widget.controller.knowledgeService.getFolder(
+            sessionOverlay.folderId!.trim(),
+          )
+        : null;
+    final organizeLabel = sessionFolder?.name ?? 'Organize';
     return ChatSettingsConstellationOverlay(
       isRoomMode: isRoomMode,
       isBypassPermissions: isBypassPermissions,
@@ -424,6 +437,16 @@ extension _ChatScreenComposer on _ChatScreenState {
       isSteerMode: _dispatchMode == 'steer',
       onToggleDispatchMode: () => _updateState(
         () => _dispatchMode = _dispatchMode == 'steer' ? 'normal' : 'steer',
+      ),
+      organizeLabel: organizeLabel,
+      onOrganizeSession: () => unawaited(
+        showSessionCurationSheet(
+          context,
+          knowledgeService: widget.controller.knowledgeService,
+          nodeId: widget.nodeId,
+          sessionId: widget.sessionId,
+          sessionTitle: title,
+        ),
       ),
       onResync: () => unawaited(
         widget.controller.forceResyncSession(widget.nodeId, widget.sessionId),

@@ -5,7 +5,6 @@ import '../../knowledge/mobile_knowledge_service.dart';
 import '../../state/pda_controller.dart';
 import '../../state/singularity_workspace_controller.dart';
 import 'knowledge_card_pill.dart';
-import 'knowledge_floating_island.dart';
 import 'knowledge_jump_breadcrumb.dart';
 
 /// Draft payload derived locally from Black Hole collected entries for
@@ -216,7 +215,6 @@ CrystallizedCardDraft? deriveCrystallizedCardDraft(
 
 /// Screen-scoped coordinator for ADR 0016 Stage 2 mobile Knowledge UI:
 /// - Compact non-chat [KnowledgeCardFeedback] pill state + 1-tap Undo
-/// - Draggable 2D [KnowledgeFloatingIslandController]
 /// - Bounded [KnowledgeJumpReturnStack] (shared across cross-session hops)
 ///
 /// Strictly zero background timers or idle tickers (`ADR 0014`).
@@ -232,8 +230,6 @@ final class ChatKnowledgeUiController {
   final MobileKnowledgeService knowledgeService;
   final bool _ownsReturnStack;
   final KnowledgeJumpReturnStack jumpReturnStack;
-  final KnowledgeFloatingIslandController floatingCards =
-      KnowledgeFloatingIslandController();
   final ValueNotifier<KnowledgeCardFeedback?> feedbackNotifier =
       ValueNotifier<KnowledgeCardFeedback?>(null);
   final ValueNotifier<bool> crystallizingNotifier = ValueNotifier<bool>(false);
@@ -258,9 +254,6 @@ final class ChatKnowledgeUiController {
         (knowledgeService.getCard(cardId)?.isDeleted ?? true);
     if (patchMissing || cardMissing) {
       feedbackNotifier.value = null;
-      if (cardId != null && cardId.isNotEmpty && cardMissing) {
-        floatingCards.dismissCard(cardId);
-      }
     }
   }
 
@@ -318,7 +311,7 @@ final class ChatKnowledgeUiController {
       if (!_disposed) {
         feedbackNotifier.value = KnowledgeCardFeedback(
           kind: KnowledgeCardFeedbackKind.error,
-          title: 'Nothing to crystallize',
+          title: 'Nothing to save',
           subtitle: result.error,
         );
       }
@@ -390,12 +383,8 @@ final class ChatKnowledgeUiController {
       );
       if (_disposed) return result;
       if (result.ok) {
-        final anchorCount = draft.anchors.length;
-        final entityCount = draft.entities.length;
         final subtitleParts = <String>[
-          '$anchorCount anchor${anchorCount == 1 ? '' : 's'}',
-          if (entityCount > 0)
-            '$entityCount entit${entityCount == 1 ? 'y' : 'ies'}',
+          'Saved to KB',
           if (draft.folderId != null)
             knowledgeService.getFolder(draft.folderId!)?.name ?? 'Filed',
         ];
@@ -412,7 +401,7 @@ final class ChatKnowledgeUiController {
           kind: KnowledgeCardFeedbackKind.error,
           title: result.conflictCode == 'isolation_boundary_crossed'
               ? 'Isolated vault boundary'
-              : 'Crystallize blocked',
+              : 'Could not save to KB',
           subtitle: result.error ?? result.conflictCode,
         );
       }
@@ -443,15 +432,15 @@ final class ChatKnowledgeUiController {
         : outcome.result.entityId;
     final firstTitle = (firstCardId != null && firstCardId.isNotEmpty)
         ? (knowledgeService.getCard(firstCardId)?.title ??
-              'Auto-MOC consolidated')
-        : 'Knowledge graph consolidated';
+              'Overview created')
+        : 'Knowledge organized';
     feedbackNotifier.value = KnowledgeCardFeedback(
       kind: mocCount > 0
           ? KnowledgeCardFeedbackKind.autoMoc
           : KnowledgeCardFeedbackKind.consolidated,
       title: firstTitle,
       subtitle:
-          '$mocCount Auto-MOC${mocCount == 1 ? '' : 's'} · '
+          '$mocCount overview${mocCount == 1 ? '' : 's'} · '
           '$attachedCount link${attachedCount == 1 ? '' : 's'}',
       cardId: firstCardId,
       patchId: outcome.result.patchId,
@@ -474,10 +463,6 @@ final class ChatKnowledgeUiController {
     );
     if (_disposed) return result;
     if (result.ok) {
-      final cardId = feedback.cardId;
-      if (cardId != null && cardId.isNotEmpty) {
-        floatingCards.dismissCard(cardId);
-      }
       feedbackNotifier.value = null;
     } else {
       feedbackNotifier.value = KnowledgeCardFeedback(
@@ -494,7 +479,6 @@ final class ChatKnowledgeUiController {
     knowledgeService.removeListener(_onKnowledgeServiceChanged);
     feedbackNotifier.dispose();
     crystallizingNotifier.dispose();
-    floatingCards.dispose();
     if (_ownsReturnStack) {
       jumpReturnStack.dispose();
     }

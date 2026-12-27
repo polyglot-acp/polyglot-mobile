@@ -20,11 +20,9 @@ import '../state/quoted_prompt_parser.dart';
 import 'knowledge/chat_knowledge_ui_controller.dart';
 import 'knowledge/knowledge_card_pill.dart';
 import 'knowledge/knowledge_card_sheet.dart';
-import 'knowledge/knowledge_floating_island.dart';
-import 'knowledge/knowledge_index_lens.dart';
 import 'knowledge/knowledge_jump_breadcrumb.dart';
 import 'knowledge/knowledge_semantic_scrubber.dart';
-import 'knowledge/session_curation_pill.dart';
+import 'knowledge/session_curation_sheet.dart';
 import 'sheets/branch_fanout_sheet.dart';
 import 'sheets/switch_provider_sheet.dart';
 import 'sky_islands/sky_island_arc_dial.dart';
@@ -513,8 +511,7 @@ final class _ChatScreenState extends State<ChatScreen>
         final bottomClearance = _dockHeight + 28.0;
         final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 80;
         final overlaysAllowed = !keyboardOpen && pendingApprovals.isEmpty;
-        final timelineTopClearance =
-            topClearance + (overlaysAllowed ? 32.0 : 0.0);
+        final timelineTopClearance = topClearance;
         final timelineSnapshotKey = _TimelineSnapshotKey(
           mirrorExists: mirror != null,
           allEntries: allEntries,
@@ -883,23 +880,28 @@ final class _ChatScreenState extends State<ChatScreen>
                         ),
                       ),
                       onQuoteCards: _handleWorkspaceQuoteCards,
+                      knowledgeService: widget.controller.knowledgeService,
+                      callerFolderId: _callerFolderIdForCurrentSession(),
+                      sessionTitleResolver: _resolveSessionTitleForAnchor,
+                      onInspectKnowledgeCard: (card) =>
+                          _handleInspectKnowledgeCard(
+                            card.id,
+                            currentTitle: title,
+                          ),
+                      onJumpToAnchor: (anchor) => _handleJumpToSourceAnchor(
+                        anchor,
+                        currentTitle: title,
+                      ),
                     ),
                   ),
-                // Layer 4.3: Torn-off 2D Floating Knowledge Islands.
-                _buildKnowledgeFloatingIslandLayer(
-                  surface: surface,
-                  stageSize: stageSize,
-                  topClearance: topClearance,
-                  bottomClearance: bottomClearance,
-                  title: title,
-                ),
-                // Layer 4.5 (Altitude 2): Scrollable Singularity Deck.
+                // Layer 4.5 (Altitude 2): Scrollable Isomorphic Black Hole ⇄ KB Deck.
                 if (workspaceStage != null)
                   _buildWorkspaceDeckLayer(
                     workspaceStage: workspaceStage,
                     surface: surface,
                     isDark: isDark,
                     stageSize: stageSize,
+                    title: title,
                   ),
                 // Layers 4.8 & 5 (Altitude 2): Fleet Drawer & Borderless
                 // SETTINGS Constellation isolated behind a single

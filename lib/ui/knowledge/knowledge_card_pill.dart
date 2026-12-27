@@ -34,10 +34,10 @@ final class KnowledgeCardFeedback {
   final bool canUndo;
 
   String get badgeLabel => switch (kind) {
-    KnowledgeCardFeedbackKind.crystallized => 'Crystallized',
-    KnowledgeCardFeedbackKind.consolidated => 'Consolidated',
-    KnowledgeCardFeedbackKind.autoMoc => 'Auto-MOC',
-    KnowledgeCardFeedbackKind.error => 'KB Guard',
+    KnowledgeCardFeedbackKind.crystallized => 'Saved',
+    KnowledgeCardFeedbackKind.consolidated => 'Organized',
+    KnowledgeCardFeedbackKind.autoMoc => 'Topic Overview',
+    KnowledgeCardFeedbackKind.error => 'Notice',
   };
 }
 

@@ -803,11 +803,18 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen>
                                     unawaited(_handleHomeCrystallizeToKb()),
                                 crystallizingToKb: crystallizing,
                                 onCopyMarkdown: _handleWorkspaceCopyMarkdown,
+                                knowledgeService: _controller.knowledgeService,
+                                callerFolderId: _homeKnowledgeCallerFolderId(),
+                                sessionTitleResolver: _resolveHomeSessionTitle,
+                                onInspectKnowledgeCard: (card) =>
+                                    _handleHomeInspectKnowledgeCard(card.id),
+                                onJumpToAnchor: _handleHomeJumpToAnchor,
+                                onSaveEntryToKb: _saveSingleHomeEntryToKb,
                               ),
                         ),
                   ),
 
-                // Altitude-3 Unclipped Physics Stage (Floating Session Cards).
+                // Altitude-3 Unclipped Physics Stage (Floating Session & Knowledge Cards).
                 if (_workspaceStage != null)
                   SkyIslandsPhysicsStageOverlay(
                     stageController: _workspaceStage!,
@@ -823,6 +830,12 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen>
                       ),
                     ),
                     onQuoteCards: _handleAttachWorkspaceCardsToOmnibar,
+                    knowledgeService: _controller.knowledgeService,
+                    callerFolderId: _homeKnowledgeCallerFolderId(),
+                    sessionTitleResolver: _resolveHomeSessionTitle,
+                    onInspectKnowledgeCard: (card) =>
+                        _handleHomeInspectKnowledgeCard(card.id),
+                    onJumpToAnchor: _handleHomeJumpToAnchor,
                   ),
 
                 // Altitude-2 Home Settings Constellation.
