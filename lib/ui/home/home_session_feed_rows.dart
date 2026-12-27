@@ -427,22 +427,22 @@ final class HomeEditorialSessionRow extends StatelessWidget {
   }
 }
 
-/// Zero-conflict horizontal peel wrapper turning any Home session row (Alive
-/// Island or Editorial Row) into a **Floating Session Reference Card**, unified
-/// 1:1 with Chat's [PeelableMessageWrapper].
+/// Symmetrical long-press lift-off peel wrapper turning any Home Session row
+/// or Home Knowledge Card into a draggable Sky Islands floating card.
 ///
-/// Gesture ergonomics:
-/// - **Direct horizontal peel (zero hold wait)**: passive axis-locked pointer
-///   [Listener] guarding Android `24dp` edge-back swipes. Vertical slop
-///   (`|dy| > 14dp`) yields cleanly to 120Hz `ListView` scrolling; horizontal
-///   slop (`|dx| > 18dp` with `|dx| > 1.3 * |dy|`) locks horizontal follow and
-///   crossing `52dp` triggers Zero-Lift continuous handoff into
-///   `SkyIslandsStageController` (Home Black Hole or Omnibar).
-/// - **Stationary long-press (`>= 380ms` with `< 12px` drift)**: invokes
-///   [onStationaryLongPress] (Pin / Rename / Delete sheet) without fighting
-///   horizontal peel.
-/// - **Tap**: passes cleanly to open `ChatScreen` (suppressed when horizontal
-///   peel or stationary long-press fires).
+/// Gesture ergonomics (zero conflict with horizontal `Sessions ⇄ Knowledge`
+/// page swiping and 120Hz `ListView` scrolling):
+/// - **Quick tap (`< 200ms`)**: passes straight through to open the Session
+///   or Knowledge Card sheet.
+/// - **Immediate horizontal/vertical drag (`< 200ms`)**: rejects peel
+///   immediately so horizontal swipes smoothly switch `Sessions ⇄ Knowledge`
+///   and vertical drags scroll the feed cleanly.
+/// - **Long-press lift-off (`~200ms` hold with `< 12px` drift)**: lifts the
+///   row (`scale 1.03` + soft glow + haptic tick) and locks feed scrolling;
+///   dragging `>= 14px` in any direction hands off seamlessly into
+///   `SkyIslandsStageController` via [onPeelStart].
+/// - **Extended stationary hold (`>= 560ms` with `< 12px` drift)**: invokes
+///   optional [onStationaryLongPress] (e.g. session Pin / Rename / Delete).
 final class HomePeelableSessionWrapper extends StatefulWidget {
   const HomePeelableSessionWrapper({
     super.key,
@@ -454,6 +454,8 @@ final class HomePeelableSessionWrapper extends StatefulWidget {
     required this.onTapDetached,
     required this.childBuilder,
     this.onStationaryLongPress,
+    this.onLiftStateChanged,
+    this.semanticsPeelLabel = 'Peel floating card',
   });
 
   final WorkspaceCardItem cardItem;
@@ -463,6 +465,8 @@ final class HomePeelableSessionWrapper extends StatefulWidget {
   final PeelMessageStartCallback onPeelStart;
   final VoidCallback onTapDetached;
   final VoidCallback? onStationaryLongPress;
+  final ValueChanged<bool>? onLiftStateChanged;
+  final String semanticsPeelLabel;
   final Widget Function(BuildContext context, bool Function() canTriggerTap)
       childBuilder;
 
@@ -471,24 +475,22 @@ final class HomePeelableSessionWrapper extends StatefulWidget {
       _HomePeelableSessionWrapperState();
 }
 
-enum _HomePeelAxis { undecided, horizontal, rejected }
-
 final class _HomePeelableSessionWrapperState
     extends State<HomePeelableSessionWrapper> {
-  static const double _kPeelThresholdPx = 52.0;
-  static const double _kHorizontalSlopPx = 18.0;
-  static const double _kHorizontalDominanceRatio = 1.3;
-  static const double _kVerticalRejectSlopPx = 14.0;
-  static const double _kDiagonalVerticalAbortPx = 32.0;
-  static const Duration _kLongPressDuration = Duration(milliseconds: 380);
-  static const double _kLongPressMaxDriftPx = 12.0;
+  static const Duration _kLiftOffDuration = Duration(milliseconds: 200);
+  static const Duration _kStationaryActionDuration = Duration(
+    milliseconds: 560,
+  );
+  static const double _kPreLiftMaxDriftPx = 12.0;
+  static const double _kPostLiftPeelDragPx = 14.0;
 
   int? _activePointerId;
   Offset? _downGlobalPos;
   Offset _lastGlobalPos = Offset.zero;
-  double _rawDragX = 0.0;
-  _HomePeelAxis _axis = _HomePeelAxis.undecided;
-  Timer? _longPressTimer;
+  Timer? _liftOffTimer;
+  Timer? _stationaryActionTimer;
+  bool _lifted = false;
+  bool _rejected = false;
   bool _longPressFired = false;
   bool _peeledInGesture = false;
   bool _suppressingTap = false;
@@ -496,10 +498,7 @@ final class _HomePeelableSessionWrapperState
   bool get _isDetached => widget.isFloating || widget.isInBlackHole;
 
   bool _canTriggerTap() =>
-      _axis != _HomePeelAxis.horizontal &&
-      !_peeledInGesture &&
-      !_longPressFired &&
-      !_suppressingTap;
+      !_lifted && !_peeledInGesture && !_longPressFired && !_suppressingTap;
 
   @override
   void didUpdateWidget(covariant HomePeelableSessionWrapper oldWidget) {
@@ -513,37 +512,46 @@ final class _HomePeelableSessionWrapperState
 
   @override
   void dispose() {
-    _longPressTimer?.cancel();
+    _cancelTimers();
+    if (_lifted) {
+      _lifted = false;
+      widget.onLiftStateChanged?.call(false);
+    }
     super.dispose();
   }
 
-  void _cancelLongPressTimer() {
-    _longPressTimer?.cancel();
-    _longPressTimer = null;
+  void _cancelTimers() {
+    _liftOffTimer?.cancel();
+    _liftOffTimer = null;
+    _stationaryActionTimer?.cancel();
+    _stationaryActionTimer = null;
   }
 
-  void _resetGesture({bool notify = true}) {
-    _cancelLongPressTimer();
-    final hadVisualPull = _rawDragX != 0.0;
-    _activePointerId = null;
-    _downGlobalPos = null;
-    _rawDragX = 0.0;
-    _axis = _HomePeelAxis.undecided;
-    _longPressFired = false;
-    _peeledInGesture = false;
-    if (notify && hadVisualPull && mounted) {
+  void _setLifted(bool value, {bool notify = true}) {
+    if (_lifted == value) return;
+    _lifted = value;
+    widget.onLiftStateChanged?.call(value);
+    if (notify && mounted) {
       setState(() {});
     }
   }
 
+  void _resetGesture({bool notify = true}) {
+    _cancelTimers();
+    _setLifted(false, notify: notify);
+    _activePointerId = null;
+    _downGlobalPos = null;
+    _rejected = false;
+    _longPressFired = false;
+    _peeledInGesture = false;
+  }
+
   void _onPointerDown(PointerDownEvent event) {
     if (_activePointerId != null) {
-      // Multi-touch aborts any pending horizontal peel or stationary long-press.
-      _cancelLongPressTimer();
-      _axis = _HomePeelAxis.rejected;
-      if (_rawDragX != 0.0 && mounted) {
-        setState(() => _rawDragX = 0.0);
-      }
+      // Multi-touch cancels any pending lift-off cleanly.
+      _cancelTimers();
+      _setLifted(false);
+      _rejected = true;
       return;
     }
 
@@ -555,84 +563,84 @@ final class _HomePeelableSessionWrapperState
     _activePointerId = event.pointer;
     _downGlobalPos = event.position;
     _lastGlobalPos = event.position;
-    _rawDragX = 0.0;
+    _rejected = false;
     _longPressFired = false;
     _peeledInGesture = false;
     _suppressingTap = false;
-    _axis = _isDetached ? _HomePeelAxis.rejected : _HomePeelAxis.undecided;
 
-    if (widget.onStationaryLongPress != null) {
-      _longPressTimer = Timer(_kLongPressDuration, () {
-        _longPressTimer = null;
-        if (!mounted || _activePointerId != event.pointer) return;
-        _longPressFired = true;
-        _axis = _HomePeelAxis.rejected;
+    if (!_isDetached) {
+      _liftOffTimer = Timer(_kLiftOffDuration, () {
+        _liftOffTimer = null;
+        if (!mounted ||
+            _activePointerId != event.pointer ||
+            _rejected ||
+            _isDetached) {
+          return;
+        }
         _suppressingTap = true;
         unawaited(HapticFeedback.selectionClick());
+        _setLifted(true);
+      });
+    }
+
+    if (widget.onStationaryLongPress != null) {
+      _stationaryActionTimer = Timer(_kStationaryActionDuration, () {
+        _stationaryActionTimer = null;
+        if (!mounted ||
+            _activePointerId != event.pointer ||
+            _rejected ||
+            _peeledInGesture) {
+          return;
+        }
+        _cancelTimers();
+        _setLifted(false);
+        _longPressFired = true;
+        _suppressingTap = true;
+        unawaited(HapticFeedback.mediumImpact());
         widget.onStationaryLongPress?.call();
       });
     }
   }
 
   void _onPointerMove(PointerMoveEvent event) {
-    if (event.pointer != _activePointerId || _peeledInGesture) return;
+    if (event.pointer != _activePointerId || _peeledInGesture || _rejected) {
+      return;
+    }
     final start = _downGlobalPos;
     if (start == null) return;
     _lastGlobalPos = event.position;
 
     final total = event.position - start;
-    if (_longPressTimer != null && total.distance >= _kLongPressMaxDriftPx) {
-      _cancelLongPressTimer();
+    if (!_lifted) {
+      if (total.distance >= _kPreLiftMaxDriftPx) {
+        // Movement before the ~200ms lift-off completes yields immediately
+        // to horizontal `Sessions ⇄ Knowledge` swipe or vertical scrolling.
+        _cancelTimers();
+        _rejected = true;
+      }
+      return;
     }
 
-    if (_isDetached || _axis == _HomePeelAxis.rejected) return;
-
-    final absDx = total.dx.abs();
-    final absDy = total.dy.abs();
-
-    if (_axis == _HomePeelAxis.undecided) {
-      // Vertical ListView scroll wins cleanly.
-      if (absDy > _kVerticalRejectSlopPx && absDy > absDx * 0.85) {
-        _axis = _HomePeelAxis.rejected;
-        return;
-      }
-      if (absDx > _kHorizontalSlopPx &&
-          absDx > absDy * _kHorizontalDominanceRatio) {
-        _cancelLongPressTimer();
-        _axis = _HomePeelAxis.horizontal;
-        _rawDragX = total.dx;
-      } else {
-        return;
-      }
-    } else {
-      // Abort peel cleanly if a curved drag turns vertical.
-      if (absDy > _kDiagonalVerticalAbortPx && absDy > absDx * 0.9) {
-        _axis = _HomePeelAxis.rejected;
-        if (_rawDragX != 0.0 && mounted) {
-          setState(() => _rawDragX = 0.0);
-        }
-        return;
-      }
-      _rawDragX += event.delta.dx;
+    // Lifted! Moving past the peel threshold hands off directly to the 2D
+    // Sky Islands physics stage with zero pointer break.
+    if (total.distance >= _kPreLiftMaxDriftPx) {
+      _stationaryActionTimer?.cancel();
+      _stationaryActionTimer = null;
     }
-
-    if (_rawDragX.abs() >= _kPeelThresholdPx) {
+    if (total.distance >= _kPostLiftPeelDragPx) {
+      _cancelTimers();
       _peeledInGesture = true;
       _suppressingTap = true;
       final pointerId = event.pointer;
-      setState(() => _rawDragX = 0.0);
       widget.onPeelStart(widget.cardItem, event.position, pointerId);
-      return;
+      _setLifted(false);
     }
-    setState(() {});
   }
 
   void _onPointerUp(PointerUpEvent event) {
     if (event.pointer != _activePointerId) return;
     final shouldSuppressTap =
-        _axis == _HomePeelAxis.horizontal ||
-        _peeledInGesture ||
-        _longPressFired;
+        _lifted || _peeledInGesture || _longPressFired;
     if (shouldSuppressTap) {
       _suppressingTap = true;
       scheduleMicrotask(() => _suppressingTap = false);
@@ -651,26 +659,15 @@ final class _HomePeelableSessionWrapperState
     final surface = widget.surface;
     final detached = _isDetached;
     final card = widget.cardItem;
-
-    final sign = _rawDragX >= 0 ? 1.0 : -1.0;
-    final clampedDragX = detached ? 0.0 : _rawDragX.clamp(-64.0, 64.0);
-    final peelT = (clampedDragX.abs() / _kPeelThresholdPx).clamp(0.0, 1.0);
-    final peelTransform = peelT <= 0.001
-        ? Matrix4.identity()
-        : (Matrix4.identity()
-            ..translateByDouble(clampedDragX, -peelT * 2.5, 0.0, 1.0)
-            ..rotateZ(sign * peelT * 0.020)
-            ..scaleByDouble(
-              1.0 + peelT * 0.012,
-              1.0 + peelT * 0.012,
-              1.0,
-              1.0,
-            ));
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    final liftDuration = disableAnimations
+        ? Duration.zero
+        : const Duration(milliseconds: 140);
 
     return Semantics(
       customSemanticsActions: <CustomSemanticsAction, VoidCallback>{
         if (!detached)
-          const CustomSemanticsAction(label: 'Peel session reference'): () {
+          CustomSemanticsAction(label: widget.semanticsPeelLabel): () {
             final box = context.findRenderObject() as RenderBox?;
             final center = box != null && box.hasSize
                 ? box.localToGlobal(box.size.center(Offset.zero))
@@ -687,10 +684,30 @@ final class _HomePeelableSessionWrapperState
         child: Stack(
           clipBehavior: Clip.none,
           children: [
-            Transform(
-              alignment: Alignment.center,
-              transform: peelTransform,
-              child: widget.childBuilder(context, _canTriggerTap),
+            AnimatedScale(
+              scale: _lifted ? 1.03 : 1.0,
+              duration: liftDuration,
+              curve: Curves.easeOutCubic,
+              child: AnimatedContainer(
+                key: _lifted
+                    ? ValueKey<String>('home-peel-lifted-${card.id}')
+                    : null,
+                duration: liftDuration,
+                curve: Curves.easeOutCubic,
+                decoration: _lifted
+                    ? BoxDecoration(
+                        borderRadius: BorderRadius.circular(14.0),
+                        boxShadow: <BoxShadow>[
+                          BoxShadow(
+                            color: surface.accent.withValues(alpha: 0.28),
+                            blurRadius: 16.0,
+                            spreadRadius: 1.0,
+                          ),
+                        ],
+                      )
+                    : const BoxDecoration(),
+                child: widget.childBuilder(context, _canTriggerTap),
+              ),
             ),
             if (detached)
               Positioned(
@@ -742,7 +759,7 @@ final class _HomePeelableSessionWrapperState
                         ),
                         const SizedBox(width: 4.0),
                         Text(
-                          widget.isInBlackHole ? '黑洞' : '悬浮',
+                          widget.isInBlackHole ? 'Stashed' : 'Floating',
                           style: SkyIslandTokens.monoStyle(
                             surface.accent,
                             size: 9.2,
@@ -750,38 +767,6 @@ final class _HomePeelableSessionWrapperState
                           ),
                         ),
                       ],
-                    ),
-                  ),
-                ),
-              ),
-            if (!detached && peelT > 0.14)
-              Positioned(
-                top: 6.0,
-                right: sign > 0 ? null : 10.0,
-                left: sign > 0 ? 10.0 : null,
-                child: IgnorePointer(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8.0,
-                      vertical: 3.0,
-                    ),
-                    decoration: BoxDecoration(
-                      color: surface.cardSurface.withValues(alpha: 0.92),
-                      borderRadius: BorderRadius.circular(999.0),
-                      border: Border.all(
-                        color: surface.accent.withValues(
-                          alpha: 0.45 + 0.45 * peelT,
-                        ),
-                        width: 0.85,
-                      ),
-                    ),
-                    child: Text(
-                      peelT > 0.78 ? '松手成胶囊' : '扯离空间',
-                      style: SkyIslandTokens.monoStyle(
-                        surface.accent,
-                        size: 9.8,
-                        weight: FontWeight.w600,
-                      ),
                     ),
                   ),
                 ),

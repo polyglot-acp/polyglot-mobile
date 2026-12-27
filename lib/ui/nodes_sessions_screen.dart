@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
+import '../knowledge/mobile_knowledge_service.dart';
 import '../state/pda_controller.dart';
 import '../state/pda_self_updater.dart';
 import '../state/pda_session_mirror.dart';
@@ -17,18 +18,19 @@ import '../state/pda_voice_stt.dart';
 import '../state/quoted_prompt_parser.dart';
 import '../state/singularity_workspace_controller.dart';
 import 'chat_screen.dart';
+import 'home/home_knowledge_feed.dart';
 import 'home/home_omnibar.dart';
 import 'home/home_projects_overlay.dart';
 import 'home/home_session_feed_rows.dart';
 import 'home/home_session_models.dart';
 import 'home/home_settings_constellation.dart';
 import 'knowledge/chat_knowledge_ui_controller.dart';
+import 'knowledge/floating_tag_island.dart';
 import 'knowledge/knowledge_card_pill.dart';
 import 'knowledge/knowledge_card_sheet.dart';
-import 'knowledge/knowledge_floating_island.dart';
+import 'knowledge/knowledge_compaction_sheet.dart';
 import 'knowledge/knowledge_folder_sheet.dart';
 import 'knowledge/knowledge_home_filter_bar.dart';
-import 'knowledge/knowledge_index_lens.dart';
 import 'pairing_screen.dart';
 import 'settings/settings_automation_cards.dart';
 import 'sheets/local_providers_sheet.dart';
@@ -38,6 +40,7 @@ import 'sky_islands/sky_island_surface.dart';
 import 'sky_islands/sky_island_tokens.dart';
 import 'sky_islands/sky_island_top_crown.dart';
 import 'widgets/aerospace_controls.dart';
+import 'widgets/liquid_spring_physics.dart';
 import 'widgets/polyglot_surface_theme.dart';
 import 'widgets/room_style.dart';
 import 'widgets/session_action_dialogs.dart';
@@ -82,6 +85,8 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen>
   static final ValueNotifier<bool> _kAlwaysFalse = ValueNotifier<bool>(false);
 
   final ScrollController _scrollController = ScrollController();
+  final ScrollController _knowledgeScrollController = ScrollController();
+  final PageController _worldPageController = PageController(initialPage: 0);
   final TextEditingController _omnibarController = TextEditingController();
   final FocusNode _omnibarFocusNode = FocusNode();
   final TextEditingController _searchController = TextEditingController();
@@ -94,6 +99,9 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen>
       ValueNotifier<bool>(false);
   final ValueNotifier<bool> _searchModeNotifier = ValueNotifier<bool>(false);
   final ValueNotifier<bool> _arcRecedeCanvas = ValueNotifier<bool>(false);
+  final ValueNotifier<bool> _peelLiftLockedNotifier = ValueNotifier<bool>(
+    false,
+  );
   final ValueNotifier<double> _omnibarDockHeightNotifier =
       ValueNotifier<double>(92.0);
   final ValueNotifier<PdaVoiceRecordingSnapshot> _voiceSnapshotNotifier =
@@ -101,10 +109,14 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen>
         PdaVoiceRecordingSnapshot.inactive,
       );
 
+  late final AnimationController _crownMorphController;
+  int _crownMorphSeq = 0;
+
   late Listenable _homeListenable;
   late Listenable _overlayRecedeListenable;
   late Listenable _popScopeListenable;
 
+  HomeWorld _activeWorld = HomeWorld.sessions;
   String _searchQuery = '';
   String _selectedDeviceFilter = kHomeDeviceFilterAll;
   KnowledgeHomeFilterState _knowledgeFilter = const KnowledgeHomeFilterState();
@@ -145,6 +157,10 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen>
   @override
   void initState() {
     super.initState();
+    _crownMorphController = AnimationController.unbounded(
+      vsync: this,
+      value: 0.0,
+    );
     _homeListenable = Listenable.merge(<Listenable>[
       widget.controller.nodesListenable,
       widget.controller.settingsListenable,
@@ -222,14 +238,42 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen>
     _searchFocusNode.dispose();
     _searchController.dispose();
     _scrollController.dispose();
+    _knowledgeScrollController.dispose();
+    _worldPageController.dispose();
+    _crownMorphController.dispose();
     _settingsOpenNotifier.dispose();
     _projectsOpenNotifier.dispose();
     _targetConstellationOpenNotifier.dispose();
     _searchModeNotifier.dispose();
     _arcRecedeCanvas.dispose();
+    _peelLiftLockedNotifier.dispose();
     _omnibarDockHeightNotifier.dispose();
     _voiceSnapshotNotifier.dispose();
     super.dispose();
+  }
+
+  void _pulseCrownMorph() {
+    if (!mounted || MediaQuery.disableAnimationsOf(context)) {
+      _crownMorphController.value = 0.0;
+      return;
+    }
+    final seq = ++_crownMorphSeq;
+    _crownMorphController
+      ..stop()
+      ..value = 1.0;
+    final sim = LiquidSpringPhysics.createReboundSimulation(
+      start: 1.0,
+      end: 0.0,
+      velocity: -2.2,
+      spring: SkyIslandTokens.springTautDetent,
+      tolerance: SkyIslandTokens.unitTolerance,
+    );
+    unawaited(
+      _crownMorphController.animateWith(sim).whenComplete(() {
+        if (!mounted || seq != _crownMorphSeq) return;
+        _crownMorphController.value = 0.0;
+      }),
+    );
   }
 
   void _onOmnibarFocusChanged() {
@@ -304,9 +348,28 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen>
     final queryLower = _searchQuery.trim().toLowerCase();
     final knowledgeService = _controller.knowledgeService;
     final aliasResolver = knowledgeService.engine.aliasResolver;
+    final folders = knowledgeService.listFolders(includeArchived: false);
+    final availableTags = knowledgeService.listTags(includePruned: false);
+    final tagAliases = knowledgeService.store.listAliases();
+
+    final rawSelectedFolderId = _knowledgeFilter.selectedFolderId?.trim();
+    final String? effectiveFolderId;
+    if (rawSelectedFolderId == null || rawSelectedFolderId.isEmpty) {
+      effectiveFolderId = null;
+    } else if (rawSelectedFolderId == kKnowledgeInboxFolderId) {
+      effectiveFolderId = kKnowledgeInboxFolderId;
+    } else if (folders.any((f) => f.id == rawSelectedFolderId)) {
+      effectiveFolderId = rawSelectedFolderId;
+    } else {
+      effectiveFolderId = null;
+    }
+
+    final effectiveFilter = effectiveFolderId == _knowledgeFilter.selectedFolderId
+        ? _knowledgeFilter
+        : _knowledgeFilter.copyWith(selectedFolderId: effectiveFolderId);
+
     final allowCrossNodeInRoom =
-        _knowledgeFilter.viewMode == KnowledgeHomeViewMode.topics ||
-        _knowledgeFilter.hasTagFilter;
+        effectiveFilter.hasFolderFilter || effectiveFilter.hasTagFilter;
 
     final baseItems = canonicalItems
         .where((item) {
@@ -324,28 +387,38 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen>
         })
         .toList(growable: false);
 
-    var inboxCount = 0;
-    final folderSessionCounts = <String, int>{};
-    for (final item in baseItems) {
-      final fid = item.knowledgeOverlay?.folderId?.trim();
-      if (fid == null || fid.isEmpty) {
-        inboxCount++;
-      } else {
-        folderSessionCounts[fid] = (folderSessionCounts[fid] ?? 0) + 1;
-      }
-    }
-
     final now = DateTime.now();
     final visibleItems = baseItems
         .where(
           (item) => matchesKnowledgeHomeFilter(
-            filter: _knowledgeFilter,
+            filter: effectiveFilter,
             updatedAt: item.updatedAt,
             overlay: item.knowledgeOverlay,
             aliasResolver: aliasResolver,
             now: now,
           ),
         )
+        .toList(growable: false);
+
+    final visibleKnowledgeCards = knowledgeService.searchCards(
+      _searchQuery,
+      folderId: effectiveFolderId,
+      tags: effectiveFilter.effectiveTagIds,
+      callerFolderId: effectiveFolderId != null &&
+              effectiveFolderId != kKnowledgeInboxFolderId
+          ? effectiveFolderId
+          : '',
+      limit: 100,
+    );
+
+    final activeTagChips = effectiveFilter.effectiveTagIds
+        .map(
+          (id) => FloatingTagChipItem(
+            id: id,
+            label: displayKnowledgeTagName(knowledgeService, id),
+          ),
+        )
+        .where((chip) => chip.label.isNotEmpty)
         .toList(growable: false);
 
     final hiddenRemoteCount =
@@ -383,9 +456,21 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen>
         ? (isRoomMode ? roomStyle.accentWarm : colors.statusOk)
         : colors.textMuted;
 
-    final headerTitle = isRoomMode
+    final activeFolderLabel = effectiveFolderId == null
+        ? null
+        : effectiveFolderId == kKnowledgeInboxFolderId
+        ? 'Inbox'
+        : knowledgeService.getFolder(effectiveFolderId)?.name;
+    final baseSessionsTitle = isRoomMode
         ? roomStyle.text('home.title', fallback: 'Polyglot')
         : 'Polyglot';
+    final headerTitle = switch (_activeWorld) {
+      HomeWorld.sessions => activeFolderLabel ?? baseSessionsTitle,
+      HomeWorld.knowledge =>
+        activeFolderLabel != null
+            ? '$activeFolderLabel · Knowledge'
+            : 'Knowledge',
+    };
     final activeDeviceLabel = effectiveDeviceFilter == kHomeDeviceFilterAll
         ? null
         : nodes
@@ -394,6 +479,9 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen>
               .firstOrNull;
     final activeTarget = _resolveActiveTarget(nodes);
     final topClearance = skyIslandTopCrownClearance(context);
+    final tagRailClearance = activeTagChips.isNotEmpty
+        ? kFloatingTagIslandRailHeight
+        : 0.0;
     final disableAnimations = MediaQuery.disableAnimationsOf(context);
     final viewPadding = MediaQuery.paddingOf(context);
     final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 80.0;
@@ -449,7 +537,7 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen>
                       }
                       return false;
                     },
-                    child: _buildScrollableFeed(
+                    child: _buildPeerWorldPager(
                       context,
                       surface: surface,
                       roomStyle: roomStyle,
@@ -457,6 +545,7 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen>
                       localNode: localNode,
                       aliveItems: aliveItems,
                       editorialItems: editorialItems,
+                      knowledgeCards: visibleKnowledgeCards,
                       isLocalOnly: isLocalOnly,
                       connState: connState,
                       isConnecting: isConnecting && nodes.isEmpty,
@@ -466,58 +555,98 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen>
                       hasActiveDeviceFilter:
                           effectiveDeviceFilter != kHomeDeviceFilterAll,
                       hasActiveKnowledgeFilter:
-                          _knowledgeFilter.hasNarrowingFilter,
-                      inboxCount: inboxCount,
-                      folderSessionCounts: folderSessionCounts,
+                          effectiveFilter.hasNarrowingFilter,
                       hiddenRemoteCount: hiddenRemoteCount,
-                      topClearance: topClearance,
+                      topClearance: topClearance + tagRailClearance,
                     ),
                   ),
                 ),
 
-                // Top Sky — Unified Centered Translucent Crown.
+                // Top Sky — Unified Centered Translucent Crown (morphs cleanly
+                // across Sessions ⇄ Knowledge and active folder while keeping
+                // the 360° pull dial 100% intact).
                 Positioned(
                   left: 0,
                   right: 0,
                   top: 0,
-                  child: ValueListenableBuilder<bool>(
-                    valueListenable: _settingsOpenNotifier,
-                    builder: (context, settingsOpen, _) => SkyIslandTopCrown(
-                      dialKey: const ValueKey<String>('home-top-arc-dial'),
-                      surface: surface,
-                      isRoomMode: isRoomMode,
-                      title: headerTitle,
-                      badgeText: activeDeviceLabel,
-                      statusDotColor: statusDotColor,
-                      statusPulsing: isConnecting || anyActive,
-                      statusAttention: anyApproval || isConnectionError,
-                      isSettingsOpen: settingsOpen,
-                      settingsPreviewSummary:
-                          '${nodes.length} ${nodes.length == 1 ? 'device' : 'devices'} · $totalProjects projects',
-                      onModeChanged: (mode) => unawaited(
-                        _controller.setUiMode(
-                          mode == SkyIslandMode.studio
-                              ? PdaSettings.uiModeStudio
-                              : PdaSettings.uiModeRoom,
+                  child: AnimatedBuilder(
+                    animation: _crownMorphController,
+                    builder: (context, child) {
+                      final morphT = disableAnimations
+                          ? 0.0
+                          : _crownMorphController.value.clamp(0.0, 1.0);
+                      if (morphT <= 0.005) return child!;
+                      final scale = LiquidSpringPhysics.squashAndStretch(
+                        morphT,
+                        compressFactor: 0.035,
+                        expandFactor: 0.035,
+                      );
+                      return Transform(
+                        alignment: Alignment.topCenter,
+                        transform: Matrix4.diagonal3Values(
+                          scale.scaleX,
+                          scale.scaleY,
+                          1.0,
                         ),
+                        child: child,
+                      );
+                    },
+                    child: ValueListenableBuilder<bool>(
+                      valueListenable: _settingsOpenNotifier,
+                      builder: (context, settingsOpen, _) => SkyIslandTopCrown(
+                        dialKey: const ValueKey<String>('home-top-arc-dial'),
+                        surface: surface,
+                        isRoomMode: isRoomMode,
+                        title: headerTitle,
+                        badgeText: activeDeviceLabel,
+                        statusDotColor: statusDotColor,
+                        statusPulsing: isConnecting || anyActive,
+                        statusAttention: anyApproval || isConnectionError,
+                        isSettingsOpen: settingsOpen,
+                        settingsPreviewSummary:
+                            '${nodes.length} ${nodes.length == 1 ? 'device' : 'devices'} · $totalProjects projects',
+                        onModeChanged: (mode) => unawaited(
+                          _controller.setUiMode(
+                            mode == SkyIslandMode.studio
+                                ? PdaSettings.uiModeStudio
+                                : PdaSettings.uiModeRoom,
+                          ),
+                        ),
+                        onOpenSettings: (origin) {
+                          _workspaceStage?.closeDeck();
+                          _targetConstellationOpenNotifier.value = false;
+                          _projectsOpenNotifier.value = false;
+                          _settingsOriginOffset = origin;
+                          _settingsOpenNotifier.value =
+                              !_settingsOpenNotifier.value;
+                        },
+                        onPreviewChanged: (preview) {
+                          final next =
+                              preview.active && preview.canvasDepthT > 0.1;
+                          if (_arcRecedeCanvas.value != next) {
+                            _arcRecedeCanvas.value = next;
+                          }
+                        },
                       ),
-                      onOpenSettings: (origin) {
-                        _workspaceStage?.closeDeck();
-                        _targetConstellationOpenNotifier.value = false;
-                        _projectsOpenNotifier.value = false;
-                        _settingsOriginOffset = origin;
-                        _settingsOpenNotifier.value =
-                            !_settingsOpenNotifier.value;
-                      },
-                      onPreviewChanged: (preview) {
-                        final next = preview.active && preview.canvasDepthT > 0.1;
-                        if (_arcRecedeCanvas.value != next) {
-                          _arcRecedeCanvas.value = next;
-                        }
-                      },
                     ),
                   ),
                 ),
+
+                // Gravity-rail Floating Tag Island (multi-tag AND filter).
+                if (activeTagChips.isNotEmpty)
+                  Positioned(
+                    left: 16,
+                    right: 16,
+                    top: topClearance + 2.0,
+                    child: Center(
+                      child: FloatingTagIsland(
+                        tags: activeTagChips,
+                        isRoomMode: isRoomMode,
+                        onRemoveTag: _handleRemoveTagFilter,
+                        onDismissAll: _handleClearTagFilters,
+                      ),
+                    ),
+                  ),
 
                 // Bottom Sky — Translucent Lone Home Omnibar + Black Hole Slot.
                 Positioned(
@@ -556,6 +685,11 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen>
                       onToggleStagedVoicePlay: () =>
                           unawaited(_toggleStagedVoicePlayback()),
                       onRemoveStagedVoiceClip: _removeStagedVoiceClip,
+                      activeWorld: _activeWorld,
+                      availableTags: availableTags,
+                      tagAliases: tagAliases,
+                      activeTagIds: effectiveFilter.effectiveTagIds,
+                      onSelectTagFilter: _handleAddTagFilter,
                       isDropTargetArmed:
                           _workspaceStage?.composerDropArmedListenable.value ??
                           false,
@@ -635,17 +769,10 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen>
                   ),
                 ),
 
-                // Compact non-chat Knowledge Card Pill (Home Crystallize / Auto-MOC).
+                // Compact non-chat Knowledge Card Pill (undo / inspect feedback).
                 _buildHomeKnowledgeFeedbackPill(
                   surface: surface,
-                  topClearance: topClearance,
-                ),
-
-                // Torn-off 2D Floating Knowledge Islands on Home.
-                _buildHomeKnowledgeFloatingOverlay(
-                  surface: surface,
-                  stageSize: stageSize,
-                  topClearance: topClearance,
+                  topClearance: topClearance + tagRailClearance,
                 ),
 
                 // Cross-page Singularity Deck Sheet above Home Omnibar.
@@ -709,6 +836,9 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen>
                       nodes: nodes,
                       selectedDeviceFilter: effectiveDeviceFilter,
                       totalProjectCount: totalProjects,
+                      folders: folders,
+                      selectedFolderId: effectiveFolderId,
+                      pendingOutboxCount: knowledgeService.pendingOutboxCount,
                       isPaired: _controller.isPaired,
                       hasUpdateAvailable:
                           updater.status == PdaSelfUpdateStatus.available ||
@@ -723,6 +853,10 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen>
                       ),
                       onSelectDeviceFilter: (nodeId) =>
                           setState(() => _selectedDeviceFilter = nodeId),
+                      onSelectFolderFilter: _handleSelectFolderFilter,
+                      onCreateFolder: _handleOpenCreateFolderSheet,
+                      onEditSelectedFolder: _handleOpenEditFolderSheet,
+                      onOpenOrganize: _handleOpenOrganizeSheet,
                       onOpenProjects: () {
                         _workspaceStage?.closeDeck();
                         _targetConstellationOpenNotifier.value = false;
