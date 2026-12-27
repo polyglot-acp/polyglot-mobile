@@ -189,6 +189,38 @@ extension _ChatScreenRoomPeek on _ChatScreenState {
     );
   }
 
+  static const String _kLoadEarlierStableId = 'timeline-load-earlier-button';
+
+  String? _timelineStableIdAtReverseIndex(int reverseIndex) {
+    final len = _cachedTimelineItems.length;
+    if (reverseIndex == len) return _kLoadEarlierStableId;
+    if (reverseIndex < 0 || reverseIndex > len) return null;
+    return _cachedTimelineItems[len - 1 - reverseIndex].stableId;
+  }
+
+  AnchoredReverseScrollController _createAnchoredScrollController() {
+    return AnchoredReverseScrollController(
+      reverseIndexToStableId: _timelineStableIdAtReverseIndex,
+      isLastReverseIndex: (reverseIndex) {
+        final hasLoadMore =
+            widget.controller
+                .mirrorFor(widget.nodeId, widget.sessionId)
+                ?.hasMoreBefore ??
+            false;
+        final lastIdx = _cachedTimelineItems.length + (hasLoadMore ? 0 : -1);
+        return reverseIndex == lastIdx;
+      },
+      oldestStableId: () => _cachedTimelineItems.isEmpty
+          ? null
+          : _cachedTimelineItems.first.stableId,
+      shouldLockForExpandedCard: () =>
+          _expansionController.hasExplicitlyExpandedCard,
+      preferredExpandedAnchorId: () =>
+          _expansionController.lastUserExpandedAnchorId,
+      onAnchorPixelsCorrected: _onScroll,
+    );
+  }
+
   Widget _buildTimelineViewport(
     BuildContext context, {
     required RemoteSessionMirror? mirror,
@@ -196,6 +228,7 @@ extension _ChatScreenRoomPeek on _ChatScreenState {
     required List<HubRemoteTranscriptEntry> rawMainlineEntries,
     required List<HubRemoteTranscriptEntry> mainlineEntries,
     required List<_ChatTimelineItem> timelineItems,
+    required IncrementalTimelineBuildResult timelineResult,
     required Set<String> pendingApprovalToolCallIds,
     required Set<String> pendingApprovalNames,
     required PdaSideBranch? replyBranch,
@@ -225,112 +258,164 @@ extension _ChatScreenRoomPeek on _ChatScreenState {
         latestEntryId: latestEntryId,
       );
     }
-    return NotificationListener<ScrollNotification>(
-      onNotification: _handleTimelineScrollNotification,
-      child: _wrapScrollLockableList(
-        alwaysScrollable: showRoomFooter,
-        (scrollPhysics) => ListView.builder(
-          controller: _scrollController,
-          physics: scrollPhysics,
-          reverse: true,
-          padding: EdgeInsets.fromLTRB(
-            14,
-            topClearance,
-            14,
-            bottomClearance,
-          ),
-          itemCount: timelineItems.length + (hasLoadMore ? 1 : 0),
-          itemBuilder: (context, reverseIndex) {
-            if (hasLoadMore && reverseIndex == timelineItems.length) {
-              return _buildLoadEarlierButton(context, mirror!);
-            }
-            final item = timelineItems[timelineItems.length - 1 - reverseIndex];
-            return switch (item) {
-              _EntryTimelineItem(:final row) => () {
-                final entryAttachments = widget.controller.entryAttachments(
-                  widget.nodeId,
-                  widget.sessionId,
-                  row.entry.id,
-                );
-                return _buildPeelableTranscriptCard(
-                  entry: row.entry,
-                  showSpeakerHeader: row.showSpeakerHeader,
-                  fallbackSpeakerLabel: fallbackSpeakerLabel,
-                  sessionTitle: title,
-                  attachments: entryAttachments,
-                  isRoomMode: isRoomMode,
-                  roomStyle: roomStyle,
-                  surface: surface,
-                );
-              }(),
-              _ActivityGroupTimelineItem(
-                :final entries,
-                :final showSpeakerHeader,
-              ) =>
-                ActivityStepGroupCard(
-                  key: ValueKey<String>('activity-group-${entries.first.id}'),
-                  entries: entries,
-                  showSpeakerHeader: showSpeakerHeader,
-                  fallbackSpeakerLabel: fallbackSpeakerLabel,
-                  onTapLink: (url, _) => unawaited(_openExternalUrl(url)),
-                ),
-              _RoomActionGroupTimelineItem(:final entries) =>
-                RoomActionStatusPill(
-                  key: ValueKey<String>(
-                    'room-action-group-${entries.first.id}',
-                  ),
-                  entries: entries,
-                  roomStyle: roomStyle,
-                  pendingApprovalToolCallIds: pendingApprovalToolCallIds,
-                  pendingApprovalNames: pendingApprovalNames,
-                ),
-              _BranchStripTimelineItem(
-                :final anchorEntryId,
-                :final branches,
-                :final isOrphan,
-              ) =>
-                InlineAnchorBranchStrip(
-                  key: ValueKey<String>(
-                    'branch-strip-host-${anchorEntryId.isEmpty ? 'orphan' : anchorEntryId}',
-                  ),
-                  anchorEntryId: anchorEntryId,
-                  branches: branches,
-                  allEntries: allEntries,
-                  replyTargetBranchId: replyBranch?.branchId,
-                  busy: _branchActionInFlight,
-                  isOrphan: isOrphan,
-                  showChainOfThought: showChainOfThought,
-                  attachmentsForEntry: (entryId) => widget.controller
-                      .entryAttachments(
-                        widget.nodeId,
-                        widget.sessionId,
-                        entryId,
+    return ChatTimelineExpansionScope(
+      controller: _expansionController,
+      child: NotificationListener<ScrollNotification>(
+        onNotification: _handleTimelineScrollNotification,
+        child: _wrapScrollLockableList(
+          alwaysScrollable: showRoomFooter,
+          (scrollPhysics) => ListView.custom(
+            controller: _scrollController,
+            physics: scrollPhysics,
+            reverse: true,
+            padding: EdgeInsets.fromLTRB(
+              14,
+              topClearance,
+              14,
+              bottomClearance,
+            ),
+            childrenDelegate: SliverChildBuilderDelegate(
+              (context, reverseIndex) {
+                if (hasLoadMore && reverseIndex == timelineItems.length) {
+                  return KeyedSubtree(
+                    key: const ValueKey<String>(_kLoadEarlierStableId),
+                    child: _buildLoadEarlierButton(context, mirror!),
+                  );
+                }
+                final item =
+                    timelineItems[timelineItems.length - 1 - reverseIndex];
+                final child = switch (item) {
+                  _EntryTimelineItem(:final row) => () {
+                    final entryAttachments = widget.controller.entryAttachments(
+                      widget.nodeId,
+                      widget.sessionId,
+                      row.entry.id,
+                    );
+                    return _buildPeelableTranscriptCard(
+                      entry: row.entry,
+                      showSpeakerHeader: row.showSpeakerHeader,
+                      fallbackSpeakerLabel: fallbackSpeakerLabel,
+                      sessionTitle: title,
+                      attachments: entryAttachments,
+                      isRoomMode: isRoomMode,
+                      roomStyle: roomStyle,
+                      surface: surface,
+                    );
+                  }(),
+                  _ActivityGroupTimelineItem(
+                    :final entries,
+                    :final showSpeakerHeader,
+                  ) =>
+                    ListenableBuilder(
+                      listenable: _expansionController,
+                      builder: (context, _) {
+                        final anchorId = entries.first.id;
+                        return ActivityStepGroupCard(
+                          key: ValueKey<String>('activity-group-$anchorId'),
+                          entries: entries,
+                          showSpeakerHeader: showSpeakerHeader,
+                          fallbackSpeakerLabel: fallbackSpeakerLabel,
+                          onTapLink: (url, _) =>
+                              unawaited(_openExternalUrl(url)),
+                          isExpanded: _expansionController.isGroupExpanded(
+                            anchorId,
+                            entries,
+                          ),
+                          onExpandedChanged: (expanded) {
+                            _expansionController.setGroupExpanded(
+                              anchorId,
+                              expanded,
+                            );
+                          },
+                          isStepExpanded: _expansionController.isStepExpanded,
+                          onStepExpandedChanged: (entry, expanded) {
+                            _expansionController.setStepExpanded(
+                              entry,
+                              expanded,
+                              owningGroupAnchorId: anchorId,
+                            );
+                          },
+                          onThoughtEngaged: (entry) {
+                            _expansionController.pinThoughtOnEngagement(
+                              entry.id,
+                              owningGroupAnchorId: anchorId,
+                            );
+                          },
+                        );
+                      },
+                    ),
+                  _RoomActionGroupTimelineItem(:final entries) =>
+                    RoomActionStatusPill(
+                      key: ValueKey<String>(
+                        'room-action-group-${entries.first.id}',
                       ),
-                  onToggleReplyTarget: (branch) {
-                    _updateState(() {
-                      _replyBranchId = branch?.branchId;
-                      if (branch != null) {
-                        _armedFanout = null;
-                      }
-                    });
-                    if (branch != null) {
-                      _composerFocusNode.requestFocus();
-                    }
-                  },
-                  onLandBranch: (b) => unawaited(_handleLandBranch(b)),
-                  onPruneBranch: (b) => unawaited(_handlePruneBranch(b)),
-                  onCancelBranch: (b) => unawaited(_handleCancelBranch(b)),
-                  onTapLink: (url, _) => unawaited(_openExternalUrl(url)),
-                ),
-              _ChildCompletionTimelineItem(:final notice) =>
-                ChildCompletionPortalChip(
-                  notice: notice,
-                  controller: widget.controller,
-                  currentNodeId: widget.nodeId,
-                  currentSessionId: widget.sessionId,
-                ),
-            };
-          },
+                      entries: entries,
+                      roomStyle: roomStyle,
+                      pendingApprovalToolCallIds: pendingApprovalToolCallIds,
+                      pendingApprovalNames: pendingApprovalNames,
+                    ),
+                  _BranchStripTimelineItem(
+                    :final anchorEntryId,
+                    :final branches,
+                    :final isOrphan,
+                  ) =>
+                    InlineAnchorBranchStrip(
+                      key: ValueKey<String>(
+                        'branch-strip-host-${anchorEntryId.isEmpty ? 'orphan' : anchorEntryId}',
+                      ),
+                      anchorEntryId: anchorEntryId,
+                      branches: branches,
+                      allEntries: allEntries,
+                      replyTargetBranchId: replyBranch?.branchId,
+                      busy: _branchActionInFlight,
+                      isOrphan: isOrphan,
+                      showChainOfThought: showChainOfThought,
+                      attachmentsForEntry: (entryId) => widget.controller
+                          .entryAttachments(
+                            widget.nodeId,
+                            widget.sessionId,
+                            entryId,
+                          ),
+                      onToggleReplyTarget: (branch) {
+                        _updateState(() {
+                          _replyBranchId = branch?.branchId;
+                          if (branch != null) {
+                            _armedFanout = null;
+                          }
+                        });
+                        if (branch != null) {
+                          _composerFocusNode.requestFocus();
+                        }
+                      },
+                      onLandBranch: (b) => unawaited(_handleLandBranch(b)),
+                      onPruneBranch: (b) => unawaited(_handlePruneBranch(b)),
+                      onCancelBranch: (b) => unawaited(_handleCancelBranch(b)),
+                      onTapLink: (url, _) => unawaited(_openExternalUrl(url)),
+                    ),
+                  _ChildCompletionTimelineItem(:final notice) =>
+                    ChildCompletionPortalChip(
+                      notice: notice,
+                      controller: widget.controller,
+                      currentNodeId: widget.nodeId,
+                      currentSessionId: widget.sessionId,
+                    ),
+                };
+                return KeyedSubtree(
+                  key: ValueKey<String>(item.stableId),
+                  child: child,
+                );
+              },
+              childCount: timelineItems.length + (hasLoadMore ? 1 : 0),
+              findChildIndexCallback: (Key key) {
+                if (key is! ValueKey<String>) return null;
+                final id = key.value;
+                if (hasLoadMore && id == _kLoadEarlierStableId) {
+                  return timelineItems.length;
+                }
+                return timelineResult.reverseIndexForStableId(id);
+              },
+            ),
+          ),
         ),
       ),
     );

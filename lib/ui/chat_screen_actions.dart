@@ -144,6 +144,7 @@ extension _ChatScreenActions on _ChatScreenState {
   }
 
   void _scrollToBottom({bool animated = true}) {
+    _scrollController.resetAnchor(suppressExpandedAnchor: true);
     if (!_scrollController.hasClients) return;
     if (animated) {
       unawaited(
