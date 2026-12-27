@@ -1,8 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/services.dart'
-    show Clipboard, ClipboardData, HapticFeedback;
+import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
@@ -124,7 +123,6 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen>
   Offset _settingsOriginOffset = Offset.zero;
   bool _omnibarFocused = false;
   bool _sending = false;
-  bool _creatingWorkspaceSession = false;
 
   final List<WorkspaceCardItem> _attachedSessionRefs = <WorkspaceCardItem>[];
   SkyIslandsStageController? _workspaceStage;
@@ -779,39 +777,25 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen>
                 if (_workspaceStage != null)
                   ValueListenableBuilder<double>(
                     valueListenable: _omnibarDockHeightNotifier,
-                    builder: (context, dockHeight, _) =>
-                        ValueListenableBuilder<bool>(
-                          valueListenable: _knowledgeUi.crystallizingNotifier,
-                          builder: (context, crystallizing, _) =>
-                              SkyIslandsDeckOverlay(
-                                stageController: _workspaceStage!,
-                                surface: surface,
-                                isDark: isDark,
-                                currentSessionId: '',
-                                stageSize: stageSize,
-                                bottomClearance: dockHeight,
-                                onQuoteAll: _handleWorkspaceQuoteAll,
-                                onQuoteCards: (cards) =>
-                                    _handleAttachWorkspaceCardsToOmnibar(
-                                      cards,
-                                      consumeFromSingularity: true,
-                                    ),
-                                onOpenNewSession: () =>
-                                    unawaited(_handleWorkspaceNewSession()),
-                                creatingNewSession: _creatingWorkspaceSession,
-                                onCrystallizeToKb: () =>
-                                    unawaited(_handleHomeCrystallizeToKb()),
-                                crystallizingToKb: crystallizing,
-                                onCopyMarkdown: _handleWorkspaceCopyMarkdown,
-                                knowledgeService: _controller.knowledgeService,
-                                callerFolderId: _homeKnowledgeCallerFolderId(),
-                                sessionTitleResolver: _resolveHomeSessionTitle,
-                                onInspectKnowledgeCard: (card) =>
-                                    _handleHomeInspectKnowledgeCard(card.id),
-                                onJumpToAnchor: _handleHomeJumpToAnchor,
-                                onSaveEntryToKb: _saveSingleHomeEntryToKb,
-                              ),
-                        ),
+                    builder: (context, dockHeight, _) => SkyIslandsDeckOverlay(
+                      stageController: _workspaceStage!,
+                      surface: surface,
+                      isDark: isDark,
+                      currentSessionId: '',
+                      stageSize: stageSize,
+                      bottomClearance: dockHeight,
+                      onQuoteCards: (cards) =>
+                          _handleAttachWorkspaceCardsToOmnibar(
+                            cards,
+                            consumeFromSingularity: true,
+                          ),
+                      knowledgeService: _controller.knowledgeService,
+                      callerFolderId: _homeKnowledgeCallerFolderId(),
+                      sessionTitleResolver: _resolveHomeSessionTitle,
+                      onInspectKnowledgeCard: (card) =>
+                          _handleHomeInspectKnowledgeCard(card.id),
+                      onSaveEntryToKb: _saveSingleHomeEntryToKb,
+                    ),
                   ),
 
                 // Altitude-3 Unclipped Physics Stage (Floating Session & Knowledge Cards).
@@ -832,10 +816,6 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen>
                     onQuoteCards: _handleAttachWorkspaceCardsToOmnibar,
                     knowledgeService: _controller.knowledgeService,
                     callerFolderId: _homeKnowledgeCallerFolderId(),
-                    sessionTitleResolver: _resolveHomeSessionTitle,
-                    onInspectKnowledgeCard: (card) =>
-                        _handleHomeInspectKnowledgeCard(card.id),
-                    onJumpToAnchor: _handleHomeJumpToAnchor,
                   ),
 
                 // Altitude-2 Home Settings Constellation.

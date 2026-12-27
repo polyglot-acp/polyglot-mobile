@@ -79,24 +79,6 @@ extension _ChatScreenKnowledge on _ChatScreenState {
         fallbackNodeId: widget.nodeId,
       );
 
-  Future<void> _handleWorkspaceCrystallizeToKb() async {
-    final entries = List<SingularityCollectedEntry>.of(
-      widget.controller.singularityWorkspace.collected,
-    );
-    if (entries.isEmpty) return;
-    final result = await _knowledgeUi.crystallizeBlackHoleEntries(
-      entries,
-      fallbackNodeId: widget.nodeId,
-      callerFolderId: _callerFolderIdForCurrentSession(),
-    );
-    if (!mounted) return;
-    if (result.ok) {
-      _workspaceStage?.completeSingularityCrystallize();
-    } else {
-      _workspaceStage?.closeDeck();
-    }
-  }
-
   Future<MobileKnowledgeMutationResult?> _saveSingleBlackHoleEntryToKb(
     SingularityCollectedEntry entry,
   ) async {
@@ -561,6 +543,7 @@ extension _ChatScreenKnowledge on _ChatScreenState {
             landmarks: landmarks,
             surface: surface,
             isDark: isDark,
+            scrubOnlyOnRelease: true,
             onScrubToFraction: _scrubTimelineToFraction,
             onSelectLandmark: (landmark) {
               if (landmark.entryId != null && landmark.entryId!.isNotEmpty) {
@@ -581,32 +564,21 @@ extension _ChatScreenKnowledge on _ChatScreenState {
     required String title,
   }) {
     return Positioned.fill(
-      child: ValueListenableBuilder<bool>(
-        valueListenable: _knowledgeUi.crystallizingNotifier,
-        builder: (context, crystallizing, _) => SkyIslandsDeckOverlay(
-          stageController: workspaceStage,
-          surface: surface,
-          isDark: isDark,
-          currentSessionId: widget.sessionId,
-          stageSize: stageSize,
-          bottomClearance: _dockHeight,
-          onQuoteAll: _handleWorkspaceQuoteAll,
-          onQuoteCards: (cards) =>
-              _handleWorkspaceQuoteCards(cards, consumeFromSingularity: true),
-          onOpenNewSession: () => unawaited(_handleWorkspaceNewSession()),
-          creatingNewSession: _creatingWorkspaceSession,
-          onCrystallizeToKb: () => unawaited(_handleWorkspaceCrystallizeToKb()),
-          crystallizingToKb: crystallizing,
-          onCopyMarkdown: _handleWorkspaceCopyMarkdown,
-          knowledgeService: widget.controller.knowledgeService,
-          callerFolderId: _callerFolderIdForCurrentSession(),
-          sessionTitleResolver: _resolveSessionTitleForAnchor,
-          onInspectKnowledgeCard: (card) =>
-              _handleInspectKnowledgeCard(card.id, currentTitle: title),
-          onJumpToAnchor: (anchor) =>
-              _handleJumpToSourceAnchor(anchor, currentTitle: title),
-          onSaveEntryToKb: _saveSingleBlackHoleEntryToKb,
-        ),
+      child: SkyIslandsDeckOverlay(
+        stageController: workspaceStage,
+        surface: surface,
+        isDark: isDark,
+        currentSessionId: widget.sessionId,
+        stageSize: stageSize,
+        bottomClearance: _dockHeight,
+        onQuoteCards: (cards) =>
+            _handleWorkspaceQuoteCards(cards, consumeFromSingularity: true),
+        knowledgeService: widget.controller.knowledgeService,
+        callerFolderId: _callerFolderIdForCurrentSession(),
+        sessionTitleResolver: _resolveSessionTitleForAnchor,
+        onInspectKnowledgeCard: (card) =>
+            _handleInspectKnowledgeCard(card.id, currentTitle: title),
+        onSaveEntryToKb: _saveSingleBlackHoleEntryToKb,
       ),
     );
   }

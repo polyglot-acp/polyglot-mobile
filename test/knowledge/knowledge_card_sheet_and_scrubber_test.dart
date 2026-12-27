@@ -755,5 +755,102 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+
+    testWidgets(
+      'R3: releasing drag far from sparse landmarks lands at release fraction without snapping to a distant fallback landmark',
+      (tester) async {
+        useNarrowPhoneViewport(tester);
+        final scrollController = ScrollController();
+        addTearDown(scrollController.dispose);
+
+        final landmarks = const <SemanticScrubberLandmark>[
+          SemanticScrubberLandmark(
+            fraction: 0.08,
+            kind: SemanticScrubberLandmarkKind.knowledgeCard,
+            label: 'Top Early Note',
+            cardId: 'card-top',
+            entryId: 'e-top',
+          ),
+        ];
+
+        final committedFractions = <double>[];
+        final selectedLandmarks = <SemanticScrubberLandmark>[];
+
+        await tester.pumpWidget(
+          _wrapNarrowApp(
+            Scaffold(
+              body: Stack(
+                children: [
+                  ListView.builder(
+                    controller: scrollController,
+                    reverse: true,
+                    itemCount: 80,
+                    itemBuilder: (_, idx) => SizedBox(
+                      height: 60,
+                      child: Text('Turn $idx'),
+                    ),
+                  ),
+                  Positioned(
+                    right: 2,
+                    top: 60,
+                    bottom: 60,
+                    child: KnowledgeSemanticScrubber(
+                      scrollController: scrollController,
+                      landmarks: landmarks,
+                      surface: PolyglotSurfaceTheme.room(
+                        RoomStyle.editorialNight,
+                      ),
+                      isDark: true,
+                      scrubOnlyOnRelease: true,
+                      onScrubToFraction: committedFractions.add,
+                      onSelectLandmark: selectedLandmarks.add,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final hitZone = find.byKey(
+          const ValueKey<String>('knowledge-semantic-scrubber-hit-zone'),
+        );
+        final rect = tester.getRect(hitZone);
+
+        // Drag and release at ~0.72 (far outside snap radius of 0.08).
+        final gesture = await tester.startGesture(
+          Offset(rect.center.dx, rect.top + rect.height * 0.50),
+        );
+        await tester.pump(const Duration(milliseconds: 16));
+        await gesture.moveTo(
+          Offset(rect.center.dx, rect.top + rect.height * 0.72),
+        );
+        await tester.pump(const Duration(milliseconds: 16));
+        await gesture.up();
+        await tester.pumpAndSettle();
+
+        expect(committedFractions, hasLength(1));
+        expect(committedFractions.single, closeTo(0.72, 0.03));
+        expect(selectedLandmarks, isEmpty);
+
+        // Now drag and release within gold snap radius of 0.08 (~0.10) ->
+        // snaps cleanly to 0.08 and delivers the gold landmark!
+        final snapGesture = await tester.startGesture(
+          Offset(rect.center.dx, rect.top + rect.height * 0.30),
+        );
+        await tester.pump(const Duration(milliseconds: 16));
+        await snapGesture.moveTo(
+          Offset(rect.center.dx, rect.top + rect.height * 0.10),
+        );
+        await tester.pump(const Duration(milliseconds: 16));
+        await snapGesture.up();
+        await tester.pumpAndSettle();
+
+        expect(committedFractions.last, closeTo(0.08, 0.001));
+        expect(selectedLandmarks, hasLength(1));
+        expect(selectedLandmarks.single.cardId, equals('card-top'));
+      },
+    );
   });
 }

@@ -515,7 +515,10 @@ final class _HomePeelableSessionWrapperState
     _cancelTimers();
     if (_lifted) {
       _lifted = false;
-      widget.onLiftStateChanged?.call(false);
+      final onLiftStateChanged = widget.onLiftStateChanged;
+      if (onLiftStateChanged != null) {
+        scheduleMicrotask(() => onLiftStateChanged(false));
+      }
     }
     super.dispose();
   }

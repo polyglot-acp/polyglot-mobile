@@ -45,6 +45,10 @@ extension SkyIslandsKnowledgeLaunchActions on SkyIslandsStageController {
 /// 2D capsules (including native [WorkspaceCardKind.knowledge] cards). Scoped
 /// inside its own [ListenableBuilder] so 60/120Hz physics ticks never rebuild
 /// the underlying `ChatScreen` transcript list.
+///
+/// Enforces fail-closed `FolderScope.isolated` and deleted-card filtering on
+/// any floating [WorkspaceCardKind.knowledge] body whenever [knowledgeService]
+/// is supplied.
 final class SkyIslandsPhysicsStageOverlay extends StatelessWidget {
   const SkyIslandsPhysicsStageOverlay({
     super.key,
@@ -57,11 +61,6 @@ final class SkyIslandsPhysicsStageOverlay extends StatelessWidget {
     required this.onQuoteCards,
     this.knowledgeService,
     this.callerFolderId,
-    this.sessionTitleResolver,
-    this.onInspectKnowledgeCard,
-    this.onJumpToAnchor,
-    this.onSaveEntryToKb,
-    this.onArchiveKnowledgeCard,
   });
 
   final SkyIslandsStageController stageController;
@@ -73,27 +72,41 @@ final class SkyIslandsPhysicsStageOverlay extends StatelessWidget {
   final ValueChanged<List<WorkspaceCardItem>> onQuoteCards;
   final MobileKnowledgeService? knowledgeService;
   final String? callerFolderId;
-  final String? Function(String nodeId, String sessionId)? sessionTitleResolver;
-  final ValueChanged<KnowledgeCard>? onInspectKnowledgeCard;
-  final ValueChanged<SourceAnchor>? onJumpToAnchor;
-  final Future<MobileKnowledgeMutationResult?> Function(
-    SingularityCollectedEntry entry,
-  )?
-  onSaveEntryToKb;
-  final Future<MobileKnowledgeMutationResult?> Function(KnowledgeCard card)?
-  onArchiveKnowledgeCard;
+
+  bool _isIslandVisibleInScope(SkyIslandBody island) {
+    final kb = knowledgeService;
+    if (kb == null) return true;
+    for (final member in island.members) {
+      final kbId = member.knowledgeCardId?.trim();
+      if (member.isKnowledgeCard && kbId != null && kbId.isNotEmpty) {
+        final allowed = kb.readCardWithGraph(
+          kbId,
+          includeEdges: false,
+          includeAnchors: false,
+          callerFolderId: callerFolderId,
+        );
+        if (allowed == null) return false;
+      }
+    }
+    return true;
+  }
 
   @override
   Widget build(BuildContext context) {
+    final listenables = <Listenable>[
+      stageController,
+      stageController.composerDropArmedListenable,
+      voicePlaybackListenable,
+      ?knowledgeService,
+    ];
     return ListenableBuilder(
-      listenable: Listenable.merge(<Listenable>[
-        stageController,
-        stageController.composerDropArmedListenable,
-        voicePlaybackListenable,
-      ]),
+      listenable: Listenable.merge(listenables),
       builder: (context, _) {
         final playback = voicePlaybackListenable.value;
-        final sorted = stageController.sortedIslands();
+        final sorted = stageController
+            .sortedIslands()
+            .where(_isIslandVisibleInScope)
+            .toList(growable: false);
         final sing = stageController.singularity;
         final dockHeight = stageController.bottomDockHeight;
         final keyboardOpen = stageController.keyboardOpen;
@@ -181,7 +194,8 @@ final class SkyIslandsPhysicsStageOverlay extends StatelessWidget {
         isDark: isDark,
         isPlayingVoice: isPlayingVoice,
         isComposerDropArmed:
-            island.isDragging && stageController.composerDropArmedListenable.value,
+            island.isDragging &&
+            stageController.composerDropArmedListenable.value,
         onToggleVoice: canPlayVoice
             ? () => onToggleVoicePlay(voiceId, localPath)
             : null,
@@ -207,7 +221,7 @@ final class SkyIslandsPhysicsStageOverlay extends StatelessWidget {
 
 /// Renders the dimmed backdrop scrim and scrollable isomorphic
 /// `Black Hole ⇄ KB` [SingularityDeckSheet] anchored cleanly above
-/// [SkyIslandSoloComposer] when `stageController.deckOpen`.
+/// `SkyIslandSoloComposer` when `stageController.deckOpen`.
 final class SkyIslandsDeckOverlay extends StatelessWidget {
   const SkyIslandsDeckOverlay({
     super.key,
@@ -217,18 +231,11 @@ final class SkyIslandsDeckOverlay extends StatelessWidget {
     required this.currentSessionId,
     required this.stageSize,
     required this.bottomClearance,
-    required this.onQuoteAll,
     required this.onQuoteCards,
-    this.onOpenNewSession,
-    this.creatingNewSession = false,
-    this.onCrystallizeToKb,
-    this.crystallizingToKb = false,
-    this.onCopyMarkdown,
     this.knowledgeService,
     this.callerFolderId,
     this.sessionTitleResolver,
     this.onInspectKnowledgeCard,
-    this.onJumpToAnchor,
     this.onSaveEntryToKb,
     this.onArchiveKnowledgeCard,
   });
@@ -239,18 +246,11 @@ final class SkyIslandsDeckOverlay extends StatelessWidget {
   final String currentSessionId;
   final Size stageSize;
   final double bottomClearance;
-  final VoidCallback onQuoteAll;
   final ValueChanged<List<WorkspaceCardItem>> onQuoteCards;
-  final VoidCallback? onOpenNewSession;
-  final bool creatingNewSession;
-  final VoidCallback? onCrystallizeToKb;
-  final bool crystallizingToKb;
-  final VoidCallback? onCopyMarkdown;
   final MobileKnowledgeService? knowledgeService;
   final String? callerFolderId;
   final String? Function(String nodeId, String sessionId)? sessionTitleResolver;
   final ValueChanged<KnowledgeCard>? onInspectKnowledgeCard;
-  final ValueChanged<SourceAnchor>? onJumpToAnchor;
   final Future<MobileKnowledgeMutationResult?> Function(
     SingularityCollectedEntry entry,
   )?
@@ -337,7 +337,6 @@ final class SkyIslandsDeckOverlay extends StatelessWidget {
                 currentSessionId: currentSessionId,
                 maxHeight: maxSheetHeight,
                 floatingCount: stageController.activeFloatingCount,
-                remainingEjectSlots: stageController.remainingEjectSlots,
                 activeTab: stageController.singularity.store.activeDeckTab,
                 onSelectTab: stageController.setDeckTab,
                 knowledgeService: knowledgeService,
@@ -350,24 +349,11 @@ final class SkyIslandsDeckOverlay extends StatelessWidget {
                 onSaveEntryToKb: onSaveEntryToKb,
                 onLaunchKnowledgeCard: _launchKnowledgeCard,
                 onInspectKnowledgeCard: onInspectKnowledgeCard,
-                onJumpToAnchor: onJumpToAnchor,
                 onArchiveKnowledgeCard: onArchiveKnowledgeCard,
                 onEjectViaWhiteHole: (entry) => stageController
                     .launchViaWhiteHoleJet(entry, closeDeck: true),
-                onEjectAllViaWhiteHole:
-                    stageController.ejectAllFromSingularity,
-                onVacuumAllFloating: stageController.vacuumAllToSingularity,
-                onQuoteAll: onQuoteAll,
                 onQuoteCards: onQuoteCards,
-                onOpenNewSession: onOpenNewSession,
-                creatingNewSession: creatingNewSession,
-                onCrystallizeToKb: onCrystallizeToKb,
-                crystallizingToKb: crystallizingToKb,
-                onCopyMarkdown: onCopyMarkdown,
-                onClearAll: stageController.clearSingularity,
                 onClose: stageController.closeDeck,
-                onEjectSingleMemberFromGroup:
-                    stageController.launchSingleMemberFromCollectedGroup,
               ),
             ),
           ],

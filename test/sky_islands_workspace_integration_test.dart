@@ -555,8 +555,9 @@ void main() {
         await tester.tap(slotFinder);
         await tester.pumpAndSettle();
         tester
-            .widget<SingularityDeckSheet>(find.byType(SingularityDeckSheet))
-            .onEjectAllViaWhiteHole();
+            .widget<SkyIslandsDeckOverlay>(find.byType(SkyIslandsDeckOverlay))
+            .stageController
+            .ejectAllFromSingularity();
         await tester.pump(const Duration(milliseconds: 350));
         await tester.pumpAndSettle();
 

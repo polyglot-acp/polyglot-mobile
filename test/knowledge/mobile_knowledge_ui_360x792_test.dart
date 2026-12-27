@@ -8,8 +8,7 @@ import 'package:polyglot_mobile/state/pda_controller.dart';
 import 'package:polyglot_mobile/state/pda_settings_store.dart';
 import 'package:polyglot_mobile/state/pda_voice_secret_store.dart';
 import 'package:polyglot_mobile/ui/chat_screen.dart';
-import 'package:polyglot_mobile/ui/knowledge/knowledge_home_filter_bar.dart';
-import 'package:polyglot_mobile/ui/knowledge/session_curation_pill.dart';
+import 'package:polyglot_mobile/ui/knowledge/session_curation_sheet.dart';
 import 'package:polyglot_mobile/ui/nodes_sessions_screen.dart';
 import 'package:polyglot_mobile/ui/sky_islands/sky_island_surface.dart';
 import 'package:polyglot_mobile/ui/widgets/aerospace_controls.dart';
@@ -192,7 +191,6 @@ void main() {
         expect(tester.takeException(), isNull);
 
         // Zero legacy Material 3 chip filter bar beneath the Home top pill.
-        expect(find.byType(KnowledgeHomeFilterBar), findsNothing);
         expect(find.byType(FilterChip), findsNothing);
 
         // 1-line digestSummary and subtle userPinned badge render on feed rows
@@ -401,9 +399,12 @@ void main() {
             find.byType(TranscriptEntryCard).evaluate().length;
         expect(initialTranscriptCards, 2);
 
-        // Persistent SessionCurationPill & standalone KB box are removed from
+        // Persistent curation pill & standalone KB box are removed from
         // ChatScreen header; session curation lives inside the top-pill menu.
-        expect(find.byType(SessionCurationPill), findsNothing);
+        expect(
+          find.byKey(const ValueKey<String>('session-curation-pill')),
+          findsNothing,
+        );
         expect(
           find.byKey(const ValueKey<String>('chat-index-lens-btn')),
           findsNothing,
@@ -479,7 +480,10 @@ void main() {
           'Verified compact non-chat curation pill on narrow phone viewport.',
         );
         expect(rig.knowledge.pendingOutboxCount, greaterThan(0));
-        expect(find.byType(SessionCurationPill), findsNothing);
+        expect(
+          find.byKey(const ValueKey<String>('session-curation-pill')),
+          findsNothing,
+        );
 
         // Hard guardrail: zero synthetic chat bubbles injected into transcript.
         expect(

@@ -9,7 +9,6 @@ import 'package:polyglot_mobile/state/pda_settings_store.dart';
 import 'package:polyglot_mobile/state/pda_voice_secret_store.dart';
 import 'package:polyglot_mobile/state/singularity_workspace_controller.dart';
 import 'package:polyglot_mobile/ui/chat_screen.dart';
-import 'package:polyglot_mobile/ui/knowledge/session_curation_pill.dart';
 import 'package:polyglot_mobile/ui/workspace/singularity_mass_slot.dart';
 import 'package:polyglot_mobile/ui/workspace/sky_islands_capsule_card.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
@@ -196,8 +195,11 @@ void main() {
         expect(tester.binding.transientCallbackCount, 0);
         _expectZeroBannedJargon(tester);
 
-        // #0: Zero persistent SessionCurationPill or standalone KB box under header.
-        expect(find.byType(SessionCurationPill), findsNothing);
+        // #0: Zero persistent curation pill or standalone KB box under header.
+        expect(
+          find.byKey(const ValueKey<String>('session-curation-pill')),
+          findsNothing,
+        );
         expect(
           find.byKey(const ValueKey<String>('chat-index-lens-btn')),
           findsNothing,

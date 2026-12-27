@@ -606,9 +606,7 @@ extension _NodesSessionsScreenFeed on _NodesSessionsScreenState {
             OutlinedButton(
               key: const ValueKey<String>('home-empty-clear-knowledge-filter'),
               onPressed: () => _updateState(
-                () => _knowledgeFilter = KnowledgeHomeFilterState(
-                  viewMode: _knowledgeFilter.viewMode,
-                ),
+                () => _knowledgeFilter = const KnowledgeHomeFilterState(),
               ),
               child: const Text('Show all sessions'),
             ),

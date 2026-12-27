@@ -81,75 +81,6 @@ extension _NodesSessionsScreenWorkspace on _NodesSessionsScreenState {
     _omnibarFocusNode.requestFocus();
   }
 
-  void _handleWorkspaceQuoteAll() {
-    final entries = _controller.singularityWorkspace.collected;
-    if (entries.isEmpty) return;
-    final allCards = <WorkspaceCardItem>[
-      for (final entry in entries) ...entry.members,
-    ];
-    _controller.singularityWorkspace.clear();
-    _workspaceStage?.closeDeck();
-    _handleAttachWorkspaceCardsToOmnibar(allCards);
-  }
-
-  void _handleWorkspaceCopyMarkdown() {
-    final entries = _controller.singularityWorkspace.collected;
-    if (entries.isEmpty) return;
-    final markdown = SingularityWorkspaceController.formatEntriesAsMarkdown(
-      entries,
-    );
-    if (markdown.isEmpty) return;
-    unawaited(Clipboard.setData(ClipboardData(text: markdown)));
-  }
-
-  Future<void> _handleWorkspaceNewSession() async {
-    if (_creatingWorkspaceSession) return;
-    final entries = _controller.singularityWorkspace.collected;
-    if (entries.isEmpty) return;
-    final snippet = SingularityWorkspaceController.formatEntriesForQuote(
-      entries,
-    );
-    if (snippet.isEmpty) return;
-
-    final target = _resolveActiveTarget(_controller.nodes);
-    if (target == null) return;
-    final node = _controller.nodeById(target.nodeId);
-    if (node != null && isHomeLocalNode(node) && node.agents.isEmpty) {
-      _workspaceStage?.closeDeck();
-      showLocalProvidersSheet(context, _controller);
-      return;
-    }
-
-    _updateState(() => _creatingWorkspaceSession = true);
-    try {
-      final agents = _controller.agentsForNode(target.nodeId);
-      final created = await _controller.createRemoteSession(
-        nodeId: target.nodeId,
-        agentId: agents.isNotEmpty ? agents.first.id : null,
-        projectId: target.projectId,
-        workspacePath: target.workspacePath,
-      );
-      if (!mounted) return;
-      _controller.singularityWorkspace.clear();
-      _workspaceStage?.closeDeck();
-      _openSession(
-        context,
-        target.nodeId,
-        created.id,
-        initialQuotedSnippet: snippet,
-      );
-    } catch (error) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not create session: $error')),
-      );
-    } finally {
-      if (mounted) {
-        _updateState(() => _creatingWorkspaceSession = false);
-      }
-    }
-  }
-
   Widget _wrapPeelableHomeRow({
     required HomeSessionItem item,
     required PolyglotSurfaceTheme surface,
@@ -178,6 +109,7 @@ extension _NodesSessionsScreenWorkspace on _NodesSessionsScreenState {
             onPeelStart: stage.onPeelStart,
             onTapDetached: () => stage.onTapDetachedPlaceholder(card),
             onLiftStateChanged: (lifted) {
+              if (!mounted) return;
               if (_peelLiftLockedNotifier.value != lifted) {
                 _peelLiftLockedNotifier.value = lifted;
               }
@@ -236,6 +168,7 @@ extension _NodesSessionsScreenWorkspace on _NodesSessionsScreenState {
             onPeelStart: stage.onPeelStart,
             onTapDetached: () => stage.onTapDetachedPlaceholder(workspaceCard),
             onLiftStateChanged: (lifted) {
+              if (!mounted) return;
               if (_peelLiftLockedNotifier.value != lifted) {
                 _peelLiftLockedNotifier.value = lifted;
               }
@@ -338,23 +271,6 @@ extension _NodesSessionsScreenWorkspace on _NodesSessionsScreenState {
 
   String? _resolveHomeSessionTitle(String nodeId, String sessionId) =>
       resolveKnowledgeAnchorSessionTitle(_controller, nodeId, sessionId);
-
-  Future<void> _handleHomeCrystallizeToKb() async {
-    final entries = List<SingularityCollectedEntry>.of(
-      _controller.singularityWorkspace.collected,
-    );
-    if (entries.isEmpty) return;
-    final res = await _knowledgeUi.crystallizeBlackHoleEntries(
-      entries,
-      callerFolderId: _homeKnowledgeCallerFolderId(),
-    );
-    if (!mounted) return;
-    if (res.ok) {
-      _workspaceStage?.completeSingularityCrystallize();
-    } else {
-      _workspaceStage?.closeDeck();
-    }
-  }
 
   void _handleHomeInspectKnowledgeCard(String cardId) {
     unawaited(

@@ -3,11 +3,12 @@ import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_mobile/knowledge/mobile_knowledge_service.dart';
 import 'package:polyglot_mobile/knowledge/mobile_knowledge_store.dart';
+import 'package:polyglot_mobile/state/pda_voice_models.dart';
 import 'package:polyglot_mobile/state/singularity_workspace_controller.dart';
-import 'package:polyglot_mobile/ui/knowledge/knowledge_index_lens.dart';
 import 'package:polyglot_mobile/ui/widgets/polyglot_surface_theme.dart';
 import 'package:polyglot_mobile/ui/workspace/singularity_deck_sheet.dart';
 import 'package:polyglot_mobile/ui/workspace/singularity_mass_slot.dart';
+import 'package:polyglot_mobile/ui/workspace/sky_islands_capsule_card.dart';
 import 'package:polyglot_mobile/ui/workspace/sky_islands_overlay_layers.dart';
 import 'package:polyglot_mobile/ui/workspace/sky_islands_stage_controller.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
@@ -195,10 +196,7 @@ void main() {
                   knowledgeService: kb.service,
                   callerFolderId: 'folder-systems',
                   onEjectViaWhiteHole: (_) {},
-                  onEjectAllViaWhiteHole: () {},
-                  onQuoteAll: () {},
                   onQuoteCards: (_) {},
-                  onClearAll: () {},
                   onClose: () {},
                 ),
               ),
@@ -317,10 +315,7 @@ void main() {
                   onRemoveEntry: (entry) => workspace.removeEntryById(entry.id),
                   onRestoreEntry: (entry) => workspace.collectMembers(entry.members),
                   onEjectViaWhiteHole: (entry) => ejected.add(entry.id),
-                  onEjectAllViaWhiteHole: () {},
-                  onQuoteAll: () {},
                   onQuoteCards: quoted.add,
-                  onClearAll: workspace.clear,
                   onClose: () => closeCount++,
                 ),
               ),
@@ -462,10 +457,7 @@ void main() {
                   knowledgeService: kb.service,
                   callerFolderId: 'folder-systems',
                   onEjectViaWhiteHole: (_) {},
-                  onEjectAllViaWhiteHole: () {},
-                  onQuoteAll: () {},
                   onQuoteCards: quoted.add,
-                  onClearAll: () {},
                   onClose: () => closeCount++,
                   onLaunchKnowledgeCard: (c) => launched.add(c.id),
                   onInspectKnowledgeCard: (c) => inspected.add(c.id),
@@ -654,7 +646,6 @@ void main() {
                       knowledgeService: kb.service,
                       callerFolderId: 'folder-systems',
                       sessionTitleResolver: (_, _) => 'Alpha Session',
-                      onQuoteAll: () {},
                       onQuoteCards: (_) {},
                     ),
                   ],
@@ -700,34 +691,279 @@ void main() {
     );
 
     testWidgets(
-      'KnowledgeIndexLensBody renders at 360x792dp with zero overflow, zero banned jargon, on-demand search, and clean previews',
+      'R1: SkyIslandsPhysicsStageOverlay and SingularityDeckSheet enforce FolderScope.isolated and remove archived KB cards immediately',
       (tester) async {
         useNarrowPhoneViewport(tester);
-        final kb = await _makeSeededKnowledgeService();
-        addTearDown(kb.service.dispose);
+        var nowMs = DateTime.utc(2026, 12, 27, 22, 0).millisecondsSinceEpoch;
+        final store = MobileKnowledgeStore(clock: () => nowMs++);
+        final service = MobileKnowledgeService(
+          store: store,
+          clock: () => nowMs++,
+        );
+        addTearDown(service.dispose);
+
+        await service.upsertFolder(
+          folderId: 'fld-vault',
+          name: 'Strict Vault',
+          scope: FolderScope.isolated,
+          radarEligible: false,
+        );
+        final created = await service.crystallizeCard(
+          cardId: 'kcard-vault-only',
+          folderId: 'fld-vault',
+          title: 'Secret Vault Architecture',
+          summary: 'Confidential credentials rotation playbook.',
+          anchors: const <SourceAnchor>[
+            SourceAnchor(nodeId: 'n1', sessionId: 's-vault'),
+          ],
+        );
+        expect(created.ok, isTrue);
+        final vaultCard = service.getCard('kcard-vault-only')!;
+
+        final workspace = SingularityWorkspaceController();
+        addTearDown(workspace.dispose);
+        final stageKey = GlobalKey();
+        final stage = SkyIslandsStageController(
+          vsync: tester,
+          singularityStore: workspace,
+          stageKey: stageKey,
+          onDropCardToComposer: (_) {},
+        );
+        addTearDown(stage.dispose);
+        stage.updateViewport(
+          size: kNarrowPhoneViewport,
+          padding: EdgeInsets.zero,
+        );
+
+        // Float vault card on stage AND stash another copy in Black Hole.
+        stage.launchKnowledgeCard(vaultCard, folderName: 'Strict Vault');
+        workspace.collectMembers(<WorkspaceCardItem>[
+          WorkspaceCardItem.fromKnowledgeCard(
+            vaultCard,
+            folderName: 'Strict Vault',
+          ),
+        ]);
+        stage.setDeckTab(SingularityDeckTab.blackHole);
+        stage.toggleDeck();
+
+        final callerFolderNotifier = ValueNotifier<String>('fld-vault');
+        addTearDown(callerFolderNotifier.dispose);
+        final voicePlayback = ValueNotifier<PdaVoicePlaybackState>(
+          PdaVoicePlaybackState.idle,
+        );
+        addTearDown(voicePlayback.dispose);
 
         await tester.pumpWidget(
           _wrapNarrowApp(
-            KnowledgeIndexLensBody(
-              knowledgeService: kb.service,
-              callerFolderId: 'folder-systems',
-              onInspectCard: (_) {},
+            ValueListenableBuilder<String>(
+              valueListenable: callerFolderNotifier,
+              builder: (context, callerFolderId, _) => SizedBox.fromSize(
+                size: kNarrowPhoneViewport,
+                child: Stack(
+                  key: stageKey,
+                  children: [
+                    SkyIslandsPhysicsStageOverlay(
+                      stageController: stage,
+                      surface: _surfaceFor(context),
+                      isDark: true,
+                      stageSize: kNarrowPhoneViewport,
+                      voicePlaybackListenable: voicePlayback,
+                      onToggleVoicePlay: (_, _) {},
+                      onQuoteCards: (_) {},
+                      knowledgeService: service,
+                      callerFolderId: callerFolderId,
+                    ),
+                    SkyIslandsDeckOverlay(
+                      stageController: stage,
+                      surface: _surfaceFor(context),
+                      isDark: true,
+                      currentSessionId: 's-vault',
+                      stageSize: kNarrowPhoneViewport,
+                      bottomClearance: 76,
+                      knowledgeService: service,
+                      callerFolderId: callerFolderId,
+                      onQuoteCards: (_) {},
+                    ),
+                  ],
+                ),
+              ),
             ),
           ),
         );
         await tester.pumpAndSettle();
 
-        expect(tester.takeException(), isNull);
-        _expectNoBannedStrings(tester);
-        expect(find.byKey(const ValueKey<String>('kb-lens-search-toggle')), findsOneWidget);
-        expect(find.byKey(const ValueKey<String>('kb-lens-search-input')), findsNothing);
-        expect(find.textContaining('##'), findsNothing);
-        expect(find.textContaining('**'), findsNothing);
-        expect(find.text('WAL Durability fsync'), findsOneWidget);
+        // Inside isolated vault scope: both floating capsule and Black Hole entry render.
+        expect(find.byType(FreeFloatingIslandCard), findsOneWidget);
+        expect(find.text('Secret Vault Architecture'), findsWidgets);
 
-        await tester.tap(find.byKey(const ValueKey<String>('kb-lens-search-toggle')));
+        // Switch to non-isolated scope ('') -> BOTH vanish immediately (fail-closed).
+        callerFolderNotifier.value = '';
         await tester.pumpAndSettle();
-        expect(find.byKey(const ValueKey<String>('kb-lens-search-input')), findsOneWidget);
+        expect(find.byType(FreeFloatingIslandCard), findsNothing);
+        expect(find.text('Secret Vault Architecture'), findsNothing);
+
+        // Switch back to isolated vault scope -> visible again, then archive card ->
+        // BOTH vanish immediately via knowledgeService ListenableBuilder!
+        callerFolderNotifier.value = 'fld-vault';
+        await tester.pumpAndSettle();
+        expect(find.byType(FreeFloatingIslandCard), findsOneWidget);
+
+        await service.deleteCard(cardId: 'kcard-vault-only');
+        await tester.pumpAndSettle();
+        expect(find.byType(FreeFloatingIslandCard), findsNothing);
+        expect(find.text('Secret Vault Architecture'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'R2: Scrollable Black Hole & KB deck with 12 cards scrolls cleanly to the bottom without misfiring vertical gestures, while right-edge grip still floats/quotes',
+      (tester) async {
+        useNarrowPhoneViewport(tester);
+        final workspace = SingularityWorkspaceController();
+        addTearDown(workspace.dispose);
+        for (var i = 1; i <= 12; i++) {
+          workspace.collectMembers(<WorkspaceCardItem>[
+            _makeItem(
+              id: 'bh-$i',
+              title: 'Deck Card #$i',
+              text: 'Body snippet for scrollable deck item #$i.',
+            ),
+          ]);
+        }
+
+        final ejected = <String>[];
+        final quoted = <List<WorkspaceCardItem>>[];
+        await tester.pumpWidget(
+          _wrapNarrowApp(
+            Builder(
+              builder: (context) => Align(
+                alignment: Alignment.bottomCenter,
+                child: SingularityDeckSheet(
+                  items: workspace.collected,
+                  surface: _surfaceFor(context),
+                  isDark: true,
+                  currentSessionId: 'sess-alpha',
+                  maxHeight: 320,
+                  onEjectViaWhiteHole: (entry) => ejected.add(entry.id),
+                  onQuoteCards: quoted.add,
+                  onClose: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Storage reversed -> display order starts at bh-12 down to bh-1.
+        expect(find.byKey(const ValueKey<String>('deck-card-bh-12')), findsOneWidget);
+        expect(find.byKey(const ValueKey<String>('deck-card-bh-1')), findsNothing);
+
+        // Vertical drag on card body scrolls the list cleanly to bh-1 with ZERO misfired eject/quote!
+        await tester.dragUntilVisible(
+          find.byKey(const ValueKey<String>('deck-card-bh-1')),
+          find.byKey(const ValueKey<String>('singularity-deck-list')),
+          const Offset(0, -140),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey<String>('deck-card-bh-1')), findsOneWidget);
+        expect(ejected, isEmpty);
+        expect(quoted, isEmpty);
+
+        // Right-edge vertical drag grip on bh-1 triggers ↑ Float cleanly!
+        final gripFinder = find.byKey(
+          const ValueKey<String>('deck-card-vertical-grip-bh-1'),
+        );
+        expect(gripFinder, findsOneWidget);
+        await tester.drag(gripFinder, const Offset(0, -90));
+        await tester.pumpAndSettle();
+        expect(ejected, equals(<String>['bh-1']));
+      },
+    );
+
+    testWidgets(
+      'R4: SingularityDeckSheet retains entry on null save result and surfaces error without creating duplicate on failed Undo',
+      (tester) async {
+        useNarrowPhoneViewport(tester);
+        final kb = await _makeSeededKnowledgeService();
+        addTearDown(kb.service.dispose);
+        final workspace = SingularityWorkspaceController();
+        addTearDown(workspace.dispose);
+        workspace.collectMembers(<WorkspaceCardItem>[
+          _makeItem(
+            id: 'null-save-item',
+            title: 'Null Save Guard',
+            text: 'Must stay in Black Hole when callback returns null.',
+          ),
+        ]);
+
+        var returnNull = true;
+        await tester.pumpWidget(
+          _wrapNarrowApp(
+            ListenableBuilder(
+              listenable: workspace,
+              builder: (context, _) => Align(
+                alignment: Alignment.bottomCenter,
+                child: SingularityDeckSheet(
+                  items: workspace.collected,
+                  surface: _surfaceFor(context),
+                  isDark: true,
+                  currentSessionId: 'sess-alpha',
+                  maxHeight: 400,
+                  knowledgeService: kb.service,
+                  callerFolderId: 'folder-systems',
+                  onRemoveEntry: (e) => workspace.removeEntryById(e.id),
+                  onRestoreEntry: (e) => workspace.collectMembers(e.members),
+                  onSaveEntryToKb: (entry) async {
+                    if (returnNull) return null;
+                    return kb.service.crystallizeFromAnchors(
+                      anchors: const <SourceAnchor>[
+                        SourceAnchor(nodeId: 'node-mac-1', sessionId: 'sess-alpha'),
+                      ],
+                      title: entry.title,
+                      summary: entry.preview,
+                      folderId: 'folder-systems',
+                    );
+                  },
+                  onEjectViaWhiteHole: (_) {},
+                  onQuoteCards: (_) {},
+                  onClose: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // 1. Null result -> shows error banner and keeps entry in Black Hole.
+        await tester.drag(
+          find.byKey(const ValueKey<String>('deck-card-null-save-item')),
+          const Offset(130, 0),
+        );
+        await tester.pumpAndSettle();
+        expect(workspace.collected.any((e) => e.id == 'null-save-item'), isTrue);
+        expect(find.text('Could not save to KB'), findsOneWidget);
+
+        // 2. Real save succeeds -> drain outbox so Undo fails with
+        // undo_requires_primary_authority -> shows error and does NOT restore duplicate!
+        returnNull = false;
+        await tester.drag(
+          find.byKey(const ValueKey<String>('deck-card-null-save-item')),
+          const Offset(130, 0),
+        );
+        await tester.pumpAndSettle();
+        expect(workspace.collected.any((e) => e.id == 'null-save-item'), isFalse);
+        expect(find.byKey(const ValueKey<String>('deck-undo-action')), findsOneWidget);
+
+        // Simulate online sync draining outbox before Undo tap.
+        for (final pending in kb.service.store.peekOutbox()) {
+          kb.service.store.ackOutbox(pending.clientOpId);
+        }
+
+        await tester.tap(find.byKey(const ValueKey<String>('deck-undo-action')));
+        await tester.pumpAndSettle();
+        expect(workspace.collected.any((e) => e.id == 'null-save-item'), isFalse);
+        expect(find.byKey(const ValueKey<String>('deck-undo-pill')), findsOneWidget);
+        expect(find.byKey(const ValueKey<String>('deck-undo-action')), findsNothing);
       },
     );
   });

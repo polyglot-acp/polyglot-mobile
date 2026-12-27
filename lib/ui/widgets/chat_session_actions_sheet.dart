@@ -6,7 +6,7 @@ import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../../state/pda_controller.dart';
-import '../knowledge/session_curation_pill.dart';
+import '../knowledge/session_curation_sheet.dart';
 import 'aerospace_controls.dart';
 import 'aerospace_sheet.dart';
 import 'session_action_dialogs.dart';

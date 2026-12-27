@@ -12,11 +12,12 @@ import 'package:polyglot_mobile/ui/chat_screen.dart';
 import 'package:polyglot_mobile/ui/knowledge/knowledge_card_pill.dart';
 import 'package:polyglot_mobile/ui/knowledge/knowledge_card_sheet.dart';
 import 'package:polyglot_mobile/ui/knowledge/knowledge_compaction_sheet.dart';
-import 'package:polyglot_mobile/ui/knowledge/knowledge_index_lens.dart';
 import 'package:polyglot_mobile/ui/knowledge/knowledge_jump_breadcrumb.dart';
 import 'package:polyglot_mobile/ui/knowledge/knowledge_semantic_scrubber.dart';
 import 'package:polyglot_mobile/ui/nodes_sessions_screen.dart';
+import 'package:polyglot_mobile/ui/widgets/polyglot_surface_theme.dart';
 import 'package:polyglot_mobile/ui/widgets/transcript_entry_card.dart';
+import 'package:polyglot_mobile/ui/workspace/singularity_deck_sheet.dart';
 import 'package:polyglot_mobile/ui/workspace/singularity_mass_slot.dart';
 import 'package:polyglot_mobile/ui/workspace/sky_islands_capsule_card.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
@@ -876,15 +877,29 @@ void main() {
         await tester.tap(find.byKey(const ValueKey<String>('deck-close')));
         await tester.pumpAndSettle();
 
-        // B. Isolated session opens Index Lens with 260dp keyboard inset:
+        // B. Isolated session opens KB Deck with 260dp keyboard inset:
         // shows visual Isolated Vault banner + vault card, hides mesh cards,
         // and suffers zero RenderFlex overflow on 360x792dp!
         await tester.pumpWidget(
           _wrapNarrowApp(
             Scaffold(
-              body: KnowledgeIndexLensBody(
-                knowledgeService: rig.knowledge,
-                callerFolderId: 'fld-vault',
+              body: Align(
+                alignment: Alignment.bottomCenter,
+                child: Builder(
+                  builder: (ctx) => SingularityDeckSheet(
+                    items: const <SingularityCollectedEntry>[],
+                    surface: PolyglotSurfaceTheme.studio(ctx.colors),
+                    isDark: true,
+                    currentSessionId: 'sess-vault',
+                    maxHeight: 360,
+                    activeTab: SingularityDeckTab.knowledge,
+                    knowledgeService: rig.knowledge,
+                    callerFolderId: 'fld-vault',
+                    onEjectViaWhiteHole: (_) {},
+                    onQuoteCards: (_) {},
+                    onClose: () {},
+                  ),
+                ),
               ),
             ),
             viewInsets: const EdgeInsets.only(bottom: 260),
@@ -893,7 +908,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
         expect(
-          find.byKey(const ValueKey<String>('kb-lens-isolated-banner')),
+          find.byKey(const ValueKey<String>('deck-isolated-banner')),
           findsOneWidget,
         );
         expect(find.text('Vault Secret Credentials Policy'), findsOneWidget);
@@ -1632,7 +1647,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
 
-        // Also verify real modal showKnowledgeCardSheet & showKnowledgeIndexLensSheet
+        // Also verify real modal showKnowledgeCardSheet & KB SingularityDeckSheet
         // under 260dp keyboard inset on 360x792dp -> zero overflow!
         await tester.pumpWidget(
           _wrapNarrowApp(
@@ -1653,13 +1668,18 @@ void main() {
                       ),
                     ),
                     Builder(
-                      builder: (ctx) => ElevatedButton(
-                        onPressed: () => showKnowledgeIndexLensSheet(
-                          ctx,
-                          knowledgeService: rig.knowledge,
-                          callerFolderId: '',
-                        ),
-                        child: const Text('Open Modal Lens'),
+                      builder: (ctx) => SingularityDeckSheet(
+                        items: const <SingularityCollectedEntry>[],
+                        surface: PolyglotSurfaceTheme.studio(ctx.colors),
+                        isDark: true,
+                        currentSessionId: sid,
+                        maxHeight: 280,
+                        activeTab: SingularityDeckTab.knowledge,
+                        knowledgeService: rig.knowledge,
+                        callerFolderId: '',
+                        onEjectViaWhiteHole: (_) {},
+                        onQuoteCards: (_) {},
+                        onClose: () {},
                       ),
                     ),
                   ],
@@ -1670,6 +1690,12 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(
+          find.byKey(const ValueKey<String>('singularity-deck-sheet')),
+          findsOneWidget,
+        );
+
         await tester.tap(find.text('Open Modal Card'));
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
@@ -1683,14 +1709,7 @@ void main() {
           ),
         ).pop();
         await tester.pumpAndSettle();
-
-        await tester.tap(find.text('Open Modal Lens'));
-        await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
-        expect(
-          find.byKey(const ValueKey<String>('knowledge-index-lens')),
-          findsOneWidget,
-        );
       },
     );
   });

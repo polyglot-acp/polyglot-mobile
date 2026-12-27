@@ -486,12 +486,7 @@ final class KnowledgeSemanticScrubberState
       fraction,
       allowFallbackOutsideRadius: false,
     );
-    final targetFraction =
-        (nearest != null &&
-            nearest.kind == SemanticScrubberLandmarkKind.knowledgeCard &&
-            (nearest.fraction - fraction).abs() <= _kGoldSnapRadius)
-        ? nearest.fraction
-        : fraction;
+    final targetFraction = nearest != null ? nearest.fraction : fraction;
     _activeFractionNotifier.value = targetFraction;
     _reveal(scheduleAutoHide: true);
     if (nearest != null) {
@@ -558,20 +553,20 @@ final class KnowledgeSemanticScrubberState
     _pendingThrottledFraction = null;
 
     final finalFraction = _activeFractionNotifier.value;
-    final selected = commitSelection ? _highlightedLandmark : null;
+    final snapped = commitSelection
+        ? _findNearestLandmark(
+            finalFraction,
+            allowFallbackOutsideRadius: false,
+          )
+        : null;
     if (_isDragging) {
       setState(() => _isDragging = false);
     }
     if (commitSelection) {
-      final targetFraction =
-          (selected != null &&
-              selected.kind == SemanticScrubberLandmarkKind.knowledgeCard &&
-              (selected.fraction - finalFraction).abs() <= _kGoldSnapRadius)
-          ? selected.fraction
-          : finalFraction;
+      final targetFraction = snapped != null ? snapped.fraction : finalFraction;
       _activeFractionNotifier.value = targetFraction;
       _lastDispatchedFraction = targetFraction;
-      _commitScrubJump(targetFraction, selected: selected);
+      _commitScrubJump(targetFraction, selected: snapped);
     }
     _scheduleIdleHide();
   }

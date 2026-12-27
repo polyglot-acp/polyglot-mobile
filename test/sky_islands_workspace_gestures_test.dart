@@ -13,6 +13,7 @@ import 'package:polyglot_mobile/ui/workspace/singularity_deck_sheet.dart';
 import 'package:polyglot_mobile/ui/workspace/singularity_mass_slot.dart';
 import 'package:polyglot_mobile/ui/workspace/sky_islands_capsule_card.dart';
 import 'package:polyglot_mobile/ui/workspace/sky_islands_models.dart';
+import 'package:polyglot_mobile/ui/workspace/sky_islands_overlay_layers.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 import 'support/fake_audio_bridge.dart';
 import 'support/wire_fixtures.dart';
@@ -778,13 +779,13 @@ void main() {
         await tester.tap(find.byKey(const ValueKey<String>('composer-mass-slot')));
         await tester.pumpAndSettle();
 
-        // Invoke onEjectAllViaWhiteHole twice synchronously before the next frame
-        // rebuild (verifying salvo timer idempotency & zero stranded Ticker).
-        final deck = tester.widget<SingularityDeckSheet>(
-          find.byType(SingularityDeckSheet),
-        );
-        deck.onEjectAllViaWhiteHole();
-        deck.onEjectAllViaWhiteHole();
+        // Invoke ejectAllFromSingularity twice synchronously before the next
+        // frame rebuild (verifying salvo timer idempotency & zero stranded Ticker).
+        final stage = tester
+            .widget<SkyIslandsDeckOverlay>(find.byType(SkyIslandsDeckOverlay))
+            .stageController;
+        stage.ejectAllFromSingularity();
+        stage.ejectAllFromSingularity();
 
         await tester.pumpAndSettle();
         expect(controller.singularityWorkspace.isEmpty, isTrue);

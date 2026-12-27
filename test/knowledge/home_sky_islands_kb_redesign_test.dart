@@ -7,9 +7,12 @@ import 'package:polyglot_mobile/state/local_acpd_service.dart';
 import 'package:polyglot_mobile/state/pda_controller.dart';
 import 'package:polyglot_mobile/state/pda_settings_store.dart';
 import 'package:polyglot_mobile/state/pda_voice_secret_store.dart';
+import 'package:polyglot_mobile/state/singularity_workspace_controller.dart';
+import 'package:polyglot_mobile/ui/home/home_session_feed_rows.dart';
 import 'package:polyglot_mobile/ui/knowledge/floating_tag_island.dart';
 import 'package:polyglot_mobile/ui/nodes_sessions_screen.dart';
 import 'package:polyglot_mobile/ui/sky_islands/sky_island_arc_dial.dart';
+import 'package:polyglot_mobile/ui/widgets/polyglot_surface_theme.dart';
 import 'package:polyglot_mobile/ui/workspace/singularity_mass_slot.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
@@ -710,6 +713,94 @@ void main() {
           find.byKey(const ValueKey<String>('home-top-arc-dial')),
         );
         expect(dialState.isTickerActiveForTesting, isFalse);
+      },
+    );
+
+    testWidgets(
+      'R5: Unmounting HomePeelableSessionWrapper while lifted defers unlock cleanly with zero widget-tree-locked exception',
+      (tester) async {
+        useNarrowPhoneViewport(tester);
+        final liftLock = ValueNotifier<bool>(false);
+        final showRow = ValueNotifier<bool>(true);
+        addTearDown(() {
+          liftLock.dispose();
+          showRow.dispose();
+        });
+
+        const item = WorkspaceCardItem(
+          id: 'peel-unmount-card',
+          nodeId: 'n1',
+          sessionId: 's1',
+          sessionTitle: 'Unmount While Lifted',
+          entryId: '__session__',
+          role: 'session',
+          kind: WorkspaceCardKind.session,
+          title: 'Unmount While Lifted',
+          preview: 'Should dispose cleanly while lifted.',
+          fullText: 'Should dispose cleanly while lifted.',
+        );
+
+        await tester.pumpWidget(
+          PolyglotWindowScope(
+            isWindowFocused: true,
+            glowEnabled: false,
+            fileIconThemeId: 'catppuccin',
+            accentId: 'supernova',
+            child: MaterialApp(
+              theme: buildPolyglotTheme(
+                brightness: Brightness.dark,
+                accentId: 'supernova',
+              ),
+              home: Scaffold(
+                body: ValueListenableBuilder<bool>(
+                  valueListenable: liftLock,
+                  builder: (context, locked, _) => ValueListenableBuilder<bool>(
+                    valueListenable: showRow,
+                    builder: (context, visible, _) {
+                      if (!visible) {
+                        return Text('Locked: $locked');
+                      }
+                      return Center(
+                        child: HomePeelableSessionWrapper(
+                          cardItem: item,
+                          surface: PolyglotSurfaceTheme.studio(context.colors),
+                          isFloating: false,
+                          isInBlackHole: false,
+                          onPeelStart: (_, _, _) {},
+                          onTapDetached: () {},
+                          onLiftStateChanged: (v) => liftLock.value = v,
+                          childBuilder: (_, _) => const SizedBox(
+                            width: 240,
+                            height: 56,
+                            child: Text('Lift Target Row'),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Hold 220ms to enter lifted state (_lifted == true, liftLock == true).
+        final hold = await tester.startGesture(
+          tester.getCenter(find.text('Lift Target Row')),
+        );
+        await tester.pump(const Duration(milliseconds: 240));
+        expect(liftLock.value, isTrue);
+
+        // Unmount the row mid-hold -> must NOT throw locked-tree assertion!
+        showRow.value = false;
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(liftLock.value, isFalse);
+
+        await hold.up();
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
       },
     );
   });

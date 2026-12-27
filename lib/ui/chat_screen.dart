@@ -149,7 +149,6 @@ final class _ChatScreenState extends State<ChatScreen>
   bool _composerFocused = false;
   bool _switchingProvider = false;
   bool _branchActionInFlight = false;
-  bool _creatingWorkspaceSession = false;
   bool _queueSwapInFlight = false;
   bool _wasKeyboardOpen = false;
   Offset _settingsOriginOffset = Offset.zero;
@@ -882,16 +881,6 @@ final class _ChatScreenState extends State<ChatScreen>
                       onQuoteCards: _handleWorkspaceQuoteCards,
                       knowledgeService: widget.controller.knowledgeService,
                       callerFolderId: _callerFolderIdForCurrentSession(),
-                      sessionTitleResolver: _resolveSessionTitleForAnchor,
-                      onInspectKnowledgeCard: (card) =>
-                          _handleInspectKnowledgeCard(
-                            card.id,
-                            currentTitle: title,
-                          ),
-                      onJumpToAnchor: (anchor) => _handleJumpToSourceAnchor(
-                        anchor,
-                        currentTitle: title,
-                      ),
                     ),
                   ),
                 // Layer 4.5 (Altitude 2): Scrollable Isomorphic Black Hole ⇄ KB Deck.
