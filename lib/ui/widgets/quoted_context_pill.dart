@@ -6,13 +6,50 @@ import '../../state/quoted_prompt_parser.dart';
 import '../sky_islands/sky_island_tear_off_chip.dart';
 import 'room_style.dart';
 
+/// Serializes [segments] back into the canonical multi-segment quote snippet
+/// string accepted by [parseQuotedSnippetSegments] and [formatPromptWithQuote].
+///
+/// Returns `null` when [segments] is empty.
+String? serializeQuotedSnippetSegments(List<QuotedPromptSegment> segments) {
+  if (segments.isEmpty) return null;
+  final blocks = <String>[];
+  for (final segment in segments) {
+    final body = segment.body.trim();
+    final source = segment.source.trim();
+    if (source.isNotEmpty) {
+      blocks.add(body.isNotEmpty ? '[$source]\n$body' : '[$source]');
+    } else if (body.isNotEmpty) {
+      blocks.add(body);
+    }
+  }
+  if (blocks.isEmpty) return null;
+  return blocks.join('\n\n');
+}
+
+/// Returns [rawSnippet] with the parsed segment at [index] removed, or `null`
+/// when no segments remain.
+///
+/// Out-of-range indices leave [rawSnippet] unchanged.
+String? removeQuotedSnippetSegment(String? rawSnippet, int index) {
+  if (rawSnippet == null) return null;
+  final segments = parseQuotedSnippetSegments(rawSnippet);
+  if (index < 0 || index >= segments.length) return rawSnippet;
+  if (segments.length <= 1) return null;
+  final remaining = <QuotedPromptSegment>[
+    for (var i = 0; i < segments.length; i++)
+      if (i != index) segments[i],
+  ];
+  return serializeQuotedSnippetSegments(remaining);
+}
+
 /// Collapsible darkroom quote capsule rendered inside a user message bubble
 /// whenever the outgoing prompt carries leading `> [...]` quoted context.
 ///
 /// - 1 segment: compact single-line quote strip (source + title) expanding
 ///   in-place on tap to reveal the full quoted passage.
 /// - >= 2 segments: compact `引用 N 段上下文 ▾` badge expanding in-place into
-///   a scannable stack of per-segment cards.
+///   a scannable stack of per-segment cards (each individually tear-off
+///   dismissible when [onDismissSegment] is supplied).
 final class QuotedContextPill extends StatefulWidget {
   const QuotedContextPill({
     super.key,
@@ -20,6 +57,7 @@ final class QuotedContextPill extends StatefulWidget {
     required this.isRoomMode,
     required this.roomStyle,
     this.onDismiss,
+    this.onDismissSegment,
     this.allowVerticalScrollCoexistence = false,
   });
 
@@ -28,8 +66,13 @@ final class QuotedContextPill extends StatefulWidget {
   final RoomStyle roomStyle;
 
   /// Optional dismiss callback used when rendered as a pending quote inside
-  /// the composer dock.
+  /// the composer dock (dismisses the whole quote bundle).
   final VoidCallback? onDismiss;
+
+  /// Optional per-segment dismiss callback used in multi-quote mode (`>= 2`
+  /// segments) so individual expanded quote cards can be torn off without
+  /// clearing the rest of the bundle.
+  final void Function(int index)? onDismissSegment;
 
   /// Enables horizontal-only tear-off so vertical scrolling inside a stacked
   /// pre-composer tray stays orthogonal to chip dismissal.
@@ -47,10 +90,61 @@ final class _QuotedContextPillState extends State<QuotedContextPill> {
   bool _canScrollDown = false;
   final ScrollController _listScrollController = ScrollController();
 
+  int _nextSegmentId = 0;
+  List<int> _segmentIds = <int>[];
+  final Set<int> _pendingDismissedIds = <int>{};
+
+  static String _segmentSignature(QuotedPromptSegment segment) =>
+      '${segment.source}\u0000${segment.body}';
+
   @override
   void initState() {
     super.initState();
+    _segmentIds = List<int>.generate(
+      widget.segments.length,
+      (_) => _nextSegmentId++,
+    );
     _listScrollController.addListener(_syncScrollCue);
+  }
+
+  @override
+  void didUpdateWidget(covariant QuotedContextPill oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _reconcileSegmentIds(oldWidget.segments, widget.segments);
+    if (oldWidget.segments.length >= 2 && widget.segments.length <= 1) {
+      _expanded = false;
+      _hasVerticalOverflow = false;
+      _canScrollDown = false;
+    } else if (_expanded &&
+        oldWidget.segments.length != widget.segments.length) {
+      _scheduleScrollCueCheck();
+    }
+  }
+
+  void _reconcileSegmentIds(
+    List<QuotedPromptSegment> oldSegments,
+    List<QuotedPromptSegment> newSegments,
+  ) {
+    final buckets = <String, List<int>>{};
+    for (var i = 0; i < oldSegments.length && i < _segmentIds.length; i++) {
+      final id = _segmentIds[i];
+      if (_pendingDismissedIds.contains(id)) continue;
+      final sig = _segmentSignature(oldSegments[i]);
+      buckets.putIfAbsent(sig, () => <int>[]).add(id);
+    }
+    _pendingDismissedIds.clear();
+
+    final nextIds = <int>[];
+    for (final segment in newSegments) {
+      final sig = _segmentSignature(segment);
+      final bucket = buckets[sig];
+      if (bucket != null && bucket.isNotEmpty) {
+        nextIds.add(bucket.removeAt(0));
+      } else {
+        nextIds.add(_nextSegmentId++);
+      }
+    }
+    _segmentIds = nextIds;
   }
 
   @override
@@ -96,6 +190,13 @@ final class _QuotedContextPillState extends State<QuotedContextPill> {
     if (_expanded) {
       _scheduleScrollCueCheck();
     }
+  }
+
+  void _handleDismissSegment(int index, int segmentId) {
+    final callback = widget.onDismissSegment;
+    if (callback == null) return;
+    _pendingDismissedIds.add(segmentId);
+    callback(index);
   }
 
   @override
@@ -335,6 +436,9 @@ final class _QuotedContextPillState extends State<QuotedContextPill> {
               maxHeight: _kMaxExpandedListHeight,
             ),
             child: Stack(
+              clipBehavior: widget.onDismissSegment != null
+                  ? Clip.none
+                  : Clip.hardEdge,
               children: [
                 NotificationListener<ScrollMetricsNotification>(
                   onNotification: (notification) {
@@ -355,27 +459,35 @@ final class _QuotedContextPillState extends State<QuotedContextPill> {
                     }
                     return false;
                   },
-                  child: SingleChildScrollView(
-                    controller: _listScrollController,
-                    padding: EdgeInsets.only(
-                      bottom: _canScrollDown ? 18 : 0,
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        for (var i = 0; i < segments.length; i++)
-                          _buildMultiSegmentCard(
-                            index: i,
-                            segment: segments[i],
-                            isLast: i == segments.length - 1,
-                            accent: accent,
-                            pillBg: pillBg,
-                            border: border,
-                            secondaryInk: secondaryInk,
-                            mutedInk: mutedInk,
-                          ),
-                      ],
+                  child: _wrapExpandedSegmentScroll(
+                    SingleChildScrollView(
+                      controller: _listScrollController,
+                      clipBehavior: widget.onDismissSegment != null
+                          ? Clip.none
+                          : Clip.hardEdge,
+                      padding: EdgeInsets.only(
+                        bottom: _canScrollDown ? 18 : 0,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          for (var i = 0; i < segments.length; i++)
+                            _buildMultiSegmentCard(
+                              index: i,
+                              segmentId: i < _segmentIds.length
+                                  ? _segmentIds[i]
+                                  : i,
+                              segment: segments[i],
+                              isLast: i == segments.length - 1,
+                              accent: accent,
+                              pillBg: pillBg,
+                              border: border,
+                              secondaryInk: secondaryInk,
+                              mutedInk: mutedInk,
+                            ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -438,8 +550,14 @@ final class _QuotedContextPillState extends State<QuotedContextPill> {
     );
   }
 
+  Widget _wrapExpandedSegmentScroll(Widget scrollView) {
+    if (widget.onDismissSegment == null) return scrollView;
+    return SkyIslandVerticalTearOffClip(child: scrollView);
+  }
+
   Widget _buildMultiSegmentCard({
     required int index,
+    required int segmentId,
     required QuotedPromptSegment segment,
     required bool isLast,
     required Color accent,
@@ -449,8 +567,8 @@ final class _QuotedContextPillState extends State<QuotedContextPill> {
     required Color mutedInk,
   }) {
     final previewText = formatQuotePreviewText(segment.body);
-    return Container(
-      margin: EdgeInsets.only(bottom: isLast ? 0 : 5),
+    final card = Container(
+      key: ValueKey<String>('user-quote-pill-segment-card-$index'),
       padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6.5),
       decoration: BoxDecoration(
         color: pillBg,
@@ -500,6 +618,23 @@ final class _QuotedContextPillState extends State<QuotedContextPill> {
           ),
         ],
       ),
+    );
+    final dismissibleCard = widget.onDismissSegment != null
+        ? SkyIslandTearOffChip(
+            key: ValueKey<String>(
+              'quoted-context-segment-tear-off-$segmentId',
+            ),
+            onDismiss: () => _handleDismissSegment(index, segmentId),
+            dismissSemanticLabel: 'Remove quoted context #${index + 1}',
+            allowVerticalScrollCoexistence: true,
+            borderRadius: 9.0,
+            child: card,
+          )
+        : card;
+    return Padding(
+      key: ValueKey<String>('quoted-context-segment-item-$segmentId'),
+      padding: EdgeInsets.only(bottom: isLast ? 0 : 5),
+      child: dismissibleCard,
     );
   }
 }

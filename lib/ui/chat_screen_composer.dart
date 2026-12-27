@@ -91,6 +91,9 @@ extension _ChatScreenComposer on _ChatScreenState {
         onDismiss: () => _updateState(() {
           _quotedSnippet = null;
         }),
+        onDismissSegment: (index) => _updateState(() {
+          _quotedSnippet = removeQuotedSnippetSegment(_quotedSnippet, index);
+        }),
       ),
     );
 
