@@ -4,9 +4,23 @@ import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 import '../sky_islands/sky_island_tokens.dart';
 import '../widgets/polyglot_surface_theme.dart';
 
+/// Trigger source for a cross-session or same-session return stack frame.
+enum CrossSessionJumpKind {
+  /// Jump triggered from a Knowledge Base `SourceAnchor` (`From · ... ↗`).
+  knowledgeAnchor,
+
+  /// Jump triggered from a Session MCP portal chip, Fleet Drawer, or child
+  /// completion portal (`↗`).
+  sessionPortal,
+
+  /// Jump triggered from an inline `@session:<id>` reference.
+  sessionReference,
+}
+
 /// Saved origin coordinate pushed onto [KnowledgeJumpReturnStack] whenever the
-/// user teleports via a `SourceAnchor` from Index Lens, Knowledge Card Sheet,
-/// or a Floating Knowledge Island (`ADR 0016 Stage 2`).
+/// user teleports across sessions (or to an earlier anchor in the same
+/// session) via a KB `SourceAnchor`, a Session MCP portal, or an `@session`
+/// reference (`ADR 0016 Stage 2` + universal cross-session return stack).
 @immutable
 final class KnowledgeJumpOrigin {
   const KnowledgeJumpOrigin({
@@ -16,6 +30,7 @@ final class KnowledgeJumpOrigin {
     this.scrollOffset = 0.0,
     this.entryId,
     this.jumpToken,
+    this.sourceKind = CrossSessionJumpKind.knowledgeAnchor,
   });
 
   final String nodeId;
@@ -24,6 +39,16 @@ final class KnowledgeJumpOrigin {
   final double scrollOffset;
   final String? entryId;
   final int? jumpToken;
+  final CrossSessionJumpKind sourceKind;
+
+  /// Canonical cross-session source node identifier.
+  String get sourceNodeId => nodeId;
+
+  /// Canonical cross-session source session identifier.
+  String get sourceSessionId => sessionId;
+
+  /// Canonical cross-session source session title.
+  String get sourceTitle => sessionTitle;
 
   String get displayLabel {
     final cleanTitle = sessionTitle.trim();
@@ -32,8 +57,15 @@ final class KnowledgeJumpOrigin {
   }
 }
 
-/// Bounded LIFO return stack powering the 1-tap `↩ Back` Jump Breadcrumb
-/// across both same-session anchor jumps and cross-session portal hops.
+/// Universal cross-session return frame alias for [KnowledgeJumpOrigin].
+typedef CrossSessionJumpFrame = KnowledgeJumpOrigin;
+
+/// Universal cross-session LIFO return stack alias for
+/// [KnowledgeJumpReturnStack].
+typedef CrossSessionReturnStack = KnowledgeJumpReturnStack;
+
+/// Bounded LIFO return stack powering the 1-tap return pill across KB
+/// `SourceAnchor` jumps, Session MCP portals, and `@session` references.
 final class KnowledgeJumpReturnStack extends ChangeNotifier {
   static const int maxDepth = 16;
 
@@ -44,6 +76,8 @@ final class KnowledgeJumpReturnStack extends ChangeNotifier {
   int get length => _entries.length;
   bool get isEmpty => _entries.isEmpty;
   KnowledgeJumpOrigin? get peek => _entries.isEmpty ? null : _entries.last;
+  List<KnowledgeJumpOrigin> get frames =>
+      List<KnowledgeJumpOrigin>.unmodifiable(_entries);
 
   /// Allocates a stack-scoped monotonic token for cross-session hops so
   /// multi-hop chains (`A -> B -> C`) never collide on token IDs.
@@ -90,8 +124,9 @@ final class KnowledgeJumpReturnStack extends ChangeNotifier {
   }
 }
 
-/// Compact non-chat `↩ Back` return pill rendered when [returnStack] is
-/// non-empty after a `SourceAnchor` jump (`ADR 0016 Stage 2`).
+/// Compact non-chat return pill rendered when [returnStack] is non-empty after
+/// a KB `SourceAnchor` jump, Session MCP portal hop, or `@session` reference
+/// jump (`ADR 0016 Stage 2` + universal cross-session return stack).
 ///
 /// Strictly zero idle tickers and safe on `360x792dp` viewports.
 final class KnowledgeJumpBreadcrumb extends StatelessWidget {
@@ -124,13 +159,24 @@ final class KnowledgeJumpBreadcrumb extends StatelessWidget {
         }
         final depth = returnStack.length;
         final isSameSession = top.sessionId == currentSessionId;
+        final isDirectSessionReturn =
+            !isSameSession &&
+            top.sourceKind != CrossSessionJumpKind.knowledgeAnchor;
         final backLabel = isSameSession
             ? 'Back to origin'
-            : 'Back to ${top.displayLabel}';
+            : (isDirectSessionReturn
+                  ? top.displayLabel
+                  : 'Back to ${top.displayLabel}');
+        final semanticsBase = isDirectSessionReturn
+            ? 'Return to ${top.displayLabel}'
+            : backLabel;
+        final leadingIcon = isDirectSessionReturn
+            ? Icons.arrow_back_rounded
+            : Icons.u_turn_left_rounded;
 
         return Semantics(
           button: true,
-          label: depth > 1 ? '$backLabel ($depth stops)' : backLabel,
+          label: depth > 1 ? '$semanticsBase ($depth stops)' : semanticsBase,
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 332, minHeight: 30),
             child: Material(
@@ -172,7 +218,7 @@ final class KnowledgeJumpBreadcrumb extends StatelessWidget {
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Icon(
-                                Icons.u_turn_left_rounded,
+                                leadingIcon,
                                 size: 13.5,
                                 color: accent,
                               ),
