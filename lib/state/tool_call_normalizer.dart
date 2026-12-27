@@ -34,9 +34,56 @@ const Set<String> _kOutputMetadataOnlyKeys = <String>{
   'ok',
 };
 
+const Set<String> _kMcpWrapperInputKeys = <String>{
+  'toolname',
+  'tool_name',
+  'servername',
+  'server_name',
+};
+
+bool _isMcpToolInvocation({Object? rawInput, String? title}) {
+  if (rawInput is Map) {
+    for (final key in rawInput.keys) {
+      if (_kMcpWrapperInputKeys.contains(key.toString().trim().toLowerCase())) {
+        return true;
+      }
+    }
+  } else if (rawInput is String) {
+    final trimmed = rawInput.trim();
+    if (trimmed.startsWith('{')) {
+      try {
+        final decoded = jsonDecode(trimmed);
+        if (decoded is Map) {
+          for (final key in decoded.keys) {
+            if (_kMcpWrapperInputKeys.contains(
+              key.toString().trim().toLowerCase(),
+            )) {
+              return true;
+            }
+          }
+        }
+      } catch (_) {}
+    }
+  }
+  final lowerTitle = title?.trim().toLowerCase() ?? '';
+  if (lowerTitle.isEmpty) return false;
+  if (lowerTitle == 'call_mcp_tool' ||
+      lowerTitle == 'use_mcp_tool' ||
+      lowerTitle.startsWith('mcp tool ') ||
+      lowerTitle.startsWith('mcp:') ||
+      lowerTitle.startsWith('mcp__') ||
+      lowerTitle.startsWith('mcp_') ||
+      lowerTitle.startsWith('polyglot_') ||
+      lowerTitle.startsWith('pu_')) {
+    return true;
+  }
+  return false;
+}
+
 /// Extracts a normalized command string for a `tool_call` entry from
 /// `rawInput`, terminal `content` blocks, or `title` fallback (when
-/// `kind == 'execute'`), matching Desktop Hub projection parity.
+/// `kind == 'execute'` and the invocation is not an MCP tool wrapper),
+/// matching Desktop Hub projection parity.
 String? extractToolCallCommand({
   String? existingCommand,
   Object? rawInput,
@@ -58,7 +105,8 @@ String? extractToolCallCommand({
   }
 
   final normalizedKind = kind?.trim().toLowerCase() ?? '';
-  if (normalizedKind == 'execute') {
+  if (normalizedKind == 'execute' &&
+      !_isMcpToolInvocation(rawInput: rawInput, title: title)) {
     final cleanTitle = title?.trim();
     if (cleanTitle != null && cleanTitle.isNotEmpty) {
       return cleanTitle;

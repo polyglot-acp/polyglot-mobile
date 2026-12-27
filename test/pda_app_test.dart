@@ -9,6 +9,7 @@ import 'package:polyglot_mobile/ui/chat_screen.dart';
 import 'package:polyglot_mobile/ui/pda_app.dart';
 import 'package:polyglot_mobile/ui/sheets/settings_sheet.dart';
 import 'package:polyglot_mobile/ui/widgets/aerospace_controls.dart';
+import 'package:polyglot_mobile/ui/widgets/transcript_entry_card.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 import 'support/fake_keep_alive_bridge.dart';
 import 'support/wire_fixtures.dart';
@@ -218,6 +219,11 @@ void main() {
 
       expect(find.text('Mobile Stage 1 Verification'), findsOneWidget);
       expect(find.text('Run unit tests'), findsOneWidget);
+      // Consecutive thought + tool_call collapse into a single stable
+      // ActivityStepGroupCard (#8a); tapping expands both steps inline.
+      expect(find.byType(ActivityStepGroupCard), findsOneWidget);
+      await tester.tap(find.byType(ActivityStepGroupCard));
+      await tester.pumpAndSettle();
       expect(find.text('Thought'), findsOneWidget);
       expect(find.text('flutter test'), findsOneWidget);
       expect(find.text('! \$ git status -s'), findsOneWidget);

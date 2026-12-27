@@ -64,7 +64,7 @@ final class _ActivityStepGroupCardState extends State<ActivityStepGroupCard> {
     final entries = widget.entries;
     final anyRunning = entries.any(isHubToolRunning);
     final presentations = <PolyglotToolPresentation?>[
-      for (final e in entries) presentHubTranscriptToolCall(e),
+      for (final e in entries) presentHubTranscriptToolCallInContext(context, e),
     ];
     final anyFailed =
         entries.any((e) => isHubToolErrorStatus(e.status)) ||

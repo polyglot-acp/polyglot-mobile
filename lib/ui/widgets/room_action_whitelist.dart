@@ -709,7 +709,8 @@ final class _RoomActionStatusPillState extends State<RoomActionStatusPill> {
         : style.inkMuted;
     final disableAnimations = MediaQuery.disableAnimationsOf(context);
     final presentations = <PolyglotToolPresentation?>[
-      for (final e in visibleEntries) presentHubTranscriptToolCall(e),
+      for (final e in visibleEntries)
+        presentHubTranscriptToolCallInContext(context, e),
     ];
     final primaryPortal = resolveLatestMobileSessionPortal(
       context,

@@ -688,7 +688,7 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
     final colors = context.colors;
     final isFailed = isHubToolErrorStatus(entry.status);
     final isRunning = isHubToolRunning(entry);
-    final presentation = presentHubTranscriptToolCall(entry);
+    final presentation = presentHubTranscriptToolCallInContext(context, entry);
     final isSemanticError = isFailed || (presentation?.isError ?? false);
     final dotColor = isSemanticError
         ? colors.statusDanger
