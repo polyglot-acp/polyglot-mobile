@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:polyglot_core/polyglot_core.dart';
 
 import '../knowledge/mobile_knowledge_service.dart';
+import '../knowledge/pda_mcp_kb_handler.dart';
 import '../knowledge/pda_mcp_taxonomy_handler.dart';
 import 'local_acpd_service.dart';
 import 'local_session_store.dart';
@@ -157,7 +158,10 @@ final class PdaMcpServer {
     this.maxBodyBytes = kDefaultMaxMcpBodyBytes,
   }) : _taxonomyHandler = knowledgeService == null
            ? null
-           : PdaMcpTaxonomyHandler(knowledgeService: knowledgeService);
+           : PdaMcpTaxonomyHandler(knowledgeService: knowledgeService),
+       _kbHandler = knowledgeService == null
+           ? null
+           : PdaMcpKbHandler(knowledgeService: knowledgeService);
 
   static const String appServerName = 'polyglot_app';
   static const String planServerName = 'polyglot_plan';
@@ -167,6 +171,7 @@ final class PdaMcpServer {
   final PdaMcpDelegate delegate;
   final PhoneUseService? phoneUseService;
   final PdaMcpTaxonomyHandler? _taxonomyHandler;
+  final PdaMcpKbHandler? _kbHandler;
   final int maxBodyBytes;
 
   HttpServer? _server;
@@ -177,14 +182,18 @@ final class PdaMcpServer {
   bool get isRunning => _server != null && !_closed;
   int? get port => _server?.port;
   bool get isTaxonomyExposed => _taxonomyHandler != null;
+  bool get isKbExposed => _kbHandler != null;
   int get appToolCount => _effectiveAppToolDefinitions.length;
   int get phoneUseToolCount => _PdaMcpPhoneUse._phoneUseToolDefinitions.length;
 
   List<Map<String, Object?>> get _effectiveAppToolDefinitions {
-    if (_taxonomyHandler == null) return _appToolDefinitions;
+    if (_taxonomyHandler == null && _kbHandler == null) {
+      return _appToolDefinitions;
+    }
     return List<Map<String, Object?>>.unmodifiable(<Map<String, Object?>>[
       ..._appToolDefinitions,
-      ...pdaTaxonomyMcpToolDefinitions,
+      if (_taxonomyHandler != null) ...pdaTaxonomyMcpToolDefinitions,
+      if (_kbHandler != null) ...pdaKbMcpToolDefinitions,
     ]);
   }
 

@@ -199,6 +199,13 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
         callerSessionId: callerSessionId,
       );
     }
+    if (_kbHandler != null && PdaMcpKbHandler.isKbTool(toolName)) {
+      return _kbHandler.handleToolCall(
+        toolName: toolName,
+        args: args,
+        callerSessionId: callerSessionId,
+      );
+    }
 
     switch (toolName) {
       case 'polyglot_list_projects':

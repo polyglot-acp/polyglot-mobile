@@ -10,6 +10,8 @@ import 'package:polyglot_core/polyglot_core.dart';
 import '../state/async_file_write_queue.dart';
 import '../state/pda_diagnostics_log.dart';
 
+part 'mobile_knowledge_store_index.dart';
+
 /// Identifies a tenant partition (`hubServerUrl`, `userId`) for local knowledge
 /// storage (`ADR 0016 §4.3`).
 ///
@@ -74,7 +76,8 @@ final class KnowledgeTenantScope {
 /// - On restart, persisted authoritative state and `kb_sync_outbox` are
 ///   reloaded and pending outbox patches are replayed optimistically so offline
 ///   mutations remain immediately visible and converge cleanly once synced.
-final class MobileKnowledgeStore extends KnowledgeStore {
+final class MobileKnowledgeStore extends KnowledgeStore
+    implements KnowledgeCardIndexPort {
   MobileKnowledgeStore({
     String? storageRootDir,
     String? explicitFilePath,
@@ -115,6 +118,7 @@ final class MobileKnowledgeStore extends KnowledgeStore {
 
   String _authorityNodeId;
   int _currentRev;
+  int _txnDepth = 0;
 
   final Map<String, TopicFolder> _folders = <String, TopicFolder>{};
   final Map<String, TagEntry> _tags = <String, TagEntry>{};
@@ -122,6 +126,16 @@ final class MobileKnowledgeStore extends KnowledgeStore {
   final Map<String, SessionOverlay> _overlays = <String, SessionOverlay>{};
   final Map<String, KnowledgeCard> _cards = <String, KnowledgeCard>{};
   final Map<String, KnowledgeEdge> _edges = <String, KnowledgeEdge>{};
+
+  // Stage 2 secondary lookup indexes (maintained incrementally and rebuilt on
+  // snapshot load, rollback, and optimistic outbox projection).
+  final Set<String> _activeCardIds = <String>{};
+  final Set<String> _activeMocIds = <String>{};
+  final Map<String, Set<String>> _cardsByFolderId = <String, Set<String>>{};
+  final Map<String, Set<String>> _cardsBySessionId = <String, Set<String>>{};
+  final Map<String, Set<String>> _cardsByTag = <String, Set<String>>{};
+  final Map<String, Set<String>> _cardsByToken = <String, Set<String>>{};
+  final Map<String, Set<String>> _edgesByCardId = <String, Set<String>>{};
 
   final List<CurationPatch> _patchLog = <CurationPatch>[];
   final Map<String, CurationPatch> _byClientOpId = <String, CurationPatch>{};
@@ -221,22 +235,93 @@ final class MobileKnowledgeStore extends KnowledgeStore {
   // Optimistic Follower Overlay Helpers
   // ---------------------------------------------------------------------------
 
-  /// Enqueues [patch] in `kb_sync_outbox` (deduplicated by `clientOpId`) and
-  /// applies its ops optimistically onto live working tables without advancing
-  /// [currentRev] or polluting the authoritative committed patch index.
-  void applyOptimisticPatch(CurationPatch patch) {
-    if (_disposed) return;
+  /// Validates and applies [patch] optimistically onto live working tables
+  /// without advancing [currentRev].
+  ///
+  /// Enforces `UNIQUE(clientOpId)` idempotency and all [KnowledgeEngine]
+  /// invariants (`GroundingValidator`, `FolderScope.isolated`, scoped
+  /// `supersedes`, `userPinned`) before enqueuing into `kb_sync_outbox`.
+  /// Rejected patches leave live tables and `kb_sync_outbox` completely
+  /// untouched.
+  KnowledgeCommitResult tryApplyOptimisticPatch(CurationPatch patch) {
+    if (_disposed) {
+      return KnowledgeCommitResult(
+        ok: false,
+        rev: _currentRev,
+        conflictCode: 'disposed',
+        error: 'MobileKnowledgeStore is disposed.',
+      );
+    }
+    if (patch.clientOpId.trim().isEmpty) {
+      return KnowledgeCommitResult(
+        ok: false,
+        rev: _currentRev,
+        conflictCode: 'invalid_patch',
+        error: 'clientOpId must be non-empty',
+      );
+    }
+
+    // Rule 1: UNIQUE(clientOpId) idempotency across both committed log & outbox.
+    final committedExisting = _byClientOpId[patch.clientOpId];
+    if (committedExisting != null) {
+      return KnowledgeCommitResult(
+        ok: true,
+        rev: committedExisting.rev ?? _currentRev,
+        duplicate: true,
+        appliedOpCount: committedExisting.ops.length,
+      );
+    }
+    for (final queued in _outbox) {
+      if (queued.clientOpId == patch.clientOpId) {
+        return KnowledgeCommitResult(
+          ok: true,
+          rev: _currentRev,
+          duplicate: true,
+          appliedOpCount: queued.ops.length,
+        );
+      }
+    }
+    if (_byPatchId.containsKey(patch.patchId) ||
+        _outbox.any((p) => p.patchId == patch.patchId)) {
+      return KnowledgeCommitResult(
+        ok: false,
+        rev: _currentRev,
+        conflictCode: 'duplicate_patch_id',
+        error: 'patchId "${patch.patchId}" already exists.',
+      );
+    }
+
+    final result = _evaluatePatchOnScratch(patch);
+    if (!result.commitResult.ok) {
+      return result.commitResult;
+    }
+
     if (!_optimisticOverlayActive) {
       _committedBaseSnapshot = _captureCurrentTablesSnapshot(
         generatedAtMs: patch.createdAtMs > 0 ? patch.createdAtMs : _clock(),
       );
     }
-    if (!_outbox.any((p) => p.clientOpId == patch.clientOpId)) {
-      _outbox.add(patch);
-    }
-    _projectPatchOptimistically(patch);
+    _outbox.add(patch);
+    _loadTablesFromSnapshot(
+      result.projectedSnapshot!,
+      preserveRevisionMetadata: true,
+    );
     _optimisticOverlayActive = true;
     _schedulePersist();
+    return KnowledgeCommitResult(
+      ok: true,
+      rev: _currentRev,
+      duplicate: result.commitResult.duplicate,
+      appliedOpCount: result.commitResult.appliedOpCount,
+      skippedOpCount: result.commitResult.skippedOpCount,
+    );
+  }
+
+  /// Enqueues [patch] in `kb_sync_outbox` (deduplicated by `clientOpId`) and
+  /// applies its ops optimistically onto live working tables without advancing
+  /// [currentRev] or polluting the authoritative committed patch index.
+  void applyOptimisticPatch(CurationPatch patch) {
+    tryApplyOptimisticPatch(patch);
   }
 
   /// Atomically applies authoritative updates (remote delta patches or a full
@@ -308,18 +393,18 @@ final class MobileKnowledgeStore extends KnowledgeStore {
     _schedulePersist();
   }
 
-  void _projectPatchOptimistically(CurationPatch patch) {
+  ({KnowledgeCommitResult commitResult, KnowledgeSnapshot? projectedSnapshot})
+  _evaluatePatchOnScratch(CurationPatch patch) {
+    final now = patch.createdAtMs > 0 ? patch.createdAtMs : _clock();
     final scratch = InMemoryKnowledgeStore(
       authorityNodeId: _authorityNodeId,
       initialRev: _currentRev,
     );
     scratch.replaceFromSnapshot(
-      _captureCurrentTablesSnapshot(
-        generatedAtMs: patch.createdAtMs > 0 ? patch.createdAtMs : _clock(),
-      ),
+      _captureCurrentTablesSnapshot(generatedAtMs: now),
     );
     final engine = KnowledgeEngine(scratch, clock: _clock);
-    engine.commitPatch(
+    final commitResult = engine.commitPatch(
       CurationPatch(
         patchId: patch.patchId,
         clientOpId: patch.clientOpId,
@@ -329,13 +414,26 @@ final class MobileKnowledgeStore extends KnowledgeStore {
         deviceId: patch.deviceId,
         ops: patch.ops,
         reason: patch.reason,
-        createdAtMs: patch.createdAtMs > 0 ? patch.createdAtMs : _clock(),
+        createdAtMs: now,
       ),
     );
-    _loadTablesFromSnapshot(
-      scratch.exportSnapshot(generatedAtMs: _clock()),
-      preserveRevisionMetadata: true,
+    if (!commitResult.ok) {
+      return (commitResult: commitResult, projectedSnapshot: null);
+    }
+    return (
+      commitResult: commitResult,
+      projectedSnapshot: scratch.exportSnapshot(generatedAtMs: _clock()),
     );
+  }
+
+  void _projectPatchOptimistically(CurationPatch patch) {
+    final evaluated = _evaluatePatchOnScratch(patch);
+    if (evaluated.projectedSnapshot != null) {
+      _loadTablesFromSnapshot(
+        evaluated.projectedSnapshot!,
+        preserveRevisionMetadata: true,
+      );
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -347,6 +445,59 @@ final class MobileKnowledgeStore extends KnowledgeStore {
 
   @override
   int get currentRev => _currentRev;
+
+  @override
+  T runInTransaction<T>(T Function() action) {
+    if (_txnDepth > 0) {
+      return action();
+    }
+    final savedTables = _captureCurrentTablesSnapshot(generatedAtMs: _clock());
+    final savedPatchLog = List<CurationPatch>.of(_patchLog);
+    final savedByClientOpId = Map<String, CurationPatch>.of(_byClientOpId);
+    final savedByPatchId = Map<String, CurationPatch>.of(_byPatchId);
+    final savedUndoSnapshots = Map<String, KnowledgeSnapshot>.of(
+      _undoSnapshots,
+    );
+    final savedUndoOrder = List<String>.of(_undoOrder);
+    final savedCommittedBase = _committedBaseSnapshot;
+    final savedOptimisticActive = _optimisticOverlayActive;
+    final wasPersistSuspended = _persistSuspended;
+
+    _txnDepth++;
+    _persistSuspended = true;
+    var committed = false;
+    try {
+      final result = action();
+      committed = true;
+      return result;
+    } catch (_) {
+      _loadTablesFromSnapshot(savedTables);
+      _patchLog
+        ..clear()
+        ..addAll(savedPatchLog);
+      _byClientOpId
+        ..clear()
+        ..addAll(savedByClientOpId);
+      _byPatchId
+        ..clear()
+        ..addAll(savedByPatchId);
+      _undoSnapshots
+        ..clear()
+        ..addAll(savedUndoSnapshots);
+      _undoOrder
+        ..clear()
+        ..addAll(savedUndoOrder);
+      _committedBaseSnapshot = savedCommittedBase;
+      _optimisticOverlayActive = savedOptimisticActive;
+      rethrow;
+    } finally {
+      _txnDepth--;
+      _persistSuspended = wasPersistSuspended;
+      if (committed && !wasPersistSuspended) {
+        _schedulePersist();
+      }
+    }
+  }
 
   @override
   List<TopicFolder> listFolders({bool includeArchived = false}) {
@@ -420,6 +571,9 @@ final class MobileKnowledgeStore extends KnowledgeStore {
   }
 
   @override
+  bool hasActiveCards() => _activeCardIds.isNotEmpty;
+
+  @override
   List<KnowledgeCard> listCards({bool includeDeleted = false}) {
     final items = _cards.values
         .where((c) => includeDeleted || !c.isDeleted)
@@ -433,9 +587,70 @@ final class MobileKnowledgeStore extends KnowledgeStore {
 
   @override
   void upsertCard(KnowledgeCard card) {
+    final prev = _cards[card.id];
+    if (prev != null) {
+      _deindexCard(prev);
+    }
     _cards[card.id] = card;
+    _indexCard(card);
     _schedulePersist();
   }
+
+  @override
+  List<KnowledgeCard> searchCards(
+    String query, {
+    String? folderId,
+    KnowledgeCardKind? kind,
+    String? tagId,
+    String? scope,
+    int limit = 20,
+  }) => _searchCardsIndexed(
+    query,
+    folderId: folderId,
+    kind: kind,
+    tagId: tagId,
+    scope: scope,
+    limit: limit,
+  );
+
+  /// Indexed Stage 2 card search supporting pre-limit multi-tag intersection,
+  /// policy/isolation acceptance filters, and optional archived/deleted rows.
+  List<KnowledgeCard> searchCardsFiltered(
+    String query, {
+    String? folderId,
+    KnowledgeCardKind? kind,
+    Set<String>? requiredTags,
+    String? scope,
+    bool includeDeleted = false,
+    bool Function(KnowledgeCard card)? accept,
+    int limit = 20,
+  }) => _searchCardsIndexed(
+    query,
+    folderId: folderId,
+    kind: kind,
+    requiredTags: requiredTags,
+    scope: scope,
+    includeDeleted: includeDeleted,
+    accept: accept,
+    limit: limit,
+  );
+
+  @override
+  List<KnowledgeCard> listCardsBySessionAnchor(
+    String sessionId, {
+    String? nodeId,
+  }) => _listCardsBySessionAnchorIndexed(sessionId, nodeId: nodeId);
+
+  @override
+  List<KnowledgeEdge> listEdgesForCard(
+    String cardId, {
+    KnowledgeEdgeKind? kind,
+    bool includeDeleted = false,
+  }) => _listEdgesForCardIndexed(
+    cardId,
+    kind: kind,
+    includeDeleted: includeDeleted,
+  );
 
   @override
   List<KnowledgeEdge> listEdges({bool includeDeleted = false}) {
@@ -451,7 +666,12 @@ final class MobileKnowledgeStore extends KnowledgeStore {
 
   @override
   void upsertEdge(KnowledgeEdge edge) {
+    final prev = _edges[edge.id];
+    if (prev != null) {
+      _deindexEdge(prev);
+    }
     _edges[edge.id] = edge;
+    _indexEdge(edge);
     _schedulePersist();
   }
 
@@ -590,6 +810,7 @@ final class MobileKnowledgeStore extends KnowledgeStore {
     _edges
       ..clear()
       ..addEntries(snapshot.edges.map((e) => MapEntry(e.id, e)));
+    _rebuildSecondaryIndexes();
   }
 
   void _trimPatchHistory() {

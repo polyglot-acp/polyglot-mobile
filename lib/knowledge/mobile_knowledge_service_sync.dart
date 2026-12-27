@@ -150,7 +150,16 @@ extension MobileKnowledgeServiceSync on MobileKnowledgeService {
           patch: pending,
         );
         if (_disposed || epoch != _tenantEpoch) return;
-        if (commitRes.ok || commitRes.conflictCode == 'compaction_stale') {
+        if (commitRes.ok || _isPermanentDomainRejection(commitRes.conflictCode)) {
+          if (!commitRes.ok) {
+            if (_rejectedOutboxResults.length >= 64) {
+              _rejectedOutboxResults.remove(_rejectedOutboxResults.keys.first);
+            }
+            _rejectedOutboxResults[pending.clientOpId] = (
+              conflictCode: commitRes.conflictCode,
+              error: commitRes.error,
+            );
+          }
           _store.ackOutbox(pending.clientOpId);
           evictedAnyOutbox = true;
         } else {
@@ -273,5 +282,20 @@ extension MobileKnowledgeServiceSync on MobileKnowledgeService {
       }
     }
     return onlineRemotes.first.nodeId;
+  }
+
+  static bool _isPermanentDomainRejection(String? conflictCode) {
+    return switch (conflictCode) {
+      'compaction_stale' ||
+      'grounding_failed' ||
+      'isolation_boundary_crossed' ||
+      'invalid_supersedes_scope' ||
+      'invalid_supersedes_endpoints' ||
+      'invalid_edge' ||
+      'no_effective_ops' ||
+      'invalid_patch' ||
+      'duplicate_patch_id' => true,
+      _ => false,
+    };
   }
 }

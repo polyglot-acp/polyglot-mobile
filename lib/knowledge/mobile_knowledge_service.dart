@@ -9,6 +9,8 @@ import '../state/pda_diagnostics_log.dart';
 import 'hub_knowledge_sync_port.dart';
 import 'mobile_knowledge_store.dart';
 
+part 'mobile_knowledge_service_kb.dart';
+part 'mobile_knowledge_service_kb_graph.dart';
 part 'mobile_knowledge_service_sync.dart';
 
 /// High-level synchronization state exposed to reactive Wave 3 UI consumers.
@@ -90,8 +92,11 @@ final class MobileKnowledgeService extends ChangeNotifier {
     String Function()? localHubDeviceIdProvider,
     KnowledgeClock? clock,
     String Function()? idGenerator,
+    KnowledgeEmbeddingProvider? embeddingProvider,
     this.radarBuilder = const ContextRadarBuilder(),
     this.compactionPlanner = const CompactionPlanner(),
+    this.consolidator = const KbConsolidator(),
+    this.groundingValidator = const GroundingValidator(),
   }) : _store = store ?? MobileKnowledgeStore(),
        _isHubConnectedProvider = isHubConnectedProvider ?? _alwaysFalse,
        _nodesProvider = nodesProvider ?? _emptyNodes,
@@ -99,7 +104,12 @@ final class MobileKnowledgeService extends ChangeNotifier {
        _localHubDeviceIdProvider = localHubDeviceIdProvider ?? _emptyString,
        _clock = clock ?? systemKnowledgeClockMs,
        _idGenerator = idGenerator ?? generateUuidV4 {
-    _engine = KnowledgeEngine(_store, clock: _clock);
+    _embeddingProvider = embeddingProvider;
+    _engine = KnowledgeEngine(
+      _store,
+      clock: _clock,
+      groundingValidator: groundingValidator,
+    );
     attachSyncPort(syncPort);
   }
 
@@ -131,8 +141,11 @@ final class MobileKnowledgeService extends ChangeNotifier {
   final String Function() _localHubDeviceIdProvider;
   final KnowledgeClock _clock;
   final String Function() _idGenerator;
+  KnowledgeEmbeddingProvider? _embeddingProvider;
   final ContextRadarBuilder radarBuilder;
   final CompactionPlanner compactionPlanner;
+  final KbConsolidator consolidator;
+  final GroundingValidator groundingValidator;
 
   String? _activeAuthorityNodeId;
   MobileKnowledgeSyncStatus _syncStatus = MobileKnowledgeSyncStatus.idle;
@@ -144,6 +157,9 @@ final class MobileKnowledgeService extends ChangeNotifier {
   int _tenantEpoch = 0;
   String? _pendingTenantFilePath;
   bool _disposed = false;
+  final Map<String, ({String? conflictCode, String? error})>
+  _rejectedOutboxResults =
+      <String, ({String? conflictCode, String? error})>{};
 
   // ---------------------------------------------------------------------------
   // Reactive Read Surface (Wave 3 UI, MCP, Radar Hook)
@@ -151,6 +167,7 @@ final class MobileKnowledgeService extends ChangeNotifier {
 
   MobileKnowledgeStore get store => _store;
   KnowledgeEngine get engine => _engine;
+  KnowledgeEmbeddingProvider? get embeddingProvider => _embeddingProvider;
   KnowledgeTenantScope get tenant => _store.tenant;
   int get currentRev => _store.currentRev;
   String get authorityNodeId => _store.authorityNodeId;
@@ -170,6 +187,15 @@ final class MobileKnowledgeService extends ChangeNotifier {
     final hubId = _localHubDeviceIdProvider().trim();
     if (hubId.isNotEmpty) return hubId;
     return localAnchorNodeId;
+  }
+
+  /// Attaches or replaces the optional Stage 2 [KnowledgeEmbeddingProvider].
+  ///
+  /// Defaults to `null` (pure-local lexical + verbatim `entities[]` + canonical
+  /// `topicTags` retrieval with zero cloud API calls). External providers are
+  /// strictly gated by [canSendCardToCloudEmbedding].
+  void attachEmbeddingProvider(KnowledgeEmbeddingProvider? provider) {
+    _embeddingProvider = provider;
   }
 
   /// Attaches or replaces the [KnowledgeSyncPort] after construction.
@@ -230,12 +256,17 @@ final class MobileKnowledgeService extends ChangeNotifier {
 
     _pendingTenantFilePath = null;
     _store = nextStore;
-    _engine = KnowledgeEngine(_store, clock: _clock);
+    _engine = KnowledgeEngine(
+      _store,
+      clock: _clock,
+      groundingValidator: groundingValidator,
+    );
     _activeAuthorityNodeId = _store.authorityNodeId.isNotEmpty
         ? _store.authorityNodeId
         : null;
     _lastSyncError = null;
     _lastSyncedAtMs = null;
+    _rejectedOutboxResults.clear();
     _syncStatus = MobileKnowledgeSyncStatus.idle;
     await previousStore.dispose();
     _notifyIfAlive();
@@ -391,22 +422,69 @@ final class MobileKnowledgeService extends ChangeNotifier {
       createdAtMs: _clock(),
     );
 
-    _store.applyOptimisticPatch(patch);
+    final optimisticRes = _store.tryApplyOptimisticPatch(patch);
+    if (!optimisticRes.ok) {
+      return MobileKnowledgeMutationResult(
+        ok: false,
+        rev: _store.currentRev,
+        patchId: resolvedPatchId,
+        clientOpId: resolvedClientOpId,
+        entityId: entityId,
+        conflictCode: optimisticRes.conflictCode,
+        error: optimisticRes.error,
+      );
+    }
+
+    if (optimisticRes.duplicate) {
+      final stillQueuedDup = _store.peekOutbox().any(
+        (p) => p.clientOpId == resolvedClientOpId,
+      );
+      return MobileKnowledgeMutationResult(
+        ok: true,
+        rev: optimisticRes.rev,
+        patchId: resolvedPatchId,
+        clientOpId: resolvedClientOpId,
+        entityId: entityId,
+        queuedOffline: stillQueuedDup,
+        synced: !stillQueuedDup,
+        duplicate: true,
+        appliedOpCount: optimisticRes.appliedOpCount,
+      );
+    }
+
     _notifyIfAlive();
 
     var synced = false;
+    ({String? conflictCode, String? error})? remoteRejection;
     if (attemptImmediateSync &&
         _syncPort != null &&
         _isHubConnectedProvider() &&
         _resolveAuthorityNodeId() != null) {
       try {
         await syncWithAuthority();
-        synced = !_store.peekOutbox().any(
-          (p) => p.clientOpId == resolvedClientOpId,
-        );
+        remoteRejection = _rejectedOutboxResults.remove(resolvedClientOpId);
+        synced =
+            remoteRejection == null &&
+            !_store.peekOutbox().any(
+              (p) => p.clientOpId == resolvedClientOpId,
+            );
       } catch (_) {
         // Optimistic patch remains safely queued in kb_sync_outbox.
       }
+    }
+
+    if (remoteRejection != null) {
+      return MobileKnowledgeMutationResult(
+        ok: false,
+        rev: _store.currentRev,
+        patchId: resolvedPatchId,
+        clientOpId: resolvedClientOpId,
+        entityId: entityId,
+        conflictCode: remoteRejection.conflictCode ?? 'remote_rejected',
+        error:
+            remoteRejection.error ??
+            'Primary Authority rejected patch "$resolvedPatchId".',
+      );
     }
 
     final stillQueued = _store.peekOutbox().any(
@@ -420,7 +498,7 @@ final class MobileKnowledgeService extends ChangeNotifier {
       entityId: entityId,
       queuedOffline: stillQueued,
       synced: synced && !stillQueued,
-      appliedOpCount: ops.length,
+      appliedOpCount: optimisticRes.appliedOpCount,
     );
   }
 
@@ -647,6 +725,7 @@ final class MobileKnowledgeService extends ChangeNotifier {
   MobileKnowledgeMutationResult undoPatch({
     required String targetPatchId,
     CurationActor actor = CurationActor.user,
+    String? callerFolderId,
   }) {
     final cleanTarget = targetPatchId.trim();
     if (cleanTarget.isEmpty) {
@@ -663,6 +742,39 @@ final class MobileKnowledgeService extends ChangeNotifier {
         .where((p) => p.patchId == cleanTarget)
         .toList(growable: false);
     if (outboxMatches.isNotEmpty) {
+      if (!actor.isHuman && outboxMatches.any((p) => p.actor.isHuman)) {
+        return MobileKnowledgeMutationResult(
+          ok: false,
+          rev: _store.currentRev,
+          patchId: cleanTarget,
+          conflictCode: 'patch_protected',
+          error:
+              'Patch "$cleanTarget" was authored by a human user and cannot '
+              'be undone by an autonomous actor.',
+        );
+      }
+      if (callerFolderId != null) {
+        final foldersById = <String, TopicFolder>{
+          for (final f in _store.listFolders(includeArchived: true)) f.id: f,
+        };
+        for (final match in outboxMatches) {
+          if (!_isPatchIsolationCompatible(
+            match,
+            callerFolderId: callerFolderId,
+            foldersById: foldersById,
+          )) {
+            return MobileKnowledgeMutationResult(
+              ok: false,
+              rev: _store.currentRev,
+              patchId: cleanTarget,
+              conflictCode: 'isolation_boundary_crossed',
+              error:
+                  'Cannot undo patch "$cleanTarget" across a '
+                  'FolderScope.isolated boundary.',
+            );
+          }
+        }
+      }
       for (final match in outboxMatches) {
         _store.ackOutbox(match.clientOpId);
       }
@@ -694,6 +806,62 @@ final class MobileKnowledgeService extends ChangeNotifier {
       conflictCode: 'undo_snapshot_missing',
       error: 'No pending undoable patch found for "$cleanTarget".',
     );
+  }
+
+  bool _isPatchIsolationCompatible(
+    CurationPatch patch, {
+    required String callerFolderId,
+    required Map<String, TopicFolder> foldersById,
+  }) {
+    bool checkFolder(String? targetFolderId) =>
+        areFolderIsolationScopesCompatible(
+          sourceFolderId: callerFolderId,
+          targetFolderId: targetFolderId,
+          foldersById: foldersById,
+        );
+
+    for (final op in patch.ops) {
+      final f = op.fields;
+      final explicitFolder = (f['folderId'] as String?)?.trim();
+      if (explicitFolder != null &&
+          explicitFolder.isNotEmpty &&
+          !checkFolder(explicitFolder)) {
+        return false;
+      }
+      final cardMap =
+          (f['card'] as Map<Object?, Object?>?)?.cast<String, Object?>() ?? f;
+      final cardFolder = (cardMap['folderId'] as String?)?.trim();
+      if (cardFolder != null &&
+          cardFolder.isNotEmpty &&
+          !checkFolder(cardFolder)) {
+        return false;
+      }
+      for (final idKey in const <String>[
+        'cardId',
+        'edgeId',
+        'id',
+        'fromId',
+        'toId',
+      ]) {
+        final rawId = (cardMap[idKey] as String?)?.trim();
+        if (rawId != null && rawId.isNotEmpty) {
+          final card = _store.getCard(rawId);
+          if (card != null && !checkFolder(card.folderId)) {
+            return false;
+          }
+          final edge = _store.getEdge(rawId);
+          if (edge != null) {
+            final fromCard = _store.getCard(edge.fromId);
+            final toCard = _store.getCard(edge.toId);
+            if ((fromCard != null && !checkFolder(fromCard.folderId)) ||
+                (toCard != null && !checkFolder(toCard.folderId))) {
+              return false;
+            }
+          }
+        }
+      }
+    }
+    return true;
   }
 
   String _deriveFolderId(String name) {
