@@ -8,6 +8,7 @@ import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../../knowledge/mobile_knowledge_service.dart';
+import '../../state/singularity_workspace_controller.dart';
 import '../sky_islands/sky_island_tokens.dart';
 import '../widgets/aerospace_controls.dart';
 import '../widgets/aerospace_sheet.dart';
@@ -15,15 +16,15 @@ import '../widgets/liquid_spring_physics.dart';
 import 'knowledge_card_sheet.dart';
 import 'knowledge_folder_sheet.dart';
 
-/// Opens the searchable Bottom Index Lens (`ADR 0016 Stage 2`) wired to
+/// Opens the compact local Knowledge Base drawer wired to
 /// [MobileKnowledgeServiceKb.searchCards].
 ///
 /// Supports:
-/// - Live FTS/tag/entity search with `All` / `Atomic` / `Auto-MOC` filters
-/// - Visual `FolderScope.isolated` boundary banner & badges (zero bleed)
-/// - Tapping any card to inspect full graph & anchors ([showKnowledgeCardSheet])
-/// - **Horizontal tear-off gesture** to detach a card straight into a draggable
-///   2D Floating Knowledge Island without leaving chat
+/// - Compact single-line header with on-demand inline search toggle
+/// - Visual `FolderScope.isolated` boundary banner & lock indicator (zero bleed)
+/// - Tapping any card to inspect full details ([showKnowledgeCardSheet])
+/// - Horizontal tear-off gesture to float a card straight onto the Sky Islands
+///   2D physics stage without leaving chat
 Future<void> showKnowledgeIndexLensSheet(
   BuildContext context, {
   required MobileKnowledgeService knowledgeService,
@@ -68,7 +69,7 @@ Future<void> showKnowledgeIndexLensSheet(
   );
 }
 
-/// Body widget for the searchable local KB Bottom Index Lens.
+/// Body widget for the compact local Knowledge Base drawer.
 final class KnowledgeIndexLensBody extends StatefulWidget {
   const KnowledgeIndexLensBody({
     super.key,
@@ -93,7 +94,7 @@ final class KnowledgeIndexLensBody extends StatefulWidget {
 
 final class _KnowledgeIndexLensBodyState extends State<KnowledgeIndexLensBody> {
   final TextEditingController _queryController = TextEditingController();
-  KnowledgeCardKind? _selectedKind;
+  bool _searchExpanded = false;
   String _query = '';
 
   @override
@@ -102,10 +103,24 @@ final class _KnowledgeIndexLensBodyState extends State<KnowledgeIndexLensBody> {
     super.dispose();
   }
 
+  void _toggleSearch() {
+    unawaited(HapticFeedback.selectionClick());
+    setState(() {
+      _searchExpanded = !_searchExpanded;
+      if (!_searchExpanded) {
+        _queryController.clear();
+        _query = '';
+      }
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
     final palette = SkyIslandPalette.of(context);
+    final kbGold = palette.isDark
+        ? const Color(0xFFE5BE6B)
+        : const Color(0xFFB8862B);
     final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
 
     return ListenableBuilder(
@@ -120,7 +135,6 @@ final class _KnowledgeIndexLensBodyState extends State<KnowledgeIndexLensBody> {
             callerFolder?.policy.scope == FolderScope.isolated;
         final cards = widget.knowledgeService.searchCards(
           _query,
-          kind: _selectedKind,
           callerFolderId: widget.callerFolderId,
           limit: 32,
         );
@@ -137,27 +151,56 @@ final class _KnowledgeIndexLensBodyState extends State<KnowledgeIndexLensBody> {
                 const AerospaceSheetHandle(),
                 Row(
                   children: [
-                    Icon(
-                      Icons.auto_stories_outlined,
-                      size: 17,
-                      color: palette.roomAccent,
-                    ),
-                    const SizedBox(width: 7),
+                    Icon(Icons.star_rounded, size: 16, color: kbGold),
+                    const SizedBox(width: 6),
                     Expanded(
-                      child: Text(
-                        'Knowledge Index Lens',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: PolyglotTypography.displayTitle(c.textPrimary),
+                      child: Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              'Knowledge',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: PolyglotTypography.heading(
+                                c.textPrimary,
+                                size: 14.0,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            '${cards.length}',
+                            key: const ValueKey<String>('kb-lens-result-count'),
+                            style: SkyIslandTokens.monoStyle(
+                              kbGold,
+                              size: 11.2,
+                              weight: FontWeight.w700,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                    Text(
-                      '${cards.length}',
-                      key: const ValueKey<String>('kb-lens-result-count'),
-                      style: SkyIslandTokens.monoStyle(
-                        c.textMuted,
-                        size: 11.2,
-                        weight: FontWeight.w600,
+                    GestureDetector(
+                      key: const ValueKey<String>('kb-lens-search-toggle'),
+                      behavior: HitTestBehavior.opaque,
+                      onTap: _toggleSearch,
+                      child: Container(
+                        width: 30,
+                        height: 30,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: (_searchExpanded || _query.trim().isNotEmpty)
+                              ? kbGold.withValues(alpha: 0.16)
+                              : Colors.transparent,
+                        ),
+                        child: Icon(
+                          Icons.search_rounded,
+                          size: 17,
+                          color: (_searchExpanded || _query.trim().isNotEmpty)
+                              ? kbGold
+                              : c.textMuted,
+                        ),
                       ),
                     ),
                   ],
@@ -168,31 +211,31 @@ final class _KnowledgeIndexLensBodyState extends State<KnowledgeIndexLensBody> {
                     key: const ValueKey<String>('kb-lens-isolated-banner'),
                     padding: const EdgeInsets.symmetric(
                       horizontal: 10,
-                      vertical: 6,
+                      vertical: 5,
                     ),
                     decoration: BoxDecoration(
                       color: palette.dangerAccent.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(10),
+                      borderRadius: BorderRadius.circular(9),
                       border: Border.all(
-                        color: palette.dangerAccent.withValues(alpha: 0.45),
+                        color: palette.dangerAccent.withValues(alpha: 0.42),
                       ),
                     ),
                     child: Row(
                       children: [
                         Icon(
                           Icons.lock_outline_rounded,
-                          size: 13.5,
+                          size: 13,
                           color: palette.dangerAccent,
                         ),
                         const SizedBox(width: 6),
                         Expanded(
                           child: Text(
-                            'Isolated Vault · ${callerFolder.name}',
+                            'Isolated · ${callerFolder.name}',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: PolyglotTypography.uiLabel(
                               c.textPrimary,
-                              size: 11.4,
+                              size: 11.2,
                               weight: FontWeight.w600,
                             ),
                           ),
@@ -201,87 +244,65 @@ final class _KnowledgeIndexLensBodyState extends State<KnowledgeIndexLensBody> {
                     ),
                   ),
                 ],
-                const SizedBox(height: 10),
-                TextField(
-                  key: const ValueKey<String>('kb-lens-search-input'),
-                  controller: _queryController,
-                  textInputAction: TextInputAction.search,
-                  style: PolyglotTypography.body(c.textPrimary, size: 13.0),
-                  decoration: InputDecoration(
-                    hintText: 'Search cards, symbols, or #tags…',
-                    hintStyle: PolyglotTypography.body(c.textMuted, size: 12.2),
-                    prefixIcon: Icon(
-                      Icons.search_rounded,
-                      size: 17,
-                      color: c.textMuted,
-                    ),
-                    suffixIcon: _query.isEmpty
-                        ? null
-                        : IconButton(
-                            key: const ValueKey<String>('kb-lens-search-clear'),
-                            icon: Icon(
-                              Icons.close_rounded,
-                              size: 16,
-                              color: c.textMuted,
-                            ),
-                            onPressed: () {
-                              _queryController.clear();
-                              setState(() => _query = '');
-                            },
-                          ),
-                    isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 10,
-                    ),
-                    filled: true,
-                    fillColor: c.bgSubtle,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(11),
-                      borderSide: BorderSide(color: c.borderSubtle),
-                    ),
-                  ),
-                  onChanged: (value) => setState(() => _query = value),
-                ),
-                const SizedBox(height: 8),
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
-                      AerospacePillOption(
-                        key: const ValueKey<String>('kb-lens-filter-all'),
-                        label: 'All',
-                        selected: _selectedKind == null,
-                        onTap: () => setState(() => _selectedKind = null),
-                      ),
-                      const SizedBox(width: 6),
-                      AerospacePillOption(
-                        key: const ValueKey<String>('kb-lens-filter-atomic'),
-                        label: 'Atomic',
-                        selected: _selectedKind == KnowledgeCardKind.atomic,
-                        onTap: () => setState(
-                          () => _selectedKind = KnowledgeCardKind.atomic,
+                if (_searchExpanded) ...[
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    height: 36,
+                    child: TextField(
+                      key: const ValueKey<String>('kb-lens-search-input'),
+                      controller: _queryController,
+                      textInputAction: TextInputAction.search,
+                      style: PolyglotTypography.body(c.textPrimary, size: 12.6),
+                      decoration: InputDecoration(
+                        hintText: 'Search notes or #tags…',
+                        hintStyle: PolyglotTypography.body(
+                          c.textMuted,
+                          size: 12.0,
+                        ),
+                        prefixIcon: Icon(
+                          Icons.search_rounded,
+                          size: 16,
+                          color: c.textMuted,
+                        ),
+                        prefixIconConstraints: const BoxConstraints(
+                          minWidth: 34,
+                          minHeight: 34,
+                        ),
+                        suffixIcon: _query.isEmpty
+                            ? null
+                            : GestureDetector(
+                                key: const ValueKey<String>(
+                                  'kb-lens-search-clear',
+                                ),
+                                behavior: HitTestBehavior.opaque,
+                                onTap: () {
+                                  _queryController.clear();
+                                  setState(() => _query = '');
+                                },
+                                child: Icon(
+                                  Icons.close_rounded,
+                                  size: 15,
+                                  color: c.textMuted,
+                                ),
+                              ),
+                        suffixIconConstraints: const BoxConstraints(
+                          minWidth: 32,
+                          minHeight: 32,
+                        ),
+                        isDense: true,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
+                        filled: true,
+                        fillColor: c.bgSubtle,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: BorderSide(color: c.borderSubtle),
                         ),
                       ),
-                      const SizedBox(width: 6),
-                      AerospacePillOption(
-                        key: const ValueKey<String>('kb-lens-filter-moc'),
-                        label: 'Auto-MOC',
-                        selected: _selectedKind == KnowledgeCardKind.moc,
-                        onTap: () => setState(
-                          () => _selectedKind = KnowledgeCardKind.moc,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                if (widget.onTearOffToFloatingIsland != null) ...[
-                  const SizedBox(height: 6),
-                  Text(
-                    'Tap to inspect · Swipe horizontally to tear off a Floating Island',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: PolyglotTypography.uiLabel(c.textMuted, size: 10.6),
+                      onChanged: (value) => setState(() => _query = value),
+                    ),
                   ),
                 ],
                 const SizedBox(height: 8),
@@ -300,8 +321,8 @@ final class _KnowledgeIndexLensBodyState extends State<KnowledgeIndexLensBody> {
                           ),
                           child: Text(
                             _query.trim().isEmpty
-                                ? 'No Knowledge Cards in scope yet. Peel messages into the Black Hole and tap Crystallize → KB.'
-                                : 'No Knowledge Cards match "${_query.trim()}".',
+                                ? 'No saved notes in scope yet.'
+                                : 'No notes match "${_query.trim()}".',
                             textAlign: TextAlign.center,
                             style: PolyglotTypography.body(
                               c.textMuted,
@@ -320,12 +341,12 @@ final class _KnowledgeIndexLensBodyState extends State<KnowledgeIndexLensBody> {
                               key: ValueKey<String>('kb-lens-card-${card.id}'),
                               card: card,
                               knowledgeService: widget.knowledgeService,
-                              sessionTitleResolver: widget.sessionTitleResolver,
+                              kbGold: kbGold,
                               onInspect: widget.onInspectCard == null
                                   ? null
                                   : () => widget.onInspectCard!(card),
-                              onJumpToAnchor: widget.onJumpToAnchor,
-                              onTearOff: widget.onTearOffToFloatingIsland == null
+                              onTearOff:
+                                  widget.onTearOffToFloatingIsland == null
                                   ? null
                                   : () => widget.onTearOffToFloatingIsland!(
                                       card,
@@ -343,25 +364,23 @@ final class _KnowledgeIndexLensBodyState extends State<KnowledgeIndexLensBody> {
   }
 }
 
-/// Interactive KB card row supporting tap-to-inspect and a Sky Islands
-/// horizontal tear-off gesture (`RELEASE TO FLOAT`) with spring rebound and
-/// **0 active tickers at rest**.
+/// Interactive KB card row supporting tap-to-inspect and horizontal tear-off
+/// onto the 2D Sky Islands canvas with spring rebound and **0 active tickers
+/// at rest**.
 final class _KnowledgeTearOffCardRow extends StatefulWidget {
   const _KnowledgeTearOffCardRow({
     super.key,
     required this.card,
     required this.knowledgeService,
-    this.sessionTitleResolver,
+    required this.kbGold,
     this.onInspect,
-    this.onJumpToAnchor,
     this.onTearOff,
   });
 
   final KnowledgeCard card;
   final MobileKnowledgeService knowledgeService;
-  final String? Function(String nodeId, String sessionId)? sessionTitleResolver;
+  final Color kbGold;
   final VoidCallback? onInspect;
-  final ValueChanged<SourceAnchor>? onJumpToAnchor;
   final VoidCallback? onTearOff;
 
   @override
@@ -475,13 +494,24 @@ final class _KnowledgeTearOffCardRowState extends State<_KnowledgeTearOffCardRow
     final c = context.colors;
     final palette = SkyIslandPalette.of(context);
     final card = widget.card;
-    final accent = card.isMoc ? palette.studioAccent : palette.roomAccent;
+    final accent = widget.kbGold;
     final folder =
         (card.folderId != null && card.folderId!.trim().isNotEmpty)
         ? widget.knowledgeService.getFolder(card.folderId!)
         : null;
     final isIsolated = folder?.policy.scope == FolderScope.isolated;
-    final firstAnchor = card.anchors.isNotEmpty ? card.anchors.first : null;
+    final cleanTitle = WorkspaceCardItem.stripMarkdownForPreview(
+      card.title,
+      maxRunes: 64,
+    );
+    final cleanSummary = WorkspaceCardItem.stripMarkdownForPreview(
+      card.summary,
+      maxRunes: 140,
+    );
+    final tagLabels = <String>[
+      for (final tagId in card.topicTags.take(2))
+        '#${displayKnowledgeTagName(widget.knowledgeService, tagId)}',
+    ];
     final visualDx =
         _dragDx.sign *
         LiquidSpringPhysics.rubberBand(
@@ -518,50 +548,24 @@ final class _KnowledgeTearOffCardRowState extends State<_KnowledgeTearOffCardRow
             children: [
               Row(
                 children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 2,
-                    ),
-                    decoration: BoxDecoration(
-                      color: accent.withValues(alpha: 0.15),
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Text(
-                      labelForKnowledgeCardKind(card.kind),
-                      style: SkyIslandTokens.monoStyle(
-                        accent,
-                        size: 9.5,
-                        weight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Icon(
-                    folder == null
-                        ? Icons.inbox_outlined
-                        : (isIsolated
-                              ? Icons.lock_outline_rounded
-                              : Icons.hub_outlined),
-                    key: ValueKey<String>(
-                      'kb-lens-card-scope-${card.id}-${isIsolated ? 'isolated' : 'mesh'}',
-                    ),
-                    size: 11.5,
-                    color: isIsolated ? palette.dangerAccent : c.textMuted,
-                  ),
-                  const SizedBox(width: 4),
+                  if (card.isMoc) ...[
+                    Icon(Icons.star_rounded, size: 12.5, color: accent),
+                    const SizedBox(width: 5),
+                  ],
                   Expanded(
                     child: Text(
-                      folder?.name ?? 'Inbox',
+                      cleanTitle.isNotEmpty ? cleanTitle : card.title,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: PolyglotTypography.uiLabel(
-                        isIsolated ? palette.dangerAccent : c.textMuted,
-                        size: 10.6,
+                        c.textPrimary,
+                        size: 13.0,
+                        weight: FontWeight.w600,
                       ),
                     ),
                   ),
-                  if (_armed)
+                  if (_armed) ...[
+                    const SizedBox(width: 6),
                     Container(
                       key: const ValueKey<String>('kb-lens-release-float-cue'),
                       padding: const EdgeInsets.symmetric(
@@ -573,99 +577,70 @@ final class _KnowledgeTearOffCardRowState extends State<_KnowledgeTearOffCardRow
                         borderRadius: BorderRadius.circular(999),
                       ),
                       child: Text(
-                        'RELEASE TO FLOAT',
+                        'Float',
                         style: SkyIslandTokens.monoStyle(
                           accent,
-                          size: 8.8,
+                          size: 9.2,
                           weight: FontWeight.w700,
                         ),
                       ),
-                    )
-                  else if (widget.onTearOff != null)
-                    InkWell(
-                      key: ValueKey<String>('kb-lens-float-btn-${card.id}'),
-                      borderRadius: BorderRadius.circular(999),
-                      onTap: widget.onTearOff,
-                      child: Padding(
-                        padding: const EdgeInsets.all(3),
-                        child: Icon(
-                          Icons.picture_in_picture_alt_rounded,
-                          size: 14,
-                          color: c.textSecondary,
-                        ),
-                      ),
                     ),
+                  ] else if (card.userPinned) ...[
+                    const SizedBox(width: 6),
+                    Icon(Icons.push_pin_rounded, size: 11.5, color: accent),
+                  ],
                 ],
               ),
-              const SizedBox(height: 5),
-              Text(
-                card.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: PolyglotTypography.uiLabel(
-                  c.textPrimary,
-                  size: 13.0,
-                  weight: FontWeight.w600,
+              if (cleanSummary.isNotEmpty) ...[
+                const SizedBox(height: 3),
+                Text(
+                  cleanSummary,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: PolyglotTypography.body(c.textSecondary, size: 11.6),
                 ),
-              ),
-              const SizedBox(height: 3),
-              Text(
-                card.summary,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: PolyglotTypography.body(c.textSecondary, size: 11.6),
-              ),
-              if (card.topicTags.isNotEmpty ||
-                  card.entities.isNotEmpty ||
-                  (firstAnchor != null && widget.onJumpToAnchor != null)) ...[
-                const SizedBox(height: 6),
+              ],
+              if (folder != null || tagLabels.isNotEmpty) ...[
+                const SizedBox(height: 5),
                 Row(
                   children: [
-                    Expanded(
-                      child: Text(
-                        <String>[
-                          for (final tagId in card.topicTags.take(2))
-                            '#${displayKnowledgeTagName(widget.knowledgeService, tagId)}',
-                          for (final entity in card.entities.take(2)) entity,
-                        ].join(' · '),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: SkyIslandTokens.monoStyle(c.textMuted, size: 10.0),
+                    if (folder != null) ...[
+                      Icon(
+                        isIsolated
+                            ? Icons.lock_outline_rounded
+                            : Icons.folder_outlined,
+                        key: ValueKey<String>(
+                          'kb-lens-card-scope-${card.id}-${isIsolated ? 'isolated' : 'mesh'}',
+                        ),
+                        size: 11,
+                        color: isIsolated ? palette.dangerAccent : c.textMuted,
                       ),
-                    ),
-                    if (firstAnchor != null && widget.onJumpToAnchor != null) ...[
-                      const SizedBox(width: 6),
-                      InkWell(
-                        key: ValueKey<String>('kb-lens-jump-${card.id}'),
-                        borderRadius: BorderRadius.circular(999),
-                        onTap: () => widget.onJumpToAnchor!(firstAnchor),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 2,
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                'Jump',
-                                style: SkyIslandTokens.monoStyle(
-                                  c.accentPrimary,
-                                  size: 10.0,
-                                  weight: FontWeight.w700,
-                                ),
-                              ),
-                              const SizedBox(width: 2),
-                              Icon(
-                                Icons.north_east_rounded,
-                                size: 11.5,
-                                color: c.accentPrimary,
-                              ),
-                            ],
+                      const SizedBox(width: 4),
+                      Flexible(
+                        child: Text(
+                          folder.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: SkyIslandTokens.monoStyle(
+                            isIsolated ? palette.dangerAccent : c.textMuted,
+                            size: 10.0,
                           ),
                         ),
                       ),
+                      if (tagLabels.isNotEmpty) const SizedBox(width: 6),
                     ],
+                    if (tagLabels.isNotEmpty)
+                      Expanded(
+                        child: Text(
+                          tagLabels.join(' '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: SkyIslandTokens.monoStyle(
+                            c.textMuted,
+                            size: 10.0,
+                          ),
+                        ),
+                      ),
                   ],
                 ),
               ],
@@ -688,7 +663,7 @@ final class _KnowledgeTearOffCardRowState extends State<_KnowledgeTearOffCardRow
           ? null
           : <CustomSemanticsAction, VoidCallback>{
               const CustomSemanticsAction(
-                label: 'Tear off to floating island',
+                label: 'Float card onto canvas',
               ): widget.onTearOff!,
             },
       child: GestureDetector(

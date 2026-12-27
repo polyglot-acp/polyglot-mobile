@@ -2,7 +2,9 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:material_ui/material_ui.dart';
+import 'package:polyglot_core/polyglot_core.dart';
 
+import '../../knowledge/mobile_knowledge_service.dart';
 import '../../state/pda_voice_models.dart';
 import '../widgets/polyglot_surface_theme.dart';
 import 'singularity_deck_sheet.dart';
@@ -11,10 +13,38 @@ import 'sky_islands_models.dart';
 import 'sky_islands_painters.dart';
 import 'sky_islands_stage_controller.dart';
 
+/// Launches persisted [KnowledgeCard]s directly onto the native 2D Sky Islands
+/// physics canvas via [SkyIslandsStageActions.launchWorkspaceCardViaWhiteHole].
+extension SkyIslandsKnowledgeLaunchActions on SkyIslandsStageController {
+  /// Converts [card] via [WorkspaceCardItem.fromKnowledgeCard] and ejects it
+  /// onto the 2D Sky Islands physics stage so it natively inherits spring
+  /// physics, fling, edge bounce, collision fusion, composer quoting, and
+  /// Black Hole capture.
+  void launchKnowledgeCard(
+    KnowledgeCard card, {
+    String? folderName,
+    String? sessionTitle,
+    bool closeDeck = true,
+    Offset? originGlobalPos,
+  }) {
+    final item = WorkspaceCardItem.fromKnowledgeCard(
+      card,
+      folderName: folderName,
+      sessionTitle: sessionTitle,
+    );
+    launchWorkspaceCardViaWhiteHole(
+      item,
+      closeDeck: closeDeck,
+      originGlobalPos: originGlobalPos,
+    );
+  }
+}
+
 /// Renders the physics backdrop (optional Impeller gravitational lens, indirect
 /// bottom-right gravity field, and alignment/zip guides) plus all floating
-/// 2D capsules. Scoped inside its own [ListenableBuilder] so 60/120Hz physics
-/// ticks never rebuild the underlying `ChatScreen` transcript list.
+/// 2D capsules (including native [WorkspaceCardKind.knowledge] cards). Scoped
+/// inside its own [ListenableBuilder] so 60/120Hz physics ticks never rebuild
+/// the underlying `ChatScreen` transcript list.
 final class SkyIslandsPhysicsStageOverlay extends StatelessWidget {
   const SkyIslandsPhysicsStageOverlay({
     super.key,
@@ -25,6 +55,13 @@ final class SkyIslandsPhysicsStageOverlay extends StatelessWidget {
     required this.voicePlaybackListenable,
     required this.onToggleVoicePlay,
     required this.onQuoteCards,
+    this.knowledgeService,
+    this.callerFolderId,
+    this.sessionTitleResolver,
+    this.onInspectKnowledgeCard,
+    this.onJumpToAnchor,
+    this.onSaveEntryToKb,
+    this.onArchiveKnowledgeCard,
   });
 
   final SkyIslandsStageController stageController;
@@ -34,6 +71,17 @@ final class SkyIslandsPhysicsStageOverlay extends StatelessWidget {
   final ValueListenable<PdaVoicePlaybackState> voicePlaybackListenable;
   final void Function(String voiceId, String localPath) onToggleVoicePlay;
   final ValueChanged<List<WorkspaceCardItem>> onQuoteCards;
+  final MobileKnowledgeService? knowledgeService;
+  final String? callerFolderId;
+  final String? Function(String nodeId, String sessionId)? sessionTitleResolver;
+  final ValueChanged<KnowledgeCard>? onInspectKnowledgeCard;
+  final ValueChanged<SourceAnchor>? onJumpToAnchor;
+  final Future<MobileKnowledgeMutationResult?> Function(
+    SingularityCollectedEntry entry,
+  )?
+  onSaveEntryToKb;
+  final Future<MobileKnowledgeMutationResult?> Function(KnowledgeCard card)?
+  onArchiveKnowledgeCard;
 
   @override
   Widget build(BuildContext context) {
@@ -157,8 +205,9 @@ final class SkyIslandsPhysicsStageOverlay extends StatelessWidget {
   }
 }
 
-/// Renders the dimmed backdrop scrim and scrollable [SingularityDeckSheet]
-/// anchored cleanly above [SkyIslandSoloComposer] when `stageController.deckOpen`.
+/// Renders the dimmed backdrop scrim and scrollable isomorphic
+/// `Black Hole ⇄ KB` [SingularityDeckSheet] anchored cleanly above
+/// [SkyIslandSoloComposer] when `stageController.deckOpen`.
 final class SkyIslandsDeckOverlay extends StatelessWidget {
   const SkyIslandsDeckOverlay({
     super.key,
@@ -175,6 +224,13 @@ final class SkyIslandsDeckOverlay extends StatelessWidget {
     this.onCrystallizeToKb,
     this.crystallizingToKb = false,
     this.onCopyMarkdown,
+    this.knowledgeService,
+    this.callerFolderId,
+    this.sessionTitleResolver,
+    this.onInspectKnowledgeCard,
+    this.onJumpToAnchor,
+    this.onSaveEntryToKb,
+    this.onArchiveKnowledgeCard,
   });
 
   final SkyIslandsStageController stageController;
@@ -190,11 +246,45 @@ final class SkyIslandsDeckOverlay extends StatelessWidget {
   final VoidCallback? onCrystallizeToKb;
   final bool crystallizingToKb;
   final VoidCallback? onCopyMarkdown;
+  final MobileKnowledgeService? knowledgeService;
+  final String? callerFolderId;
+  final String? Function(String nodeId, String sessionId)? sessionTitleResolver;
+  final ValueChanged<KnowledgeCard>? onInspectKnowledgeCard;
+  final ValueChanged<SourceAnchor>? onJumpToAnchor;
+  final Future<MobileKnowledgeMutationResult?> Function(
+    SingularityCollectedEntry entry,
+  )?
+  onSaveEntryToKb;
+  final Future<MobileKnowledgeMutationResult?> Function(KnowledgeCard card)?
+  onArchiveKnowledgeCard;
+
+  void _launchKnowledgeCard(KnowledgeCard card) {
+    final folder =
+        (knowledgeService != null &&
+            card.folderId != null &&
+            card.folderId!.trim().isNotEmpty)
+        ? knowledgeService!.getFolder(card.folderId!)
+        : null;
+    final firstAnchor = card.anchors.isNotEmpty ? card.anchors.first : null;
+    final sessionTitle = firstAnchor == null
+        ? null
+        : sessionTitleResolver?.call(firstAnchor.nodeId, firstAnchor.sessionId);
+    stageController.launchKnowledgeCard(
+      card,
+      folderName: folder?.name,
+      sessionTitle: sessionTitle,
+      closeDeck: true,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
+    final listenables = <Listenable>[
+      stageController,
+      ?knowledgeService,
+    ];
     return ListenableBuilder(
-      listenable: stageController,
+      listenable: Listenable.merge(listenables),
       builder: (context, _) {
         if (!stageController.deckOpen) {
           return const SizedBox.shrink();
@@ -248,6 +338,20 @@ final class SkyIslandsDeckOverlay extends StatelessWidget {
                 maxHeight: maxSheetHeight,
                 floatingCount: stageController.activeFloatingCount,
                 remainingEjectSlots: stageController.remainingEjectSlots,
+                activeTab: stageController.singularity.store.activeDeckTab,
+                onSelectTab: stageController.setDeckTab,
+                knowledgeService: knowledgeService,
+                callerFolderId: callerFolderId,
+                sessionTitleResolver: sessionTitleResolver,
+                onReorderEntry: stageController.reorderCollected,
+                onRemoveEntry: (entry) =>
+                    stageController.removeEntryKeepingDeckOpen(entry.id),
+                onRestoreEntry: stageController.restoreEntryKeepingDeckOpen,
+                onSaveEntryToKb: onSaveEntryToKb,
+                onLaunchKnowledgeCard: _launchKnowledgeCard,
+                onInspectKnowledgeCard: onInspectKnowledgeCard,
+                onJumpToAnchor: onJumpToAnchor,
+                onArchiveKnowledgeCard: onArchiveKnowledgeCard,
                 onEjectViaWhiteHole: (entry) => stageController
                     .launchViaWhiteHoleJet(entry, closeDeck: true),
                 onEjectAllViaWhiteHole:
