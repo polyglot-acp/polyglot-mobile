@@ -35,29 +35,6 @@ extension _ChatScreenTimeline on _ChatScreenState {
       isThoughtTranscriptEntryType(entry.type) ||
       entry.type == 'tool_call';
 
-  static List<_TranscriptRow> _buildRows(
-    List<HubRemoteTranscriptEntry> entries, {
-    bool isRoomMode = false,
-  }) {
-    final rows = <_TranscriptRow>[];
-    var inAssistantTurn = false;
-    for (final entry in entries) {
-      if (_isAssistantSideEntry(entry)) {
-        rows.add(
-          _TranscriptRow(
-            entry: entry,
-            showSpeakerHeader: !isRoomMode && !inAssistantTurn,
-          ),
-        );
-        inAssistantTurn = true;
-      } else {
-        inAssistantTurn = false;
-        rows.add(_TranscriptRow(entry: entry, showSpeakerHeader: false));
-      }
-    }
-    return rows;
-  }
-
   static bool _isGroupableIntermediateEntry(
     HubRemoteTranscriptEntry entry, {
     Set<String> pendingApprovalToolCallIds = const <String>{},
@@ -66,11 +43,10 @@ extension _ChatScreenTimeline on _ChatScreenState {
     final isIntermediate = entry.type == 'tool_call' || _isThoughtEntry(entry);
     if (!isIntermediate) return false;
     final normStatus = _normalizeToolStatus(entry.status);
-    if (entry.isStreaming ||
-        normStatus == 'inprogress' ||
-        normStatus == 'pending' ||
-        normStatus == 'needspermission' ||
-        normStatus == 'awaitingapproval') {
+    // Keep streaming / in-progress / pending intermediate entries inside ONE
+    // stable turn group slot from first step through completion; only pull out
+    // tool calls that are actively awaiting user approval.
+    if (normStatus == 'needspermission' || normStatus == 'awaitingapproval') {
       return false;
     }
     if (entry.type == 'tool_call') {
@@ -91,24 +67,21 @@ extension _ChatScreenTimeline on _ChatScreenState {
     return true;
   }
 
-  static List<_ChatTimelineItem> _buildTimelineItems({
-    required List<_TranscriptRow> mainlineRows,
+  static List<_ChatTimelineItem> _buildTimelineItemsRange({
+    required List<_TranscriptRow> rows,
     required Map<String, List<PdaSideBranch>> groupedBranches,
-    List<PdaChildCompletionNotice> childCompletions =
-        const <PdaChildCompletionNotice>[],
+    required List<PdaChildCompletionNotice> sortedCompletions,
+    int initialCompletionCursor = 0,
+    Set<String> initialAnchoredKeys = const <String>{},
     Set<String> pendingApprovalToolCallIds = const <String>{},
     Set<String> pendingApprovalNames = const <String>{},
     bool isRoomMode = false,
   }) {
     final items = <_ChatTimelineItem>[];
-    final anchoredKeys = <String>{};
+    final anchoredKeys = Set<String>.of(initialAnchoredKeys);
     final pendingGroup = <_TranscriptRow>[];
     final pendingRoomActions = <HubRemoteTranscriptEntry>[];
-    var completionCursor = 0;
-    final sortedCompletions = childCompletions.length <= 1
-        ? childCompletions
-        : (List<PdaChildCompletionNotice>.of(childCompletions)
-            ..sort((a, b) => a.completedAt.compareTo(b.completedAt)));
+    var completionCursor = initialCompletionCursor;
 
     void flushRoomActions() {
       if (pendingRoomActions.isEmpty) return;
@@ -124,12 +97,7 @@ extension _ChatScreenTimeline on _ChatScreenState {
 
     void flushGroup() {
       if (pendingGroup.isEmpty) return;
-      final thoughtCount = pendingGroup
-          .where((r) => _isThoughtEntry(r.entry))
-          .length;
-      final toolCount = pendingGroup.length - thoughtCount;
-      if (!isRoomMode &&
-          (toolCount >= 2 || pendingGroup.length >= 3 || thoughtCount >= 2)) {
+      if (!isRoomMode && pendingGroup.length >= 2) {
         items.add(
           _ActivityGroupTimelineItem(
             entries: List<HubRemoteTranscriptEntry>.unmodifiable(
@@ -164,7 +132,7 @@ extension _ChatScreenTimeline on _ChatScreenState {
       }
     }
 
-    for (final row in mainlineRows) {
+    for (final row in rows) {
       flushCompletionsUpTo(row.entry.timestamp);
       final anchored = groupedBranches[row.entry.id];
       final hasAnchoredBranches = anchored != null && anchored.isNotEmpty;

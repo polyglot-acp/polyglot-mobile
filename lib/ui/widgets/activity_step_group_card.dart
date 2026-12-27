@@ -11,6 +11,11 @@ final class ActivityStepGroupCard extends StatefulWidget {
     this.fallbackSpeakerLabel,
     this.onTapLink,
     this.onOpenSessionPortal,
+    this.isExpanded,
+    this.onExpandedChanged,
+    this.isStepExpanded,
+    this.onStepExpandedChanged,
+    this.onThoughtEngaged,
   });
 
   final List<HubRemoteTranscriptEntry> entries;
@@ -19,12 +24,39 @@ final class ActivityStepGroupCard extends StatefulWidget {
   final void Function(String url, String title)? onTapLink;
   final ValueChanged<PolyglotSessionPortalTarget>? onOpenSessionPortal;
 
+  /// Optional controlled expanded state lifted by a parent timeline container.
+  final bool? isExpanded;
+
+  /// Callback invoked when the user toggles the group header.
+  final ValueChanged<bool>? onExpandedChanged;
+
+  /// Optional controlled expanded state resolver for member steps.
+  final bool Function(HubRemoteTranscriptEntry entry)? isStepExpanded;
+
+  /// Optional controlled toggle handler for member steps.
+  final void Function(HubRemoteTranscriptEntry entry, bool expanded)?
+  onStepExpandedChanged;
+
+  /// Optional callback invoked when the user engages with a streaming thought
+  /// body inside this group.
+  final ValueChanged<HubRemoteTranscriptEntry>? onThoughtEngaged;
+
   @override
   State<ActivityStepGroupCard> createState() => _ActivityStepGroupCardState();
 }
 
 final class _ActivityStepGroupCardState extends State<ActivityStepGroupCard> {
   bool _expanded = false;
+
+  bool get _effectiveExpanded => widget.isExpanded ?? _expanded;
+
+  void _toggleExpanded() {
+    final next = !_effectiveExpanded;
+    widget.onExpandedChanged?.call(next);
+    if (widget.isExpanded == null) {
+      setState(() => _expanded = next);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -48,6 +80,9 @@ final class _ActivityStepGroupCardState extends State<ActivityStepGroupCard> {
         .length;
     final toolCount = entries.length - thoughtCount;
     final singlePresentation = entries.length == 1 ? presentations.first : null;
+    final isSingleSessionPortal =
+        singlePresentation != null &&
+        singlePresentation.category == PolyglotToolCategory.sessionPortal;
     final primaryPortal = resolveLatestMobileSessionPortal(
       context,
       presentations: presentations,
@@ -56,10 +91,12 @@ final class _ActivityStepGroupCardState extends State<ActivityStepGroupCard> {
     final summary = _buildSummary(
       entries: entries,
       singlePresentation: singlePresentation,
+      isSingleSessionPortal: isSingleSessionPortal,
       thoughtCount: thoughtCount,
       toolCount: toolCount,
       anyRunning: anyRunning,
     );
+    final isExpanded = _effectiveExpanded;
 
     final firstEntry = entries.isNotEmpty ? entries.first : null;
     final speakerLabel =
@@ -116,11 +153,11 @@ final class _ActivityStepGroupCardState extends State<ActivityStepGroupCard> {
               children: [
                 Semantics(
                   button: true,
-                  expanded: _expanded,
-                  label: '$summary, ${_expanded ? "expanded" : "collapsed"}',
+                  expanded: isExpanded,
+                  label: '$summary, ${isExpanded ? "expanded" : "collapsed"}',
                   child: InkWell(
                     borderRadius: BorderRadius.circular(10),
-                    onTap: () => setState(() => _expanded = !_expanded),
+                    onTap: _toggleExpanded,
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(minHeight: 44),
                       child: Padding(
@@ -149,6 +186,7 @@ final class _ActivityStepGroupCardState extends State<ActivityStepGroupCard> {
                                 if (singlePresentation != null) ...[
                                   PolyglotToolBadge(
                                     presentation: singlePresentation,
+                                    iconOnly: isSingleSessionPortal,
                                   ),
                                   const SizedBox(width: 6),
                                 ],
@@ -175,11 +213,14 @@ final class _ActivityStepGroupCardState extends State<ActivityStepGroupCard> {
                                     onOpenPortal: primaryPortal.onOpenPortal,
                                     compact: true,
                                     maxWidth: portalMaxWidth,
+                                    labelOverride: isSingleSessionPortal
+                                        ? 'Open'
+                                        : null,
                                   ),
                                 ],
                                 const SizedBox(width: 6),
                                 Icon(
-                                  _expanded
+                                  isExpanded
                                       ? Icons.keyboard_arrow_down_rounded
                                       : Icons.keyboard_arrow_right_rounded,
                                   size: 18,
@@ -193,7 +234,7 @@ final class _ActivityStepGroupCardState extends State<ActivityStepGroupCard> {
                     ),
                   ),
                 ),
-                if (_expanded)
+                if (isExpanded)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
                     child: Column(
@@ -207,6 +248,17 @@ final class _ActivityStepGroupCardState extends State<ActivityStepGroupCard> {
                             showSpeakerHeader: false,
                             onTapLink: widget.onTapLink,
                             onOpenSessionPortal: widget.onOpenSessionPortal,
+                            isExpanded: widget.isStepExpanded?.call(entry),
+                            onExpandedChanged:
+                                widget.onStepExpandedChanged == null
+                                ? null
+                                : (expanded) => widget.onStepExpandedChanged!(
+                                    entry,
+                                    expanded,
+                                  ),
+                            onThoughtEngaged: widget.onThoughtEngaged == null
+                                ? null
+                                : () => widget.onThoughtEngaged!(entry),
                           ),
                       ],
                     ),
@@ -222,6 +274,7 @@ final class _ActivityStepGroupCardState extends State<ActivityStepGroupCard> {
   String _buildSummary({
     required List<HubRemoteTranscriptEntry> entries,
     required PolyglotToolPresentation? singlePresentation,
+    required bool isSingleSessionPortal,
     required int thoughtCount,
     required int toolCount,
     required bool anyRunning,
@@ -232,7 +285,9 @@ final class _ActivityStepGroupCardState extends State<ActivityStepGroupCard> {
         return only.isStreaming ? 'Thinking…' : 'Thought';
       }
       if (singlePresentation != null) {
-        return singlePresentation.headerLine;
+        return isSingleSessionPortal
+            ? singlePresentation.compactHeaderLine
+            : singlePresentation.headerLine;
       }
       return formatToolStepLabel(only.title ?? '', kind: only.kind);
     }

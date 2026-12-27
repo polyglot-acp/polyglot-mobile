@@ -17,6 +17,7 @@ import '../state/pda_voice_audio_bridge.dart';
 import '../state/pda_voice_models.dart';
 import '../state/pda_voice_stt.dart';
 import '../state/quoted_prompt_parser.dart';
+import 'chat_timeline_stability.dart';
 import 'knowledge/chat_knowledge_ui_controller.dart';
 import 'knowledge/knowledge_card_pill.dart';
 import 'knowledge/knowledge_card_sheet.dart';
@@ -62,6 +63,7 @@ part 'chat_screen_room_peek.dart';
 part 'chat_screen_timeline.dart';
 part 'chat_screen_voice.dart';
 part 'chat_screen_workspace.dart';
+part 'chat_timeline_incremental_builder.dart';
 
 /// Full-screen Aerospace streaming session screen for Polyglot PDA.
 final class ChatScreen extends StatefulWidget {
@@ -92,7 +94,11 @@ final class ChatScreen extends StatefulWidget {
 final class _ChatScreenState extends State<ChatScreen>
     with TickerProviderStateMixin {
   final TextEditingController _composerController = TextEditingController();
-  final ScrollController _scrollController = ScrollController();
+  late final AnchoredReverseScrollController _scrollController;
+  final ChatTimelineExpansionController _expansionController =
+      ChatTimelineExpansionController();
+  final IncrementalTimelineBuilder _timelineBuilder =
+      IncrementalTimelineBuilder();
   final FocusNode _composerFocusNode = FocusNode();
   final GlobalKey _stackKey = GlobalKey();
   final GlobalKey<SkyIslandSoloComposerState> _composerKey = GlobalKey();
@@ -208,6 +214,8 @@ final class _ChatScreenState extends State<ChatScreen>
     if (initialQuote.isNotEmpty) {
       _quotedSnippet = initialQuote;
     }
+    _scrollController = _createAnchoredScrollController();
+    _expansionController.addListener(_onExpansionStateChanged);
     _chatListenable = _createChatListenable();
     _overlayRecedeListenable = Listenable.merge(<Listenable>[
       _settingsOpenNotifier,
@@ -239,6 +247,8 @@ final class _ChatScreenState extends State<ChatScreen>
   }
 
   void _onVoiceStoreChanged() => _voiceStoreEpoch++;
+
+  void _onExpansionStateChanged() => _scrollController.onUserExpansionChanged();
 
   void _onRoomWhisperRetractTick() {
     if (!mounted) return;
@@ -275,6 +285,9 @@ final class _ChatScreenState extends State<ChatScreen>
       );
       _cachedTimelineKey = null;
       _cachedTimelineViewport = null;
+      _timelineBuilder.reset();
+      _expansionController.reset(notify: false);
+      _scrollController.resetAnchor();
       _resetRoomWhisperPeek(immediate: true);
       _voiceGestureSeq++;
       _voicePointerDown = false;
@@ -365,8 +378,10 @@ final class _ChatScreenState extends State<ChatScreen>
     _composerController.removeListener(_onComposerChanged);
     _composerFocusNode.removeListener(_onFocusChanged);
     _scrollController.removeListener(_onScroll);
+    _expansionController.removeListener(_onExpansionStateChanged);
     _disposeWorkspaceController();
     _disposeKnowledgeUi();
+    _expansionController.dispose();
     _settingsOpenNotifier.dispose();
     _fleetDrawerOpenNotifier.dispose();
     _arcRecedeCanvas.dispose();
@@ -540,39 +555,19 @@ final class _ChatScreenState extends State<ChatScreen>
         );
         if (_cachedTimelineKey != timelineSnapshotKey ||
             _cachedTimelineViewport == null) {
-          final rawMainlineEntries = filterEntriesForBranch(
-            allEntries,
-            activeBranchId: null,
-          );
-          final computedMainline = rawMainlineEntries
-              .where((e) {
-                if (!showChainOfThought &&
-                    _ChatScreenTimeline._isThoughtEntry(e)) {
-                  return false;
-                }
-                if (isRoomMode &&
-                    !_ChatScreenTimeline._shouldDisplayEntryInRoomMode(
-                      e,
-                      pendingApprovalToolCallIds: pendingApprovalToolCallIds,
-                      pendingApprovalNames: pendingApprovalNames,
-                    )) {
-                  return false;
-                }
-                return true;
-              })
-              .toList(growable: false);
-          final rows = _ChatScreenTimeline._buildRows(
-            computedMainline,
-            isRoomMode: isRoomMode,
-          );
-          final computedItems = _ChatScreenTimeline._buildTimelineItems(
-            mainlineRows: rows,
+          final buildResult = _timelineBuilder.build(
+            allEntries: allEntries,
+            sideBranches: sideBranches,
             groupedBranches: groupedBranches,
             childCompletions: runtimeState.childCompletions,
             pendingApprovalToolCallIds: pendingApprovalToolCallIds,
             pendingApprovalNames: pendingApprovalNames,
             isRoomMode: isRoomMode,
+            showChainOfThought: showChainOfThought,
           );
+          final rawMainlineEntries = buildResult.rawMainlineEntries;
+          final computedMainline = buildResult.mainlineEntries;
+          final computedItems = buildResult._timelineItems;
           ChatScreen.debugTimelineBuildCount++;
           _cachedTimelineKey = timelineSnapshotKey;
           _cachedMainlineEntries = computedMainline;
@@ -584,6 +579,7 @@ final class _ChatScreenState extends State<ChatScreen>
             rawMainlineEntries: rawMainlineEntries,
             mainlineEntries: computedMainline,
             timelineItems: computedItems,
+            timelineResult: buildResult,
             pendingApprovalToolCallIds: pendingApprovalToolCallIds,
             pendingApprovalNames: pendingApprovalNames,
             replyBranch: replyBranch,

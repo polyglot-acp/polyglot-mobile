@@ -9,6 +9,7 @@ import '../../state/pda_attachments.dart';
 import '../../state/pda_controller.dart';
 import '../../state/pda_voice_models.dart';
 import '../../state/quoted_prompt_parser.dart';
+import '../chat_timeline_stability.dart';
 import 'aerospace_controls.dart';
 import 'assistant_markdown_blocks.dart';
 import 'polyglot_session_portal.dart';
@@ -17,6 +18,7 @@ import 'room_style.dart';
 import 'voice_message_bubble.dart';
 
 part 'activity_step_group_card.dart';
+part 'transcript_entry_card_blocks.dart';
 
 /// Aerospace mobile transcript entry renderer for [HubRemoteTranscriptEntry].
 final class TranscriptEntryCard extends StatefulWidget {
@@ -38,6 +40,9 @@ final class TranscriptEntryCard extends StatefulWidget {
     this.onToggleVoicePin,
     this.onTapLink,
     this.onOpenSessionPortal,
+    this.isExpanded,
+    this.onExpandedChanged,
+    this.onThoughtEngaged,
   });
 
   final HubRemoteTranscriptEntry entry;
@@ -79,6 +84,18 @@ final class TranscriptEntryCard extends StatefulWidget {
   /// chip. When omitted, defaults to navigating via the enclosing [ChatScreen].
   final ValueChanged<PolyglotSessionPortalTarget>? onOpenSessionPortal;
 
+  /// Optional controlled expanded state lifted by a parent timeline container.
+  /// When omitted, falls back to an enclosing [ChatTimelineExpansionScope] if
+  /// present, or local widget state for isolated tests.
+  final bool? isExpanded;
+
+  /// Callback invoked when the user toggles expansion on a thought or tool row.
+  final ValueChanged<bool>? onExpandedChanged;
+
+  /// Callback invoked when the user engages with an expanded streaming thought
+  /// body so settlement does not auto-collapse it.
+  final VoidCallback? onThoughtEngaged;
+
   @override
   State<TranscriptEntryCard> createState() => _TranscriptEntryCardState();
 }
@@ -86,9 +103,57 @@ final class TranscriptEntryCard extends StatefulWidget {
 final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
   bool _expanded = false;
   bool _userToggledThought = false;
+  ChatTimelineExpansionController? _scopeController;
+  bool? _lastObservedScopeExpanded;
 
   bool get _isThoughtEntry =>
       widget.entry.type == 'thought' || widget.entry.type == 'agent_thought';
+
+  bool get _usesScopeController =>
+      widget.isExpanded == null && _scopeController != null;
+
+  bool get _effectiveExpanded {
+    final controlled = widget.isExpanded;
+    if (controlled != null) return controlled;
+    final scope = _scopeController;
+    if (scope != null) return scope.isStepExpanded(widget.entry);
+    return _expanded;
+  }
+
+  void _onScopeExpansionChanged() {
+    if (!mounted || !_usesScopeController) return;
+    final next = _scopeController!.isStepExpanded(widget.entry);
+    if (next != _lastObservedScopeExpanded) {
+      _lastObservedScopeExpanded = next;
+      setState(() {});
+    }
+  }
+
+  void _toggleExpanded() {
+    final next = !_effectiveExpanded;
+    if (widget.onExpandedChanged != null) {
+      widget.onExpandedChanged!(next);
+    } else if (_usesScopeController) {
+      _scopeController!.setStepExpanded(widget.entry, next);
+    }
+    if (widget.isExpanded == null && _scopeController == null) {
+      setState(() {
+        if (_isThoughtEntry) _userToggledThought = true;
+        _expanded = next;
+      });
+    }
+  }
+
+  void _handleThoughtEngaged() {
+    if (!_isThoughtEntry) return;
+    if (widget.onThoughtEngaged != null) {
+      widget.onThoughtEngaged!();
+    } else if (_usesScopeController) {
+      _scopeController!.pinThoughtOnEngagement(widget.entry.id);
+    } else {
+      _userToggledThought = true;
+    }
+  }
 
   @override
   void initState() {
@@ -101,20 +166,54 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final nextScope = widget.isExpanded == null
+        ? ChatTimelineExpansionScope.maybeOf(context)
+        : null;
+    if (!identical(nextScope, _scopeController)) {
+      _scopeController?.removeListener(_onScopeExpansionChanged);
+      _scopeController = nextScope;
+      _scopeController?.addListener(_onScopeExpansionChanged);
+    }
+    _lastObservedScopeExpanded = _usesScopeController
+        ? _scopeController!.isStepExpanded(widget.entry)
+        : null;
+  }
+
+  @override
   void didUpdateWidget(covariant TranscriptEntryCard oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (_isThoughtEntry) {
+    if (widget.isExpanded != null && _scopeController != null) {
+      _scopeController?.removeListener(_onScopeExpansionChanged);
+      _scopeController = null;
+      _lastObservedScopeExpanded = null;
+    } else if (_usesScopeController) {
+      _lastObservedScopeExpanded = _scopeController!.isStepExpanded(
+        widget.entry,
+      );
+    }
+    if (widget.isExpanded == null &&
+        _scopeController == null &&
+        _isThoughtEntry) {
       if (oldWidget.entry.isStreaming && !widget.entry.isStreaming) {
-        // Auto-collapse once settled so completed Studio reasoning collapses
-        // cleanly into its compact 1-line pill.
-        _expanded = false;
-        _userToggledThought = false;
+        // Auto-collapse once settled ONLY if the user has not tapped/engaged
+        // with this thought; never slam shut user-pinned thoughts.
+        if (!_userToggledThought) {
+          _expanded = false;
+        }
       } else if (!oldWidget.entry.isStreaming &&
           widget.entry.isStreaming &&
           !_userToggledThought) {
         _expanded = true;
       }
     }
+  }
+
+  @override
+  void dispose() {
+    _scopeController?.removeListener(_onScopeExpansionChanged);
+    super.dispose();
   }
 
   Widget _buildTurnHeader(
@@ -492,6 +591,7 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
         : colors.accentSecondary;
     final labelColor = colors.textMuted;
 
+    final isExpanded = _effectiveExpanded;
     return Padding(
       padding: EdgeInsets.symmetric(vertical: widget.compact ? 2 : 3),
       child: Column(
@@ -500,17 +600,12 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
           if (widget.showSpeakerHeader) _buildTurnHeader(context, entry),
           Semantics(
             button: hasBody,
-            expanded: _expanded,
+            expanded: isExpanded,
             label: entry.isStreaming ? 'Thinking' : 'Thought',
             child: InkWell(
               key: ValueKey<String>('thought-pill-${entry.id}'),
               borderRadius: BorderRadius.circular(999),
-              onTap: hasBody
-                  ? () => setState(() {
-                      _userToggledThought = true;
-                      _expanded = !_expanded;
-                    })
-                  : null,
+              onTap: hasBody ? _toggleExpanded : null,
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
                 decoration: BoxDecoration(
@@ -534,7 +629,7 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
                         size: 10.5,
                       ),
                     ),
-                    if (!_expanded && singleLinePreview.isNotEmpty) ...[
+                    if (!isExpanded && singleLinePreview.isNotEmpty) ...[
                       const SizedBox(width: 6),
                       Flexible(
                         child: Text(
@@ -548,7 +643,7 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
                     if (hasBody) ...[
                       const SizedBox(width: 4),
                       Icon(
-                        _expanded
+                        isExpanded
                             ? Icons.keyboard_arrow_down_rounded
                             : Icons.keyboard_arrow_right_rounded,
                         size: 15,
@@ -560,24 +655,28 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
               ),
             ),
           ),
-          if (_expanded && hasBody)
-            Container(
-              key: ValueKey<String>('thought-body-${entry.id}'),
-              margin: const EdgeInsets.only(left: 5, top: 4, bottom: 5),
-              padding: const EdgeInsets.only(left: 11, top: 2, bottom: 2),
-              decoration: BoxDecoration(
-                border: Border(
-                  left: BorderSide(
-                    color: colors.accentSecondary.withValues(alpha: 0.65),
-                    width: 2,
+          if (isExpanded && hasBody)
+            Listener(
+              behavior: HitTestBehavior.translucent,
+              onPointerDown: (_) => _handleThoughtEngaged(),
+              child: Container(
+                key: ValueKey<String>('thought-body-${entry.id}'),
+                margin: const EdgeInsets.only(left: 5, top: 4, bottom: 5),
+                padding: const EdgeInsets.only(left: 11, top: 2, bottom: 2),
+                decoration: BoxDecoration(
+                  border: Border(
+                    left: BorderSide(
+                      color: colors.accentSecondary.withValues(alpha: 0.65),
+                      width: 2,
+                    ),
                   ),
                 ),
-              ),
-              child: PolyglotSimpleMarkdown(
-                data: entry.text,
-                isStreaming: entry.isStreaming,
-                onTapLink: widget.onTapLink,
-                baseTextStyle: PolyglotTypography.body(colors.textSecondary, size: 12.5),
+                child: PolyglotSimpleMarkdown(
+                  data: entry.text,
+                  isStreaming: entry.isStreaming,
+                  onTapLink: widget.onTapLink,
+                  baseTextStyle: PolyglotTypography.body(colors.textSecondary, size: 12.5),
+                ),
               ),
             ),
         ],
@@ -596,8 +695,13 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
         : isRunning
         ? colors.accentPrimary
         : colors.statusOk;
+    final isSessionPortal =
+        presentation != null &&
+        presentation.category == PolyglotToolCategory.sessionPortal;
     final label = presentation != null
-        ? presentation.headerLine
+        ? (isSessionPortal
+              ? presentation.compactHeaderLine
+              : presentation.headerLine)
         : formatToolStepLabel(entry.title ?? '', kind: entry.kind);
     final portalCallback = presentation != null
         ? resolveMobileSessionPortalCallback(
@@ -610,8 +714,17 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
         presentation != null &&
         presentation.category == PolyglotToolCategory.uiControl &&
         !isSemanticError;
-    final hasCommand =
-        entry.command != null && entry.command!.trim().isNotEmpty;
+    final trimmedCommand = entry.command?.trim() ?? '';
+    final trimmedTitle = entry.title?.trim() ?? '';
+    final isExecuteTitleFallback =
+        presentation == null &&
+        trimmedCommand.isEmpty &&
+        (entry.kind?.trim().toLowerCase() == 'execute') &&
+        trimmedTitle.isNotEmpty;
+    final effectiveCommand = trimmedCommand.isNotEmpty
+        ? trimmedCommand
+        : (isExecuteTitleFallback ? trimmedTitle : '');
+    final hasCommand = effectiveCommand.isNotEmpty;
     final hasVisibleOutput =
         !suppressRedundantOutput &&
         entry.output != null &&
@@ -625,6 +738,7 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
             (presentation.hasNavigablePortal && portalCallback != null));
     final hasDetails =
         showSummaryCard || hasCommand || hasVisibleOutput || hasDiffContent;
+    final isExpanded = _effectiveExpanded;
 
     return Padding(
       padding: EdgeInsets.symmetric(vertical: widget.compact ? 2 : 3),
@@ -636,9 +750,7 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
           InkWell(
             key: ValueKey<String>('tool-entry-row-${entry.id}'),
             borderRadius: BorderRadius.circular(7),
-            onTap: hasDetails
-                ? () => setState(() => _expanded = !_expanded)
-                : null,
+            onTap: hasDetails ? _toggleExpanded : null,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
               child: LayoutBuilder(
@@ -662,7 +774,10 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
                       ),
                       const SizedBox(width: 8),
                       if (presentation != null) ...[
-                        PolyglotToolBadge(presentation: presentation),
+                        PolyglotToolBadge(
+                          presentation: presentation,
+                          iconOnly: isSessionPortal,
+                        ),
                         const SizedBox(width: 6),
                       ],
                       Expanded(
@@ -687,6 +802,7 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
                           onOpenPortal: portalCallback,
                           compact: true,
                           maxWidth: portalMaxWidth,
+                          labelOverride: isSessionPortal ? 'Open' : null,
                         ),
                       ],
                       if (entry.diffFiles.isNotEmpty) ...[
@@ -699,7 +815,7 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
                       if (hasDetails) ...[
                         const SizedBox(width: 4),
                         Icon(
-                          _expanded
+                          isExpanded
                               ? Icons.keyboard_arrow_down_rounded
                               : Icons.keyboard_arrow_right_rounded,
                           size: 16,
@@ -712,7 +828,7 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
               ),
             ),
           ),
-          if (_expanded && hasDetails)
+          if (isExpanded && hasDetails)
             Container(
               margin: const EdgeInsets.only(left: 5, top: 3, bottom: 6),
               padding: const EdgeInsets.only(left: 11, top: 2, bottom: 2),
@@ -737,9 +853,9 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
                         onOpenPortal: portalCallback,
                       ),
                     ),
-                  if (entry.command != null &&
-                      entry.command!.trim().isNotEmpty)
+                  if (hasCommand)
                     Container(
+                      key: ValueKey<String>('tool-command-preview-${entry.id}'),
                       width: double.infinity,
                       margin: const EdgeInsets.only(bottom: 8),
                       padding: const EdgeInsets.all(8),
@@ -750,7 +866,7 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
                         borderRadius: BorderRadius.circular(7),
                       ),
                       child: SelectableText(
-                        entry.command!.trim(),
+                        effectiveCommand,
                         style: PolyglotTypography.mono(
                           colors.textPrimary,
                           size: 11.5,
@@ -841,150 +957,6 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
               ),
             ),
         ],
-      ),
-    );
-  }
-
-  Widget _buildShellCard(BuildContext context, HubRemoteTranscriptEntry entry) {
-    final colors = context.colors;
-    final exitCode = entry.exitCode;
-    final failed = exitCode != null && exitCode != 0;
-    final isLocalOnly = !entry.sharedWithAgent;
-    final modeAccent = isLocalOnly
-        ? colors.accentSecondary
-        : colors.accentPrimary;
-    final modePrefix = isLocalOnly ? '!!' : '!';
-    final visibilityLabel = isLocalOnly
-        ? 'Local only'
-        : (entry.contextDelivered ? 'Shared' : 'Queued');
-    final combinedOutput = <String>[
-      if (entry.stdout.isNotEmpty) entry.stdout,
-      if (entry.stderr.isNotEmpty) entry.stderr,
-    ].join('\n');
-
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
-      child: Container(
-        key: ValueKey<String>('shell-card-${entry.id}'),
-        decoration: BoxDecoration(
-          color: PolyglotTypography.codeBlockCanvas(isDark: context.isDark),
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(
-            color: failed
-                ? colors.statusDanger
-                : modeAccent.withValues(alpha: 0.38),
-          ),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-              decoration: BoxDecoration(
-                color: Color.alphaBlend(
-                  modeAccent.withValues(alpha: context.isDark ? 0.08 : 0.06),
-                  PolyglotTypography.codeBlockHeader(isDark: context.isDark),
-                ),
-                borderRadius: const BorderRadius.vertical(top: Radius.circular(9)),
-              ),
-              child: Row(
-                children: [
-                  Icon(
-                    isLocalOnly ? Icons.visibility_off_outlined : Icons.terminal_rounded,
-                    size: 13.5,
-                    color: failed ? colors.statusDanger : modeAccent,
-                  ),
-                  const SizedBox(width: 6),
-                  StatusDot(
-                    color: entry.isRunning
-                        ? modeAccent
-                        : failed
-                        ? colors.statusDanger
-                        : colors.statusOk,
-                    size: 5.5,
-                    pulsing: entry.isRunning,
-                  ),
-                  const SizedBox(width: 7),
-                  Expanded(
-                    child: Text(
-                      '$modePrefix \$ ${entry.command ?? entry.text}',
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: PolyglotTypography.mono(
-                        colors.textPrimary,
-                        size: 12,
-                        weight: FontWeight.w500,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Container(
-                    key: ValueKey<String>('shell-visibility-${entry.id}'),
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: modeAccent.withValues(alpha: context.isDark ? 0.16 : 0.11),
-                      borderRadius: BorderRadius.circular(5),
-                      border: Border.all(color: modeAccent.withValues(alpha: 0.35)),
-                    ),
-                    child: Text(
-                      visibilityLabel,
-                      style: PolyglotTypography.monoBadge(modeAccent, size: 9.5, weight: FontWeight.w600),
-                    ),
-                  ),
-                  if (exitCode != null) ...[
-                    const SizedBox(width: 6),
-                    KbdBadge(label: 'exit $exitCode', highlight: failed),
-                  ],
-                ],
-              ),
-            ),
-            if (combinedOutput.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.all(10),
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 240),
-                  child: SingleChildScrollView(
-                    child: AnsiText(data: combinedOutput, fontSize: 11.5),
-                  ),
-                ),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildSystemBanner(
-    BuildContext context,
-    HubRemoteTranscriptEntry entry,
-  ) {
-    final colors = context.colors;
-    final isError = entry.type == 'error';
-    final message = entry.text.trim().isNotEmpty
-        ? entry.text.trim()
-        : switch (entry.type) {
-            'compaction' => 'Context compaction (${entry.status ?? 'completed'})',
-            'provider_handoff' =>
-              'Switched provider${entry.modelLabel != null ? ' · ${entry.modelLabel}' : ''}',
-            _ => entry.type,
-          };
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
-      child: Container(
-        width: double.infinity,
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        decoration: BoxDecoration(
-          color: isError ? colors.statusDanger.withValues(alpha: 0.12) : colors.bgSubtle,
-          borderRadius: BorderRadius.circular(9),
-          border: Border.all(color: isError ? colors.statusDanger : colors.borderSubtle),
-        ),
-        child: Text(
-          message,
-          style: PolyglotTypography.uiLabel(
-            isError ? colors.statusDanger : colors.textSecondary,
-            size: 12,
-          ),
-        ),
       ),
     );
   }
