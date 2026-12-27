@@ -597,7 +597,7 @@ final class LocalSessionStore {
                   ? cur[targetField]! as String
                   : '';
               cur[targetField] = '$prev$delta';
-              if (cur['type'] == 'tool_call') {
+              if (cur['type'] == 'tool_call' && targetField != 'output') {
                 final prevOutput = cur['output'] is String
                     ? cur['output']! as String
                     : '';

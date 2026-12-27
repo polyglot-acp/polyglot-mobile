@@ -12,15 +12,12 @@ enum CrossSessionJumpKind {
   /// Jump triggered from a Session MCP portal chip, Fleet Drawer, or child
   /// completion portal (`↗`).
   sessionPortal,
-
-  /// Jump triggered from an inline `@session:<id>` reference.
-  sessionReference,
 }
 
 /// Saved origin coordinate pushed onto [KnowledgeJumpReturnStack] whenever the
 /// user teleports across sessions (or to an earlier anchor in the same
-/// session) via a KB `SourceAnchor`, a Session MCP portal, or an `@session`
-/// reference (`ADR 0016 Stage 2` + universal cross-session return stack).
+/// session) via a KB `SourceAnchor` or a Session MCP portal (`ADR 0016 Stage 2`
+/// + universal cross-session return stack).
 @immutable
 final class KnowledgeJumpOrigin {
   const KnowledgeJumpOrigin({
@@ -41,15 +38,6 @@ final class KnowledgeJumpOrigin {
   final int? jumpToken;
   final CrossSessionJumpKind sourceKind;
 
-  /// Canonical cross-session source node identifier.
-  String get sourceNodeId => nodeId;
-
-  /// Canonical cross-session source session identifier.
-  String get sourceSessionId => sessionId;
-
-  /// Canonical cross-session source session title.
-  String get sourceTitle => sessionTitle;
-
   String get displayLabel {
     final cleanTitle = sessionTitle.trim();
     if (cleanTitle.isEmpty) return 'Origin';
@@ -57,15 +45,8 @@ final class KnowledgeJumpOrigin {
   }
 }
 
-/// Universal cross-session return frame alias for [KnowledgeJumpOrigin].
-typedef CrossSessionJumpFrame = KnowledgeJumpOrigin;
-
-/// Universal cross-session LIFO return stack alias for
-/// [KnowledgeJumpReturnStack].
-typedef CrossSessionReturnStack = KnowledgeJumpReturnStack;
-
 /// Bounded LIFO return stack powering the 1-tap return pill across KB
-/// `SourceAnchor` jumps, Session MCP portals, and `@session` references.
+/// `SourceAnchor` jumps and Session MCP portals.
 final class KnowledgeJumpReturnStack extends ChangeNotifier {
   static const int maxDepth = 16;
 
@@ -76,8 +57,6 @@ final class KnowledgeJumpReturnStack extends ChangeNotifier {
   int get length => _entries.length;
   bool get isEmpty => _entries.isEmpty;
   KnowledgeJumpOrigin? get peek => _entries.isEmpty ? null : _entries.last;
-  List<KnowledgeJumpOrigin> get frames =>
-      List<KnowledgeJumpOrigin>.unmodifiable(_entries);
 
   /// Allocates a stack-scoped monotonic token for cross-session hops so
   /// multi-hop chains (`A -> B -> C`) never collide on token IDs.

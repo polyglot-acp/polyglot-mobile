@@ -838,7 +838,8 @@ void main() {
         );
 
         mirror = store.mirrorFor('android-local', 's-norm')!;
-        expect(mirror.entries[1].command, 'flutter test');
+        // Title-only execute entries keep command null until real rawInput/terminal arrives.
+        expect(mirror.entries[1].command, isNull);
 
         store.handleSessionDelta(
           HubEnvelope(
@@ -916,6 +917,67 @@ void main() {
         mirror = store.mirrorFor('android-local', 's-norm')!;
         expect(mirror.entries[2].command, 'dart analyze');
         expect(mirror.entries[2].output, 'Analyzing...\nNo issues found!');
+
+        // 4. Two-phase AGY MCP invocation (placeholder kind='execute' + title='Running tool'
+        //    patched to call_mcp_tool / server-qualified polyglot_app__polyglot_read_session)
+        //    must NEVER synthesize or retain a bogus command string.
+        store.handleSessionDelta(
+          HubEnvelope(
+            type: HubMessageType.sessionDelta,
+            nodeId: 'android-local',
+            payload: <String, Object?>{
+              'nodeId': 'android-local',
+              'sessionId': 's-norm',
+              'seq': 5,
+              'ops': <Object?>[
+                <String, Object?>{
+                  'op': 'entry_append',
+                  'entry': <String, Object?>{
+                    'id': 'tc-mcp-two-phase',
+                    'type': 'tool_call',
+                    'toolCallId': 'call-mcp-1',
+                    'kind': 'execute',
+                    'title': 'Running tool',
+                    'status': 'in_progress',
+                    'timestamp': '2026-12-27T10:00:10Z',
+                  },
+                },
+                <String, Object?>{
+                  'op': 'tool_call_patch',
+                  'toolCallId': 'call-mcp-1',
+                  'title': 'call_mcp_tool',
+                  'status': 'completed',
+                  'rawInput': <String, Object?>{
+                    'ServerName': 'polyglot_app',
+                    'ToolName': 'polyglot_read_session',
+                    'Arguments': <String, Object?>{'id': 'sess-99', 'command': 'ignored'},
+                  },
+                  'output': '{"ok":true,"session":{"id":"sess-99","title":"Target"}}',
+                },
+                <String, Object?>{
+                  'op': 'entry_append',
+                  'entry': <String, Object?>{
+                    'id': 'tc-mcp-qualified',
+                    'type': 'tool_call',
+                    'toolCallId': 'call-mcp-2',
+                    'kind': 'execute',
+                    'title': 'polyglot_app__polyglot_read_session',
+                    'status': 'completed',
+                    'rawInput': <String, Object?>{
+                      'toolName': 'polyglot_read_session',
+                      'command': 'should_not_extract',
+                    },
+                    'timestamp': '2026-12-27T10:00:11Z',
+                  },
+                },
+              ],
+            },
+          ),
+        );
+
+        mirror = store.mirrorFor('android-local', 's-norm')!;
+        expect(mirror.entries[3].command, isNull);
+        expect(mirror.entries[4].command, isNull);
       },
     );
   });

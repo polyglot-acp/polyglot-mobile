@@ -91,18 +91,6 @@ abstract interface class PdaMcpDelegate {
     bool bypassPermissions = false,
   });
 
-  Future<({HubRemoteSession session, bool dispatched})>
-  createSessionWithResult({
-    required String nodeId,
-    String? agentId,
-    String? projectId,
-    String? workspacePath,
-    String? title,
-    String? initialPrompt,
-    String? reasoningEffort,
-    bool bypassPermissions = false,
-  });
-
   Future<void> deleteLocalSession(String sessionId);
 
   Future<void> updateLocalSessionMetadata({

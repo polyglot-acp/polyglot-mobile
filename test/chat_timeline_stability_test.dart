@@ -911,6 +911,165 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+
+    testWidgets(
+      'R1: collapsing a group with an expanded inner step at bottom preserves auto-follow, and returning to bottom resumes auto-follow even when an earlier card stays expanded',
+      (tester) async {
+        useNarrowPhoneViewport(tester);
+        final controller = await _makeController(
+          uiMode: PdaSettings.uiModeStudio,
+        );
+        addTearDown(controller.dispose);
+
+        const sid = 'sess-r1-autofollow';
+        final entries = <Map<String, Object?>>[
+          wireUserEntry(id: 'u-early', text: 'Earlier turn'),
+          _thoughtWire(
+            id: 'th-early',
+            text: 'Earlier thought left expanded',
+          ),
+          wireToolCallEntry(
+            id: 'tc-early',
+            title: 'echo early',
+            kind: 'execute',
+            status: 'completed',
+            output: 'early output',
+          ),
+          for (var i = 1; i <= 10; i++) ...[
+            wireUserEntry(id: 'u-fill-$i', text: 'Filler #$i'),
+            wireAssistantEntry(
+              id: 'a-fill-$i',
+              text: 'Filler assistant message #$i with multiple lines of prose.',
+            ),
+          ],
+          wireUserEntry(id: 'u-live', text: 'Live streaming turn'),
+          _thoughtWire(
+            id: 'th-live',
+            text: 'Live thought inside group',
+            isStreaming: true,
+          ),
+          wireToolCallEntry(
+            id: 'tc-live',
+            title: 'flutter test',
+            kind: 'execute',
+            status: 'in_progress',
+            output: 'running…',
+          ),
+          wireAssistantEntry(
+            id: 'a-live',
+            text: 'Streaming answer line 1.',
+            isStreaming: true,
+          ),
+        ];
+
+        controller.mirrorStore.handleSessionSnapshot(
+          wireSnapshotEnvelope(
+            nodeId: kLocalPhoneNodeId,
+            sessionId: sid,
+            seq: 1,
+            title: 'R1 Auto-Follow Guard',
+            status: 'running',
+            entries: entries,
+          ),
+        );
+
+        await tester.pumpWidget(
+          _wrapNarrowApp(
+            ChatScreen(
+              controller: controller,
+              nodeId: kLocalPhoneNodeId,
+              sessionId: sid,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final scrollable = tester.state<ScrollableState>(
+          find.byType(Scrollable).first,
+        );
+
+        // Case 1: Expand bottom group -> expand inner tool step -> collapse outer group at pixels == 0.
+        // Inner step ID stays recorded in expandedStepIds, yet collapsing the group MUST NOT lock
+        // the viewport out of bottom auto-follow!
+        final liveGroup = find.byKey(
+          const ValueKey<String>('activity-group-th-live'),
+        );
+        expect(liveGroup, findsOneWidget);
+        await tester.tap(liveGroup);
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('tool-entry-row-tc-live')),
+        );
+        await tester.pumpAndSettle();
+        // Collapse outer group while still at bottom.
+        await tester.tap(
+          find.descendant(
+            of: liveGroup,
+            matching: find.byIcon(Icons.keyboard_arrow_down_rounded),
+          ).first,
+        );
+        await tester.pumpAndSettle();
+        expect(scrollable.position.pixels, closeTo(0.0, 1.0));
+
+        var seq = 2;
+        controller.mirrorStore.handleSessionDelta(
+          wireDeltaEnvelope(
+            nodeId: kLocalPhoneNodeId,
+            sessionId: sid,
+            seq: seq++,
+            ops: <Map<String, Object?>>[
+              <String, Object?>{
+                'op': 'text_append',
+                'entryId': 'a-live',
+                'delta':
+                    '\n\nNew streaming lines after collapsing group must auto-follow at bottom.',
+                'isStreaming': true,
+              },
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(scrollable.position.pixels, closeTo(0.0, 1.0));
+
+        // Case 2: Scroll up to history, expand an earlier group, then scroll manually
+        // back to pixels == 0. Subsequent bottom streaming MUST auto-follow at pixels == 0!
+        scrollable.position.jumpTo(scrollable.position.maxScrollExtent);
+        await tester.pumpAndSettle();
+        final earlyGroup = find.byKey(
+          const ValueKey<String>('activity-group-th-early'),
+        );
+        expect(earlyGroup, findsOneWidget);
+        await tester.tap(earlyGroup);
+        await tester.pumpAndSettle();
+
+        // Manually scroll back to bottom (pixels == 0) via drag/jump + idle settle.
+        scrollable.position.jumpTo(0.0);
+        await tester.pumpAndSettle();
+        expect(scrollable.position.pixels, closeTo(0.0, 1.0));
+
+        for (var k = 1; k <= 3; k++) {
+          controller.mirrorStore.handleSessionDelta(
+            wireDeltaEnvelope(
+              nodeId: kLocalPhoneNodeId,
+              sessionId: sid,
+              seq: seq++,
+              ops: <Map<String, Object?>>[
+                <String, Object?>{
+                  'op': 'text_append',
+                  'entryId': 'a-live',
+                  'delta':
+                      '\n\nPost-return streaming paragraph $k that must stay pinned to bottom.',
+                  'isStreaming': k < 3,
+                },
+              ],
+            ),
+          );
+          await tester.pumpAndSettle();
+        }
+        expect(scrollable.position.pixels, closeTo(0.0, 1.0));
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 
   group('#8d · O(1) tail-only IncrementalTimelineBuilder over 1,500+ entries', () {
@@ -1112,6 +1271,116 @@ void main() {
           showChainOfThought: true,
         );
         expect(afterPrepend.toItemSummaries(), freshPrepend.toItemSummaries());
+      },
+    );
+
+    test(
+      'R3: active local_shell inside settled prefix is watched and invalidates prefix cache on mutation',
+      () {
+        final builder = IncrementalTimelineBuilder();
+        final baseTime = DateTime.utc(2026, 12, 27, 9, 0);
+
+        final runningShell = HubRemoteTranscriptEntry(
+          id: 'sh-1',
+          type: 'local_shell',
+          timestamp: baseTime,
+          command: 'sleep 10 && echo done',
+          isRunning: true,
+          sharedWithAgent: false,
+          contextDelivered: false,
+        );
+        final u2 = _entry(
+          id: 'u-2',
+          type: 'user_prompt',
+          text: 'Continue while shell runs',
+          timestamp: baseTime.add(const Duration(seconds: 1)),
+        );
+        final a2 = _entry(
+          id: 'a-2',
+          type: 'assistant_message',
+          text: 'Streaming chunk 1',
+          isStreaming: true,
+          timestamp: baseTime.add(const Duration(seconds: 2)),
+        );
+
+        final initial = <HubRemoteTranscriptEntry>[runningShell, u2, a2];
+        final cold = builder.build(
+          allEntries: initial,
+          sideBranches: const <PdaSideBranch>[],
+          groupedBranches: const <String, List<PdaSideBranch>>{},
+          isRoomMode: false,
+          showChainOfThought: true,
+        );
+        expect(cold.hitPrefixCache, isFalse);
+        expect(builder.settledPrefixEntryCount, 2);
+
+        // Mutating only the tail hits the prefix cache while sh-1 is unchanged.
+        final tailUpdated = <HubRemoteTranscriptEntry>[
+          runningShell,
+          u2,
+          a2.copyWith(text: 'Streaming chunk 2'),
+        ];
+        final hit = builder.build(
+          allEntries: tailUpdated,
+          sideBranches: const <PdaSideBranch>[],
+          groupedBranches: const <String, List<PdaSideBranch>>{},
+          isRoomMode: false,
+          showChainOfThought: true,
+        );
+        expect(hit.hitPrefixCache, isTrue);
+
+        // Replacing runningShell inside the settled prefix MUST invalidate cache!
+        final completedShell = HubRemoteTranscriptEntry(
+          id: 'sh-1',
+          type: 'local_shell',
+          timestamp: baseTime,
+          command: 'sleep 10 && echo done',
+          stdout: 'done\n',
+          exitCode: 0,
+          isRunning: false,
+          sharedWithAgent: true,
+          contextDelivered: false,
+        );
+        final shellFinished = <HubRemoteTranscriptEntry>[
+          completedShell,
+          u2,
+          tailUpdated.last,
+        ];
+        final miss1 = builder.build(
+          allEntries: shellFinished,
+          sideBranches: const <PdaSideBranch>[],
+          groupedBranches: const <String, List<PdaSideBranch>>{},
+          isRoomMode: false,
+          showChainOfThought: true,
+        );
+        expect(miss1.hitPrefixCache, isFalse);
+
+        // Because completedShell still has sharedWithAgent && !contextDelivered,
+        // marking contextDelivered: true inside the settled prefix MUST ALSO invalidate!
+        final deliveredShell = HubRemoteTranscriptEntry(
+          id: 'sh-1',
+          type: 'local_shell',
+          timestamp: baseTime,
+          command: 'sleep 10 && echo done',
+          stdout: 'done\n',
+          exitCode: 0,
+          isRunning: false,
+          sharedWithAgent: true,
+          contextDelivered: true,
+        );
+        final shellDelivered = <HubRemoteTranscriptEntry>[
+          deliveredShell,
+          u2,
+          tailUpdated.last,
+        ];
+        final miss2 = builder.build(
+          allEntries: shellDelivered,
+          sideBranches: const <PdaSideBranch>[],
+          groupedBranches: const <String, List<PdaSideBranch>>{},
+          isRoomMode: false,
+          showChainOfThought: true,
+        );
+        expect(miss2.hitPrefixCache, isFalse);
       },
     );
   });

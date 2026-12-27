@@ -16,24 +16,24 @@ final class ChatTimelineExpansionController extends ChangeNotifier {
   final Set<String> _expandedGroupIds = <String>{};
   final Set<String> _collapsedGroupIds = <String>{};
   final Set<String> _expandedStepIds = <String>{};
-  final Set<String> _userPinnedThoughtIds = <String>{};
   final Set<String> _userCollapsedThoughtIds = <String>{};
 
   String? _lastUserExpandedAnchorId;
+  bool _lastChangeExpanded = false;
 
   /// The timeline `stableId` (`group:<id>` or `entry:<id>`) most recently
   /// expanded by the user, cleared when collapsed or reset.
   String? get lastUserExpandedAnchorId => _lastUserExpandedAnchorId;
+
+  /// Whether the most recent user mutation expanded/engaged a card (vs
+  /// collapsing or resetting).
+  bool get lastChangeExpanded => _lastChangeExpanded;
 
   @visibleForTesting
   Set<String> get expandedGroupIds => Set<String>.unmodifiable(_expandedGroupIds);
 
   @visibleForTesting
   Set<String> get expandedStepIds => Set<String>.unmodifiable(_expandedStepIds);
-
-  @visibleForTesting
-  Set<String> get userPinnedThoughtIds =>
-      Set<String>.unmodifiable(_userPinnedThoughtIds);
 
   /// Returns `true` when [groupAnchorId] is explicitly expanded or auto-inherits
   /// expansion because one of its member entries is expanded or user-pinned.
@@ -44,8 +44,7 @@ final class ChatTimelineExpansionController extends ChangeNotifier {
     if (_collapsedGroupIds.contains(groupAnchorId)) return false;
     if (_expandedGroupIds.contains(groupAnchorId)) return true;
     for (final entry in entries) {
-      if (_expandedStepIds.contains(entry.id) ||
-          _userPinnedThoughtIds.contains(entry.id)) {
+      if (_expandedStepIds.contains(entry.id)) {
         return true;
       }
     }
@@ -67,7 +66,10 @@ final class ChatTimelineExpansionController extends ChangeNotifier {
         _lastUserExpandedAnchorId = null;
       }
     }
-    if (changed) notifyListeners();
+    if (changed) {
+      _lastChangeExpanded = expanded;
+      notifyListeners();
+    }
   }
 
   /// Resolves the effective expanded state for a standalone or grouped
@@ -76,9 +78,7 @@ final class ChatTimelineExpansionController extends ChangeNotifier {
     final id = entry.id;
     if (isThoughtTranscriptEntryType(entry.type)) {
       if (_userCollapsedThoughtIds.contains(id)) return false;
-      if (_userPinnedThoughtIds.contains(id) || _expandedStepIds.contains(id)) {
-        return true;
-      }
+      if (_expandedStepIds.contains(id)) return true;
       return entry.isStreaming;
     }
     return _expandedStepIds.contains(id);
@@ -86,7 +86,7 @@ final class ChatTimelineExpansionController extends ChangeNotifier {
 
   /// Records an explicit user toggle on a transcript entry.
   ///
-  /// Expanding a thought also pins it in [_userPinnedThoughtIds] so a later
+  /// Expanding a thought adds it to [_expandedStepIds] so a later
   /// `isStreaming: true -> false` transition never slams it shut unexpectedly.
   void setStepExpanded(
     HubRemoteTranscriptEntry entry,
@@ -99,7 +99,6 @@ final class ChatTimelineExpansionController extends ChangeNotifier {
     if (isThought) {
       if (expanded) {
         changed = _userCollapsedThoughtIds.remove(id) || changed;
-        changed = _userPinnedThoughtIds.add(id) || changed;
         changed = _expandedStepIds.add(id) || changed;
         if (owningGroupAnchorId != null) {
           changed = _collapsedGroupIds.remove(owningGroupAnchorId) || changed;
@@ -108,7 +107,6 @@ final class ChatTimelineExpansionController extends ChangeNotifier {
           _lastUserExpandedAnchorId = 'entry:$id';
         }
       } else {
-        changed = _userPinnedThoughtIds.remove(id) || changed;
         changed = _expandedStepIds.remove(id) || changed;
         changed = _userCollapsedThoughtIds.add(id) || changed;
         if (_lastUserExpandedAnchorId == 'entry:$id') {
@@ -131,30 +129,33 @@ final class ChatTimelineExpansionController extends ChangeNotifier {
         }
       }
     }
-    if (changed) notifyListeners();
+    if (changed) {
+      _lastChangeExpanded = expanded;
+      notifyListeners();
+    }
   }
 
   /// Marks a thought entry as engaged by the user (e.g. tapping or reading its
   /// expanded body while streaming) so settlement never auto-collapses it.
   void pinThoughtOnEngagement(String entryId, {String? owningGroupAnchorId}) {
     if (_userCollapsedThoughtIds.contains(entryId)) return;
-    var changed = _userPinnedThoughtIds.add(entryId);
-    changed = _expandedStepIds.add(entryId) || changed;
+    var changed = _expandedStepIds.add(entryId);
     if (owningGroupAnchorId != null) {
       changed = _collapsedGroupIds.remove(owningGroupAnchorId) || changed;
       _lastUserExpandedAnchorId = 'group:$owningGroupAnchorId';
     } else {
       _lastUserExpandedAnchorId = 'entry:$entryId';
     }
-    if (changed) notifyListeners();
+    if (changed) {
+      _lastChangeExpanded = true;
+      notifyListeners();
+    }
   }
 
-  /// Returns `true` if the user currently has any card or group explicitly
-  /// expanded or pinned open for inspection.
+  /// Returns `true` if the user currently has an actively expanded card anchor.
   bool get hasExplicitlyExpandedCard =>
-      _expandedGroupIds.isNotEmpty ||
-      _expandedStepIds.isNotEmpty ||
-      _userPinnedThoughtIds.isNotEmpty;
+      _lastUserExpandedAnchorId != null &&
+      (_expandedGroupIds.isNotEmpty || _expandedStepIds.isNotEmpty);
 
   /// Clears all expansion state (called when switching sessions).
   void reset({bool notify = true}) {
@@ -162,15 +163,14 @@ final class ChatTimelineExpansionController extends ChangeNotifier {
         _expandedGroupIds.isNotEmpty ||
         _collapsedGroupIds.isNotEmpty ||
         _expandedStepIds.isNotEmpty ||
-        _userPinnedThoughtIds.isNotEmpty ||
         _userCollapsedThoughtIds.isNotEmpty ||
         _lastUserExpandedAnchorId != null;
     _expandedGroupIds.clear();
     _collapsedGroupIds.clear();
     _expandedStepIds.clear();
-    _userPinnedThoughtIds.clear();
     _userCollapsedThoughtIds.clear();
     _lastUserExpandedAnchorId = null;
+    _lastChangeExpanded = false;
     if (hadAny && notify) notifyListeners();
   }
 }
@@ -248,10 +248,14 @@ final class AnchoredReverseScrollController extends ScrollController {
     }
   }
 
-  /// Re-arms expanded-card anchoring when the user expands or interacts with a
-  /// card, forcing a fresh capture on the layout pass that expands it.
-  void onUserExpansionChanged() {
-    _suppressExpandedAnchor = false;
+  /// Updates expanded-card anchoring after a user expansion/collapse toggle.
+  ///
+  /// Only explicit expand/engage actions re-arm expanded-card anchoring;
+  /// collapses clear any stale anchor without re-locking bottom auto-follow.
+  void onUserExpansionChanged({bool rearmExpandedAnchor = true}) {
+    if (rearmExpandedAnchor) {
+      _suppressExpandedAnchor = false;
+    }
     for (final pos in positions) {
       if (pos is _AnchoredReverseScrollPosition) {
         pos.markNeedsRecapture();
@@ -330,6 +334,9 @@ final class _AnchoredReverseScrollPosition
 
   @override
   void jumpTo(double value) {
+    if (value <= controller.anchorThreshold) {
+      controller._suppressExpandedAnchor = true;
+    }
     markNeedsRecapture();
     super.jumpTo(value);
   }
@@ -340,14 +347,25 @@ final class _AnchoredReverseScrollPosition
     required Duration duration,
     required Curve curve,
   }) {
+    if (to <= controller.anchorThreshold) {
+      controller._suppressExpandedAnchor = true;
+    }
     markNeedsRecapture();
     return super.animateTo(to, duration: duration, curve: curve);
   }
 
   @override
   void goIdle() {
+    // Only a genuine scroll gesture settling at the bottom suppresses
+    // expanded-card anchoring; a simple tap's HoldScrollActivity -> goIdle()
+    // must NOT cancel anchoring for the card that was just tapped to expand.
+    final wasScrolling =
+        activity is DragScrollActivity || activity is BallisticScrollActivity;
     super.goIdle();
     if (hasPixels && hasContentDimensions) {
+      if (wasScrolling && pixels <= controller.anchorThreshold) {
+        controller._suppressExpandedAnchor = true;
+      }
       final sliver = _findSliverList(context.notificationContext?.findRenderObject());
       if (sliver != null && !sliver.debugNeedsLayout) {
         _captureSnapshot(
@@ -437,6 +455,16 @@ final class _AnchoredReverseScrollPosition
     if (preferredId != null && bounds.containsKey(preferredId)) {
       _anchorStableId = preferredId;
       _anchorTopOffset = bounds[preferredId]!.top;
+      _needsRecapture = false;
+      return;
+    }
+
+    // At the bottom (`pixels <= anchorThreshold`), never fall back to anchoring
+    // a generic topmost item when no actively expanded card is visible; doing
+    // so would permanently disable bottom auto-follow.
+    if (pixels <= controller.anchorThreshold) {
+      _anchorStableId = null;
+      _anchorTopOffset = null;
       _needsRecapture = false;
       return;
     }

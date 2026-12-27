@@ -232,7 +232,12 @@ final class IncrementalTimelineBuilder {
       entry.branchId == null || entry.branchId!.trim().isEmpty;
 
   static bool _isEntryActiveOrStreaming(HubRemoteTranscriptEntry entry) {
-    if (entry.isStreaming) return true;
+    if (entry.isStreaming || entry.isRunning) return true;
+    if (isShellTranscriptEntryType(entry.type) &&
+        entry.sharedWithAgent &&
+        !entry.contextDelivered) {
+      return true;
+    }
     final norm = _ChatScreenTimeline._normalizeToolStatus(entry.status);
     return norm == 'inprogress' || norm == 'pending' || norm == 'running';
   }
@@ -353,119 +358,44 @@ final class IncrementalTimelineBuilder {
     );
   }
 
-  IncrementalTimelineBuildResult _buildFromPrefix(
-    _SettledPrefixCache cache, {
+  /// Single canonical grouping pass shared by both [_buildFromPrefix] (tail)
+  /// and [_buildFull] (full range with optional settled-prefix cutpoint
+  /// tracking).
+  ({
+    List<HubRemoteTranscriptEntry> rawMainline,
+    List<HubRemoteTranscriptEntry> mainline,
+    List<_ChatTimelineItem> items,
+    int bestCutIndex,
+    int bestRawMainlineLen,
+    int bestMainlineLen,
+    int bestItemsLen,
+    bool bestInAssistantTurn,
+    int bestCompletionCursor,
+    Set<String> bestAnchoredKeys,
+    List<int> activeIndices,
+  })
+  _processTimelineRange({
     required List<HubRemoteTranscriptEntry> allEntries,
+    required int startIndex,
     required Map<String, List<PdaSideBranch>> groupedBranches,
+    required List<PdaChildCompletionNotice> sortedCompletions,
+    required bool initialInAssistantTurn,
+    required int initialCompletionCursor,
+    required Set<String> initialAnchoredKeys,
     required Set<String> pendingApprovalToolCallIds,
     required Set<String> pendingApprovalNames,
     required bool isRoomMode,
     required bool showChainOfThought,
+    required bool trackCutpoint,
   }) {
-    final tailStart = cache.cutIndex;
-    final tailCount = allEntries.length - tailStart;
-    final tailRawMainline = <HubRemoteTranscriptEntry>[];
-    final tailMainline = <HubRemoteTranscriptEntry>[];
-    final tailRows = <_TranscriptRow>[];
-    var inAssistantTurn = cache.inAssistantTurn;
-
-    for (var i = tailStart; i < allEntries.length; i++) {
-      final entry = allEntries[i];
-      if (!_isMainlineEntry(entry)) continue;
-      tailRawMainline.add(entry);
-      if (!showChainOfThought && _ChatScreenTimeline._isThoughtEntry(entry)) {
-        continue;
-      }
-      if (isRoomMode &&
-          !_ChatScreenTimeline._shouldDisplayEntryInRoomMode(
-            entry,
-            pendingApprovalToolCallIds: pendingApprovalToolCallIds,
-            pendingApprovalNames: pendingApprovalNames,
-          )) {
-        continue;
-      }
-      tailMainline.add(entry);
-      if (_ChatScreenTimeline._isAssistantSideEntry(entry)) {
-        tailRows.add(
-          _TranscriptRow(
-            entry: entry,
-            showSpeakerHeader: !isRoomMode && !inAssistantTurn,
-          ),
-        );
-        inAssistantTurn = true;
-      } else {
-        inAssistantTurn = false;
-        tailRows.add(_TranscriptRow(entry: entry, showSpeakerHeader: false));
-      }
-    }
-
-    final tailItems = _ChatScreenTimeline._buildTimelineItemsRange(
-      rows: tailRows,
-      groupedBranches: groupedBranches,
-      sortedCompletions: cache.sortedCompletions,
-      initialCompletionCursor: cache.completionCursor,
-      initialAnchoredKeys: cache.anchoredBranchKeys,
-      pendingApprovalToolCallIds: pendingApprovalToolCallIds,
-      pendingApprovalNames: pendingApprovalNames,
-      isRoomMode: isRoomMode,
-    );
-
-    final prefixItemLen = cache.timelineItemsPrefix.length;
-    final tailStableIdMap = <String, int>{};
-    for (var i = 0; i < tailItems.length; i++) {
-      tailStableIdMap[tailItems[i].stableId] = prefixItemLen + i;
-    }
-
-    final rawMainline = tailRawMainline.isEmpty
-        ? cache.rawMainlinePrefix
-        : <HubRemoteTranscriptEntry>[
-            ...cache.rawMainlinePrefix,
-            ...tailRawMainline,
-          ];
-    final mainline = tailMainline.isEmpty
-        ? cache.mainlinePrefix
-        : <HubRemoteTranscriptEntry>[...cache.mainlinePrefix, ...tailMainline];
-    final timelineItems = tailItems.isEmpty
-        ? cache.timelineItemsPrefix
-        : <_ChatTimelineItem>[...cache.timelineItemsPrefix, ...tailItems];
-
-    prefixCacheHits++;
-    lastTailEntriesProcessed = tailCount;
-
-    return IncrementalTimelineBuildResult._(
-      timelineItems,
-      rawMainlineEntries: rawMainline,
-      mainlineEntries: mainline,
-      prefixStableIdToChronoIndex: cache.prefixStableIdToChronoIndex,
-      tailStableIdToChronoIndex: tailStableIdMap,
-      hitPrefixCache: true,
-      tailEntriesProcessed: tailCount,
-    );
-  }
-
-  IncrementalTimelineBuildResult _buildFull({
-    required List<HubRemoteTranscriptEntry> allEntries,
-    required List<PdaSideBranch> sideBranches,
-    required Map<String, List<PdaSideBranch>> groupedBranches,
-    required List<PdaChildCompletionNotice> childCompletions,
-    required Set<String> pendingApprovalToolCallIds,
-    required Set<String> pendingApprovalNames,
-    required bool isRoomMode,
-    required bool showChainOfThought,
-  }) {
-    final sortedCompletions = childCompletions.length <= 1
-        ? childCompletions
-        : (List<PdaChildCompletionNotice>.of(childCompletions)
-            ..sort((a, b) => a.completedAt.compareTo(b.completedAt)));
-
     final rawMainline = <HubRemoteTranscriptEntry>[];
     final mainline = <HubRemoteTranscriptEntry>[];
     final items = <_ChatTimelineItem>[];
-    final anchoredKeys = <String>{};
+    final anchoredKeys = Set<String>.of(initialAnchoredKeys);
     final pendingGroup = <_TranscriptRow>[];
     final pendingRoomActions = <HubRemoteTranscriptEntry>[];
-    var completionCursor = 0;
-    var inAssistantTurn = false;
+    var completionCursor = initialCompletionCursor;
+    var inAssistantTurn = initialInAssistantTurn;
 
     void flushRoomActions() {
       if (pendingRoomActions.isEmpty) return;
@@ -516,8 +446,6 @@ final class IncrementalTimelineBuilder {
       }
     }
 
-    // Track the latest mathematically clean cutpoint (where pendingGroup and
-    // pendingRoomActions are both empty after a settled non-intermediate entry).
     var bestCutIndex = 0;
     var bestRawMainlineLen = 0;
     var bestMainlineLen = 0;
@@ -527,9 +455,9 @@ final class IncrementalTimelineBuilder {
     Set<String> bestAnchoredKeys = const <String>{};
     final activeIndices = <int>[];
 
-    for (var idx = 0; idx < allEntries.length; idx++) {
+    for (var idx = startIndex; idx < allEntries.length; idx++) {
       final entry = allEntries[idx];
-      if (_isEntryActiveOrStreaming(entry)) {
+      if (trackCutpoint && _isEntryActiveOrStreaming(entry)) {
         activeIndices.add(idx);
       }
       if (!_isMainlineEntry(entry)) continue;
@@ -590,7 +518,8 @@ final class IncrementalTimelineBuilder {
         anchoredKeys.add(row.entry.id);
       }
 
-      if (pendingGroup.isEmpty &&
+      if (trackCutpoint &&
+          pendingGroup.isEmpty &&
           pendingRoomActions.isEmpty &&
           _isSafeFlushBoundaryEntry(
             entry,
@@ -629,28 +558,132 @@ final class IncrementalTimelineBuilder {
       completionCursor++;
     }
 
+    return (
+      rawMainline: rawMainline,
+      mainline: mainline,
+      items: items,
+      bestCutIndex: bestCutIndex,
+      bestRawMainlineLen: bestRawMainlineLen,
+      bestMainlineLen: bestMainlineLen,
+      bestItemsLen: bestItemsLen,
+      bestInAssistantTurn: bestInAssistantTurn,
+      bestCompletionCursor: bestCompletionCursor,
+      bestAnchoredKeys: bestAnchoredKeys,
+      activeIndices: activeIndices,
+    );
+  }
+
+  IncrementalTimelineBuildResult _buildFromPrefix(
+    _SettledPrefixCache cache, {
+    required List<HubRemoteTranscriptEntry> allEntries,
+    required Map<String, List<PdaSideBranch>> groupedBranches,
+    required Set<String> pendingApprovalToolCallIds,
+    required Set<String> pendingApprovalNames,
+    required bool isRoomMode,
+    required bool showChainOfThought,
+  }) {
+    final tailStart = cache.cutIndex;
+    final tailCount = allEntries.length - tailStart;
+    final tail = _processTimelineRange(
+      allEntries: allEntries,
+      startIndex: tailStart,
+      groupedBranches: groupedBranches,
+      sortedCompletions: cache.sortedCompletions,
+      initialInAssistantTurn: cache.inAssistantTurn,
+      initialCompletionCursor: cache.completionCursor,
+      initialAnchoredKeys: cache.anchoredBranchKeys,
+      pendingApprovalToolCallIds: pendingApprovalToolCallIds,
+      pendingApprovalNames: pendingApprovalNames,
+      isRoomMode: isRoomMode,
+      showChainOfThought: showChainOfThought,
+      trackCutpoint: false,
+    );
+
+    final prefixItemLen = cache.timelineItemsPrefix.length;
+    final tailStableIdMap = <String, int>{};
+    for (var i = 0; i < tail.items.length; i++) {
+      tailStableIdMap[tail.items[i].stableId] = prefixItemLen + i;
+    }
+
+    final rawMainline = tail.rawMainline.isEmpty
+        ? cache.rawMainlinePrefix
+        : <HubRemoteTranscriptEntry>[
+            ...cache.rawMainlinePrefix,
+            ...tail.rawMainline,
+          ];
+    final mainline = tail.mainline.isEmpty
+        ? cache.mainlinePrefix
+        : <HubRemoteTranscriptEntry>[...cache.mainlinePrefix, ...tail.mainline];
+    final timelineItems = tail.items.isEmpty
+        ? cache.timelineItemsPrefix
+        : <_ChatTimelineItem>[...cache.timelineItemsPrefix, ...tail.items];
+
+    prefixCacheHits++;
+    lastTailEntriesProcessed = tailCount;
+
+    return IncrementalTimelineBuildResult._(
+      timelineItems,
+      rawMainlineEntries: rawMainline,
+      mainlineEntries: mainline,
+      prefixStableIdToChronoIndex: cache.prefixStableIdToChronoIndex,
+      tailStableIdToChronoIndex: tailStableIdMap,
+      hitPrefixCache: true,
+      tailEntriesProcessed: tailCount,
+    );
+  }
+
+  IncrementalTimelineBuildResult _buildFull({
+    required List<HubRemoteTranscriptEntry> allEntries,
+    required List<PdaSideBranch> sideBranches,
+    required Map<String, List<PdaSideBranch>> groupedBranches,
+    required List<PdaChildCompletionNotice> childCompletions,
+    required Set<String> pendingApprovalToolCallIds,
+    required Set<String> pendingApprovalNames,
+    required bool isRoomMode,
+    required bool showChainOfThought,
+  }) {
+    final sortedCompletions = childCompletions.length <= 1
+        ? childCompletions
+        : (List<PdaChildCompletionNotice>.of(childCompletions)
+            ..sort((a, b) => a.completedAt.compareTo(b.completedAt)));
+
+    final full = _processTimelineRange(
+      allEntries: allEntries,
+      startIndex: 0,
+      groupedBranches: groupedBranches,
+      sortedCompletions: sortedCompletions,
+      initialInAssistantTurn: false,
+      initialCompletionCursor: 0,
+      initialAnchoredKeys: const <String>{},
+      pendingApprovalToolCallIds: pendingApprovalToolCallIds,
+      pendingApprovalNames: pendingApprovalNames,
+      isRoomMode: isRoomMode,
+      showChainOfThought: showChainOfThought,
+      trackCutpoint: true,
+    );
+
     final prefixStableIdMap = <String, int>{};
     final tailStableIdMap = <String, int>{};
-    if (bestCutIndex > 0) {
-      for (var i = 0; i < bestItemsLen; i++) {
-        prefixStableIdMap[items[i].stableId] = i;
+    if (full.bestCutIndex > 0) {
+      for (var i = 0; i < full.bestItemsLen; i++) {
+        prefixStableIdMap[full.items[i].stableId] = i;
       }
-      for (var i = bestItemsLen; i < items.length; i++) {
-        tailStableIdMap[items[i].stableId] = i;
+      for (var i = full.bestItemsLen; i < full.items.length; i++) {
+        tailStableIdMap[full.items[i].stableId] = i;
       }
       final watchIndices = <int>[];
       final watchEntries = <HubRemoteTranscriptEntry>[];
-      for (final activeIdx in activeIndices) {
-        if (activeIdx < bestCutIndex) {
+      for (final activeIdx in full.activeIndices) {
+        if (activeIdx < full.bestCutIndex) {
           watchIndices.add(activeIdx);
           watchEntries.add(allEntries[activeIdx]);
         }
       }
       _cache = _SettledPrefixCache(
-        cutIndex: bestCutIndex,
+        cutIndex: full.bestCutIndex,
         firstEntry: allEntries[0],
-        midEntry: allEntries[bestCutIndex ~/ 2],
-        lastEntry: allEntries[bestCutIndex - 1],
+        midEntry: allEntries[full.bestCutIndex ~/ 2],
+        lastEntry: allEntries[full.bestCutIndex - 1],
         activePrefixWatchIndices: watchIndices,
         activePrefixWatchEntries: watchEntries,
         isRoomMode: isRoomMode,
@@ -663,23 +696,23 @@ final class IncrementalTimelineBuilder {
         childCompletionsRef: childCompletions,
         sortedCompletions: sortedCompletions,
         rawMainlinePrefix: List<HubRemoteTranscriptEntry>.unmodifiable(
-          rawMainline.sublist(0, bestRawMainlineLen),
+          full.rawMainline.sublist(0, full.bestRawMainlineLen),
         ),
         mainlinePrefix: List<HubRemoteTranscriptEntry>.unmodifiable(
-          mainline.sublist(0, bestMainlineLen),
+          full.mainline.sublist(0, full.bestMainlineLen),
         ),
         timelineItemsPrefix: List<_ChatTimelineItem>.unmodifiable(
-          items.sublist(0, bestItemsLen),
+          full.items.sublist(0, full.bestItemsLen),
         ),
         prefixStableIdToChronoIndex: prefixStableIdMap,
-        inAssistantTurn: bestInAssistantTurn,
-        completionCursor: bestCompletionCursor,
-        anchoredBranchKeys: bestAnchoredKeys,
+        inAssistantTurn: full.bestInAssistantTurn,
+        completionCursor: full.bestCompletionCursor,
+        anchoredBranchKeys: full.bestAnchoredKeys,
       );
     } else {
       _cache = null;
-      for (var i = 0; i < items.length; i++) {
-        tailStableIdMap[items[i].stableId] = i;
+      for (var i = 0; i < full.items.length; i++) {
+        tailStableIdMap[full.items[i].stableId] = i;
       }
     }
 
@@ -687,9 +720,9 @@ final class IncrementalTimelineBuilder {
     lastTailEntriesProcessed = allEntries.length;
 
     return IncrementalTimelineBuildResult._(
-      items,
-      rawMainlineEntries: rawMainline,
-      mainlineEntries: mainline,
+      full.items,
+      rawMainlineEntries: full.rawMainline,
+      mainlineEntries: full.mainline,
       prefixStableIdToChronoIndex: prefixStableIdMap,
       tailStableIdToChronoIndex: tailStableIdMap,
       hitPrefixCache: false,

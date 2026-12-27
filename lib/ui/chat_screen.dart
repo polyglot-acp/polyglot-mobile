@@ -248,7 +248,9 @@ final class _ChatScreenState extends State<ChatScreen>
 
   void _onVoiceStoreChanged() => _voiceStoreEpoch++;
 
-  void _onExpansionStateChanged() => _scrollController.onUserExpansionChanged();
+  void _onExpansionStateChanged() => _scrollController.onUserExpansionChanged(
+    rearmExpandedAnchor: _expansionController.lastChangeExpanded,
+  );
 
   void _onRoomWhisperRetractTick() {
     if (!mounted) return;

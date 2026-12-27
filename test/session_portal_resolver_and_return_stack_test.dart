@@ -316,10 +316,10 @@ void main() {
 
   group('Universal Cross-Session Return Stack', () {
     test(
-      'CrossSessionReturnStack stores typed frames, unwinds by token symmetrically, '
+      'KnowledgeJumpReturnStack stores typed origins, unwinds by token symmetrically, '
       'and bounds depth to maxDepth',
       () {
-        final stack = CrossSessionReturnStack();
+        final stack = KnowledgeJumpReturnStack();
         addTearDown(stack.dispose);
 
         final kbFrame = KnowledgeJumpOrigin(
@@ -330,16 +330,16 @@ void main() {
           entryId: 'e-1',
         );
         expect(kbFrame.sourceKind, CrossSessionJumpKind.knowledgeAnchor);
-        expect(kbFrame.sourceNodeId, kLocalPhoneNodeId);
-        expect(kbFrame.sourceSessionId, 'sess-kb');
-        expect(kbFrame.sourceTitle, 'KB Origin');
+        expect(kbFrame.nodeId, kLocalPhoneNodeId);
+        expect(kbFrame.sessionId, 'sess-kb');
+        expect(kbFrame.sessionTitle, 'KB Origin');
 
         final t1 = stack.allocateJumpToken();
         final t2 = stack.allocateJumpToken();
         expect(t2, greaterThan(t1));
 
         stack.push(
-          CrossSessionJumpFrame(
+          KnowledgeJumpOrigin(
             nodeId: kLocalPhoneNodeId,
             sessionId: 'sess-a',
             sessionTitle: 'Alpha',
@@ -349,31 +349,30 @@ void main() {
           ),
         );
         stack.push(
-          CrossSessionJumpFrame(
+          KnowledgeJumpOrigin(
             nodeId: kLocalPhoneNodeId,
             sessionId: 'sess-b',
             sessionTitle: 'Beta',
             scrollOffset: 90.0,
             entryId: 'e-b2',
             jumpToken: t2,
-            sourceKind: CrossSessionJumpKind.sessionReference,
+            sourceKind: CrossSessionJumpKind.sessionPortal,
           ),
         );
         // Nested same-session jump pushed inside C (no jumpToken).
         stack.push(kbFrame);
         expect(stack.length, 3);
-        expect(stack.frames.length, 3);
 
         // Unwinding route C's token removes both the nested frame and Beta cleanly.
         expect(stack.unwindToToken(t2), isTrue);
         expect(stack.length, 1);
-        expect(stack.peek?.sourceSessionId, 'sess-a');
+        expect(stack.peek?.sessionId, 'sess-a');
         expect(stack.unwindToToken(t2), isFalse);
 
         // Depth is bounded to maxDepth.
         for (var i = 0; i < KnowledgeJumpReturnStack.maxDepth + 5; i++) {
           stack.push(
-            CrossSessionJumpFrame(
+            KnowledgeJumpOrigin(
               nodeId: kLocalPhoneNodeId,
               sessionId: 'sess-$i',
               sessionTitle: 'Session $i',
@@ -382,7 +381,7 @@ void main() {
           );
         }
         expect(stack.length, KnowledgeJumpReturnStack.maxDepth);
-        expect(stack.peek?.sourceTitle, 'Session ${KnowledgeJumpReturnStack.maxDepth + 4}');
+        expect(stack.peek?.sessionTitle, 'Session ${KnowledgeJumpReturnStack.maxDepth + 4}');
       },
     );
 
@@ -541,12 +540,12 @@ void main() {
           findsOneWidget,
         );
 
-        // Hop 2: B -> C via openMobileSessionPortal (@session reference kind).
+        // Hop 2: B -> C via openMobileSessionPortal.
         final betaContext = tester.element(find.text('Inside Beta Worker session.'));
         final openedC = openMobileSessionPortal(
           betaContext,
           target: const PolyglotSessionPortalTarget(sessionId: 'sess-c'),
-          sourceKind: CrossSessionJumpKind.sessionReference,
+          sourceKind: CrossSessionJumpKind.sessionPortal,
         );
         expect(openedC, isTrue);
         await tester.pumpAndSettle();
@@ -664,11 +663,11 @@ void main() {
           Brightness.dark,
         ]) {
           for (final kind in CrossSessionJumpKind.values) {
-            final stack = CrossSessionReturnStack();
+            final stack = KnowledgeJumpReturnStack();
             addTearDown(stack.dispose);
 
             stack.push(
-              CrossSessionJumpFrame(
+              KnowledgeJumpOrigin(
                 nodeId: kLocalPhoneNodeId,
                 sessionId: 'sess-1',
                 sessionTitle: 'First Origin',
@@ -676,7 +675,7 @@ void main() {
               ),
             );
             stack.push(
-              CrossSessionJumpFrame(
+              KnowledgeJumpOrigin(
                 nodeId: kLocalPhoneNodeId,
                 sessionId: 'sess-2',
                 sessionTitle:
@@ -739,7 +738,7 @@ void main() {
               ),
             );
             await tester.pumpAndSettle();
-            expect(returned?.sourceSessionId, 'sess-2');
+            expect(returned?.sessionId, 'sess-2');
             expect(returned?.sourceKind, kind);
             expect(stack.length, 1);
           }

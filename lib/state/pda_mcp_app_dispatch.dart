@@ -506,7 +506,7 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
       try {
         final initialPrompt = parsedCreateArgs?.initialPrompt;
         final reasoningEffort = parsedCreateArgs?.reasoningEffort;
-        final createdResult = await delegate.createSessionWithResult(
+        final created = await delegate.createSession(
           nodeId: nodeId,
           agentId: forwardedArgs['agentId'] is String
               ? forwardedArgs['agentId']! as String
@@ -527,21 +527,11 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
           reasoningEffort: reasoningEffort,
           bypassPermissions: forwardedArgs['bypassPermissions'] == true,
         );
-        final created = createdResult.session;
-        var dispatched = createdResult.dispatched;
-        if (initialPrompt != null && !dispatched) {
-          await delegate.sendRemotePrompt(
-            nodeId: nodeId,
-            sessionId: created.id,
-            prompt: initialPrompt,
-          );
-          dispatched = true;
-        }
         final nodeName = _resolveNodeName(nodeId);
         return PdaMcpToolResult.created(<String, Object?>{
           'ok': true,
           'sessionId': created.id,
-          'dispatched': dispatched,
+          'dispatched': initialPrompt != null,
           'nodeId': nodeId,
           if (nodeName.isNotEmpty) 'nodeName': nodeName,
           'session': _PdaMcpSessionHandlers._serializeHubSession(created),

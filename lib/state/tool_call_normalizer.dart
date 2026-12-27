@@ -1,14 +1,9 @@
-import 'dart:convert';
-
 import 'package:polyglot_core/polyglot_core.dart';
 
 const List<String> _kCommandInputKeys = <String>[
   'CommandLine',
-  'commandLine',
-  'command_line',
   'command',
   'cmd',
-  'script',
 ];
 
 const List<String> _kOutputMapScalarKeys = <String>[
@@ -18,101 +13,38 @@ const List<String> _kOutputMapScalarKeys = <String>[
   'content',
 ];
 
-const Set<String> _kOutputMetadataOnlyKeys = <String>{
-  'stdout',
-  'stderr',
-  'output',
-  'text',
-  'result',
-  'message',
-  'exitCode',
-  'exit_code',
-  'code',
-  'status',
-  'durationMs',
-  'duration_ms',
-  'ok',
-};
-
-const Set<String> _kMcpWrapperInputKeys = <String>{
-  'toolname',
-  'tool_name',
-  'servername',
-  'server_name',
-};
-
-bool _isMcpToolInvocation({Object? rawInput, String? title}) {
-  if (rawInput is Map) {
-    for (final key in rawInput.keys) {
-      if (_kMcpWrapperInputKeys.contains(key.toString().trim().toLowerCase())) {
-        return true;
-      }
+bool _isMcpWrapperMap(Map<Object?, Object?> map) {
+  for (final key in map.keys) {
+    final lower = key.toString().trim().toLowerCase();
+    if (lower == 'toolname' || lower == 'tool_name') {
+      return true;
     }
-  } else if (rawInput is String) {
-    final trimmed = rawInput.trim();
-    if (trimmed.startsWith('{')) {
-      try {
-        final decoded = jsonDecode(trimmed);
-        if (decoded is Map) {
-          for (final key in decoded.keys) {
-            if (_kMcpWrapperInputKeys.contains(
-              key.toString().trim().toLowerCase(),
-            )) {
-              return true;
-            }
-          }
-        }
-      } catch (_) {}
-    }
-  }
-  final lowerTitle = title?.trim().toLowerCase() ?? '';
-  if (lowerTitle.isEmpty) return false;
-  if (lowerTitle == 'call_mcp_tool' ||
-      lowerTitle == 'use_mcp_tool' ||
-      lowerTitle.startsWith('mcp tool ') ||
-      lowerTitle.startsWith('mcp:') ||
-      lowerTitle.startsWith('mcp__') ||
-      lowerTitle.startsWith('mcp_') ||
-      lowerTitle.startsWith('polyglot_') ||
-      lowerTitle.startsWith('pu_')) {
-    return true;
   }
   return false;
 }
 
-/// Extracts a normalized command string for a `tool_call` entry from
-/// `rawInput`, terminal `content` blocks, or `title` fallback (when
-/// `kind == 'execute'` and the invocation is not an MCP tool wrapper),
-/// matching Desktop Hub projection parity.
+/// Extracts a normalized command string for a `tool_call` entry from terminal
+/// `content` blocks or canonical top-level `rawInput` command fields
+/// (`CommandLine`, `command`, `cmd`), matching Desktop Hub projection parity
+/// without synthesizing `command` from `title` or MCP wrapper maps.
 String? extractToolCallCommand({
   String? existingCommand,
   Object? rawInput,
   Object? content,
-  String? kind,
-  String? title,
   bool preferDerived = false,
 }) {
   final cleanExisting = existingCommand?.trim();
-  final derived = _extractCommandFromContent(content) ??
+  final derived =
+      _extractCommandFromContent(content) ??
       _extractCommandFromRawInput(rawInput);
 
   if (preferDerived) {
     if (derived != null && derived.isNotEmpty) return derived;
     if (cleanExisting != null && cleanExisting.isNotEmpty) return cleanExisting;
-  } else {
-    if (cleanExisting != null && cleanExisting.isNotEmpty) return cleanExisting;
-    if (derived != null && derived.isNotEmpty) return derived;
+    return null;
   }
-
-  final normalizedKind = kind?.trim().toLowerCase() ?? '';
-  if (normalizedKind == 'execute' &&
-      !_isMcpToolInvocation(rawInput: rawInput, title: title)) {
-    final cleanTitle = title?.trim();
-    if (cleanTitle != null && cleanTitle.isNotEmpty) {
-      return cleanTitle;
-    }
-  }
-  return null;
+  if (cleanExisting != null && cleanExisting.isNotEmpty) return cleanExisting;
+  return (derived != null && derived.isNotEmpty) ? derived : null;
 }
 
 /// Extracts normalized output text for a `tool_call` entry from
@@ -129,7 +61,8 @@ String? extractToolCallOutput({
     return '${existingOutput ?? ''}$terminalOutputDelta';
   }
 
-  final derived = _extractOutputFromContent(content) ??
+  final derived =
+      _extractOutputFromContent(content) ??
       _extractOutputFromRawOutput(rawOutput);
 
   if (preferDerived) {
@@ -162,15 +95,11 @@ void normalizeRawToolCallEntryInPlace(
   final existingOutput = entry['output'] is String
       ? entry['output']! as String
       : null;
-  final kind = entry['kind'] is String ? entry['kind']! as String : null;
-  final title = entry['title'] is String ? entry['title']! as String : null;
 
   final command = extractToolCallCommand(
     existingCommand: existingCommand,
     rawInput: entry['rawInput'],
     content: entry['content'],
-    kind: kind,
-    title: title,
     preferDerived: preferDerivedCommand,
   );
   if (command != null && command.isNotEmpty) {
@@ -214,8 +143,8 @@ HubRemoteTranscriptEntry patchToolCallTranscriptEntry(
       op['status'] is String ? op['status']! as String : cur.status;
   final hasNewRawInput = op.containsKey('rawInput') && op['rawInput'] != null;
   final nextRawInput = hasNewRawInput ? op['rawInput'] : cur.rawInput;
-  final explicitCommand = op['command'] is String &&
-          (op['command']! as String).trim().isNotEmpty
+  final explicitCommand =
+      op['command'] is String && (op['command']! as String).trim().isNotEmpty
       ? (op['command']! as String).trim()
       : null;
 
@@ -225,14 +154,12 @@ HubRemoteTranscriptEntry patchToolCallTranscriptEntry(
         existingCommand: cur.command,
         rawInput: nextRawInput,
         content: op['content'],
-        kind: nextKind,
-        title: nextTitle,
         preferDerived: hasNewRawInput || op.containsKey('content'),
       );
 
   final termDelta = op['terminalOutputDelta'] as String?;
-  final explicitOutput = op['output'] is String &&
-          (op['output']! as String).isNotEmpty
+  final explicitOutput =
+      op['output'] is String && (op['output']! as String).isNotEmpty
       ? op['output']! as String
       : null;
   final hasDerivedOutputPayload =
@@ -260,38 +187,16 @@ HubRemoteTranscriptEntry patchToolCallTranscriptEntry(
       ? false
       : cur.isStreaming;
 
-  return HubRemoteTranscriptEntry(
-    id: cur.id,
-    type: cur.type,
-    timestamp: cur.timestamp,
-    text: cur.text,
+  return cur.copyWith(
     isStreaming: nextStreaming,
-    agentId: cur.agentId,
-    modelLabel: cur.modelLabel,
     title: nextTitle,
     status: nextStatus,
     kind: nextKind,
     command: nextCommand,
+    updateCommand: true,
     output: nextOutput,
-    toolCallId: cur.toolCallId,
     rawInput: nextRawInput,
-    diffFiles: cur.diffFiles,
-    diffs: cur.diffs,
-    senderDeviceName: cur.senderDeviceName,
-    workingDirectory: cur.workingDirectory,
-    stdout: cur.stdout,
-    stderr: cur.stderr,
-    exitCode: cur.exitCode,
-    isRunning: cur.isRunning,
-    sharedWithAgent: cur.sharedWithAgent,
-    contextDelivered: cur.contextDelivered,
-    durationMs: cur.durationMs,
-    branchId: cur.branchId,
-    detached: cur.detached,
-    summaryOfBranchId: cur.summaryOfBranchId,
-    mergeGroupId: cur.mergeGroupId,
-    landedBy: cur.landedBy,
-    landedTrace: cur.landedTrace,
+    updateRawInput: hasNewRawInput,
   );
 }
 
@@ -308,32 +213,11 @@ String? _extractCommandFromContent(Object? content) {
 }
 
 String? _extractCommandFromRawInput(Object? rawInput) {
-  if (rawInput == null) return null;
-  if (rawInput is Map) {
-    for (final key in _kCommandInputKeys) {
-      final value = rawInput[key];
-      final parsed = _stringifyCommandValue(value);
-      if (parsed != null) return parsed;
-    }
-    final nested = rawInput['arguments'];
-    if (nested != null) {
-      return _extractCommandFromRawInput(nested);
-    }
-    return null;
-  }
-  if (rawInput is String) {
-    final trimmed = rawInput.trim();
-    if (trimmed.isEmpty) return null;
-    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
-      try {
-        final decoded = jsonDecode(trimmed);
-        if (decoded is Map) {
-          return _extractCommandFromRawInput(decoded);
-        }
-      } on FormatException {
-        return null;
-      }
-    }
+  if (rawInput is! Map) return null;
+  if (_isMcpWrapperMap(rawInput)) return null;
+  for (final key in _kCommandInputKeys) {
+    final parsed = _stringifyCommandValue(rawInput[key]);
+    if (parsed != null) return parsed;
   }
   return null;
 }
@@ -413,17 +297,6 @@ String? _extractOutputFromRawOutput(Object? rawOutput) {
       if (key == 'content' && value is List) {
         final extracted = _extractOutputFromContent(value);
         if (extracted != null && extracted.isNotEmpty) return extracted;
-      }
-    }
-
-    final hasStructuredPayload = rawOutput.keys.any(
-      (k) => !_kOutputMetadataOnlyKeys.contains(k.toString()),
-    );
-    if (hasStructuredPayload) {
-      try {
-        return jsonEncode(rawOutput);
-      } catch (_) {
-        return null;
       }
     }
   }

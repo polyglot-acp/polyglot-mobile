@@ -247,84 +247,6 @@ PolyglotToolPresentation? presentHubTranscriptToolCallInContext(
   nodeNameResolver: nodeNameResolver,
 );
 
-PolyglotToolPresentation _enrichPortalPresentation(
-  PolyglotToolPresentation presentation,
-  PdaController controller,
-) {
-  final target = presentation.portalTarget;
-  if (presentation.category != PolyglotToolCategory.sessionPortal ||
-      presentation.isError ||
-      target == null ||
-      !target.isNavigable) {
-    return presentation;
-  }
-
-  final existingTitle = target.displayTitle?.trim();
-  final resolvedTitle =
-      (existingTitle != null && existingTitle.isNotEmpty)
-      ? existingTitle
-      : (target.hasSession
-            ? resolveMobileSessionTitle(
-                controller,
-                target.sessionId!,
-                preferredNodeId: target.nodeId,
-              )
-            : null);
-
-  final existingNodeLabel = target.nodeLabel?.trim();
-  final resolvedNodeLabel =
-      (existingNodeLabel != null && existingNodeLabel.isNotEmpty)
-      ? existingNodeLabel
-      : (target.hasNode ? resolveMobileNodeName(controller, target.nodeId!) : null);
-
-  final titleChanged =
-      resolvedTitle != null && resolvedTitle != existingTitle;
-  final nodeChanged =
-      resolvedNodeLabel != null && resolvedNodeLabel != existingNodeLabel;
-  if (!titleChanged && !nodeChanged) return presentation;
-
-  final updatedTarget = PolyglotSessionPortalTarget(
-    sessionId: target.sessionId,
-    nodeId: target.nodeId,
-    nodeLabel: resolvedNodeLabel ?? target.nodeLabel,
-    branchId: target.branchId,
-    displayTitle: resolvedTitle ?? target.displayTitle,
-  );
-
-  final effectiveNode = updatedTarget.effectiveNodeLabel;
-  final primary = updatedTarget.shortLabel;
-  final updatedSummary = (effectiveNode != null && effectiveNode.isNotEmpty)
-      ? '$primary · @$effectiveNode'
-      : primary;
-
-  final rawNodeChip = target.hasNode
-      ? '@${formatPolyglotShortId(target.nodeId!)}'
-      : null;
-  final updatedChips = <String>[
-    for (final chip in presentation.metadataChips)
-      if (nodeChanged && rawNodeChip != null && chip == rawNodeChip)
-        '@$resolvedNodeLabel'
-      else
-        chip,
-  ];
-  if (nodeChanged && !updatedChips.contains('@$resolvedNodeLabel')) {
-    updatedChips.add('@$resolvedNodeLabel');
-  }
-
-  return PolyglotToolPresentation(
-    canonicalToolName: presentation.canonicalToolName,
-    category: presentation.category,
-    badgeLabel: presentation.badgeLabel,
-    title: presentation.title,
-    summary: updatedSummary,
-    portalTarget: updatedTarget,
-    accent: presentation.accent,
-    icon: presentation.icon,
-    isError: presentation.isError,
-    metadataChips: List<String>.unmodifiable(updatedChips),
-  );
-}
-
 /// Routes a tapped [PolyglotSessionPortalTarget] across on-device local
 /// sessions and connected Relay Hub remote desktop nodes on mobile.
 ///
@@ -500,7 +422,6 @@ ResolvedMobileSessionPortal? resolveLatestMobileSessionPortal(
   required List<PolyglotToolPresentation?> presentations,
   ValueChanged<PolyglotSessionPortalTarget>? override,
 }) {
-  final hostController = resolveHostChatController(context);
   for (var i = presentations.length - 1; i >= 0; i--) {
     final presentation = presentations[i];
     if (presentation == null || !presentation.hasNavigablePortal) continue;
@@ -510,10 +431,7 @@ ResolvedMobileSessionPortal? resolveLatestMobileSessionPortal(
       override: override,
     );
     if (callback != null) {
-      final resolvedPresentation = hostController != null
-          ? _enrichPortalPresentation(presentation, hostController)
-          : presentation;
-      return (presentation: resolvedPresentation, onOpenPortal: callback);
+      return (presentation: presentation, onOpenPortal: callback);
     }
   }
   return null;
@@ -564,7 +482,7 @@ bool openMobileSessionPortal(
   );
   final token = effectiveStack.allocateJumpToken();
   effectiveStack.push(
-    CrossSessionJumpFrame(
+    KnowledgeJumpOrigin(
       nodeId: chat.nodeId,
       sessionId: chat.sessionId,
       sessionTitle: resolvedOriginTitle,

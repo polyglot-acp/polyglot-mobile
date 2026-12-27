@@ -676,14 +676,13 @@ void main() {
           // 2. Modern Desktop returns dispatched=true on session.create -> zero extra prompt.send!
           received.clear();
           serverReturnsDispatched = true;
-          final modernRes = await controller.createRemoteSessionWithResult(
+          final modernSession = await controller.createRemoteSession(
             nodeId: remoteNodeId,
             title: 'Modern Atomic',
             initialPrompt: 'Run integration tests',
             reasoningEffort: 'high',
           );
-          expect(modernRes.session.id, 'desk-created-1');
-          expect(modernRes.dispatched, isTrue);
+          expect(modernSession.id, 'desk-created-1');
           final modernCreateEnv = received.firstWhere(
             (e) => e.type == HubMessageType.sessionCreate,
           );
@@ -702,14 +701,13 @@ void main() {
                 e.type == HubMessageType.promptSend &&
                 e.payload['sessionId'] == 'desk-created-2',
           );
-          final legacyRes = await controller.createRemoteSessionWithResult(
+          final legacySession = await controller.createRemoteSession(
             nodeId: remoteNodeId,
             title: 'Legacy Desktop',
             initialPrompt: 'Fallback prompt',
             reasoningEffort: 'medium',
           );
-          expect(legacyRes.session.id, 'desk-created-2');
-          expect(legacyRes.dispatched, isTrue);
+          expect(legacySession.id, 'desk-created-2');
           final fallbackPromptEnv = await fallbackPromptFuture;
           expect(fallbackPromptEnv.payload['prompt'], 'Fallback prompt');
           expect(

@@ -984,14 +984,13 @@ void main() {
           'Legacy fallback prompt',
         );
 
-        // 6. Headless remote fallback (local_api_unavailable): respects dispatched=true (1 RTT) and dispatched=false (fallback).
+        // 6. Headless remote fallback (local_api_unavailable): delegates directly to createSession (1 RTT, dispatched=true when initialPrompt provided, false when omitted).
         delegate.sentRemotePrompts.clear();
         delegate.remoteMcpHandler = (nodeId, toolName, args, caller) async =>
             PdaMcpToolResult.error(
               HttpStatus.badGateway,
               'Local Polyglot API service is unavailable on this node.',
             );
-        delegate.remoteCreateReturnsDispatched = true;
         final headlessModernResp = await _postJson(
           url,
           authHeader: auth,
@@ -1013,10 +1012,11 @@ void main() {
         expect(headlessModern['ok'], isTrue);
         expect(headlessModern['dispatched'], isTrue);
         expect(headlessModern['sessionId'], 'sess_created_1');
+        expect(delegate.createdSessions.last.initialPrompt, 'Headless 1-RTT prompt');
+        expect(delegate.createdSessions.last.reasoningEffort, 'high');
         expect(delegate.sentRemotePrompts, isEmpty);
 
-        delegate.remoteCreateReturnsDispatched = false;
-        final headlessLegacyResp = await _postJson(
+        final headlessEmptyResp = await _postJson(
           url,
           authHeader: auth,
           payload: const <String, Object?>{
@@ -1027,18 +1027,14 @@ void main() {
               'name': 'polyglot_create_session',
               'arguments': <String, Object?>{
                 'nodeId': remoteNodeId,
-                'initialPrompt': 'Headless fallback prompt',
               },
             },
           },
         );
-        final headlessLegacy = _decodeToolResultJson(headlessLegacyResp.body);
-        expect(headlessLegacy['ok'], isTrue);
-        expect(headlessLegacy['dispatched'], isTrue);
-        expect(
-          delegate.sentRemotePrompts.single.prompt,
-          'Headless fallback prompt',
-        );
+        final headlessEmpty = _decodeToolResultJson(headlessEmptyResp.body);
+        expect(headlessEmpty['ok'], isTrue);
+        expect(headlessEmpty['dispatched'], isFalse);
+        expect(delegate.sentRemotePrompts, isEmpty);
       },
     );
   });

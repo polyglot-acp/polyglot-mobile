@@ -43,40 +43,10 @@ extension PdaControllerSessions on PdaController {
     subscribeSession(nodeId, sessionId, forceFullSnapshot: true);
   }
 
-  /// Creates a new session on [nodeId] (local FFI or remote Relay Hub) and
-  /// immediately subscribes.
-  Future<HubRemoteSession> createRemoteSession({
-    required String nodeId,
-    String? agentId,
-    String? projectId,
-    String? workspacePath,
-    String? title,
-    String? modelId,
-    String? thoughtLevel,
-    String? initialPrompt,
-    String? reasoningEffort,
-    bool bypassPermissions = false,
-  }) async {
-    final result = await createRemoteSessionWithResult(
-      nodeId: nodeId,
-      agentId: agentId,
-      projectId: projectId,
-      workspacePath: workspacePath,
-      title: title,
-      modelId: modelId,
-      thoughtLevel: thoughtLevel,
-      initialPrompt: initialPrompt,
-      reasoningEffort: reasoningEffort,
-      bypassPermissions: bypassPermissions,
-    );
-    return result.session;
-  }
-
   /// Creates a new session on [nodeId] (local FFI or remote Relay Hub),
   /// immediately subscribes, and optionally dispatches [initialPrompt]
   /// atomically (with safe fallback when targeting an older remote host).
-  Future<({HubRemoteSession session, bool dispatched})>
-  createRemoteSessionWithResult({
+  Future<HubRemoteSession> createRemoteSession({
     required String nodeId,
     String? agentId,
     String? projectId,
@@ -93,10 +63,10 @@ extension PdaControllerSessions on PdaController {
         cleanInitialPrompt != null && cleanInitialPrompt.isNotEmpty;
     final cleanReasoningEffort = reasoningEffort?.trim();
     final effectiveThoughtLevel =
-        (thoughtLevel != null && thoughtLevel.trim().isNotEmpty)
-        ? thoughtLevel.trim()
-        : ((cleanReasoningEffort != null && cleanReasoningEffort.isNotEmpty)
-              ? cleanReasoningEffort
+        (cleanReasoningEffort != null && cleanReasoningEffort.isNotEmpty)
+        ? cleanReasoningEffort
+        : ((thoughtLevel != null && thoughtLevel.trim().isNotEmpty)
+              ? thoughtLevel.trim()
               : null);
 
     if (isLocalNode(nodeId)) {
@@ -117,9 +87,8 @@ extension PdaControllerSessions on PdaController {
           senderDeviceName: _settings.deviceName,
         );
         _syncKeepAliveWorkload();
-        return (session: created, dispatched: true);
       }
-      return (session: created, dispatched: false);
+      return created;
     }
 
     final result = await _transport.createRemoteSessionWithResult(
@@ -142,7 +111,7 @@ extension PdaControllerSessions on PdaController {
 
     if (hasInitialPrompt) {
       if (result.dispatched) {
-        return (session: created, dispatched: true);
+        return created;
       }
       if (effectiveThoughtLevel != null && effectiveThoughtLevel.isNotEmpty) {
         try {
@@ -164,7 +133,7 @@ extension PdaControllerSessions on PdaController {
         prompt: cleanInitialPrompt,
         senderDeviceName: _settings.deviceName,
       );
-      return (session: created, dispatched: true);
+      return created;
     }
 
     if (modelId != null && modelId.trim().isNotEmpty) {
@@ -205,7 +174,7 @@ extension PdaControllerSessions on PdaController {
         }),
       );
     }
-    return (session: created, dispatched: false);
+    return created;
   }
 
   /// Returns the advertised providers on [nodeId], ordered with installed

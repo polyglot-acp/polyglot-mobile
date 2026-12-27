@@ -16,10 +16,10 @@ extension _PdaRelayHostBridgeRpc on PdaRelayHostBridge {
       final rawReasoningEffort =
           (env.payload['reasoningEffort'] as String?)?.trim();
       final effectiveThoughtLevel =
-          (rawThoughtLevel != null && rawThoughtLevel.isNotEmpty)
-          ? rawThoughtLevel
-          : ((rawReasoningEffort != null && rawReasoningEffort.isNotEmpty)
-                ? rawReasoningEffort
+          (rawReasoningEffort != null && rawReasoningEffort.isNotEmpty)
+          ? rawReasoningEffort
+          : ((rawThoughtLevel != null && rawThoughtLevel.isNotEmpty)
+                ? rawThoughtLevel
                 : null);
       final initialPrompt = (env.payload['initialPrompt'] as String?)?.trim();
       final senderDeviceName =

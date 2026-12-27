@@ -4,6 +4,7 @@ import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/gestures.dart'
     show GestureDisposition, OneSequenceGestureRecognizer;
+import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 import 'package:flutter/semantics.dart' show CustomSemanticsAction;
 import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:material_ui/material_ui.dart';
@@ -130,7 +131,7 @@ final class _SkyIslandVerticalTearOffClipState
     super.dispose();
   }
 
-  void _recordMetrics(ScrollMetrics metrics, {required bool deferToPostFrame}) {
+  void _recordMetrics(ScrollMetrics metrics) {
     if (metrics.axis != Axis.vertical) return;
     final hasOverflow = metrics.maxScrollExtent > 2.0;
     final next = (
@@ -139,7 +140,8 @@ final class _SkyIslandVerticalTearOffClipState
     );
     _pendingEdges = next;
     if (_edgesNotifier.value == next) return;
-    if (!deferToPostFrame) {
+    if (SchedulerBinding.instance.schedulerPhase !=
+        SchedulerPhase.persistentCallbacks) {
       _edgesNotifier.value = next;
       return;
     }
@@ -159,14 +161,14 @@ final class _SkyIslandVerticalTearOffClipState
     final trackedChild = NotificationListener<ScrollMetricsNotification>(
       onNotification: (notification) {
         if (notification.depth == 0) {
-          _recordMetrics(notification.metrics, deferToPostFrame: true);
+          _recordMetrics(notification.metrics);
         }
         return false;
       },
       child: NotificationListener<ScrollNotification>(
         onNotification: (notification) {
           if (notification.depth == 0) {
-            _recordMetrics(notification.metrics, deferToPostFrame: false);
+            _recordMetrics(notification.metrics);
           }
           return false;
         },

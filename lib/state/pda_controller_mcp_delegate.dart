@@ -93,28 +93,6 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
   );
 
   @override
-  Future<({HubRemoteSession session, bool dispatched})>
-  createSessionWithResult({
-    required String nodeId,
-    String? agentId,
-    String? projectId,
-    String? workspacePath,
-    String? title,
-    String? initialPrompt,
-    String? reasoningEffort,
-    bool bypassPermissions = false,
-  }) => _controller.createRemoteSessionWithResult(
-    nodeId: nodeId,
-    agentId: agentId,
-    projectId: projectId,
-    workspacePath: workspacePath,
-    title: title,
-    initialPrompt: initialPrompt,
-    reasoningEffort: reasoningEffort,
-    bypassPermissions: bypassPermissions,
-  );
-
-  @override
   Future<void> deleteLocalSession(String sessionId) async {
     await _controller._requireLocalAcpd().deleteSession(sessionId);
     _controller._mirrors.removeMirror(kLocalPhoneNodeId, sessionId);

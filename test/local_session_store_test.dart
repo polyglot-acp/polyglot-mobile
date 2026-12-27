@@ -275,7 +275,8 @@ void main() {
           normEntries[0]['output'],
           'abc1234 fix(mobile): normalize tool calls\n',
         );
-        expect(normEntries[1]['command'], 'uname -a');
+        // Title-only execute rows without rawInput keep command null (UI handles title fallback).
+        expect(normEntries[1]['command'], isNull);
         expect(normEntries[1]['output'], 'Linux localhost aarch64');
 
         // HubRemoteTranscriptEntry deserialization from hydrated entries has parity.
@@ -292,6 +293,28 @@ void main() {
             ((legacyHydrate['entries']! as List).single! as Map<String, Object?>);
         expect(legacyEntry['command'], 'pwd');
         expect(legacyEntry['output'], '/workspace\n');
+
+        // tool_output_append targeting field='output' must not double-append.
+        reloaded.ingestEnvelope(
+          HubEnvelope(
+            type: HubMessageType.sessionDelta,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'sessionId': 'sess-norm-1',
+              'seq': 2,
+              'ops': <Object?>[
+                <String, Object?>{
+                  'op': 'tool_output_append',
+                  'entryId': 'tc-2',
+                  'field': 'output',
+                  'delta': '\nextra line',
+                },
+              ],
+            },
+          ),
+        );
+        final afterAppend = reloaded.records['sess-norm-1']!.entries[1];
+        expect(afterAppend['output'], 'Linux localhost aarch64\nextra line');
 
         reloaded.dispose();
       },
