@@ -3,6 +3,130 @@ part of 'sky_islands_stage_controller.dart';
 /// Block-level float, full-entry promotion, recall, group fission, and
 /// detached-badge tap handlers for [SkyIslandsStageController].
 extension SkyIslandsStageActions on SkyIslandsStageController {
+  /// Switches the unified `Black Hole ⇄ KB` deck tab without triggering the
+  /// empty-stash auto-close side effect while the deck is open.
+  void setDeckTab(SingularityDeckTab tab) {
+    if (singularity.store.activeDeckTab == tab) return;
+    _suppressStoreCallbacks = true;
+    try {
+      singularity.store.setActiveDeckTab(tab);
+    } finally {
+      _suppressStoreCallbacks = false;
+    }
+    _notifyStageChanged();
+  }
+
+  /// Toggles between `Black Hole` and `KB` deck tabs safely.
+  SingularityDeckTab toggleDeckTab() {
+    _suppressStoreCallbacks = true;
+    final SingularityDeckTab next;
+    try {
+      next = singularity.store.toggleDeckTab();
+    } finally {
+      _suppressStoreCallbacks = false;
+    }
+    _notifyStageChanged();
+    return next;
+  }
+
+  /// Reorders an entry inside the Black Hole stash using 0-based storage
+  /// indices on [SingularityWorkspaceController.collected].
+  bool reorderCollected(int oldStorageIndex, int newStorageIndex) {
+    _suppressStoreCallbacks = true;
+    final bool moved;
+    try {
+      moved = singularity.store.reorder(oldStorageIndex, newStorageIndex);
+    } finally {
+      _suppressStoreCallbacks = false;
+    }
+    if (moved) {
+      _bumpMembership();
+      _notifyStageChanged();
+    }
+    return moved;
+  }
+
+  /// Removes a single entry from the Black Hole stash while keeping the deck
+  /// open (e.g., so a 3-second Undo pill stays visible even when removing the
+  /// last stashed entry).
+  SingularityCollectedEntry? removeEntryKeepingDeckOpen(String entryId) {
+    _suppressStoreCallbacks = true;
+    final SingularityCollectedEntry? removed;
+    try {
+      removed = singularity.store.removeEntryById(entryId);
+    } finally {
+      _suppressStoreCallbacks = false;
+    }
+    if (removed != null) {
+      _bumpMembership();
+      _notifyStageChanged();
+    }
+    return removed;
+  }
+
+  /// Restores a previously removed entry back into the Black Hole stash
+  /// (used by Undo pills).
+  bool restoreEntryKeepingDeckOpen(SingularityCollectedEntry entry) {
+    _suppressStoreCallbacks = true;
+    final bool restored;
+    try {
+      restored = singularity.store.collectMembers(entry.members);
+    } finally {
+      _suppressStoreCallbacks = false;
+    }
+    if (restored) {
+      _bumpMembership();
+      _notifyStageChanged();
+    }
+    return restored;
+  }
+
+  /// Launches a [WorkspaceCardItem] (including [WorkspaceCardKind.knowledge]
+  /// cards adapted via [WorkspaceCardItem.fromKnowledgeCard]) directly onto
+  /// the 2D Sky Islands physics canvas so it inherits spring physics, fling,
+  /// edge bounce, collision fusion, composer quoting, and Black Hole capture.
+  void launchWorkspaceCardViaWhiteHole(
+    WorkspaceCardItem item, {
+    bool closeDeck = true,
+    Offset? originGlobalPos,
+  }) {
+    if (closeDeck && singularity.deckOpen) {
+      singularity.deckOpen = false;
+    }
+
+    for (final existing in islands) {
+      if (existing.containsCardId(item.id)) {
+        if (existing.isAbsorbing) return;
+        existing
+          ..zOrder = ++_zCounter
+          ..scale = 1.07
+          ..scaleVelocity = 1.2;
+        _emitWave(existing.position, warmAccent, startRadius: 14, maxRadius: 42);
+        _ensureTickerRunning();
+        _notifyStageChanged();
+        return;
+      }
+    }
+
+    if (isCardInSingularity(item.id)) {
+      _suppressStoreCallbacks = true;
+      try {
+        singularity.store.removeCardsByIds(<String>[item.id]);
+      } finally {
+        _suppressStoreCallbacks = false;
+      }
+    }
+
+    if (originGlobalPos != null) {
+      floatCard(item, originGlobalPos: originGlobalPos);
+      return;
+    }
+
+    if (engine.collapseAllExpanded(animateRestore: true)) {
+      _ensureTickerRunning();
+    }
+    _spawnWhiteHoleJetBody(<WorkspaceCardItem>[item]);
+  }
   /// One-tap floating spawn used by the paragraph/block `浮起` action bar
   /// (ideal for wide horizontal-scroll code blocks and tables).
   void floatCard(WorkspaceCardItem item, {Offset? originGlobalPos}) {
