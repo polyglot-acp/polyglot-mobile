@@ -201,6 +201,7 @@ extension PdaControllerConnection on PdaController {
       syncExistingSessions: false,
     );
     unawaited(_initVoiceState());
+    unawaited(_configureKnowledgeTenant());
     unawaited(_keepAlive.refreshPlatformStatus());
     unawaited(_phoneUse.refreshStatus());
     unawaited(refreshRoomPack());
@@ -217,6 +218,29 @@ extension PdaControllerConnection on PdaController {
     }
     if (autoConnect && _settings.isPaired) {
       unawaited(connect());
+    }
+  }
+
+  Future<void> _configureKnowledgeTenant() async {
+    if (!_ownsKnowledgeService) return;
+    try {
+      final supportDir = await _knowledgeSupportDirProvider();
+      if (_disposed) return;
+      final scope = _settings.isPaired
+          ? KnowledgeTenantScope(
+              hubServerUrl: _settings.serverUrl,
+              userId: _settings.deviceId,
+            )
+          : const KnowledgeTenantScope();
+      await _knowledgeService.configureTenant(
+        storageRootDir: supportDir.path,
+        tenant: scope,
+      );
+      if (!_disposed && _transport.isConnected) {
+        _knowledgeService.handleHubConnected();
+      }
+    } catch (_) {
+      // Best-effort startup load; safe when path_provider is absent in tests.
     }
   }
 
@@ -291,6 +315,7 @@ extension PdaControllerConnection on PdaController {
       _relayHostBridge.resetConnectionState(clearRoleError: true);
       _localOnlyMode = false;
       await _settingsStore.save(_settings);
+      await _configureKnowledgeTenant();
       _diagnosticsLog.info(
         'sync',
         'Paired device ${_settings.deviceId} (${_settings.deviceName}) with $normalizedUri as dual role',
@@ -337,6 +362,7 @@ extension PdaControllerConnection on PdaController {
     _localOnlyMode = false;
     _actionError = null;
     await _settingsStore.save(_settings);
+    await _configureKnowledgeTenant();
     _notifyNodesChanged(includeSettings: true);
   }
 
@@ -358,6 +384,7 @@ extension PdaControllerConnection on PdaController {
     unawaited(stopVoicePlayback());
     unawaited(_voiceAudioBridge.cancelRecording());
     unawaited(_localAcpd?.flushPersistedSessions());
+    unawaited(_knowledgeService.flush());
   }
 
   /// Called when the mobile app returns to the foreground (`AppLifecycleState.resumed`).
@@ -431,6 +458,7 @@ extension PdaControllerConnection on PdaController {
       _knownOnlineRemoteNodeIds
         ..clear()
         ..addAll(currentOnline);
+      _knowledgeService.handleNodesUpdated();
     }
     _notifyNodesChanged();
   }

@@ -7,6 +7,8 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:polyglot_core/polyglot_core.dart';
 
+import '../knowledge/mobile_knowledge_service.dart';
+import '../knowledge/pda_mcp_taxonomy_handler.dart';
 import 'local_acpd_service.dart';
 import 'local_session_store.dart';
 import 'mcp_http_security.dart';
@@ -151,8 +153,11 @@ final class PdaMcpServer {
   PdaMcpServer({
     required this.delegate,
     this.phoneUseService,
+    MobileKnowledgeService? knowledgeService,
     this.maxBodyBytes = kDefaultMaxMcpBodyBytes,
-  });
+  }) : _taxonomyHandler = knowledgeService == null
+           ? null
+           : PdaMcpTaxonomyHandler(knowledgeService: knowledgeService);
 
   static const String appServerName = 'polyglot_app';
   static const String planServerName = 'polyglot_plan';
@@ -161,6 +166,7 @@ final class PdaMcpServer {
 
   final PdaMcpDelegate delegate;
   final PhoneUseService? phoneUseService;
+  final PdaMcpTaxonomyHandler? _taxonomyHandler;
   final int maxBodyBytes;
 
   HttpServer? _server;
@@ -170,8 +176,17 @@ final class PdaMcpServer {
 
   bool get isRunning => _server != null && !_closed;
   int? get port => _server?.port;
-  int get appToolCount => _appToolDefinitions.length;
+  bool get isTaxonomyExposed => _taxonomyHandler != null;
+  int get appToolCount => _effectiveAppToolDefinitions.length;
   int get phoneUseToolCount => _PdaMcpPhoneUse._phoneUseToolDefinitions.length;
+
+  List<Map<String, Object?>> get _effectiveAppToolDefinitions {
+    if (_taxonomyHandler == null) return _appToolDefinitions;
+    return List<Map<String, Object?>>.unmodifiable(<Map<String, Object?>>[
+      ..._appToolDefinitions,
+      ...pdaTaxonomyMcpToolDefinitions,
+    ]);
+  }
 
   /// Executes a local `polyglot_*` or `pu_*` MCP tool on behalf of an inbound
   /// Relay Hub `node.mcp.call` request when this phone is registered as a
