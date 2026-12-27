@@ -380,6 +380,18 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
     String? callerSessionId,
   }) async {
     final forwardedArgs = Map<String, Object?>.of(args)..remove('nodeId');
+    final ({
+      String? initialPrompt,
+      String? reasoningEffort,
+      PdaMcpToolResult? error,
+    })?
+    parsedCreateArgs = toolName == 'polyglot_create_session'
+        ? _PdaMcpSessionHandlers._parseCreateSessionOptionalArgs(forwardedArgs)
+        : null;
+    if (parsedCreateArgs?.error != null) {
+      return parsedCreateArgs!.error!;
+    }
+
     final rawChain = args['delegationChain'];
     final chain = rawChain is List
         ? rawChain.whereType<String>().toList(growable: false)
@@ -394,6 +406,64 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
     );
 
     if (result.isSuccess) {
+      if (toolName == 'polyglot_create_session') {
+        final body = Map<String, Object?>.of(result.body);
+        final rawSession = body['session'];
+        final sessionIdFromSession = rawSession is Map<Object?, Object?>
+            ? (rawSession['id'] as String?)?.trim()
+            : null;
+        final createdId =
+            (body['sessionId'] is String &&
+                    (body['sessionId']! as String).trim().isNotEmpty)
+                ? (body['sessionId']! as String).trim()
+                : (sessionIdFromSession != null &&
+                          sessionIdFromSession.isNotEmpty
+                      ? sessionIdFromSession
+                      : null);
+        if (createdId != null) {
+          body['sessionId'] = createdId;
+        }
+        final initialPrompt = parsedCreateArgs?.initialPrompt;
+        if (initialPrompt != null && body['dispatched'] != true) {
+          if (createdId != null) {
+            final effort = parsedCreateArgs?.reasoningEffort;
+            if (effort != null) {
+              try {
+                await delegate.callRemoteMcpTool(
+                  nodeId: nodeId,
+                  toolName: 'polyglot_set_reasoning_effort',
+                  args: <String, Object?>{
+                    'sessionId': createdId,
+                    'effort': effort,
+                  },
+                  callerSessionId: callerSessionId,
+                  delegationChain: chain,
+                );
+              } catch (_) {
+                // Older remote node may not expose reasoning effort control.
+              }
+            }
+            try {
+              await delegate.sendRemotePrompt(
+                nodeId: nodeId,
+                sessionId: createdId,
+                prompt: initialPrompt,
+              );
+              body['dispatched'] = true;
+            } catch (err) {
+              return PdaMcpToolResult.error(
+                HttpStatus.badGateway,
+                'Created remote session "$createdId" but failed dispatching initialPrompt: $err',
+              );
+            }
+          }
+        }
+        return _withSessionNodeIdentity(
+          toolName: toolName,
+          result: PdaMcpToolResult(statusCode: result.statusCode, body: body),
+          nodeId: nodeId,
+        );
+      }
       return _withSessionNodeIdentity(
         toolName: toolName,
         result: result,
@@ -434,7 +504,9 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
     }
     if (fallbackEligible && toolName == 'polyglot_create_session') {
       try {
-        final created = await delegate.createSession(
+        final initialPrompt = parsedCreateArgs?.initialPrompt;
+        final reasoningEffort = parsedCreateArgs?.reasoningEffort;
+        final createdResult = await delegate.createSessionWithResult(
           nodeId: nodeId,
           agentId: forwardedArgs['agentId'] is String
               ? forwardedArgs['agentId']! as String
@@ -451,10 +523,25 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
           title: forwardedArgs['title'] is String
               ? forwardedArgs['title']! as String
               : null,
+          initialPrompt: initialPrompt,
+          reasoningEffort: reasoningEffort,
+          bypassPermissions: forwardedArgs['bypassPermissions'] == true,
         );
+        final created = createdResult.session;
+        var dispatched = createdResult.dispatched;
+        if (initialPrompt != null && !dispatched) {
+          await delegate.sendRemotePrompt(
+            nodeId: nodeId,
+            sessionId: created.id,
+            prompt: initialPrompt,
+          );
+          dispatched = true;
+        }
         final nodeName = _resolveNodeName(nodeId);
         return PdaMcpToolResult.created(<String, Object?>{
           'ok': true,
+          'sessionId': created.id,
+          'dispatched': dispatched,
           'nodeId': nodeId,
           if (nodeName.isNotEmpty) 'nodeName': nodeName,
           'session': _PdaMcpSessionHandlers._serializeHubSession(created),

@@ -12,7 +12,18 @@ extension _PdaRelayHostBridgeRpc on PdaRelayHostBridge {
       final workspacePath = (env.payload['workspacePath'] as String?)?.trim();
       final title = (env.payload['title'] as String?)?.trim();
       final modelId = (env.payload['modelId'] as String?)?.trim();
-      final thoughtLevel = (env.payload['thoughtLevel'] as String?)?.trim();
+      final rawThoughtLevel = (env.payload['thoughtLevel'] as String?)?.trim();
+      final rawReasoningEffort =
+          (env.payload['reasoningEffort'] as String?)?.trim();
+      final effectiveThoughtLevel =
+          (rawThoughtLevel != null && rawThoughtLevel.isNotEmpty)
+          ? rawThoughtLevel
+          : ((rawReasoningEffort != null && rawReasoningEffort.isNotEmpty)
+                ? rawReasoningEffort
+                : null);
+      final initialPrompt = (env.payload['initialPrompt'] as String?)?.trim();
+      final senderDeviceName =
+          (env.payload['senderDeviceName'] as String?)?.trim();
       final modeId = (env.payload['modeId'] as String?)?.trim();
       final bypassPermissions =
           env.payload['bypassPermissions'] == true ||
@@ -27,18 +38,33 @@ extension _PdaRelayHostBridgeRpc on PdaRelayHostBridge {
             : null,
         title: title != null && title.isNotEmpty ? title : null,
         modelId: modelId != null && modelId.isNotEmpty ? modelId : null,
-        thoughtLevel: thoughtLevel != null && thoughtLevel.isNotEmpty
-            ? thoughtLevel
-            : null,
+        thoughtLevel: effectiveThoughtLevel,
         bypassPermissions: bypassPermissions,
       );
 
       _relayedSessions.add(created.id);
+      var dispatched = false;
+      if (initialPrompt != null && initialPrompt.isNotEmpty) {
+        await localAcpd.sendPrompt(
+          sessionId: created.id,
+          prompt: initialPrompt,
+          senderDeviceName:
+              (senderDeviceName != null && senderDeviceName.isNotEmpty)
+              ? senderDeviceName
+              : null,
+        );
+        dispatched = true;
+      }
       sendNodeInventory();
       _sendAck(corr, <String, Object?>{
         'ok': true,
         'detail': 'session_created',
-        'session': PdaRelayHostBridge._stampSessionJson(created, getLocalNodeId().trim()),
+        'sessionId': created.id,
+        'dispatched': dispatched,
+        'session': PdaRelayHostBridge._stampSessionJson(
+          created,
+          getLocalNodeId().trim(),
+        ),
       });
     } catch (err) {
       _sendError(corr, 'session_create_failed', err.toString());

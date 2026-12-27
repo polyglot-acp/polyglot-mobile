@@ -1,10 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:polyglot_core/polyglot_core.dart';
+import 'package:polyglot_mobile/knowledge/mobile_knowledge_service.dart';
+import 'package:polyglot_mobile/knowledge/mobile_knowledge_store.dart';
 import 'package:polyglot_mobile/state/local_acpd_service.dart';
 import 'package:polyglot_mobile/state/pda_controller.dart';
 import 'package:polyglot_mobile/state/pda_relay_host_bridge.dart';
@@ -13,6 +16,8 @@ import 'package:polyglot_mobile/state/phone_use_service.dart';
 import 'package:polyglot_mobile/ui/sheets/settings_sheet.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 import 'support/fake_phone_use_backend.dart';
+
+final class _DirectRelayHttpOverrides extends HttpOverrides {}
 
 Widget _wrapApp(Widget home) {
   return PolyglotWindowScope(
@@ -456,6 +461,263 @@ void main() {
         final puOnAck = await puOnFuture;
         expect(puOnAck.payload['ok'], isTrue);
         expect(puOnAck.payload['statusCode'], HttpStatus.ok);
+
+        // 5. Inbound session.create with initialPrompt + reasoningEffort dispatches atomically.
+        localSent.clear();
+        final atomicAckFuture = waitForHub(
+          (e) =>
+              e.type == HubMessageType.ack &&
+              e.correlationId == 'corr-create-atomic',
+        );
+        expect(
+          bridge.handleIncomingEnvelope(
+            HubEnvelope(
+              id: 'req-create-atomic',
+              type: HubMessageType.sessionCreate,
+              nodeId: 'dev_phone_01',
+              correlationId: 'corr-create-atomic',
+              payload: const <String, Object?>{
+                'nodeId': 'dev_phone_01',
+                'agentId': 'agy',
+                'title': 'Atomic Mobile Host',
+                'initialPrompt': 'Inspect phone logs',
+                'reasoningEffort': 'high',
+              },
+            ),
+          ),
+          isTrue,
+        );
+        final atomicAck = await atomicAckFuture;
+        expect(atomicAck.payload['ok'], isTrue);
+        expect(atomicAck.payload['sessionId'], 'phone-sess-7');
+        expect(atomicAck.payload['dispatched'], isTrue);
+        final createLocalEnv = localSent.firstWhere(
+          (e) => e.type == HubMessageType.sessionCreate,
+        );
+        expect(createLocalEnv.payload['thoughtLevel'], 'high');
+        final promptLocalEnv = localSent.firstWhere(
+          (e) => e.type == HubMessageType.promptSend,
+        );
+        expect(promptLocalEnv.payload['sessionId'], 'phone-sess-7');
+        expect(promptLocalEnv.payload['prompt'], 'Inspect phone logs');
+      },
+    );
+
+    test(
+      'remote prompt send never leaks Context Radar into prompt text and createRemoteSessionWithResult handles modern 1-RTT and legacy fallback',
+      () async {
+        await HttpOverrides.runWithHttpOverrides(() async {
+          const remoteNodeId = 'node-desktop-1';
+          final received = <HubEnvelope>[];
+          final receivedStream = StreamController<HubEnvelope>.broadcast();
+          addTearDown(receivedStream.close);
+          var serverReturnsDispatched = true;
+          var createCounter = 0;
+
+          final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+          final sockets = <WebSocket>[];
+          addTearDown(() async {
+            for (final s in sockets) {
+              await s.close();
+            }
+            await server.close(force: true);
+          });
+          server.listen((req) async {
+            if (req.uri.path == '/v1/nodes') {
+              req.response
+                ..statusCode = HttpStatus.ok
+                ..headers.contentType = ContentType.json
+                ..write(
+                  jsonEncode(<String, Object?>{
+                    'nodes': <Map<String, Object?>>[
+                      <String, Object?>{
+                        'nodeId': remoteNodeId,
+                        'name': 'Desktop',
+                        'kind': 'desktop',
+                        'platform': 'windows',
+                        'online': true,
+                        'sessions': <Map<String, Object?>>[
+                          <String, Object?>{
+                            'id': 'desk-s1',
+                            'nodeId': remoteNodeId,
+                            'title': 'Remote Chat',
+                            'agentId': 'agy',
+                            'status': 'idle',
+                          },
+                        ],
+                      },
+                    ],
+                  }),
+                );
+              await req.response.close();
+              return;
+            }
+            if (req.uri.path == '/v1/ws') {
+              final ws = await WebSocketTransformer.upgrade(req);
+              sockets.add(ws);
+              ws.listen((raw) {
+                if (raw is! String) return;
+                final env = HubEnvelope.fromJson(
+                  (jsonDecode(raw) as Map<Object?, Object?>)
+                      .cast<String, Object?>(),
+                );
+                received.add(env);
+                if (!receivedStream.isClosed) receivedStream.add(env);
+                if (env.type == HubMessageType.sessionCreate) {
+                  createCounter++;
+                  final createdId = 'desk-created-$createCounter';
+                  ws.add(
+                    jsonEncode(
+                      HubEnvelope(
+                        type: HubMessageType.ack,
+                        nodeId: remoteNodeId,
+                        correlationId: env.id,
+                        payload: <String, Object?>{
+                          'ok': true,
+                          if (serverReturnsDispatched) 'dispatched': true,
+                          'session': <String, Object?>{
+                            'id': createdId,
+                            'nodeId': remoteNodeId,
+                            'title':
+                                (env.payload['title'] as String?) ?? 'New',
+                            'agentId':
+                                (env.payload['agentId'] as String?) ?? 'agy',
+                            'status': 'idle',
+                          },
+                        },
+                      ).toJson(),
+                    ),
+                  );
+                } else if (env.type == HubMessageType.sessionConfigSet) {
+                  ws.add(
+                    jsonEncode(
+                      HubEnvelope(
+                        type: HubMessageType.ack,
+                        nodeId: remoteNodeId,
+                        correlationId: env.id,
+                        payload: const <String, Object?>{'ok': true},
+                      ).toJson(),
+                    ),
+                  );
+                }
+              });
+              return;
+            }
+            req.response.statusCode = HttpStatus.notFound;
+            await req.response.close();
+          });
+
+          Future<HubEnvelope> waitForEnvelope(
+            bool Function(HubEnvelope e) predicate,
+          ) {
+            for (final existing in received) {
+              if (predicate(existing)) return Future<HubEnvelope>.value(existing);
+            }
+            return receivedStream.stream.firstWhere(predicate);
+          }
+
+          final knowledgeService = MobileKnowledgeService(
+            store: MobileKnowledgeStore(clock: () => 1700007000000),
+            clock: () => 1700007000000,
+          );
+          addTearDown(knowledgeService.dispose);
+          await knowledgeService.upsertFolder(
+            folderId: 'fld-personal',
+            name: 'Personal Mesh',
+            scope: FolderScope.personalMesh,
+            radarEligible: true,
+            anchorTags: const <String>['astronomy'],
+          );
+          await knowledgeService.fileSession(
+            sessionId: 'local-astro',
+            sourceNodeId: kLocalPhoneNodeId,
+            folderId: 'fld-personal',
+            tags: const <String>['astronomy'],
+            digestSummary: 'M31 guiding calibration notes',
+          );
+
+          final controller = PdaController(
+            settingsStore: MemoryPdaSettingsStore(
+              PdaSettings(
+                serverUrl: 'http://127.0.0.1:${server.port}',
+                token: 'tok-test',
+                deviceId: 'dev_phone_01',
+                deviceName: 'Pixel Lab',
+              ),
+            ),
+            knowledgeService: knowledgeService,
+            autoReconnect: false,
+            enableLocalAcpd: false,
+          );
+          addTearDown(controller.dispose);
+          await controller.init(autoConnect: false);
+          await controller.connect();
+          expect(controller.isConnected, isTrue);
+
+          // 1. Remote sendMessage never prepends <polyglot_context_radar> into prompt text.
+          final remotePromptFuture = waitForEnvelope(
+            (e) =>
+                e.type == HubMessageType.promptSend &&
+                e.payload['sessionId'] == 'desk-s1',
+          );
+          await controller.sendMessage(
+            nodeId: remoteNodeId,
+            sessionId: 'desk-s1',
+            rawInput: 'Check build status',
+          );
+          final remotePromptEnv = await remotePromptFuture;
+          expect(remotePromptEnv.payload['prompt'], 'Check build status');
+          expect(
+            (remotePromptEnv.payload['prompt']! as String)
+                .contains('<polyglot_context_radar>'),
+            isFalse,
+          );
+
+          // 2. Modern Desktop returns dispatched=true on session.create -> zero extra prompt.send!
+          received.clear();
+          serverReturnsDispatched = true;
+          final modernRes = await controller.createRemoteSessionWithResult(
+            nodeId: remoteNodeId,
+            title: 'Modern Atomic',
+            initialPrompt: 'Run integration tests',
+            reasoningEffort: 'high',
+          );
+          expect(modernRes.session.id, 'desk-created-1');
+          expect(modernRes.dispatched, isTrue);
+          final modernCreateEnv = received.firstWhere(
+            (e) => e.type == HubMessageType.sessionCreate,
+          );
+          expect(modernCreateEnv.payload['initialPrompt'], 'Run integration tests');
+          expect(modernCreateEnv.payload['reasoningEffort'], 'high');
+          expect(
+            received.where((e) => e.type == HubMessageType.promptSend),
+            isEmpty,
+          );
+
+          // 3. Older Desktop omits dispatched -> controller safely falls back to prompt.send!
+          received.clear();
+          serverReturnsDispatched = false;
+          final fallbackPromptFuture = waitForEnvelope(
+            (e) =>
+                e.type == HubMessageType.promptSend &&
+                e.payload['sessionId'] == 'desk-created-2',
+          );
+          final legacyRes = await controller.createRemoteSessionWithResult(
+            nodeId: remoteNodeId,
+            title: 'Legacy Desktop',
+            initialPrompt: 'Fallback prompt',
+            reasoningEffort: 'medium',
+          );
+          expect(legacyRes.session.id, 'desk-created-2');
+          expect(legacyRes.dispatched, isTrue);
+          final fallbackPromptEnv = await fallbackPromptFuture;
+          expect(fallbackPromptEnv.payload['prompt'], 'Fallback prompt');
+          expect(
+            (fallbackPromptEnv.payload['prompt']! as String)
+                .contains('<polyglot_context_radar>'),
+            isFalse,
+          );
+        }, _DirectRelayHttpOverrides());
       },
     );
   });

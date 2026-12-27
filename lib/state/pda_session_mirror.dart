@@ -5,6 +5,7 @@ import 'pda_branches.dart';
 import 'pda_diagnostics_log.dart';
 import 'pda_session_mirror_models.dart';
 import 'streaming_delta_coalescer.dart';
+import 'tool_call_normalizer.dart';
 import 'transcript_entry_lifecycle.dart';
 
 export 'pda_session_mirror_models.dart';

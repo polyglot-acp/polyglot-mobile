@@ -7,7 +7,8 @@ import 'mobile_knowledge_service.dart';
 
 /// ADR 0008 `before_prompt` lifecycle hook that injects a strictly
 /// policy-scoped, byte-bounded Active Context Radar (`<= 1,536` UTF-8 bytes)
-/// once on mainline turn 1 and once after compaction/provider handoff
+/// once per `(sessionId, rev)` on mainline turns and once again after
+/// compaction, provider handoff, or knowledge `rev` advancement
 /// (`ADR 0016 §3.4`, Node N4).
 final class MobileContextRadarHook extends OneShotResetAwarePromptHook {
   MobileContextRadarHook({
@@ -27,6 +28,10 @@ final class MobileContextRadarHook extends OneShotResetAwarePromptHook {
 
   @override
   String get id => runnerId;
+
+  @override
+  Object? currentEnvelopeRevision(String sessionId) =>
+      knowledgeService.currentRev;
 
   @override
   String? buildPromptEnvelope(String sessionId) =>

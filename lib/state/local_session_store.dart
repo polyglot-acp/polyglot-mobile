@@ -9,6 +9,7 @@ import 'package:polyglot_core/polyglot_core.dart';
 import 'async_file_write_queue.dart';
 import 'local_session_record.dart';
 import 'pda_diagnostics_log.dart';
+import 'tool_call_normalizer.dart';
 import 'transcript_entry_lifecycle.dart';
 
 export 'local_session_record.dart' show LocalSessionRecord;
@@ -383,6 +384,13 @@ final class LocalSessionStore {
         : (header['currentModeId'] == 'bypass-permissions' ||
               (existing?.bypassPermissions ?? false));
 
+    final entries = payload.containsKey('entries')
+        ? _copyMapList(payload['entries'])
+        : (existing?.entries ?? <Map<String, Object?>>[]);
+    for (final entry in entries) {
+      normalizeRawToolCallEntryInPlace(entry);
+    }
+
     final rec = LocalSessionRecord(
       sessionId: sessionId,
       agentId: agentId,
@@ -395,9 +403,7 @@ final class LocalSessionStore {
       updatedAt: updatedAt,
       seq: seq,
       bypassPermissions: bypass,
-      entries: payload.containsKey('entries')
-          ? _copyMapList(payload['entries'])
-          : (existing?.entries ?? <Map<String, Object?>>[]),
+      entries: entries,
       plan: payload.containsKey('plan')
           ? _copyMapList(payload['plan'])
           : (existing?.plan ?? <Map<String, Object?>>[]),
@@ -529,6 +535,7 @@ final class LocalSessionStore {
           final rawEntry = op['entry'];
           if (rawEntry is Map) {
             final entry = _copyStringMap(rawEntry);
+            normalizeRawToolCallEntryInPlace(entry);
             final entryId = (entry['id'] as String?) ?? '';
             final idx = _findEntryIndex(sessionId, rec, entryId);
             if (idx >= 0) {
@@ -590,6 +597,12 @@ final class LocalSessionStore {
                   ? cur[targetField]! as String
                   : '';
               cur[targetField] = '$prev$delta';
+              if (cur['type'] == 'tool_call') {
+                final prevOutput = cur['output'] is String
+                    ? cur['output']! as String
+                    : '';
+                cur['output'] = '$prevOutput$delta';
+              }
               changed = true;
             }
           }
@@ -644,6 +657,10 @@ final class LocalSessionStore {
             if (op['title'] is String) cur['title'] = op['title'];
             if (op['kind'] is String) cur['kind'] = op['kind'];
             if (op['status'] is String) cur['status'] = op['status'];
+            if (op['command'] is String &&
+                (op['command']! as String).trim().isNotEmpty) {
+              cur['command'] = (op['command']! as String).trim();
+            }
             if (op['locations'] is List) {
               cur['locations'] = _copyMapList(op['locations']);
             }
@@ -653,15 +670,31 @@ final class LocalSessionStore {
             if (op.containsKey('rawInput') && op['rawInput'] != null) {
               cur['rawInput'] = _deepCopyValue(op['rawInput']);
             }
+            if (op['output'] is String &&
+                (op['output']! as String).isNotEmpty) {
+              cur['output'] = op['output'];
+            }
             if (op.containsKey('rawOutput') && op['rawOutput'] != null) {
               cur['rawOutput'] = _deepCopyValue(op['rawOutput']);
             } else if (op['terminalOutputDelta'] is String &&
                 (op['terminalOutputDelta']! as String).isNotEmpty) {
+              final delta = op['terminalOutputDelta']! as String;
               final prev = cur['rawOutput'] is String
                   ? cur['rawOutput']! as String
                   : '';
-              cur['rawOutput'] = '$prev${op['terminalOutputDelta']! as String}';
+              cur['rawOutput'] = '$prev$delta';
+              final prevOut = cur['output'] is String
+                  ? cur['output']! as String
+                  : '';
+              cur['output'] = '$prevOut$delta';
             }
+            normalizeRawToolCallEntryInPlace(
+              cur,
+              preferDerivedCommand:
+                  op.containsKey('rawInput') || op.containsKey('content'),
+              preferDerivedOutput:
+                  op.containsKey('rawOutput') || op.containsKey('content'),
+            );
             changed = true;
             if (op['status'] == 'completed' || op['status'] == 'failed') {
               flushImmediately = true;
@@ -672,6 +705,7 @@ final class LocalSessionStore {
           final rawEntry = op['entry'];
           if (rawEntry is Map) {
             final entry = _copyStringMap(rawEntry);
+            normalizeRawToolCallEntryInPlace(entry);
             final targetId = entryId ?? (entry['id'] as String?);
             final idx = _findEntryIndex(sessionId, rec, targetId);
             if (idx >= 0) {

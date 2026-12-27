@@ -154,6 +154,148 @@ void main() {
       expect(traversal.contains('..'), isFalse);
       expect(traversal.endsWith('.json'), isTrue);
     });
+
+    test(
+      'normalizes execute tool_call command and output on delta ingestion, disk reload, and cold hydration',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync('polyglot_tool_norm_');
+        addTearDown(() {
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+        final sessionsDir = p.join(tmp.path, 'local_sessions');
+        final store = LocalSessionStore(
+          sessionsDir: sessionsDir,
+          flushDebounce: Duration.zero,
+        );
+
+        store.recordCreatedSession(
+          const HubRemoteSession(
+            id: 'sess-norm-1',
+            nodeId: kLocalPhoneNodeId,
+            title: 'Tool Normalization',
+            agentId: 'agy',
+            status: 'idle',
+            workspacePath: '/workspace',
+          ),
+        );
+
+        store.ingestEnvelope(
+          HubEnvelope(
+            type: HubMessageType.sessionDelta,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'sessionId': 'sess-norm-1',
+              'seq': 1,
+              'ops': <Object?>[
+                <String, Object?>{
+                  'op': 'entry_append',
+                  'entry': <String, Object?>{
+                    'id': 'tc-1',
+                    'type': 'tool_call',
+                    'toolCallId': 'call_1',
+                    'kind': 'execute',
+                    'title': 'bash',
+                    'status': 'in_progress',
+                    'rawInput': <String, Object?>{
+                      'CommandLine': 'git log -n 3 --oneline',
+                    },
+                  },
+                },
+                <String, Object?>{
+                  'op': 'tool_call_patch',
+                  'toolCallId': 'call_1',
+                  'status': 'completed',
+                  'rawOutput': <String, Object?>{
+                    'stdout': 'abc1234 fix(mobile): normalize tool calls\n',
+                    'exitCode': 0,
+                  },
+                },
+                <String, Object?>{
+                  'op': 'entry_append',
+                  'entry': <String, Object?>{
+                    'id': 'tc-2',
+                    'type': 'tool_call',
+                    'toolCallId': 'call_2',
+                    'kind': 'execute',
+                    'title': 'uname -a',
+                    'status': 'completed',
+                    'content': <Object?>[
+                      <String, Object?>{
+                        'type': 'content',
+                        'content': <String, Object?>{
+                          'type': 'text',
+                          'text': 'Linux localhost aarch64',
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          ),
+        );
+        await store.flush();
+        store.dispose();
+
+        // Write a legacy persisted session JSON lacking top-level command/output.
+        final legacyFile = File(p.join(sessionsDir, 'sess-legacy-raw.json'));
+        legacyFile.writeAsStringSync(
+          jsonEncode(<String, Object?>{
+            'schemaVersion': 1,
+            'sessionId': 'sess-legacy-raw',
+            'agentId': 'agy',
+            'title': 'Legacy Raw',
+            'entries': <Object?>[
+              <String, Object?>{
+                'id': 'tc-old',
+                'type': 'tool_call',
+                'toolCallId': 'call_old',
+                'kind': 'execute',
+                'title': 'bash',
+                'status': 'completed',
+                'rawInput': <String, Object?>{'cmd': 'pwd'},
+                'rawOutput': <String, Object?>{'output': '/workspace\n'},
+              },
+            ],
+          }),
+        );
+
+        // Reload in a brand-new LocalSessionStore simulating restart.
+        final reloaded = LocalSessionStore(
+          sessionsDir: sessionsDir,
+          flushDebounce: Duration.zero,
+        );
+        reloaded.loadAll();
+
+        final normHydrate = reloaded.records['sess-norm-1']!.toHydratePayload();
+        final normEntries =
+            (normHydrate['entries']! as List).cast<Map<String, Object?>>();
+        expect(normEntries[0]['command'], 'git log -n 3 --oneline');
+        expect(
+          normEntries[0]['output'],
+          'abc1234 fix(mobile): normalize tool calls\n',
+        );
+        expect(normEntries[1]['command'], 'uname -a');
+        expect(normEntries[1]['output'], 'Linux localhost aarch64');
+
+        // HubRemoteTranscriptEntry deserialization from hydrated entries has parity.
+        final hydratedEntry0 = HubRemoteTranscriptEntry.fromJson(normEntries[0]);
+        expect(hydratedEntry0.command, 'git log -n 3 --oneline');
+        expect(
+          hydratedEntry0.output,
+          'abc1234 fix(mobile): normalize tool calls\n',
+        );
+
+        final legacyHydrate =
+            reloaded.records['sess-legacy-raw']!.toHydratePayload();
+        final legacyEntry =
+            ((legacyHydrate['entries']! as List).single! as Map<String, Object?>);
+        expect(legacyEntry['command'], 'pwd');
+        expect(legacyEntry['output'], '/workspace\n');
+
+        reloaded.dispose();
+      },
+    );
   });
 
   group('LocalAcpdService cold-resume hydration', () {

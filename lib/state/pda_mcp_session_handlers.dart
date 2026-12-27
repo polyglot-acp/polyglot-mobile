@@ -63,7 +63,114 @@ extension _PdaMcpSessionHandlers on PdaMcpServer {
     return PdaMcpToolResult(statusCode: result.statusCode, body: body);
   }
 
+  static ({
+    String? initialPrompt,
+    String? reasoningEffort,
+    PdaMcpToolResult? error,
+  })
+  _parseCreateSessionOptionalArgs(Map<String, Object?> args) {
+    String? initialPrompt;
+    final rawPrompt = args['initialPrompt'];
+    if (rawPrompt != null) {
+      if (rawPrompt is! String) {
+        return (
+          initialPrompt: null,
+          reasoningEffort: null,
+          error: PdaMcpToolResult.error(
+            HttpStatus.badRequest,
+            'Argument "initialPrompt" must be a string when provided.',
+          ),
+        );
+      }
+      final clean = rawPrompt.trim();
+      if (clean.isNotEmpty) {
+        initialPrompt = clean;
+      }
+    }
+
+    String? reasoningEffort;
+    final rawEffort = args['reasoningEffort'];
+    if (rawEffort != null) {
+      if (rawEffort is! String) {
+        return (
+          initialPrompt: null,
+          reasoningEffort: null,
+          error: PdaMcpToolResult.error(
+            HttpStatus.badRequest,
+            'Argument "reasoningEffort" must be a string when provided.',
+          ),
+        );
+      }
+      final clean = rawEffort.trim();
+      if (clean.isNotEmpty) {
+        if (PdaMcpReasoningEffort.isDisablingReasoningEffort(clean)) {
+          return (
+            initialPrompt: null,
+            reasoningEffort: null,
+            error: PdaMcpToolResult.error(
+              HttpStatus.badRequest,
+              'Disabling reasoning effort ("$clean") is not allowed. '
+              'Choose "low" or above.',
+            ),
+          );
+        }
+        reasoningEffort = clean;
+      }
+    }
+
+    return (
+      initialPrompt: initialPrompt,
+      reasoningEffort: reasoningEffort,
+      error: null,
+    );
+  }
+
+  Future<void> _applyInitialReasoningEffortBestEffort({
+    required String nodeId,
+    required String sessionId,
+    required String reasoningEffort,
+  }) async {
+    final option = PdaMcpReasoningEffort.findReasoningEffortOption(
+      delegate.sessionConfigOptionsFor(nodeId, sessionId),
+    );
+    if (option == null) return;
+    final allowed = option.options
+        .where(
+          (c) => !PdaMcpReasoningEffort.isDisablingReasoningEffort(
+            c.value,
+            label: c.name,
+          ),
+        )
+        .toList(growable: false);
+    final exact = PdaMcpReasoningEffort._findExactChoice(
+      option.options,
+      reasoningEffort,
+    );
+    final matched =
+        (exact != null &&
+            !PdaMcpReasoningEffort.isDisablingReasoningEffort(
+              exact.value,
+              label: exact.name,
+            ))
+        ? exact
+        : PdaMcpReasoningEffort._matchCanonicalChoice(allowed, reasoningEffort);
+    if (matched == null) return;
+    try {
+      await delegate.setSessionConfigOption(
+        nodeId: nodeId,
+        sessionId: sessionId,
+        configId: option.id,
+        value: matched.value,
+      );
+    } catch (_) {
+      // Best-effort override; reasoningEffort was already seeded on create.
+    }
+  }
+
   Future<PdaMcpToolResult> _createLocalSession(Map<String, Object?> args) async {
+    final parsed = _parseCreateSessionOptionalArgs(args);
+    if (parsed.error != null) return parsed.error!;
+
     final rawWs = args['workspacePath'] ?? args['folderPath'];
     final wsPath = rawWs is String && rawWs.trim().isNotEmpty
         ? rawWs.trim()
@@ -90,10 +197,28 @@ extension _PdaMcpSessionHandlers on PdaMcpServer {
             : null,
         workspacePath: wsPath,
         title: args['title'] is String ? args['title']! as String : null,
+        reasoningEffort: parsed.reasoningEffort,
         bypassPermissions: args['bypassPermissions'] == true,
       );
+      if (parsed.reasoningEffort != null) {
+        await _applyInitialReasoningEffortBestEffort(
+          nodeId: kLocalPhoneNodeId,
+          sessionId: created.id,
+          reasoningEffort: parsed.reasoningEffort!,
+        );
+      }
+      var dispatched = false;
+      if (parsed.initialPrompt != null) {
+        await delegate.sendLocalPrompt(
+          sessionId: created.id,
+          prompt: parsed.initialPrompt!,
+        );
+        dispatched = true;
+      }
       return PdaMcpToolResult.created(<String, Object?>{
         'ok': true,
+        'sessionId': created.id,
+        'dispatched': dispatched,
         'nodeId': kLocalPhoneNodeId,
         'nodeName': _resolveNodeName(kLocalPhoneNodeId),
         'session': _serializeHubSession(created),

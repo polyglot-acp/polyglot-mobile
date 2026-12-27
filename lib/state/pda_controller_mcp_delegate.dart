@@ -78,6 +78,8 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
     String? projectId,
     String? workspacePath,
     String? title,
+    String? initialPrompt,
+    String? reasoningEffort,
     bool bypassPermissions = false,
   }) => _controller.createRemoteSession(
     nodeId: nodeId,
@@ -85,6 +87,30 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
     projectId: projectId,
     workspacePath: workspacePath,
     title: title,
+    initialPrompt: initialPrompt,
+    reasoningEffort: reasoningEffort,
+    bypassPermissions: bypassPermissions,
+  );
+
+  @override
+  Future<({HubRemoteSession session, bool dispatched})>
+  createSessionWithResult({
+    required String nodeId,
+    String? agentId,
+    String? projectId,
+    String? workspacePath,
+    String? title,
+    String? initialPrompt,
+    String? reasoningEffort,
+    bool bypassPermissions = false,
+  }) => _controller.createRemoteSessionWithResult(
+    nodeId: nodeId,
+    agentId: agentId,
+    projectId: projectId,
+    workspacePath: workspacePath,
+    title: title,
+    initialPrompt: initialPrompt,
+    reasoningEffort: reasoningEffort,
     bypassPermissions: bypassPermissions,
   );
 
@@ -125,6 +151,17 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
     required String prompt,
   }) => _controller.sendMessage(
     nodeId: kLocalPhoneNodeId,
+    sessionId: sessionId,
+    rawInput: prompt,
+  );
+
+  @override
+  Future<void> sendRemotePrompt({
+    required String nodeId,
+    required String sessionId,
+    required String prompt,
+  }) => _controller.sendMessage(
+    nodeId: nodeId,
     sessionId: sessionId,
     rawInput: prompt,
   );

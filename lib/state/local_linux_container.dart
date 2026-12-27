@@ -172,6 +172,7 @@ final class LocalLinuxContainer {
     required List<String> command,
     String workingDirectory = '/workspace',
     bool disableSeccomp = false,
+    Map<String, String> extraEnv = const <String, String>{},
   }) {
     if (!status.hasProot || status.prootPath.isEmpty) {
       throw StateError('Bundled libproot.so is not available on this host.');
@@ -208,22 +209,34 @@ final class LocalLinuxContainer {
         ..add('-b')
         ..add('$runtimeDir/home:/root');
     }
+    final containerEnv = <String, String>{
+      'HOME': '/root',
+      'USER': 'root',
+      'TERM': 'xterm-256color',
+      'LANG': 'C.UTF-8',
+      'DEBIAN_FRONTEND': 'noninteractive',
+      'GIT_PAGER': 'cat',
+      'PAGER': 'cat',
+      'PATH':
+          '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/polyglot-runtime/bin',
+      'BROWSER': '/opt/polyglot-runtime/bin/xdg-open',
+      'POLYGLOT_OPEN_URL_FILE': '/opt/polyglot-runtime/.ipc/open_url.txt',
+    };
+    for (final entry in extraEnv.entries) {
+      final k = entry.key.trim();
+      if (k.isEmpty) continue;
+      containerEnv[k] = entry.value;
+    }
+
     args
       ..add('-w')
       ..add(workingDirectory)
       ..add('/usr/bin/env')
-      ..add('-i')
-      ..add('HOME=/root')
-      ..add('USER=root')
-      ..add('TERM=xterm-256color')
-      ..add('LANG=C.UTF-8')
-      ..add('DEBIAN_FRONTEND=noninteractive')
-      ..add(
-        'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/polyglot-runtime/bin',
-      )
-      ..add('BROWSER=/opt/polyglot-runtime/bin/xdg-open')
-      ..add('POLYGLOT_OPEN_URL_FILE=/opt/polyglot-runtime/.ipc/open_url.txt')
-      ..addAll(command);
+      ..add('-i');
+    for (final entry in containerEnv.entries) {
+      args.add('${entry.key}=${entry.value}');
+    }
+    args.addAll(command);
 
     final tmpDir = runtimeDir.isNotEmpty
         ? p.join(runtimeDir, 'tmp')

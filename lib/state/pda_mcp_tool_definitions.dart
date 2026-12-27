@@ -213,7 +213,7 @@ const List<Map<String, Object?>> _baseAppToolDefinitions =
       <String, Object?>{
         'name': 'polyglot_create_session',
         'description':
-            'Create a new Polyglot session on this phone or on a remote desktop node (via nodeId).',
+            'Create a new Polyglot session on this phone or on a remote desktop node (via nodeId). Optionally pass initialPrompt (and optional reasoningEffort) to create and dispatch the first prompt atomically in one call.',
         'annotations': <String, Object?>{
           'readOnlyHint': false,
           'destructiveHint': false,
@@ -227,6 +227,16 @@ const List<Map<String, Object?>> _baseAppToolDefinitions =
             'workspacePath': <String, Object?>{'type': 'string'},
             'agentId': <String, Object?>{'type': 'string'},
             'title': <String, Object?>{'type': 'string'},
+            'initialPrompt': <String, Object?>{
+              'type': 'string',
+              'description':
+                  'Optional initial prompt to dispatch immediately after creating the session in a single atomic call.',
+            },
+            'reasoningEffort': <String, Object?>{
+              'type': 'string',
+              'description':
+                  'Optional initial reasoning / thought-level effort (e.g. "low", "medium", "high", "xhigh") to apply before dispatching initialPrompt.',
+            },
             'bypassPermissions': <String, Object?>{'type': 'boolean'},
             'select': <String, Object?>{'type': 'boolean'},
             'createFolderIfMissing': <String, Object?>{'type': 'boolean'},
