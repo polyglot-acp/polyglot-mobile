@@ -86,7 +86,6 @@ extension _NodesSessionsScreenFeed on _NodesSessionsScreenState {
           ? digestSummary
           : null,
       knowledgeFolderName: folder?.name,
-      knowledgeFolderScope: folder?.policy.scope,
       knowledgeTagLabels: knowledgeTagLabels,
       isKnowledgePinned: overlay?.userPinned ?? false,
     );
@@ -289,21 +288,21 @@ extension _NodesSessionsScreenFeed on _NodesSessionsScreenState {
   }) {
     if (items.isEmpty) return const <Widget>[];
     final now = DateTime.now();
-    final grouped = <KnowledgeTimeBucket, List<HomeSessionItem>>{};
+    final grouped = <HomeTemporalBucket, List<HomeSessionItem>>{};
     for (final item in items) {
-      final bucket = classifyKnowledgeTimeBucket(item.updatedAt, now: now);
+      final bucket = classifyHomeTemporalBucket(item.updatedAt, now: now);
       grouped.putIfAbsent(bucket, () => <HomeSessionItem>[]).add(item);
     }
 
     final widgets = <Widget>[];
-    for (final bucket in KnowledgeTimeBucket.values) {
+    for (final bucket in HomeTemporalBucket.values) {
       final bucketItems = grouped[bucket];
       if (bucketItems == null || bucketItems.isEmpty) continue;
       if (widgets.isNotEmpty) {
         widgets.add(const SizedBox(height: 12));
       }
       widgets.add(
-        _buildKnowledgeTimeChapterHeader(bucket: bucket, surface: surface),
+        HomeTemporalChapterHeader(bucket: bucket, surface: surface),
       );
       for (var i = 0; i < bucketItems.length; i++) {
         final item = bucketItems[i];
@@ -334,37 +333,6 @@ extension _NodesSessionsScreenFeed on _NodesSessionsScreenState {
       }
     }
     return widgets;
-  }
-
-  Widget _buildKnowledgeTimeChapterHeader({
-    required KnowledgeTimeBucket bucket,
-    required PolyglotSurfaceTheme surface,
-  }) {
-    final label = labelForKnowledgeTimeBucket(bucket);
-    return Padding(
-      key: ValueKey<String>('home-temporal-header-${bucket.name}'),
-      padding: const EdgeInsets.fromLTRB(2, 10, 2, 6),
-      child: Row(
-        children: [
-          Text(
-            label,
-            style: SkyIslandTokens.monoStyle(
-              surface.inkMuted,
-              size: SkyIslandTokens.textMicro,
-              weight: FontWeight.w600,
-              letterSpacing: SkyIslandTokens.letterSpacingArmed,
-            ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Container(
-              height: 0.5,
-              color: surface.hairlineBorder.withValues(alpha: 0.42),
-            ),
-          ),
-        ],
-      ),
-    );
   }
 
   Widget _buildQuietRemoteCue(

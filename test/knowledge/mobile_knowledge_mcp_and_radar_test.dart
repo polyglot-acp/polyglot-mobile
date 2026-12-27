@@ -106,6 +106,24 @@ void main() {
       knowledgeService.dispose();
     });
 
+    Future<({int statusCode, String body})> callTool(
+      String name,
+      Map<String, Object?> arguments, {
+      int id = 1,
+    }) => _postJson(
+      mcpUri,
+      authHeader: authHeader,
+      payload: <String, Object?>{
+        'jsonrpc': '2.0',
+        'id': id,
+        'method': 'tools/call',
+        'params': <String, Object?>{
+          'name': name,
+          'arguments': arguments,
+        },
+      },
+    );
+
     test(
       'opt-in tools/list omits taxonomy tools when unmounted and exposes all 5 when mounted',
       () async {
@@ -158,25 +176,17 @@ void main() {
       'upsert_folder, file_session, catalog, list_sessions, and compact dryRun/apply/undo work end-to-end',
       () async {
         // 1. Create a personalMesh folder.
-        final createFolderResp = await _postJson(
-          mcpUri,
-          authHeader: authHeader,
-          payload: const <String, Object?>{
-            'jsonrpc': '2.0',
-            'id': 10,
-            'method': 'tools/call',
-            'params': <String, Object?>{
-              'name': PdaTaxonomyMcpToolNames.upsertFolder,
-              'arguments': <String, Object?>{
-                'folderId': 'fld-tennis',
-                'name': 'Tennis',
-                'scope': 'personalMesh',
-                'retention': 'active',
-                'radarEligible': true,
-                'anchorTags': <String>['tennis'],
-              },
-            },
+        final createFolderResp = await callTool(
+          PdaTaxonomyMcpToolNames.upsertFolder,
+          const <String, Object?>{
+            'folderId': 'fld-tennis',
+            'name': 'Tennis',
+            'scope': 'personalMesh',
+            'retention': 'active',
+            'radarEligible': true,
+            'anchorTags': <String>['tennis'],
           },
+          id: 10,
         );
         expect(_isToolError(createFolderResp.body), isFalse);
         final createBody = _decodeToolPayload(createFolderResp.body);
@@ -184,24 +194,16 @@ void main() {
         expect((createBody['folder']! as Map<String, Object?>)['id'], 'fld-tennis');
 
         // 2. File a session into fld-tennis with digest and tags.
-        final fileResp = await _postJson(
-          mcpUri,
-          authHeader: authHeader,
-          payload: const <String, Object?>{
-            'jsonrpc': '2.0',
-            'id': 11,
-            'method': 'tools/call',
-            'params': <String, Object?>{
-              'name': PdaTaxonomyMcpToolNames.fileSession,
-              'arguments': <String, Object?>{
-                'sessionId': 'local-s1',
-                'folderId': 'fld-tennis',
-                'tags': <String>['tennis', 'k8s'],
-                'proposeNewTags': <String>['serve-toss', 'footwork', 'extra-ignored'],
-                'digestSummary': 'Practiced kick serve toss consistency.',
-              },
-            },
+        final fileResp = await callTool(
+          PdaTaxonomyMcpToolNames.fileSession,
+          const <String, Object?>{
+            'sessionId': 'local-s1',
+            'folderId': 'fld-tennis',
+            'tags': <String>['tennis', 'k8s'],
+            'proposeNewTags': <String>['serve-toss', 'footwork', 'extra-ignored'],
+            'digestSummary': 'Practiced kick serve toss consistency.',
           },
+          id: 11,
         );
         expect(_isToolError(fileResp.body), isFalse);
         final fileBody = _decodeToolPayload(fileResp.body);
@@ -213,18 +215,10 @@ void main() {
         expect(tags, isNot(contains('tag-extra-ignored')));
 
         // 3. Query catalog.
-        final catResp = await _postJson(
-          mcpUri,
-          authHeader: authHeader,
-          payload: const <String, Object?>{
-            'jsonrpc': '2.0',
-            'id': 12,
-            'method': 'tools/call',
-            'params': <String, Object?>{
-              'name': PdaTaxonomyMcpToolNames.catalog,
-              'arguments': <String, Object?>{},
-            },
-          },
+        final catResp = await callTool(
+          PdaTaxonomyMcpToolNames.catalog,
+          const <String, Object?>{},
+          id: 12,
         );
         expect(_isToolError(catResp.body), isFalse);
         final catBody = _decodeToolPayload(catResp.body);
@@ -233,27 +227,19 @@ void main() {
         expect(catBody['pendingOutboxCount'], 2);
 
         // 4. Compact dryRun proposing synonym merge `k8s` -> `tag-kubernetes`.
-        final dryRunResp = await _postJson(
-          mcpUri,
-          authHeader: authHeader,
-          payload: const <String, Object?>{
-            'jsonrpc': '2.0',
-            'id': 13,
-            'method': 'tools/call',
-            'params': <String, Object?>{
-              'name': PdaTaxonomyMcpToolNames.compact,
-              'arguments': <String, Object?>{
-                'mode': 'dryRun',
-                'synonymMerges': <Map<String, Object?>>[
-                  <String, Object?>{
-                    'aliasNormalized': 'k8s',
-                    'canonicalTagId': 'tag-kubernetes',
-                    'reason': 'canonical_merge',
-                  },
-                ],
+        final dryRunResp = await callTool(
+          PdaTaxonomyMcpToolNames.compact,
+          const <String, Object?>{
+            'mode': 'dryRun',
+            'synonymMerges': <Map<String, Object?>>[
+              <String, Object?>{
+                'aliasNormalized': 'k8s',
+                'canonicalTagId': 'tag-kubernetes',
+                'reason': 'canonical_merge',
               },
-            },
+            ],
           },
+          id: 13,
         );
         expect(_isToolError(dryRunResp.body), isFalse);
         final dryRunBody = _decodeToolPayload(dryRunResp.body);
@@ -266,27 +252,19 @@ void main() {
         );
 
         // 5. Compact apply with stale expectedRev returns compaction_stale.
-        final staleResp = await _postJson(
-          mcpUri,
-          authHeader: authHeader,
-          payload: const <String, Object?>{
-            'jsonrpc': '2.0',
-            'id': 14,
-            'method': 'tools/call',
-            'params': <String, Object?>{
-              'name': PdaTaxonomyMcpToolNames.compact,
-              'arguments': <String, Object?>{
-                'mode': 'apply',
-                'expectedRev': 99,
-                'synonymMerges': <Map<String, Object?>>[
-                  <String, Object?>{
-                    'aliasNormalized': 'k8s',
-                    'canonicalTagId': 'tag-kubernetes',
-                  },
-                ],
+        final staleResp = await callTool(
+          PdaTaxonomyMcpToolNames.compact,
+          const <String, Object?>{
+            'mode': 'apply',
+            'expectedRev': 99,
+            'synonymMerges': <Map<String, Object?>>[
+              <String, Object?>{
+                'aliasNormalized': 'k8s',
+                'canonicalTagId': 'tag-kubernetes',
               },
-            },
+            ],
           },
+          id: 14,
         );
         expect(_isToolError(staleResp.body), isTrue);
         expect(
@@ -295,45 +273,29 @@ void main() {
         );
 
         // 6. Compact apply with matching expectedRev=0 folds k8s -> tag-kubernetes.
-        final applyResp = await _postJson(
-          mcpUri,
-          authHeader: authHeader,
-          payload: const <String, Object?>{
-            'jsonrpc': '2.0',
-            'id': 15,
-            'method': 'tools/call',
-            'params': <String, Object?>{
-              'name': PdaTaxonomyMcpToolNames.compact,
-              'arguments': <String, Object?>{
-                'mode': 'apply',
-                'expectedRev': 0,
-                'synonymMerges': <Map<String, Object?>>[
-                  <String, Object?>{
-                    'aliasNormalized': 'k8s',
-                    'canonicalTagId': 'tag-kubernetes',
-                  },
-                ],
+        final applyResp = await callTool(
+          PdaTaxonomyMcpToolNames.compact,
+          const <String, Object?>{
+            'mode': 'apply',
+            'expectedRev': 0,
+            'synonymMerges': <Map<String, Object?>>[
+              <String, Object?>{
+                'aliasNormalized': 'k8s',
+                'canonicalTagId': 'tag-kubernetes',
               },
-            },
+            ],
           },
+          id: 15,
         );
         expect(_isToolError(applyResp.body), isFalse);
         final applyBody = _decodeToolPayload(applyResp.body);
         final compactPatchId = applyBody['patchId']! as String;
 
         // 7. list_sessions querying by alias "k8s" resolves transparently to tag-kubernetes.
-        final listResp = await _postJson(
-          mcpUri,
-          authHeader: authHeader,
-          payload: const <String, Object?>{
-            'jsonrpc': '2.0',
-            'id': 16,
-            'method': 'tools/call',
-            'params': <String, Object?>{
-              'name': PdaTaxonomyMcpToolNames.listSessions,
-              'arguments': <String, Object?>{'tag': 'k8s'},
-            },
-          },
+        final listResp = await callTool(
+          PdaTaxonomyMcpToolNames.listSessions,
+          const <String, Object?>{'tag': 'k8s'},
+          id: 16,
         );
         expect(_isToolError(listResp.body), isFalse);
         final listBody = _decodeToolPayload(listResp.body);
@@ -347,27 +309,69 @@ void main() {
         );
 
         // 8. Undo the compaction patch cleanly restores pre-compaction tag.
-        final undoResp = await _postJson(
-          mcpUri,
-          authHeader: authHeader,
-          payload: <String, Object?>{
-            'jsonrpc': '2.0',
-            'id': 17,
-            'method': 'tools/call',
-            'params': <String, Object?>{
-              'name': PdaTaxonomyMcpToolNames.compact,
-              'arguments': <String, Object?>{
-                'mode': 'undo',
-                'undoPatchId': compactPatchId,
-              },
-            },
+        final undoResp = await callTool(
+          PdaTaxonomyMcpToolNames.compact,
+          <String, Object?>{
+            'mode': 'undo',
+            'undoPatchId': compactPatchId,
           },
+          id: 17,
         );
         expect(_isToolError(undoResp.body), isFalse);
         expect(
           knowledgeService.getOverlay(kLocalPhoneNodeId, 'local-s1')?.topicTags,
           contains('tag-k8s'),
         );
+      },
+    );
+
+    test(
+      'R4: rejects malformed non-string/non-bool MCP arguments with structured 400 errors instead of TypeError',
+      () async {
+        final badFileFolder = await callTool(
+          PdaTaxonomyMcpToolNames.fileSession,
+          const <String, Object?>{'sessionId': 'local-s1', 'folderId': 42},
+          id: 30,
+        );
+        expect(_isToolError(badFileFolder.body), isTrue);
+        expect(_decodeToolPayload(badFileFolder.body)['error'], contains('folderId'));
+
+        final badFileDigest = await callTool(
+          PdaTaxonomyMcpToolNames.fileSession,
+          const <String, Object?>{'sessionId': 'local-s1', 'digestSummary': 99},
+          id: 31,
+        );
+        expect(_isToolError(badFileDigest.body), isTrue);
+        expect(_decodeToolPayload(badFileDigest.body)['error'], contains('digestSummary'));
+
+        final badUpsertBool = await callTool(
+          PdaTaxonomyMcpToolNames.upsertFolder,
+          const <String, Object?>{'name': 'Work', 'autoFile': 'true'},
+          id: 32,
+        );
+        expect(_isToolError(badUpsertBool.body), isTrue);
+        expect(_decodeToolPayload(badUpsertBool.body)['error'], contains('autoFile'));
+
+        final badListTag = await callTool(
+          PdaTaxonomyMcpToolNames.listSessions,
+          const <String, Object?>{'tag': 123},
+          id: 33,
+        );
+        expect(_isToolError(badListTag.body), isTrue);
+        expect(_decodeToolPayload(badListTag.body)['error'], contains('tag'));
+
+        final badMerges = await callTool(
+          PdaTaxonomyMcpToolNames.compact,
+          const <String, Object?>{
+            'mode': 'dryRun',
+            'synonymMerges': <Map<String, Object?>>[
+              <String, Object?>{'aliasNormalized': 7, 'canonicalTagId': 'tag-x'},
+            ],
+          },
+          id: 34,
+        );
+        expect(_isToolError(badMerges.body), isTrue);
+        expect(_decodeToolPayload(badMerges.body)['error'], contains('synonymMerges'));
       },
     );
 
@@ -382,18 +386,10 @@ void main() {
           expect(res.ok, isTrue);
         }
 
-        final capResp = await _postJson(
-          mcpUri,
-          authHeader: authHeader,
-          payload: const <String, Object?>{
-            'jsonrpc': '2.0',
-            'id': 20,
-            'method': 'tools/call',
-            'params': <String, Object?>{
-              'name': PdaTaxonomyMcpToolNames.upsertFolder,
-              'arguments': <String, Object?>{'name': 'Folder Overflow'},
-            },
-          },
+        final capResp = await callTool(
+          PdaTaxonomyMcpToolNames.upsertFolder,
+          const <String, Object?>{'name': 'Folder Overflow'},
+          id: 20,
         );
         expect(_isToolError(capResp.body), isTrue);
         expect(
@@ -408,18 +404,10 @@ void main() {
               'rev': 42,
               'folders': <Object?>[],
             });
-        final remoteResp = await _postJson(
-          mcpUri,
-          authHeader: authHeader,
-          payload: const <String, Object?>{
-            'jsonrpc': '2.0',
-            'id': 21,
-            'method': 'tools/call',
-            'params': <String, Object?>{
-              'name': PdaTaxonomyMcpToolNames.catalog,
-              'arguments': <String, Object?>{'nodeId': 'node-desktop-1'},
-            },
-          },
+        final remoteResp = await callTool(
+          PdaTaxonomyMcpToolNames.catalog,
+          const <String, Object?>{'nodeId': 'node-desktop-1'},
+          id: 21,
         );
         expect(_isToolError(remoteResp.body), isFalse);
         expect(_decodeToolPayload(remoteResp.body)['rev'], 42);

@@ -7,6 +7,7 @@ import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 import '../../knowledge/mobile_knowledge_service.dart';
 import '../widgets/aerospace_controls.dart';
 import '../widgets/aerospace_sheet.dart';
+import 'knowledge_sheet_widgets.dart';
 
 /// Formats a canonical tag ID or raw input as a clean human label without
 /// leaking internal `tag-` prefixes.
@@ -105,17 +106,12 @@ final class _KnowledgeFolderSheetBodyState
   void _addAnchorTagFromInput() {
     final raw = _anchorInputController.text.trim();
     if (raw.isEmpty) return;
-    final parts = raw
-        .split(RegExp(r'[,;\s]+'))
-        .where((s) => s.trim().isNotEmpty);
-    final resolver = widget.knowledgeService.engine.aliasResolver;
     setState(() {
-      for (final part in parts) {
-        final canonical = resolver.resolveToCanonicalTagId(part);
-        if (canonical.isEmpty || _anchorTags.contains(canonical)) continue;
-        if (_anchorTags.length >= KnowledgeGuardrails.maxTagsPerItem) break;
-        _anchorTags.add(canonical);
-      }
+      appendResolvedTagsFromInput(
+        service: widget.knowledgeService,
+        rawInput: raw,
+        targetTagIds: _anchorTags,
+      );
       _anchorInputController.clear();
     });
   }
@@ -268,11 +264,7 @@ final class _KnowledgeFolderSheetBodyState
               selected: _scope,
               onChanged: (next) => setState(() {
                 _scope = next;
-                if (next == FolderScope.isolated) {
-                  _radarEligible = false;
-                } else {
-                  _radarEligible = true;
-                }
+                _radarEligible = next == FolderScope.personalMesh;
               }),
             ),
             const SizedBox(height: 6),
@@ -283,7 +275,7 @@ final class _KnowledgeFolderSheetBodyState
               style: PolyglotTypography.body(c.textMuted, size: 11.5),
             ),
             const SizedBox(height: 12),
-            _PolicyToggleRow(
+            KnowledgePolicyToggleRow(
               rowKey: const ValueKey<String>('knowledge-folder-radar-toggle'),
               icon: Icons.radar_rounded,
               title: 'Include in Context Radar',
@@ -295,7 +287,7 @@ final class _KnowledgeFolderSheetBodyState
               onChanged: (v) => setState(() => _radarEligible = v),
             ),
             const SizedBox(height: 8),
-            _PolicyToggleRow(
+            KnowledgePolicyToggleRow(
               rowKey: const ValueKey<String>(
                 'knowledge-folder-autofile-toggle',
               ),
@@ -303,17 +295,15 @@ final class _KnowledgeFolderSheetBodyState
               title: 'Allow agent auto-filing',
               subtitle: 'Let agents file matching sessions into this topic',
               value: _autoFile,
-              enabled: true,
               onChanged: (v) => setState(() => _autoFile = v),
             ),
             const SizedBox(height: 8),
-            _PolicyToggleRow(
+            KnowledgePolicyToggleRow(
               rowKey: const ValueKey<String>('knowledge-folder-pin-toggle'),
               icon: Icons.push_pin_outlined,
               title: 'Pin folder structure',
               subtitle: 'Protects name & policy from autonomous compaction',
               value: _userPinned,
-              enabled: true,
               onChanged: (v) => setState(() => _userPinned = v),
             ),
             if (_isEditing) ...[
@@ -351,101 +341,27 @@ final class _KnowledgeFolderSheetBodyState
               ),
             ],
             const SizedBox(height: 14),
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    'Anchor Tags (${_anchorTags.length}/${KnowledgeGuardrails.maxTagsPerItem})',
-                    style: PolyglotTypography.uiLabel(
-                      c.textSecondary,
-                      size: 12,
-                      weight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-              ],
+            KnowledgeTagEditorSection(
+              knowledgeService: widget.knowledgeService,
+              title: 'Anchor Tags',
+              selectedTagIds: _anchorTags,
+              inputController: _anchorInputController,
+              hintText: 'Add anchor tag…',
+              inputKey: const ValueKey<String>('knowledge-folder-anchor-input'),
+              addButtonKey: const ValueKey<String>(
+                'knowledge-folder-anchor-add-btn',
+              ),
+              catalogSuggestions: catalogTags,
+              onAddFromInput: _addAnchorTagFromInput,
+              onRemoveTag: (tagId) =>
+                  setState(() => _anchorTags.remove(tagId)),
+              onSelectCatalogTag: (tagId) => setState(() {
+                if (_anchorTags.length < KnowledgeGuardrails.maxTagsPerItem &&
+                    !_anchorTags.contains(tagId)) {
+                  _anchorTags.add(tagId);
+                }
+              }),
             ),
-            const SizedBox(height: 6),
-            if (_anchorTags.isNotEmpty) ...[
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  for (final tagId in _anchorTags)
-                    _RemovableTagChip(
-                      label:
-                          '#${displayKnowledgeTagName(widget.knowledgeService, tagId)}',
-                      onRemove: () =>
-                          setState(() => _anchorTags.remove(tagId)),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 8),
-            ],
-            if (_anchorTags.length < KnowledgeGuardrails.maxTagsPerItem)
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      key: const ValueKey<String>(
-                        'knowledge-folder-anchor-input',
-                      ),
-                      controller: _anchorInputController,
-                      textInputAction: TextInputAction.done,
-                      style: PolyglotTypography.body(c.textPrimary, size: 13),
-                      decoration: InputDecoration(
-                        hintText: 'Add anchor tag…',
-                        hintStyle: PolyglotTypography.body(
-                          c.textMuted,
-                          size: 12.5,
-                        ),
-                        isDense: true,
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 10,
-                        ),
-                        filled: true,
-                        fillColor: c.bgSubtle,
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(10),
-                          borderSide: BorderSide(color: c.borderSubtle),
-                        ),
-                      ),
-                      onSubmitted: (_) => _addAnchorTagFromInput(),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  OutlinedButton(
-                    key: const ValueKey<String>(
-                      'knowledge-folder-anchor-add-btn',
-                    ),
-                    onPressed: _addAnchorTagFromInput,
-                    child: const Text('Add'),
-                  ),
-                ],
-              ),
-            if (catalogTags.isNotEmpty &&
-                _anchorTags.length < KnowledgeGuardrails.maxTagsPerItem) ...[
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  for (final tag in catalogTags)
-                    AerospacePillOption(
-                      label: '#${tag.canonicalName}',
-                      selected: false,
-                      onTap: () => setState(() {
-                        if (_anchorTags.length <
-                                KnowledgeGuardrails.maxTagsPerItem &&
-                            !_anchorTags.contains(tag.id)) {
-                          _anchorTags.add(tag.id);
-                        }
-                      }),
-                    ),
-                ],
-              ),
-            ],
             const SizedBox(height: 18),
             Row(
               children: [
@@ -484,134 +400,6 @@ final class _KnowledgeFolderSheetBodyState
             ),
           ],
         ),
-      ),
-    );
-  }
-}
-
-final class _PolicyToggleRow extends StatelessWidget {
-  const _PolicyToggleRow({
-    this.rowKey,
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    required this.value,
-    required this.enabled,
-    required this.onChanged,
-  });
-
-  final Key? rowKey;
-  final IconData icon;
-  final String title;
-  final String subtitle;
-  final bool value;
-  final bool enabled;
-  final ValueChanged<bool> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.colors;
-    return Material(
-      color: c.bgSubtle,
-      borderRadius: BorderRadius.circular(11),
-      child: InkWell(
-        key: rowKey,
-        borderRadius: BorderRadius.circular(11),
-        onTap: enabled ? () => onChanged(!value) : null,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(11),
-            border: Border.all(color: c.borderSubtle),
-          ),
-          child: Row(
-            children: [
-              Icon(
-                icon,
-                size: 17,
-                color: enabled
-                    ? (value ? c.accentPrimary : c.textSecondary)
-                    : c.textMuted.withValues(alpha: 0.5),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: PolyglotTypography.uiLabel(
-                        enabled ? c.textPrimary : c.textMuted,
-                        size: 13,
-                        weight: FontWeight.w600,
-                      ),
-                    ),
-                    Text(
-                      subtitle,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: PolyglotTypography.body(c.textMuted, size: 11.2),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              Switch(
-                value: value,
-                onChanged: enabled ? onChanged : null,
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-final class _RemovableTagChip extends StatelessWidget {
-  const _RemovableTagChip({
-    required this.label,
-    required this.onRemove,
-  });
-
-  final String label;
-  final VoidCallback onRemove;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.colors;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      decoration: BoxDecoration(
-        color: c.bgAccentSubtle,
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: c.accentPrimary.withValues(alpha: 0.55)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Flexible(
-            child: Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: PolyglotTypography.uiLabel(
-                c.textPrimary,
-                size: 12,
-                weight: FontWeight.w600,
-              ),
-            ),
-          ),
-          const SizedBox(width: 4),
-          GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: onRemove,
-            child: Icon(Icons.close_rounded, size: 14, color: c.textSecondary),
-          ),
-        ],
       ),
     );
   }

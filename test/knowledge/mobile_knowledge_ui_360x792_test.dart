@@ -11,7 +11,10 @@ import 'package:polyglot_mobile/ui/chat_screen.dart';
 import 'package:polyglot_mobile/ui/knowledge/knowledge_home_filter_bar.dart';
 import 'package:polyglot_mobile/ui/knowledge/session_curation_pill.dart';
 import 'package:polyglot_mobile/ui/nodes_sessions_screen.dart';
+import 'package:polyglot_mobile/ui/sky_islands/sky_island_solo_composer.dart';
 import 'package:polyglot_mobile/ui/sky_islands/sky_island_surface.dart';
+import 'package:polyglot_mobile/ui/widgets/aerospace_controls.dart';
+import 'package:polyglot_mobile/ui/widgets/chat_floating_header.dart';
 import 'package:polyglot_mobile/ui/widgets/transcript_entry_card.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
@@ -405,15 +408,20 @@ void main() {
             find.byType(TranscriptEntryCard).evaluate().length;
         expect(initialTranscriptCards, 2);
 
-        // Curation pill renders cleanly within 360x792 bounds.
+        // Curation pill renders cleanly within 360x792 bounds and does not
+        // collide with ChatFloatingHeader or SkyIslandSoloComposer.
         expect(find.byType(SessionCurationPill), findsOneWidget);
         final pillFinder = find.byKey(
           const ValueKey<String>('session-curation-pill-$sid'),
         );
         expect(pillFinder, findsOneWidget);
         final pillRect = tester.getRect(pillFinder);
+        final headerRect = tester.getRect(find.byType(ChatFloatingHeader));
+        final composerRect = tester.getRect(find.byType(SkyIslandSoloComposer));
         expect(pillRect.left, greaterThanOrEqualTo(0.0));
         expect(pillRect.right, lessThanOrEqualTo(kNarrowPhoneViewport.width));
+        expect(pillRect.top, greaterThanOrEqualTo(headerRect.bottom - 12.0));
+        expect(pillRect.bottom, lessThan(composerRect.top));
 
         // Tap pill to open Session Curation Sheet.
         await tester.tap(pillFinder);
@@ -652,6 +660,104 @@ void main() {
           rig.knowledge.listFolders().any((f) => f.name == 'Gardening'),
           isFalse,
         );
+      },
+    );
+
+    testWidgets(
+      'R5 & Watch 1: SessionCurationSheet preserves Hub device anchor without duplicating overlays, fits under keyboard insets, and AerospacePillOption works in unbounded horizontal Row',
+      (tester) async {
+        useNarrowPhoneViewport(tester);
+        final clockMs = DateTime.now().millisecondsSinceEpoch;
+        final store = MobileKnowledgeStore(clock: () => clockMs);
+        final knowledge = MobileKnowledgeService(
+          store: store,
+          localHubDeviceIdProvider: () => 'dev-phone-1',
+          clock: () => clockMs,
+        );
+        addTearDown(knowledge.dispose);
+
+        await knowledge.upsertFolder(
+          folderId: 'fld-long',
+          name: 'Very Long Cross-Node Architecture Topic Folder Name',
+          scope: FolderScope.personalMesh,
+        );
+        // Existing overlay synced from Primary using the phone's Hub deviceId.
+        await knowledge.fileSession(
+          sessionId: 'sess-hub-anchor',
+          sourceNodeId: 'dev-phone-1',
+          folderId: 'fld-long',
+          digestSummary: 'Initial Primary digest.',
+        );
+        expect(knowledge.listOverlays().length, 1);
+
+        // Render SessionCurationSheet under keyboard insets on 360x792.
+        await tester.pumpWidget(
+          _wrapNarrowApp(
+            Scaffold(
+              body: Column(
+                children: [
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        AerospacePillOption(
+                          label: 'Unbounded Horizontal Pill',
+                          selected: true,
+                          onTap: () {},
+                        ),
+                      ],
+                    ),
+                  ),
+                  Builder(
+                    builder: (ctx) => FilledButton(
+                      key: const ValueKey<String>('open-r5-sheet-btn'),
+                      onPressed: () => showSessionCurationSheet(
+                        ctx,
+                        knowledgeService: knowledge,
+                        nodeId: kLocalPhoneNodeId,
+                        sessionId: 'sess-hub-anchor',
+                        sessionTitle: 'Hub Anchor Session',
+                      ),
+                      child: const Text('Open'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            viewInsets: const EdgeInsets.only(bottom: 260),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('open-r5-sheet-btn')),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('curation-sheet-digest-input')),
+          'Updated digest without duplicating anchor.',
+        );
+        await tester.ensureVisible(
+          find.byKey(const ValueKey<String>('curation-sheet-save-btn')),
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('curation-sheet-save-btn')),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        // Must update dev-phone-1::sess-hub-anchor in place — zero duplicate twin!
+        expect(knowledge.listOverlays().length, 1);
+        final updated = knowledge.getOverlay('dev-phone-1', 'sess-hub-anchor');
+        expect(updated, isNotNull);
+        expect(
+          updated!.digestSummary,
+          'Updated digest without duplicating anchor.',
+        );
+        expect(knowledge.getOverlay(kLocalPhoneNodeId, 'sess-hub-anchor'), isNull);
       },
     );
   });

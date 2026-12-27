@@ -5,6 +5,7 @@ import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../../knowledge/mobile_knowledge_service.dart';
+import '../home/home_session_models.dart';
 import '../sky_islands/sky_island_tokens.dart';
 import '../widgets/polyglot_surface_theme.dart';
 import 'knowledge_compaction_sheet.dart';
@@ -21,35 +22,6 @@ enum KnowledgeHomeViewMode { recent, topics }
 /// into folder trees (`ADR 0016`).
 enum KnowledgeTimeRange { all, today, thisWeek, thisMonth, earlier }
 
-/// Dynamic Time editorial chapter buckets for Home history rows.
-enum KnowledgeTimeBucket { today, thisWeek, thisMonth, earlier }
-
-/// Classifies [updatedAt] into [KnowledgeTimeBucket] relative to [now].
-KnowledgeTimeBucket classifyKnowledgeTimeBucket(
-  DateTime? updatedAt, {
-  DateTime? now,
-}) {
-  if (updatedAt == null) return KnowledgeTimeBucket.earlier;
-  final ref = (now ?? DateTime.now()).toLocal();
-  final local = updatedAt.toLocal();
-  final todayStart = DateTime(ref.year, ref.month, ref.day);
-  if (!local.isBefore(todayStart)) return KnowledgeTimeBucket.today;
-  final weekStart = todayStart.subtract(const Duration(days: 6));
-  if (!local.isBefore(weekStart)) return KnowledgeTimeBucket.thisWeek;
-  final monthStart = todayStart.subtract(const Duration(days: 29));
-  if (!local.isBefore(monthStart)) return KnowledgeTimeBucket.thisMonth;
-  return KnowledgeTimeBucket.earlier;
-}
-
-/// Human label for a [KnowledgeTimeBucket] section header.
-String labelForKnowledgeTimeBucket(KnowledgeTimeBucket bucket) =>
-    switch (bucket) {
-      KnowledgeTimeBucket.today => 'TODAY',
-      KnowledgeTimeBucket.thisWeek => 'THIS WEEK',
-      KnowledgeTimeBucket.thisMonth => 'THIS MONTH',
-      KnowledgeTimeBucket.earlier => 'EARLIER',
-    };
-
 /// Human label for a [KnowledgeTimeRange] filter chip.
 String labelForKnowledgeTimeRange(KnowledgeTimeRange range) => switch (range) {
   KnowledgeTimeRange.all => 'All',
@@ -59,25 +31,28 @@ String labelForKnowledgeTimeRange(KnowledgeTimeRange range) => switch (range) {
   KnowledgeTimeRange.earlier => 'Earlier',
 };
 
-/// Returns whether [updatedAt] falls inside the dynamic [range] window.
+/// Returns whether [updatedAt] falls inside the cumulative dynamic [range]
+/// window (e.g. `thisWeek` includes `today`, `yesterday`, and `thisWeek`).
 bool matchesKnowledgeTimeRange(
   DateTime? updatedAt,
   KnowledgeTimeRange range, {
   DateTime? now,
 }) {
   if (range == KnowledgeTimeRange.all) return true;
-  final bucket = classifyKnowledgeTimeBucket(updatedAt, now: now);
+  final bucket = classifyHomeTemporalBucket(updatedAt, now: now);
   return switch (range) {
     KnowledgeTimeRange.all => true,
-    KnowledgeTimeRange.today => bucket == KnowledgeTimeBucket.today,
+    KnowledgeTimeRange.today => bucket == HomeTemporalBucket.today,
     KnowledgeTimeRange.thisWeek =>
-      bucket == KnowledgeTimeBucket.today ||
-          bucket == KnowledgeTimeBucket.thisWeek,
+      bucket == HomeTemporalBucket.today ||
+          bucket == HomeTemporalBucket.yesterday ||
+          bucket == HomeTemporalBucket.thisWeek,
     KnowledgeTimeRange.thisMonth =>
-      bucket == KnowledgeTimeBucket.today ||
-          bucket == KnowledgeTimeBucket.thisWeek ||
-          bucket == KnowledgeTimeBucket.thisMonth,
-    KnowledgeTimeRange.earlier => bucket == KnowledgeTimeBucket.earlier,
+      bucket == HomeTemporalBucket.today ||
+          bucket == HomeTemporalBucket.yesterday ||
+          bucket == HomeTemporalBucket.thisWeek ||
+          bucket == HomeTemporalBucket.thisMonth,
+    KnowledgeTimeRange.earlier => bucket == HomeTemporalBucket.earlier,
   };
 }
 
@@ -172,12 +147,7 @@ bool matchesKnowledgeHomeFilter({
 /// Compact Sky Islands Home switcher & filter bar for `ADR 0016` (Node N6).
 ///
 /// Designed strictly for `360×792dp` glanceability with zero idle tickers,
-/// zero `BackdropFilter` overhead, and zero raw internal IDs:
-/// - Instant switcher between **Recent (Dynamic Time)** and **Topic Folders**
-/// - Subtle `isolated` (lock) vs `personalMesh` (mesh) policy indicator
-/// - `Inbox` (`__inbox__`) unfiled bucket + Create/Edit Topic Folder sheet
-/// - Canonical tag chips with transparent alias folding
-/// - Non-intrusive Compaction (`dryRun` / `apply` / `undo`) trigger
+/// zero `BackdropFilter` overhead, and zero raw internal IDs.
 final class KnowledgeHomeFilterBar extends StatefulWidget {
   const KnowledgeHomeFilterBar({
     super.key,
@@ -188,7 +158,6 @@ final class KnowledgeHomeFilterBar extends StatefulWidget {
     required this.isRoomMode,
     required this.inboxCount,
     required this.folderSessionCounts,
-    this.proposedSynonymMerges = const <TagAlias>[],
   });
 
   final MobileKnowledgeService knowledgeService;
@@ -198,7 +167,6 @@ final class KnowledgeHomeFilterBar extends StatefulWidget {
   final bool isRoomMode;
   final int inboxCount;
   final Map<String, int> folderSessionCounts;
-  final List<TagAlias> proposedSynonymMerges;
 
   @override
   State<KnowledgeHomeFilterBar> createState() => _KnowledgeHomeFilterBarState();
@@ -217,9 +185,7 @@ final class _KnowledgeHomeFilterBarState extends State<KnowledgeHomeFilterBar> {
   void _applyTagAliasInput(String raw) {
     final clean = raw.trim();
     if (clean.isEmpty) {
-      widget.onFilterChanged(
-        widget.filter.copyWith(selectedTagOrAlias: null),
-      );
+      widget.onFilterChanged(widget.filter.copyWith(selectedTagOrAlias: null));
       setState(() => _tagInputOpen = false);
       return;
     }
@@ -246,8 +212,8 @@ final class _KnowledgeHomeFilterBarState extends State<KnowledgeHomeFilterBar> {
     final folders = service.listFolders(includeArchived: false);
     final tags = service.listTags(includePruned: false);
     final resolver = service.engine.aliasResolver;
-    final activeCanonicalTag = (filter.selectedTagOrAlias?.trim().isNotEmpty ==
-            true)
+    final activeCanonicalTag =
+        (filter.selectedTagOrAlias?.trim().isNotEmpty == true)
         ? resolver.resolveToCanonicalTagId(filter.selectedTagOrAlias!)
         : null;
     final pendingOutbox = service.pendingOutboxCount;
@@ -288,7 +254,7 @@ final class _KnowledgeHomeFilterBarState extends State<KnowledgeHomeFilterBar> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         if (pendingOutbox > 0) ...[
-                          _CompactActionPill(
+                          _KnowledgeBarPill(
                             pillKey: const ValueKey<String>(
                               'knowledge-home-outbox-badge',
                             ),
@@ -296,22 +262,27 @@ final class _KnowledgeHomeFilterBarState extends State<KnowledgeHomeFilterBar> {
                             label: '$pendingOutbox',
                             semanticLabel:
                                 '$pendingOutbox local curation changes queued for sync',
+                            tooltip:
+                                '$pendingOutbox local curation changes queued for sync',
                             surface: surface,
                             accent: palette.roomAccent,
-                            highlighted: true,
+                            selected: true,
+                            compact: true,
                             onTap: () => unawaited(service.syncWithAuthority()),
                           ),
                           const SizedBox(width: 5),
                         ],
                         if (filter.viewMode == KnowledgeHomeViewMode.topics) ...[
-                          _CompactActionPill(
+                          _KnowledgeBarPill(
                             pillKey: const ValueKey<String>(
                               'knowledge-new-folder-btn',
                             ),
                             icon: Icons.create_new_folder_outlined,
                             semanticLabel: 'Create topic folder',
+                            tooltip: 'Create topic folder',
                             surface: surface,
                             accent: accent,
+                            compact: true,
                             onTap: () => unawaited(
                               showKnowledgeFolderSheet(
                                 context,
@@ -320,33 +291,35 @@ final class _KnowledgeHomeFilterBarState extends State<KnowledgeHomeFilterBar> {
                             ),
                           ),
                           const SizedBox(width: 5),
-                          _CompactActionPill(
+                          _KnowledgeBarPill(
                             pillKey: const ValueKey<String>(
                               'knowledge-compact-btn',
                             ),
                             icon: Icons.auto_fix_high_rounded,
                             semanticLabel: 'Open taxonomy compaction and undo',
+                            tooltip: 'Open taxonomy compaction and undo',
                             surface: surface,
                             accent: accent,
+                            compact: true,
                             onTap: () => unawaited(
                               showKnowledgeCompactionSheet(
                                 context,
                                 knowledgeService: service,
-                                proposedSynonymMerges:
-                                    widget.proposedSynonymMerges,
                               ),
                             ),
                           ),
                         ] else if (filter.hasNarrowingFilter) ...[
-                          _CompactActionPill(
+                          _KnowledgeBarPill(
                             pillKey: const ValueKey<String>(
                               'knowledge-filter-reset-btn',
                             ),
                             icon: Icons.close_rounded,
                             label: 'Clear',
                             semanticLabel: 'Clear active filters',
+                            tooltip: 'Clear active filters',
                             surface: surface,
                             accent: accent,
+                            compact: true,
                             onTap: () => widget.onFilterChanged(
                               KnowledgeHomeFilterState(
                                 viewMode: filter.viewMode,
@@ -370,12 +343,14 @@ final class _KnowledgeHomeFilterBarState extends State<KnowledgeHomeFilterBar> {
               scrollDirection: Axis.horizontal,
               child: Row(
                 children: [
-                  for (var i = 0;
-                      i < KnowledgeTimeRange.values.length;
-                      i++) ...[
+                  for (
+                    var i = 0;
+                    i < KnowledgeTimeRange.values.length;
+                    i++
+                  ) ...[
                     if (i > 0) const SizedBox(width: 6),
-                    _FilterChipPill(
-                      chipKey: ValueKey<String>(
+                    _KnowledgeBarPill(
+                      pillKey: ValueKey<String>(
                         'knowledge-time-chip-${KnowledgeTimeRange.values[i].name}',
                       ),
                       label: labelForKnowledgeTimeRange(
@@ -417,8 +392,8 @@ final class _KnowledgeHomeFilterBarState extends State<KnowledgeHomeFilterBar> {
               scrollDirection: Axis.horizontal,
               child: Row(
                 children: [
-                  _FilterChipPill(
-                    chipKey: const ValueKey<String>('knowledge-folder-chip-all'),
+                  _KnowledgeBarPill(
+                    pillKey: const ValueKey<String>('knowledge-folder-chip-all'),
                     label: 'All',
                     selected: filter.selectedFolderId == null,
                     surface: surface,
@@ -428,8 +403,8 @@ final class _KnowledgeHomeFilterBarState extends State<KnowledgeHomeFilterBar> {
                     ),
                   ),
                   const SizedBox(width: 6),
-                  _FilterChipPill(
-                    chipKey: const ValueKey<String>(
+                  _KnowledgeBarPill(
+                    pillKey: const ValueKey<String>(
                       'knowledge-folder-chip-inbox',
                     ),
                     icon: Icons.inbox_outlined,
@@ -448,22 +423,13 @@ final class _KnowledgeHomeFilterBarState extends State<KnowledgeHomeFilterBar> {
                   ),
                   for (final folder in folders) ...[
                     const SizedBox(width: 6),
-                    _TopicFolderChip(
+                    _buildFolderChip(
+                      context,
                       folder: folder,
                       sessionCount: widget.folderSessionCounts[folder.id] ?? 0,
                       selected: filter.selectedFolderId == folder.id,
                       surface: surface,
                       accent: accent,
-                      onTap: () => widget.onFilterChanged(
-                        filter.copyWith(selectedFolderId: folder.id),
-                      ),
-                      onEdit: () => unawaited(
-                        showKnowledgeFolderSheet(
-                          context,
-                          knowledgeService: service,
-                          existingFolder: folder,
-                        ),
-                      ),
                     ),
                   ],
                 ],
@@ -543,6 +509,62 @@ final class _KnowledgeHomeFilterBarState extends State<KnowledgeHomeFilterBar> {
     );
   }
 
+  Widget _buildFolderChip(
+    BuildContext context, {
+    required TopicFolder folder,
+    required int sessionCount,
+    required bool selected,
+    required PolyglotSurfaceTheme surface,
+    required Color accent,
+  }) {
+    final isIsolated = folder.policy.scope == FolderScope.isolated;
+    final policyLabel = isIsolated ? 'isolated' : 'personal mesh';
+    final countSuffix = sessionCount > 0 ? ' · $sessionCount' : '';
+    void openEdit() => unawaited(
+      showKnowledgeFolderSheet(
+        context,
+        knowledgeService: widget.knowledgeService,
+        existingFolder: folder,
+      ),
+    );
+    return _KnowledgeBarPill(
+      pillKey: ValueKey<String>('knowledge-folder-chip-${folder.id}'),
+      icon: isIsolated ? Icons.lock_outline_rounded : Icons.hub_outlined,
+      iconKey: ValueKey<String>(
+        'knowledge-folder-policy-${folder.id}-${folder.policy.scope.wireValue}',
+      ),
+      label: '${folder.name}$countSuffix',
+      semanticLabel: '${folder.name}, $policyLabel folder$countSuffix',
+      selected: selected,
+      surface: surface,
+      accent: accent,
+      maxWidth: 210,
+      onTap: () => widget.onFilterChanged(
+        widget.filter.copyWith(selectedFolderId: folder.id),
+      ),
+      onLongPress: openEdit,
+      trailing: [
+        if (folder.userPinned) ...[
+          const SizedBox(width: 4),
+          Icon(
+            Icons.push_pin_rounded,
+            size: 10.5,
+            color: selected ? accent : surface.inkMuted,
+          ),
+        ],
+        if (selected) ...[
+          const SizedBox(width: 5),
+          GestureDetector(
+            key: ValueKey<String>('knowledge-folder-edit-${folder.id}'),
+            behavior: HitTestBehavior.opaque,
+            onTap: openEdit,
+            child: Icon(Icons.edit_outlined, size: 12.5, color: accent),
+          ),
+        ],
+      ],
+    );
+  }
+
   List<Widget> _buildTagFilterChips({
     required List<TagEntry> tags,
     required String? activeCanonicalTag,
@@ -552,8 +574,8 @@ final class _KnowledgeHomeFilterBarState extends State<KnowledgeHomeFilterBar> {
     final service = widget.knowledgeService;
     final filter = widget.filter;
     final chips = <Widget>[
-      _FilterChipPill(
-        chipKey: const ValueKey<String>('knowledge-tag-alias-input-toggle'),
+      _KnowledgeBarPill(
+        pillKey: const ValueKey<String>('knowledge-tag-alias-input-toggle'),
         icon: Icons.tag_rounded,
         label: _tagInputOpen ? 'Close' : 'Filter',
         selected: _tagInputOpen,
@@ -569,8 +591,8 @@ final class _KnowledgeHomeFilterBarState extends State<KnowledgeHomeFilterBar> {
       chips
         ..add(const SizedBox(width: 6))
         ..add(
-          _FilterChipPill(
-            chipKey: ValueKey<String>('knowledge-tag-chip-$activeCanonicalTag'),
+          _KnowledgeBarPill(
+            pillKey: ValueKey<String>('knowledge-tag-chip-$activeCanonicalTag'),
             label: '#${displayKnowledgeTagName(service, activeCanonicalTag)} ×',
             selected: true,
             surface: surface,
@@ -587,16 +609,17 @@ final class _KnowledgeHomeFilterBarState extends State<KnowledgeHomeFilterBar> {
       chips
         ..add(const SizedBox(width: 6))
         ..add(
-          _FilterChipPill(
-            chipKey: ValueKey<String>('knowledge-tag-chip-${tag.id}'),
+          _KnowledgeBarPill(
+            pillKey: ValueKey<String>('knowledge-tag-chip-${tag.id}'),
             label: '#${tag.canonicalName}',
             selected: activeCanonicalTag == tag.id,
             surface: surface,
             accent: accent,
             onTap: () => widget.onFilterChanged(
               filter.copyWith(
-                selectedTagOrAlias:
-                    activeCanonicalTag == tag.id ? null : tag.id,
+                selectedTagOrAlias: activeCanonicalTag == tag.id
+                    ? null
+                    : tag.id,
               ),
             ),
           ),
@@ -621,6 +644,45 @@ final class _ViewModeSwitch extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    Widget segment(Key key, String label, KnowledgeHomeViewMode value) {
+      final selected = mode == value;
+      return Semantics(
+        button: true,
+        selected: selected,
+        label: label,
+        child: GestureDetector(
+          key: key,
+          behavior: HitTestBehavior.opaque,
+          onTap: () => onChanged(value),
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 30),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4.5),
+            decoration: BoxDecoration(
+              color: selected
+                  ? accent.withValues(alpha: 0.18)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(
+                color: selected
+                    ? accent.withValues(alpha: 0.55)
+                    : Colors.transparent,
+                width: 0.75,
+              ),
+            ),
+            alignment: Alignment.center,
+            child: Text(
+              label,
+              style: PolyglotTypography.uiLabel(
+                selected ? surface.inkPrimary : surface.inkMuted,
+                size: 11.2,
+                weight: selected ? FontWeight.w600 : FontWeight.w500,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     return Container(
       padding: const EdgeInsets.all(2.5),
       decoration: BoxDecoration(
@@ -634,21 +696,15 @@ final class _ViewModeSwitch extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          _SegmentButton(
-            buttonKey: const ValueKey<String>('knowledge-view-recent'),
-            label: 'Recent',
-            selected: mode == KnowledgeHomeViewMode.recent,
-            surface: surface,
-            accent: accent,
-            onTap: () => onChanged(KnowledgeHomeViewMode.recent),
+          segment(
+            const ValueKey<String>('knowledge-view-recent'),
+            'Recent',
+            KnowledgeHomeViewMode.recent,
           ),
-          _SegmentButton(
-            buttonKey: const ValueKey<String>('knowledge-view-topics'),
-            label: 'Topics',
-            selected: mode == KnowledgeHomeViewMode.topics,
-            surface: surface,
-            accent: accent,
-            onTap: () => onChanged(KnowledgeHomeViewMode.topics),
+          segment(
+            const ValueKey<String>('knowledge-view-topics'),
+            'Topics',
+            KnowledgeHomeViewMode.topics,
           ),
         ],
       ),
@@ -656,331 +712,127 @@ final class _ViewModeSwitch extends StatelessWidget {
   }
 }
 
-final class _SegmentButton extends StatelessWidget {
-  const _SegmentButton({
-    required this.buttonKey,
-    required this.label,
-    required this.selected,
-    required this.surface,
-    required this.accent,
-    required this.onTap,
-  });
-
-  final Key buttonKey;
-  final String label;
-  final bool selected;
-  final PolyglotSurfaceTheme surface;
-  final Color accent;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Semantics(
-      button: true,
-      selected: selected,
-      label: label,
-      child: GestureDetector(
-        key: buttonKey,
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: Container(
-          constraints: const BoxConstraints(minHeight: 30),
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4.5),
-          decoration: BoxDecoration(
-            color: selected
-                ? accent.withValues(alpha: 0.18)
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(
-              color: selected
-                  ? accent.withValues(alpha: 0.55)
-                  : Colors.transparent,
-              width: 0.75,
-            ),
-          ),
-          alignment: Alignment.center,
-          child: Text(
-            label,
-            style: PolyglotTypography.uiLabel(
-              selected ? surface.inkPrimary : surface.inkMuted,
-              size: 11.2,
-              weight: selected ? FontWeight.w600 : FontWeight.w500,
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-final class _CompactActionPill extends StatelessWidget {
-  const _CompactActionPill({
+/// Composable rounded hairline pill used across Home action buttons, Dynamic
+/// Time chips, Topic Folder chips, and canonical tag filters.
+final class _KnowledgeBarPill extends StatelessWidget {
+  const _KnowledgeBarPill({
     required this.pillKey,
-    required this.icon,
-    this.label,
-    required this.semanticLabel,
     required this.surface,
     required this.accent,
     required this.onTap,
-    this.highlighted = false,
+    this.onLongPress,
+    this.icon,
+    this.iconKey,
+    this.label,
+    this.semanticLabel,
+    this.tooltip,
+    this.selected = false,
+    this.compact = false,
+    this.maxWidth,
+    this.trailing = const <Widget>[],
   });
 
   final Key pillKey;
-  final IconData icon;
-  final String? label;
-  final String semanticLabel;
   final PolyglotSurfaceTheme surface;
   final Color accent;
   final VoidCallback onTap;
-  final bool highlighted;
+  final VoidCallback? onLongPress;
+  final IconData? icon;
+  final Key? iconKey;
+  final String? label;
+  final String? semanticLabel;
+  final String? tooltip;
+  final bool selected;
+  final bool compact;
+  final double? maxWidth;
+  final List<Widget> trailing;
 
   @override
   Widget build(BuildContext context) {
     final text = label;
     final hasLabel = text != null && text.isNotEmpty;
-    return Tooltip(
-      message: semanticLabel,
-      child: Semantics(
-        button: true,
-        label: semanticLabel,
-        child: Material(
-          color: highlighted
-              ? accent.withValues(alpha: 0.16)
-              : surface.cardSurface.withValues(alpha: 0.65),
-          borderRadius: BorderRadius.circular(999),
-          child: InkWell(
-            key: pillKey,
-            borderRadius: BorderRadius.circular(999),
-            onTap: onTap,
-            child: Container(
-              constraints: BoxConstraints(
-                minWidth: hasLabel ? 0 : 34,
-                minHeight: 30,
-              ),
-              padding: EdgeInsets.symmetric(
-                horizontal: hasLabel ? 7.5 : 8,
-                vertical: 4.5,
-              ),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(999),
-                border: Border.all(
-                  color: highlighted
-                      ? accent.withValues(alpha: 0.55)
-                      : surface.hairlineBorder.withValues(alpha: 0.50),
-                  width: 0.75,
-                ),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(
-                    icon,
-                    size: 14,
-                    color: highlighted ? accent : surface.inkSecondary,
-                  ),
-                  if (hasLabel) ...[
-                    const SizedBox(width: 3.5),
-                    Text(
-                      text,
-                      style: PolyglotTypography.uiLabel(
-                        highlighted ? accent : surface.inkSecondary,
-                        size: 11.0,
-                        weight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                ],
-              ),
+    final textWidget = hasLabel
+        ? Text(
+            text,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: PolyglotTypography.uiLabel(
+              compact
+                  ? (selected ? accent : surface.inkSecondary)
+                  : (selected ? surface.inkPrimary : surface.inkSecondary),
+              size: compact ? 11.0 : 11.5,
+              weight: (selected || compact)
+                  ? FontWeight.w600
+                  : FontWeight.w500,
             ),
-          ),
-        ),
-      ),
-    );
-  }
-}
+          )
+        : null;
 
-final class _FilterChipPill extends StatelessWidget {
-  const _FilterChipPill({
-    required this.chipKey,
-    required this.label,
-    required this.selected,
-    required this.surface,
-    required this.accent,
-    required this.onTap,
-    this.icon,
-  });
-
-  final Key chipKey;
-  final String label;
-  final bool selected;
-  final PolyglotSurfaceTheme surface;
-  final Color accent;
-  final VoidCallback onTap;
-  final IconData? icon;
-
-  @override
-  Widget build(BuildContext context) {
-    return Semantics(
+    Widget pill = Semantics(
       button: true,
-      selected: selected,
-      label: label,
+      selected: compact ? null : selected,
+      label: semanticLabel ?? text ?? '',
       child: Material(
         color: selected
             ? accent.withValues(alpha: 0.16)
-            : surface.cardSurface.withValues(alpha: 0.50),
+            : surface.cardSurface.withValues(alpha: compact ? 0.65 : 0.52),
         borderRadius: BorderRadius.circular(999),
         child: InkWell(
-          key: chipKey,
+          key: pillKey,
           borderRadius: BorderRadius.circular(999),
           onTap: onTap,
+          onLongPress: onLongPress,
           child: Container(
-            constraints: const BoxConstraints(minHeight: 32),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            constraints: BoxConstraints(
+              minWidth: compact && !hasLabel ? 34 : 0,
+              minHeight: compact ? 30 : 32,
+              maxWidth: maxWidth ?? double.infinity,
+            ),
+            padding: EdgeInsets.symmetric(
+              horizontal: compact ? (hasLabel ? 7.5 : 8) : 10,
+              vertical: compact ? 4.5 : 5,
+            ),
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(999),
               border: Border.all(
                 color: selected
-                    ? accent.withValues(alpha: 0.62)
+                    ? accent.withValues(alpha: compact ? 0.55 : 0.62)
                     : surface.hairlineBorder.withValues(alpha: 0.45),
                 width: 0.75,
               ),
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 if (icon != null) ...[
                   Icon(
                     icon,
-                    size: 12.5,
-                    color: selected ? accent : surface.inkMuted,
+                    key: iconKey,
+                    size: compact ? 14 : 12.2,
+                    color: selected
+                        ? accent
+                        : (compact ? surface.inkSecondary : surface.inkMuted),
                   ),
-                  const SizedBox(width: 4),
+                  if (hasLabel) SizedBox(width: compact ? 3.5 : 4),
                 ],
-                Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: PolyglotTypography.uiLabel(
-                    selected ? surface.inkPrimary : surface.inkSecondary,
-                    size: 11.5,
-                    weight: selected ? FontWeight.w600 : FontWeight.w500,
-                  ),
-                ),
+                if (textWidget != null)
+                  if (maxWidth != null)
+                    Flexible(child: textWidget)
+                  else
+                    textWidget,
+                ...trailing,
               ],
             ),
           ),
         ),
       ),
     );
-  }
-}
 
-final class _TopicFolderChip extends StatelessWidget {
-  const _TopicFolderChip({
-    required this.folder,
-    required this.sessionCount,
-    required this.selected,
-    required this.surface,
-    required this.accent,
-    required this.onTap,
-    required this.onEdit,
-  });
-
-  final TopicFolder folder;
-  final int sessionCount;
-  final bool selected;
-  final PolyglotSurfaceTheme surface;
-  final Color accent;
-  final VoidCallback onTap;
-  final VoidCallback onEdit;
-
-  @override
-  Widget build(BuildContext context) {
-    final isIsolated = folder.policy.scope == FolderScope.isolated;
-    final policyLabel = isIsolated ? 'isolated' : 'personal mesh';
-    final countSuffix = sessionCount > 0 ? ' · $sessionCount' : '';
-    return Semantics(
-      button: true,
-      selected: selected,
-      label: '${folder.name}, $policyLabel folder$countSuffix',
-      child: Material(
-        color: selected
-            ? accent.withValues(alpha: 0.16)
-            : surface.cardSurface.withValues(alpha: 0.55),
-        borderRadius: BorderRadius.circular(999),
-        child: InkWell(
-          key: ValueKey<String>('knowledge-folder-chip-${folder.id}'),
-          borderRadius: BorderRadius.circular(999),
-          onTap: onTap,
-          onLongPress: onEdit,
-          child: Container(
-            constraints: const BoxConstraints(minHeight: 32, maxWidth: 210),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(999),
-              border: Border.all(
-                color: selected
-                    ? accent.withValues(alpha: 0.65)
-                    : surface.hairlineBorder.withValues(alpha: 0.45),
-                width: 0.75,
-              ),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  key: ValueKey<String>(
-                    'knowledge-folder-policy-${folder.id}-${folder.policy.scope.wireValue}',
-                  ),
-                  isIsolated
-                      ? Icons.lock_outline_rounded
-                      : Icons.hub_outlined,
-                  size: 12,
-                  color: selected ? accent : surface.inkMuted,
-                ),
-                const SizedBox(width: 4),
-                Flexible(
-                  child: Text(
-                    '${folder.name}$countSuffix',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: PolyglotTypography.uiLabel(
-                      selected ? surface.inkPrimary : surface.inkSecondary,
-                      size: 11.5,
-                      weight: selected ? FontWeight.w600 : FontWeight.w500,
-                    ),
-                  ),
-                ),
-                if (folder.userPinned) ...[
-                  const SizedBox(width: 4),
-                  Icon(
-                    Icons.push_pin_rounded,
-                    size: 10.5,
-                    color: selected ? accent : surface.inkMuted,
-                  ),
-                ],
-                if (selected) ...[
-                  const SizedBox(width: 5),
-                  GestureDetector(
-                    key: ValueKey<String>(
-                      'knowledge-folder-edit-${folder.id}',
-                    ),
-                    behavior: HitTestBehavior.opaque,
-                    onTap: onEdit,
-                    child: Icon(
-                      Icons.edit_outlined,
-                      size: 12.5,
-                      color: accent,
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
+    if (tooltip != null && tooltip!.isNotEmpty) {
+      pill = Tooltip(message: tooltip!, child: pill);
+    }
+    return pill;
   }
 }
 

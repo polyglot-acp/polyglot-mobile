@@ -9,6 +9,8 @@ import '../state/pda_diagnostics_log.dart';
 import 'hub_knowledge_sync_port.dart';
 import 'mobile_knowledge_store.dart';
 
+part 'mobile_knowledge_service_sync.dart';
+
 /// High-level synchronization state exposed to reactive Wave 3 UI consumers.
 enum MobileKnowledgeSyncStatus {
   idle,
@@ -28,6 +30,7 @@ final class MobileKnowledgeMutationResult {
     required this.rev,
     this.patchId,
     this.clientOpId,
+    this.entityId,
     this.queuedOffline = false,
     this.synced = false,
     this.duplicate = false,
@@ -40,6 +43,7 @@ final class MobileKnowledgeMutationResult {
   final int rev;
   final String? patchId;
   final String? clientOpId;
+  final String? entityId;
   final bool queuedOffline;
   final bool synced;
   final bool duplicate;
@@ -52,6 +56,7 @@ final class MobileKnowledgeMutationResult {
     'rev': rev,
     if (patchId != null) 'patchId': patchId,
     if (clientOpId != null) 'clientOpId': clientOpId,
+    if (entityId != null) 'entityId': entityId,
     'queuedOffline': queuedOffline,
     'synced': synced,
     'duplicate': duplicate,
@@ -129,7 +134,6 @@ final class MobileKnowledgeService extends ChangeNotifier {
   final ContextRadarBuilder radarBuilder;
   final CompactionPlanner compactionPlanner;
 
-  String? _preferredAuthorityNodeId;
   String? _activeAuthorityNodeId;
   MobileKnowledgeSyncStatus _syncStatus = MobileKnowledgeSyncStatus.idle;
   String? _lastSyncError;
@@ -137,6 +141,8 @@ final class MobileKnowledgeService extends ChangeNotifier {
   Future<int>? _inFlightSync;
   bool _syncQueuedAgain = false;
   String? _queuedAuthorityOverride;
+  int _tenantEpoch = 0;
+  String? _pendingTenantFilePath;
   bool _disposed = false;
 
   // ---------------------------------------------------------------------------
@@ -149,7 +155,6 @@ final class MobileKnowledgeService extends ChangeNotifier {
   int get currentRev => _store.currentRev;
   String get authorityNodeId => _store.authorityNodeId;
   String? get primaryAuthorityNodeId => _resolveAuthorityNodeId();
-  String? get preferredAuthorityNodeId => _preferredAuthorityNodeId;
   MobileKnowledgeSyncStatus get syncStatus => _syncStatus;
   bool get isSyncing => _inFlightSync != null;
   int get pendingOutboxCount => _store.peekOutbox().length;
@@ -178,21 +183,11 @@ final class MobileKnowledgeService extends ChangeNotifier {
     }
   }
 
-  /// Sets an explicit user-preferred Primary Knowledge Authority node ID
-  /// (pass null or blank to revert to automatic online Desktop selection).
-  void setPreferredAuthorityNodeId(String? nodeId) {
-    final clean = nodeId?.trim() ?? '';
-    final next = clean.isEmpty ? null : clean;
-    if (_preferredAuthorityNodeId == next) return;
-    _preferredAuthorityNodeId = next;
-    _activeAuthorityNodeId = _resolveAuthorityNodeId();
-    _notifyIfAlive();
-  }
-
   /// Opens and switches to the tenant-partitioned local store for [tenant].
   ///
-  /// Flushes the previous store cleanly before loading the new partition so
-  /// switching Hub servers or accounts never leaks knowledge across tenants.
+  /// Bumps [_tenantEpoch] and fails any in-flight sync RPCs before swapping
+  /// stores so switching Hub servers or accounts never leaks state or status
+  /// across tenant boundaries.
   Future<void> configureTenant({
     required String storageRootDir,
     required KnowledgeTenantScope tenant,
@@ -202,24 +197,38 @@ final class MobileKnowledgeService extends ChangeNotifier {
       storageRootDir: storageRootDir,
       tenant: tenant,
     );
-    if (_store.tenant == tenant && _store.filePath == expectedPath) {
+    if (_pendingTenantFilePath == null &&
+        _store.tenant == tenant &&
+        _store.filePath == expectedPath) {
       return;
+    }
+
+    final epoch = ++_tenantEpoch;
+    _pendingTenantFilePath = expectedPath;
+    _inFlightSync = null;
+    _syncQueuedAgain = false;
+    _queuedAuthorityOverride = null;
+    if (_syncPort is HubKnowledgeSyncPort) {
+      (_syncPort! as HubKnowledgeSyncPort).failPendingRequests(
+        'Knowledge tenant switched.',
+      );
     }
 
     final previousStore = _store;
     await previousStore.flush();
-    if (_disposed) return;
+    if (_disposed || epoch != _tenantEpoch) return;
 
     final nextStore = await MobileKnowledgeStore.open(
       storageRootDir: storageRootDir,
       tenant: tenant,
       clock: _clock,
     );
-    if (_disposed) {
+    if (_disposed || epoch != _tenantEpoch) {
       await nextStore.dispose();
       return;
     }
 
+    _pendingTenantFilePath = null;
     _store = nextStore;
     _engine = KnowledgeEngine(_store, clock: _clock);
     _activeAuthorityNodeId = _store.authorityNodeId.isNotEmpty
@@ -239,8 +248,6 @@ final class MobileKnowledgeService extends ChangeNotifier {
 
   List<TagEntry> listTags({bool includePruned = false}) =>
       _store.listTags(includePruned: includePruned);
-
-  List<TagAlias> listAliases() => _store.listAliases();
 
   List<SessionOverlay> listOverlays() => _store.listOverlays();
 
@@ -336,6 +343,7 @@ final class MobileKnowledgeService extends ChangeNotifier {
     int? expectedRev,
     String? patchId,
     String? clientOpId,
+    String? entityId,
     bool attemptImmediateSync = true,
   }) async {
     if (_disposed) {
@@ -409,6 +417,7 @@ final class MobileKnowledgeService extends ChangeNotifier {
       rev: _store.currentRev,
       patchId: resolvedPatchId,
       clientOpId: resolvedClientOpId,
+      entityId: entityId,
       queuedOffline: stillQueued,
       synced: synced && !stillQueued,
       appliedOpCount: ops.length,
@@ -416,14 +425,20 @@ final class MobileKnowledgeService extends ChangeNotifier {
   }
 
   /// Convenience wrapper to file/tag a session and update its 1-line digest.
+  ///
+  /// Pass [clearFolder] or [clearDigest] to explicitly clear the existing
+  /// folder assignment or digest summary; omitting both leaves those fields
+  /// unchanged.
   Future<MobileKnowledgeMutationResult> fileSession({
     required String sessionId,
     String? sourceNodeId,
-    Object? folderId = _omitField,
+    String? folderId,
+    bool clearFolder = false,
     List<String>? tags,
     List<String>? proposeNewTags,
     bool replaceTags = false,
-    Object? digestSummary = _omitField,
+    String? digestSummary,
+    bool clearDigest = false,
     bool? userPinned,
     CurationActor actor = CurationActor.user,
     String? reason,
@@ -447,12 +462,11 @@ final class MobileKnowledgeService extends ChangeNotifier {
         nodeId: resolvedNodeId,
         sessionId: cleanSid,
       ).toJson(),
-      if (!identical(folderId, _omitField)) 'folderId': folderId as String?,
+      if (clearFolder) 'folderId': null else 'folderId': ?folderId,
       'tags': ?tags,
       'proposeNewTags': ?proposeNewTags,
       if (replaceTags) 'replaceTags': true,
-      if (!identical(digestSummary, _omitField))
-        'digestSummary': digestSummary as String?,
+      if (clearDigest) 'digestSummary': null else 'digestSummary': ?digestSummary,
       'userPinned': ?userPinned,
     };
     return submitPatch(
@@ -525,6 +539,7 @@ final class MobileKnowledgeService extends ChangeNotifier {
       ops: <CurationOp>[CurationOp(op: 'upsert_folder', fields: fields)],
       actor: actor,
       reason: reason ?? 'upsert_folder',
+      entityId: resolvedId,
     );
   }
 
@@ -623,8 +638,12 @@ final class MobileKnowledgeService extends ChangeNotifier {
     return (report: report, result: mutation);
   }
 
-  /// Reverts a pending local outbox patch or a locally retained committed
-  /// patch using its pre-mutation undo snapshot.
+  /// Reverts a pending local `kb_sync_outbox` patch before it commits on the
+  /// Primary Authority.
+  ///
+  /// Followers never fabricate authoritative `rev` numbers locally: attempting
+  /// to undo an already-synced patch returns `undo_requires_primary_authority`
+  /// so linear `rev` convergence with Primary Authority is preserved.
   MobileKnowledgeMutationResult undoPatch({
     required String targetPatchId,
     CurationActor actor = CurationActor.user,
@@ -639,8 +658,6 @@ final class MobileKnowledgeService extends ChangeNotifier {
       );
     }
 
-    // 1. If the target patch is still un-acked in the offline outbox, remove it
-    // cleanly and replay remaining queued patches on top of authoritative state.
     final outboxMatches = _store
         .peekOutbox()
         .where((p) => p.patchId == cleanTarget)
@@ -659,221 +676,24 @@ final class MobileKnowledgeService extends ChangeNotifier {
       );
     }
 
-    // 2. Otherwise check locally retained undo snapshots.
-    final result = _engine.undoPatch(
-      targetPatchId: cleanTarget,
-      newPatchId: 'patch_${_idGenerator()}',
-      clientOpId: _idGenerator(),
-      deviceId: localDeviceId,
-      actor: actor,
-    );
-    if (result.ok) {
-      _notifyIfAlive();
+    if (_store.findPatchById(cleanTarget) != null ||
+        _store.getUndoSnapshot(cleanTarget) != null) {
+      return MobileKnowledgeMutationResult(
+        ok: false,
+        rev: _store.currentRev,
+        conflictCode: 'undo_requires_primary_authority',
+        error:
+            'Patch "$cleanTarget" is already synced with Primary Authority and '
+            'must be reverted on the Primary Authority node.',
+      );
     }
+
     return MobileKnowledgeMutationResult(
-      ok: result.ok,
-      rev: result.rev,
-      duplicate: result.duplicate,
-      appliedOpCount: result.appliedOpCount,
-      conflictCode: result.conflictCode,
-      error: result.error,
+      ok: false,
+      rev: _store.currentRev,
+      conflictCode: 'undo_snapshot_missing',
+      error: 'No pending undoable patch found for "$cleanTarget".',
     );
-  }
-
-  // ---------------------------------------------------------------------------
-  // Event-Driven Synchronization (Zero Background Polling)
-  // ---------------------------------------------------------------------------
-
-  /// Triggered on Relay Hub WebSocket connect / reconnect.
-  void handleHubConnected() {
-    if (_disposed) return;
-    _activeAuthorityNodeId = _resolveAuthorityNodeId();
-    if (_activeAuthorityNodeId == null) {
-      _syncStatus = MobileKnowledgeSyncStatus.waitingForAuthority;
-      _notifyIfAlive();
-      return;
-    }
-    unawaited(syncWithAuthority());
-  }
-
-  /// Triggered whenever the Hub node inventory updates (e.g. Desktop comes
-  /// online after Mobile booted offline).
-  void handleNodesUpdated() {
-    if (_disposed || !_isHubConnectedProvider()) return;
-    final previousAuthority = _activeAuthorityNodeId;
-    final nextAuthority = _resolveAuthorityNodeId();
-    if (nextAuthority == null) {
-      if (_syncStatus != MobileKnowledgeSyncStatus.waitingForAuthority) {
-        _syncStatus = MobileKnowledgeSyncStatus.waitingForAuthority;
-        _notifyIfAlive();
-      }
-      return;
-    }
-    final authorityChanged = nextAuthority != previousAuthority;
-    _activeAuthorityNodeId = nextAuthority;
-    if (authorityChanged ||
-        hasPendingOutbox ||
-        _lastSyncedAtMs == null ||
-        _syncStatus == MobileKnowledgeSyncStatus.waitingForAuthority ||
-        _syncStatus == MobileKnowledgeSyncStatus.offline) {
-      unawaited(syncWithAuthority());
-    }
-  }
-
-  /// Triggered on Relay Hub WebSocket teardown or unexpected disconnect.
-  void handleHubDisconnected() {
-    if (_disposed) return;
-    if (_syncPort is HubKnowledgeSyncPort) {
-      (_syncPort! as HubKnowledgeSyncPort).failPendingRequests(
-        'Relay Hub disconnected.',
-      );
-    }
-    _syncStatus = MobileKnowledgeSyncStatus.offline;
-    _notifyIfAlive();
-  }
-
-  /// Triggered on inbound `knowledge.changed { authorityNodeId, rev }` push.
-  void handleKnowledgeChanged(String authorityNodeId, int rev) {
-    if (_disposed) return;
-    final cleanAuthority = authorityNodeId.trim();
-    if (cleanAuthority.isEmpty) return;
-    if (rev <= _store.currentRev && !hasPendingOutbox) {
-      return;
-    }
-    _activeAuthorityNodeId = cleanAuthority;
-    unawaited(syncWithAuthority(authorityNodeIdOverride: cleanAuthority));
-  }
-
-  /// Runs a coalesced single-flight follower sync: drains `kb_sync_outbox`
-  /// idempotently and catches up via `knowledge.patches.req` (with automatic
-  /// `knowledge.snapshot.req` fallback when required).
-  Future<int> syncWithAuthority({String? authorityNodeIdOverride}) {
-    if (_disposed) return Future<int>.value(_store.currentRev);
-    if (_inFlightSync != null) {
-      _syncQueuedAgain = true;
-      if (authorityNodeIdOverride != null &&
-          authorityNodeIdOverride.trim().isNotEmpty) {
-        _queuedAuthorityOverride = authorityNodeIdOverride.trim();
-      }
-      return _inFlightSync!;
-    }
-    final future = _runCoalescedSync(
-      authorityNodeIdOverride: authorityNodeIdOverride,
-    );
-    _inFlightSync = future;
-    return future;
-  }
-
-  Future<int> _runCoalescedSync({String? authorityNodeIdOverride}) async {
-    var nextOverride = authorityNodeIdOverride?.trim();
-    try {
-      while (!_disposed) {
-        _syncQueuedAgain = false;
-        _queuedAuthorityOverride = null;
-        await _executeSingleSyncPass(authorityNodeIdOverride: nextOverride);
-        if (!_syncQueuedAgain || _disposed) {
-          break;
-        }
-        nextOverride = _queuedAuthorityOverride;
-      }
-      return _store.currentRev;
-    } finally {
-      _inFlightSync = null;
-      _syncQueuedAgain = false;
-      _queuedAuthorityOverride = null;
-    }
-  }
-
-  Future<void> _executeSingleSyncPass({String? authorityNodeIdOverride}) async {
-    final port = _syncPort;
-    if (port == null || !_isHubConnectedProvider()) {
-      _syncStatus = MobileKnowledgeSyncStatus.offline;
-      _notifyIfAlive();
-      return;
-    }
-
-    final targetAuthority = (authorityNodeIdOverride?.isNotEmpty == true)
-        ? authorityNodeIdOverride!
-        : _resolveAuthorityNodeId();
-    if (targetAuthority == null || targetAuthority.isEmpty) {
-      _syncStatus = MobileKnowledgeSyncStatus.waitingForAuthority;
-      _notifyIfAlive();
-      return;
-    }
-
-    _activeAuthorityNodeId = targetAuthority;
-    _syncStatus = MobileKnowledgeSyncStatus.syncing;
-    _lastSyncError = null;
-    _notifyIfAlive();
-
-    try {
-      await _engine.syncFollower(
-        syncPort: port,
-        authorityNodeId: targetAuthority,
-      );
-      if (_store.peekOutbox().isNotEmpty) {
-        // Re-project any still-pending local mutations on top of newly synced
-        // authoritative state so the user never sees local edits vanish.
-        _store.reapplyOutboxOptimistically();
-      }
-      _lastSyncedAtMs = _clock();
-      _lastSyncError = null;
-      _syncStatus = MobileKnowledgeSyncStatus.synced;
-      _notifyIfAlive();
-    } catch (err) {
-      if (_store.peekOutbox().isNotEmpty) {
-        _store.reapplyOutboxOptimistically();
-      }
-      _lastSyncError = err.toString();
-      _syncStatus = _isHubConnectedProvider()
-          ? MobileKnowledgeSyncStatus.error
-          : MobileKnowledgeSyncStatus.offline;
-      PdaDiagnosticsLog.instance.warn(
-        'knowledge',
-        'Follower knowledge sync with $targetAuthority failed: $err',
-      );
-      _notifyIfAlive();
-    }
-  }
-
-  /// Elects the tenant's Primary Knowledge Authority node ID.
-  ///
-  /// Selection order:
-  /// 1. Explicit [preferredAuthorityNodeId] when online.
-  /// 2. Current [_activeAuthorityNodeId] (hysteresis) when still online.
-  /// 3. Persisted `store.authorityNodeId` when online.
-  /// 4. First online Desktop node (`kind == 'desktop'`).
-  /// 5. First online non-local remote node.
-  String? _resolveAuthorityNodeId() {
-    final selfHubId = _localHubDeviceIdProvider().trim();
-    final onlineRemotes = _nodesProvider()
-        .where((node) {
-          if (!node.online) return false;
-          final id = node.nodeId.trim();
-          if (id.isEmpty || id == kLocalPhoneNodeId) return false;
-          if (node.kind.toLowerCase() == 'local') return false;
-          if (selfHubId.isNotEmpty && id == selfHubId) return false;
-          return true;
-        })
-        .toList(growable: false);
-    if (onlineRemotes.isEmpty) return null;
-
-    bool isOnline(String? id) {
-      final clean = id?.trim() ?? '';
-      if (clean.isEmpty) return false;
-      return onlineRemotes.any((n) => n.nodeId == clean);
-    }
-
-    if (isOnline(_preferredAuthorityNodeId)) return _preferredAuthorityNodeId;
-    if (isOnline(_activeAuthorityNodeId)) return _activeAuthorityNodeId;
-    if (isOnline(_store.authorityNodeId)) return _store.authorityNodeId;
-
-    for (final node in onlineRemotes) {
-      if (node.kind.toLowerCase() == 'desktop') {
-        return node.nodeId;
-      }
-    }
-    return onlineRemotes.first.nodeId;
   }
 
   String _deriveFolderId(String name) {
@@ -901,6 +721,7 @@ final class MobileKnowledgeService extends ChangeNotifier {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _tenantEpoch++;
     if (_syncPort is HubKnowledgeSyncPort) {
       (_syncPort! as HubKnowledgeSyncPort).onKnowledgeChanged = null;
     }
@@ -908,5 +729,3 @@ final class MobileKnowledgeService extends ChangeNotifier {
     super.dispose();
   }
 }
-
-const Object _omitField = Object();

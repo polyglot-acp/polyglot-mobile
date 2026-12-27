@@ -74,7 +74,7 @@ final class KnowledgeTenantScope {
 /// - On restart, persisted authoritative state and `kb_sync_outbox` are
 ///   reloaded and pending outbox patches are replayed optimistically so offline
 ///   mutations remain immediately visible and converge cleanly once synced.
-final class MobileKnowledgeStore implements KnowledgeStore {
+final class MobileKnowledgeStore extends KnowledgeStore {
   MobileKnowledgeStore({
     String? storageRootDir,
     String? explicitFilePath,
@@ -157,7 +157,6 @@ final class MobileKnowledgeStore implements KnowledgeStore {
   KnowledgeTenantScope get tenant => _tenant;
   String? get filePath => _filePath;
   bool get hasOptimisticOverlay => _optimisticOverlayActive;
-  bool get hasPendingDiskWrites => _writeQueue.hasPendingWork;
 
   /// Opens and hydrates a [MobileKnowledgeStore] from disk if present.
   static Future<MobileKnowledgeStore> open({
@@ -240,14 +239,45 @@ final class MobileKnowledgeStore implements KnowledgeStore {
     _schedulePersist();
   }
 
+  /// Atomically applies authoritative updates (remote delta patches or a full
+  /// snapshot) onto the clean committed base at [currentRev], then re-projects
+  /// any still-pending `kb_sync_outbox` entries on top in a single synchronous
+  /// turn so committed remote state is never erased by optimistic rewind.
+  void applyAuthoritativeUpdate(void Function() applyAuthoritative) {
+    if (_disposed) return;
+    _persistSuspended = true;
+    try {
+      if (_optimisticOverlayActive) {
+        _rewindOptimisticToCommitted();
+      }
+      applyAuthoritative();
+      if (_outbox.isNotEmpty) {
+        _committedBaseSnapshot = _captureCurrentTablesSnapshot(
+          generatedAtMs: _clock(),
+        );
+        for (final pending in _outbox) {
+          _projectPatchOptimistically(pending);
+        }
+        _optimisticOverlayActive = true;
+      } else {
+        _committedBaseSnapshot = null;
+        _optimisticOverlayActive = false;
+      }
+    } finally {
+      _persistSuspended = false;
+    }
+    _schedulePersist();
+  }
+
   /// Rewinds live working tables to the clean authoritative snapshot at
   /// [currentRev] without discarding queued `kb_sync_outbox` entries.
-  void rewindOptimisticToCommitted() {
+  void _rewindOptimisticToCommitted() {
     if (!_optimisticOverlayActive) return;
     final base = _committedBaseSnapshot;
     if (base != null) {
       _loadTablesFromSnapshot(base);
     }
+    _committedBaseSnapshot = null;
     _optimisticOverlayActive = false;
   }
 
@@ -255,21 +285,26 @@ final class MobileKnowledgeStore implements KnowledgeStore {
   /// the current authoritative committed tables at [currentRev].
   void reapplyOutboxOptimistically() {
     if (_disposed) return;
-    if (_optimisticOverlayActive) {
-      rewindOptimisticToCommitted();
+    _persistSuspended = true;
+    try {
+      if (_optimisticOverlayActive) {
+        _rewindOptimisticToCommitted();
+      }
+      if (_outbox.isEmpty) {
+        _committedBaseSnapshot = null;
+        _optimisticOverlayActive = false;
+      } else {
+        _committedBaseSnapshot = _captureCurrentTablesSnapshot(
+          generatedAtMs: _clock(),
+        );
+        for (final pending in _outbox) {
+          _projectPatchOptimistically(pending);
+        }
+        _optimisticOverlayActive = true;
+      }
+    } finally {
+      _persistSuspended = false;
     }
-    if (_outbox.isEmpty) {
-      _committedBaseSnapshot = null;
-      _optimisticOverlayActive = false;
-      return;
-    }
-    _committedBaseSnapshot = _captureCurrentTablesSnapshot(
-      generatedAtMs: _clock(),
-    );
-    for (final pending in _outbox) {
-      _projectPatchOptimistically(pending);
-    }
-    _optimisticOverlayActive = true;
     _schedulePersist();
   }
 
@@ -440,6 +475,11 @@ final class MobileKnowledgeStore implements KnowledgeStore {
     CurationPatch patch, {
     required KnowledgeSnapshot undoBeforeSnapshot,
   }) {
+    assert(
+      !_optimisticOverlayActive,
+      'Committed patches must be applied through applyAuthoritativeUpdate '
+      'while optimistic overlay is rewound.',
+    );
     final assignedRev = patch.rev ?? (_currentRev + 1);
     final stored = patch.copyWith(rev: assignedRev);
     _currentRev = assignedRev;
@@ -452,10 +492,7 @@ final class MobileKnowledgeStore implements KnowledgeStore {
     _undoOrder.add(stored.patchId);
 
     _trimPatchHistory();
-
-    if (!_optimisticOverlayActive) {
-      _committedBaseSnapshot = null;
-    }
+    _committedBaseSnapshot = null;
     _schedulePersist();
   }
 

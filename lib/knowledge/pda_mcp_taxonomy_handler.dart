@@ -404,19 +404,24 @@ final class PdaMcpTaxonomyHandler {
   }
 
   PdaMcpToolResult _handleListSessions(Map<String, Object?> args) {
-    final rawFolderId = args['folderId'] as String?;
-    final folderId = rawFolderId != null && rawFolderId.trim().isNotEmpty
-        ? rawFolderId.trim()
+    final folderIdArg = _parseOptionalString(args, 'folderId');
+    if (folderIdArg.error != null) return folderIdArg.error!;
+    final folderId =
+        folderIdArg.value != null && folderIdArg.value!.trim().isNotEmpty
+        ? folderIdArg.value!.trim()
         : null;
-    final rawTag = args['tag'] as String?;
-    final tag = rawTag != null && rawTag.trim().isNotEmpty
-        ? rawTag.trim()
+
+    final tagArg = _parseOptionalString(args, 'tag');
+    if (tagArg.error != null) return tagArg.error!;
+    final tag = tagArg.value != null && tagArg.value!.trim().isNotEmpty
+        ? tagArg.value!.trim()
         : null;
 
     RetentionState? retention;
-    final rawRetention = args['retention'];
-    if (rawRetention is String && rawRetention.trim().isNotEmpty) {
-      final clean = rawRetention.trim();
+    final retentionArg = _parseOptionalString(args, 'retention');
+    if (retentionArg.error != null) return retentionArg.error!;
+    if (retentionArg.value != null && retentionArg.value!.trim().isNotEmpty) {
+      final clean = retentionArg.value!.trim();
       if (clean != 'active' && clean != 'parked' && clean != 'archived') {
         return PdaMcpToolResult.error(
           HttpStatus.badRequest,
@@ -469,9 +474,11 @@ final class PdaMcpTaxonomyHandler {
     Map<String, Object?> args, {
     String? callerSessionId,
   }) async {
-    final rawSessionId = args['sessionId'];
-    final sessionId = rawSessionId is String && rawSessionId.trim().isNotEmpty
-        ? rawSessionId.trim()
+    final sessionIdArg = _parseOptionalString(args, 'sessionId');
+    if (sessionIdArg.error != null) return sessionIdArg.error!;
+    final sessionId =
+        sessionIdArg.value != null && sessionIdArg.value!.trim().isNotEmpty
+        ? sessionIdArg.value!.trim()
         : (callerSessionId?.trim() ?? '');
     if (sessionId.isEmpty) {
       return PdaMcpToolResult.error(
@@ -480,119 +487,46 @@ final class PdaMcpTaxonomyHandler {
       );
     }
 
-    final rawSourceNodeId = args['sourceNodeId'];
+    final sourceNodeArg = _parseOptionalString(args, 'sourceNodeId');
+    if (sourceNodeArg.error != null) return sourceNodeArg.error!;
     final sourceNodeId =
-        rawSourceNodeId is String && rawSourceNodeId.trim().isNotEmpty
-        ? rawSourceNodeId.trim()
+        sourceNodeArg.value != null && sourceNodeArg.value!.trim().isNotEmpty
+        ? sourceNodeArg.value!.trim()
         : knowledgeService.localAnchorNodeId;
 
-    final hasFolderId = args.containsKey('folderId');
-    final folderIdValue = hasFolderId ? (args['folderId'] as String?) : null;
-    if (hasFolderId &&
-        args['folderId'] != null &&
-        args['folderId'] is! String) {
-      return PdaMcpToolResult.error(
-        HttpStatus.badRequest,
-        'Argument "folderId" must be a string.',
-      );
-    }
+    final folderIdArg = _parseOptionalString(args, 'folderId');
+    if (folderIdArg.error != null) return folderIdArg.error!;
+    final clearFolder =
+        args.containsKey('folderId') &&
+        (folderIdArg.value == null || folderIdArg.value!.trim().isEmpty);
 
-    List<String>? tags;
-    if (args.containsKey('tags')) {
-      final rawTags = args['tags'];
-      if (rawTags is! List<Object?>) {
-        return PdaMcpToolResult.error(
-          HttpStatus.badRequest,
-          'Argument "tags" must be an array of strings.',
-        );
-      }
-      tags = rawTags
-          .whereType<String>()
-          .map((t) => t.trim())
-          .where((t) => t.isNotEmpty)
-          .take(KnowledgeGuardrails.maxTagsPerItem)
-          .toList(growable: false);
-    }
+    final tagsArg = _parseOptionalStringList(args, 'tags');
+    if (tagsArg.error != null) return tagsArg.error!;
 
-    List<String>? proposeNewTags;
-    if (args.containsKey('proposeNewTags')) {
-      final rawProposed = args['proposeNewTags'];
-      if (rawProposed is! List<Object?>) {
-        return PdaMcpToolResult.error(
-          HttpStatus.badRequest,
-          'Argument "proposeNewTags" must be an array of strings.',
-        );
-      }
-      proposeNewTags = rawProposed
-          .whereType<String>()
-          .map((t) => t.trim())
-          .where((t) => t.isNotEmpty)
-          .take(KnowledgeGuardrails.maxNewTagProposalsPerCall)
-          .toList(growable: false);
-    }
+    final proposeArg = _parseOptionalStringList(args, 'proposeNewTags');
+    if (proposeArg.error != null) return proposeArg.error!;
 
-    final hasDigest = args.containsKey('digestSummary');
-    final digestSummary = hasDigest ? (args['digestSummary'] as String?) : null;
-    if (hasDigest &&
-        args['digestSummary'] != null &&
-        args['digestSummary'] is! String) {
-      return PdaMcpToolResult.error(
-        HttpStatus.badRequest,
-        'Argument "digestSummary" must be a string.',
-      );
-    }
+    final digestArg = _parseOptionalString(args, 'digestSummary');
+    if (digestArg.error != null) return digestArg.error!;
+    final clearDigest =
+        args.containsKey('digestSummary') &&
+        (digestArg.value == null || digestArg.value!.trim().isEmpty);
 
-    bool? userPinned;
-    if (args.containsKey('userPinned')) {
-      final rawPinned = args['userPinned'];
-      if (rawPinned is! bool) {
-        return PdaMcpToolResult.error(
-          HttpStatus.badRequest,
-          'Argument "userPinned" must be a boolean.',
-        );
-      }
-      userPinned = rawPinned;
-    }
+    final pinnedArg = _parseOptionalBool(args, 'userPinned');
+    if (pinnedArg.error != null) return pinnedArg.error!;
 
-    final result = hasFolderId && hasDigest
-        ? await knowledgeService.fileSession(
-            sessionId: sessionId,
-            sourceNodeId: sourceNodeId,
-            folderId: folderIdValue,
-            tags: tags,
-            proposeNewTags: proposeNewTags,
-            digestSummary: digestSummary,
-            userPinned: userPinned,
-            actor: CurationActor.agent,
-          )
-        : hasFolderId
-        ? await knowledgeService.fileSession(
-            sessionId: sessionId,
-            sourceNodeId: sourceNodeId,
-            folderId: folderIdValue,
-            tags: tags,
-            proposeNewTags: proposeNewTags,
-            userPinned: userPinned,
-            actor: CurationActor.agent,
-          )
-        : hasDigest
-        ? await knowledgeService.fileSession(
-            sessionId: sessionId,
-            sourceNodeId: sourceNodeId,
-            tags: tags,
-            proposeNewTags: proposeNewTags,
-            digestSummary: digestSummary,
-            userPinned: userPinned,
-            actor: CurationActor.agent,
-          )
-        : await knowledgeService.fileSession(
-            sessionId: sessionId,
-            sourceNodeId: sourceNodeId,
-            tags: tags,
-            proposeNewTags: proposeNewTags,
-            userPinned: userPinned,
-            actor: CurationActor.agent,
-          );
+    final result = await knowledgeService.fileSession(
+      sessionId: sessionId,
+      sourceNodeId: sourceNodeId,
+      folderId: clearFolder ? null : folderIdArg.value,
+      clearFolder: clearFolder,
+      tags: tagsArg.value,
+      proposeNewTags: proposeArg.value,
+      digestSummary: clearDigest ? null : digestArg.value,
+      clearDigest: clearDigest,
+      userPinned: pinnedArg.value,
+      actor: CurationActor.agent,
+    );
 
     if (!result.ok) {
       return PdaMcpToolResult(
@@ -610,9 +544,13 @@ final class PdaMcpTaxonomyHandler {
   Future<PdaMcpToolResult> _handleUpsertFolder(
     Map<String, Object?> args,
   ) async {
-    final folderId = (args['folderId'] as String?)?.trim();
-    final archive = args['archive'] == true;
-    if (archive) {
+    final folderIdArg = _parseOptionalString(args, 'folderId');
+    if (folderIdArg.error != null) return folderIdArg.error!;
+    final folderId = folderIdArg.value?.trim();
+
+    final archiveArg = _parseOptionalBool(args, 'archive');
+    if (archiveArg.error != null) return archiveArg.error!;
+    if (archiveArg.value == true) {
       if (folderId == null || folderId.isEmpty) {
         return PdaMcpToolResult.error(
           HttpStatus.badRequest,
@@ -644,21 +582,34 @@ final class PdaMcpTaxonomyHandler {
       );
     }
 
+    final iconArg = _parseOptionalString(args, 'icon');
+    if (iconArg.error != null) return iconArg.error!;
+    final colorTokenArg = _parseOptionalString(args, 'colorToken');
+    if (colorTokenArg.error != null) return colorTokenArg.error!;
+    final autoFileArg = _parseOptionalBool(args, 'autoFile');
+    if (autoFileArg.error != null) return autoFileArg.error!;
+    final radarEligibleArg = _parseOptionalBool(args, 'radarEligible');
+    if (radarEligibleArg.error != null) return radarEligibleArg.error!;
+
     FolderScope? scope;
-    if (args.containsKey('scope') && args['scope'] != null) {
-      final rawScope = args['scope'];
+    final scopeArg = _parseOptionalString(args, 'scope');
+    if (scopeArg.error != null) return scopeArg.error!;
+    if (scopeArg.value != null) {
+      final rawScope = scopeArg.value!;
       if (rawScope != 'isolated' && rawScope != 'personalMesh') {
         return PdaMcpToolResult.error(
           HttpStatus.badRequest,
           'Argument "scope" must be "isolated" or "personalMesh".',
         );
       }
-      scope = FolderScope.fromWire(rawScope as String);
+      scope = FolderScope.fromWire(rawScope);
     }
 
     RetentionState? retention;
-    if (args.containsKey('retention') && args['retention'] != null) {
-      final rawRetention = args['retention'];
+    final retentionArg = _parseOptionalString(args, 'retention');
+    if (retentionArg.error != null) return retentionArg.error!;
+    if (retentionArg.value != null) {
+      final rawRetention = retentionArg.value!;
       if (rawRetention != 'active' &&
           rawRetention != 'parked' &&
           rawRetention != 'archived') {
@@ -667,40 +618,22 @@ final class PdaMcpTaxonomyHandler {
           'Argument "retention" must be "active", "parked", or "archived".',
         );
       }
-      retention = RetentionState.fromWire(rawRetention as String);
+      retention = RetentionState.fromWire(rawRetention);
     }
 
-    List<String>? anchorTags;
-    if (args.containsKey('anchorTags') && args['anchorTags'] != null) {
-      final rawAnchorTags = args['anchorTags'];
-      if (rawAnchorTags is! List<Object?>) {
-        return PdaMcpToolResult.error(
-          HttpStatus.badRequest,
-          'Argument "anchorTags" must be an array of strings.',
-        );
-      }
-      anchorTags = rawAnchorTags
-          .whereType<String>()
-          .map((t) => t.trim())
-          .where((t) => t.isNotEmpty)
-          .toList(growable: false);
-    }
-
-    final beforeIds = knowledgeService
-        .listFolders(includeArchived: true)
-        .map((f) => f.id)
-        .toSet();
+    final anchorTagsArg = _parseOptionalStringList(args, 'anchorTags');
+    if (anchorTagsArg.error != null) return anchorTagsArg.error!;
 
     final result = await knowledgeService.upsertFolder(
       folderId: folderId,
       name: rawName.trim(),
-      icon: args['icon'] as String?,
-      colorToken: args['colorToken'] as String?,
+      icon: iconArg.value,
+      colorToken: colorTokenArg.value,
       scope: scope,
       retention: retention,
-      autoFile: args['autoFile'] as bool?,
-      radarEligible: args['radarEligible'] as bool?,
-      anchorTags: anchorTags,
+      autoFile: autoFileArg.value,
+      radarEligible: radarEligibleArg.value,
+      anchorTags: anchorTagsArg.value,
       actor: CurationActor.agent,
     );
     if (!result.ok) {
@@ -710,19 +643,10 @@ final class PdaMcpTaxonomyHandler {
       return PdaMcpToolResult(statusCode: status, body: result.toJson());
     }
 
-    TopicFolder? folder;
-    if (folderId != null && folderId.isNotEmpty) {
-      folder = knowledgeService.getFolder(folderId);
-    } else {
-      for (final candidate in knowledgeService.listFolders(
-        includeArchived: true,
-      )) {
-        if (!beforeIds.contains(candidate.id)) {
-          folder = candidate;
-          break;
-        }
-      }
-    }
+    final resolvedId = result.entityId ?? folderId;
+    final folder = (resolvedId != null && resolvedId.isNotEmpty)
+        ? knowledgeService.getFolder(resolvedId)
+        : null;
     return PdaMcpToolResult.ok(<String, Object?>{
       ...result.toJson(),
       if (folder != null) 'folder': folder.toJson(),
@@ -758,9 +682,11 @@ final class PdaMcpTaxonomyHandler {
         actor: CurationActor.agent,
       );
       if (!result.ok) {
-        final status = result.conflictCode == 'undo_snapshot_missing'
-            ? HttpStatus.notFound
-            : HttpStatus.badRequest;
+        final status = switch (result.conflictCode) {
+          'undo_snapshot_missing' => HttpStatus.notFound,
+          'undo_requires_primary_authority' => HttpStatus.conflict,
+          _ => HttpStatus.badRequest,
+        };
         return PdaMcpToolResult(statusCode: status, body: result.toJson());
       }
       return PdaMcpToolResult.ok(<String, Object?>{
@@ -827,6 +753,65 @@ final class PdaMcpTaxonomyHandler {
     });
   }
 
+  static ({String? value, PdaMcpToolResult? error}) _parseOptionalString(
+    Map<String, Object?> args,
+    String key,
+  ) {
+    final raw = args[key];
+    if (raw == null) return (value: null, error: null);
+    if (raw is! String) {
+      return (
+        value: null,
+        error: PdaMcpToolResult.error(
+          HttpStatus.badRequest,
+          'Argument "$key" must be a string.',
+        ),
+      );
+    }
+    return (value: raw, error: null);
+  }
+
+  static ({bool? value, PdaMcpToolResult? error}) _parseOptionalBool(
+    Map<String, Object?> args,
+    String key,
+  ) {
+    final raw = args[key];
+    if (raw == null) return (value: null, error: null);
+    if (raw is! bool) {
+      return (
+        value: null,
+        error: PdaMcpToolResult.error(
+          HttpStatus.badRequest,
+          'Argument "$key" must be a boolean.',
+        ),
+      );
+    }
+    return (value: raw, error: null);
+  }
+
+  static ({List<String>? value, PdaMcpToolResult? error})
+  _parseOptionalStringList(Map<String, Object?> args, String key) {
+    if (!args.containsKey(key) || args[key] == null) {
+      return (value: null, error: null);
+    }
+    final raw = args[key];
+    if (raw is! List<Object?>) {
+      return (
+        value: null,
+        error: PdaMcpToolResult.error(
+          HttpStatus.badRequest,
+          'Argument "$key" must be an array of strings.',
+        ),
+      );
+    }
+    final items = raw
+        .whereType<String>()
+        .map((t) => t.trim())
+        .where((t) => t.isNotEmpty)
+        .toList(growable: false);
+    return (value: items, error: null);
+  }
+
   List<TagAlias>? _parseSynonymMerges(Object? raw) {
     if (raw == null) return const <TagAlias>[];
     if (raw is! List<Object?>) return null;
@@ -834,12 +819,17 @@ final class PdaMcpTaxonomyHandler {
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     for (final item in raw) {
       if (item is! Map<Object?, Object?>) return null;
-      final aliasNormalized = (item['aliasNormalized'] as String?)?.trim();
-      final canonicalTagId = (item['canonicalTagId'] as String?)?.trim();
-      if (aliasNormalized == null ||
-          aliasNormalized.isEmpty ||
-          canonicalTagId == null ||
-          canonicalTagId.isEmpty) {
+      final rawAlias = item['aliasNormalized'];
+      final rawCanonical = item['canonicalTagId'];
+      final rawReason = item['reason'];
+      if (rawAlias is! String ||
+          rawCanonical is! String ||
+          (rawReason != null && rawReason is! String)) {
+        return null;
+      }
+      final aliasNormalized = rawAlias.trim();
+      final canonicalTagId = rawCanonical.trim();
+      if (aliasNormalized.isEmpty || canonicalTagId.isEmpty) {
         return null;
       }
       out.add(
@@ -847,7 +837,7 @@ final class PdaMcpTaxonomyHandler {
           aliasNormalized: aliasNormalized,
           canonicalTagId: canonicalTagId,
           createdAtMs: nowMs,
-          reason: item['reason'] as String?,
+          reason: rawReason is String ? rawReason : null,
         ),
       );
     }

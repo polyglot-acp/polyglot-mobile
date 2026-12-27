@@ -49,6 +49,7 @@ import 'workspace/sky_islands_stage_controller.dart';
 part 'chat_screen_models.dart';
 part 'chat_screen_actions.dart';
 part 'chat_screen_composer.dart';
+part 'chat_screen_header.dart';
 part 'chat_screen_timeline.dart';
 part 'chat_screen_voice.dart';
 part 'chat_screen_workspace.dart';

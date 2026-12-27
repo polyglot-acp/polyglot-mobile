@@ -145,7 +145,7 @@ final class HomeAliveSessionIsland extends StatelessWidget {
                     const Spacer(),
                     if (item.isKnowledgePinned) ...[
                       Icon(
-                        Icons.bookmark_rounded,
+                        Icons.push_pin_rounded,
                         key: ValueKey<String>(
                           'home-row-knowledge-pin-${item.session.id}',
                         ),
@@ -210,7 +210,8 @@ final class HomeAliveSessionIsland extends StatelessWidget {
   }
 }
 
-/// Editorial temporal section header (`TODAY`, `YESTERDAY`, `EARLIER`).
+/// Editorial temporal section header (`TODAY`, `YESTERDAY`, `THIS WEEK`,
+/// `THIS MONTH`, `EARLIER`).
 final class HomeTemporalChapterHeader extends StatelessWidget {
   const HomeTemporalChapterHeader({
     super.key,

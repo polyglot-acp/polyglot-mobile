@@ -43,8 +43,9 @@ final class UndoableKnowledgePatch {
   }
 }
 
-/// Returns undoable local outbox and committed patches sorted newest-first,
-/// prioritizing compaction passes and excluding already-reverted patches.
+/// Returns locally undoable pending outbox patches sorted newest-first,
+/// prioritizing compaction passes. Already-synced Primary Authority patches
+/// cannot be reverted locally on a follower without fabricating `rev`.
 List<UndoableKnowledgePatch> listUndoableKnowledgePatches(
   MobileKnowledgeService service, {
   int limit = 12,
@@ -52,30 +53,12 @@ List<UndoableKnowledgePatch> listUndoableKnowledgePatches(
   final results = <UndoableKnowledgePatch>[];
   final seenPatchIds = <String>{};
 
-  // 1. Un-acked offline outbox patches are always cleanly undoable locally.
   final outbox = service.store.peekOutbox();
   for (var i = outbox.length - 1; i >= 0; i--) {
     final patch = outbox[i];
     if (patch.revertsPatchId != null) continue;
     if (seenPatchIds.add(patch.patchId)) {
       results.add(UndoableKnowledgePatch(patch: patch, isPendingOutbox: true));
-    }
-  }
-
-  // 2. Committed patches with retained pre-mutation undo snapshots.
-  final committed = service.store.listPatchesAfter(0, limit: 200);
-  final revertedTargets = <String>{
-    for (final p in committed)
-      if (p.revertsPatchId != null && p.revertsPatchId!.isNotEmpty)
-        p.revertsPatchId!,
-  };
-  for (var i = committed.length - 1; i >= 0; i--) {
-    final patch = committed[i];
-    if (patch.revertsPatchId != null) continue;
-    if (revertedTargets.contains(patch.patchId)) continue;
-    if (service.store.getUndoSnapshot(patch.patchId) == null) continue;
-    if (seenPatchIds.add(patch.patchId)) {
-      results.add(UndoableKnowledgePatch(patch: patch, isPendingOutbox: false));
     }
   }
 
@@ -96,30 +79,25 @@ List<UndoableKnowledgePatch> listUndoableKnowledgePatches(
 /// Allows:
 /// - `dryRun` Compaction preview ([CompactionEvalReport]) with zero mutations
 /// - `apply` (`autoWithUndo`, CAS-guarded via `expectedRev`)
-/// - 1-tap **Undo** on recent compaction and curation patches
+/// - 1-tap **Undo** on pending local compaction and curation patches
 Future<void> showKnowledgeCompactionSheet(
   BuildContext context, {
   required MobileKnowledgeService knowledgeService,
-  List<TagAlias> proposedSynonymMerges = const <TagAlias>[],
 }) {
   return showAerospaceSheet<void>(
     context: context,
     maxHeightFactor: 0.90,
-    builder: (sheetCtx) => _KnowledgeCompactionSheetBody(
-      knowledgeService: knowledgeService,
-      proposedSynonymMerges: proposedSynonymMerges,
-    ),
+    builder: (sheetCtx) =>
+        _KnowledgeCompactionSheetBody(knowledgeService: knowledgeService),
   );
 }
 
 final class _KnowledgeCompactionSheetBody extends StatefulWidget {
   const _KnowledgeCompactionSheetBody({
     required this.knowledgeService,
-    this.proposedSynonymMerges = const <TagAlias>[],
   });
 
   final MobileKnowledgeService knowledgeService;
-  final List<TagAlias> proposedSynonymMerges;
 
   @override
   State<_KnowledgeCompactionSheetBody> createState() =>
@@ -140,9 +118,7 @@ final class _KnowledgeCompactionSheetBodyState
   }
 
   CompactionEvalReport _evaluate() =>
-      widget.knowledgeService.evaluateCompaction(
-        proposedSynonymMerges: widget.proposedSynonymMerges,
-      );
+      widget.knowledgeService.evaluateCompaction();
 
   void _runDryRunPreview() {
     setState(() {
@@ -159,7 +135,6 @@ final class _KnowledgeCompactionSheetBodyState
     setState(() => _busy = true);
     final outcome = await widget.knowledgeService.applyCompaction(
       expectedRev: _report.baseRev,
-      proposedSynonymMerges: widget.proposedSynonymMerges,
       actor: CurationActor.agent,
     );
     if (!mounted) return;
@@ -456,25 +431,6 @@ final class _CompactionPreviewCard extends StatelessWidget {
               ),
             ],
           ),
-          if (report.synonymMerges.isNotEmpty) ...[
-            const SizedBox(height: 10),
-            Text(
-              'Synonym merges (${report.synonymMerges.length})',
-              style: PolyglotTypography.uiLabel(
-                c.textSecondary,
-                size: 11.5,
-                weight: FontWeight.w600,
-              ),
-            ),
-            const SizedBox(height: 4),
-            for (final alias in report.synonymMerges.take(4))
-              Text(
-                '• #${alias.aliasNormalized} → #${displayKnowledgeTagName(service, alias.canonicalTagId)}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: PolyglotTypography.body(c.textPrimary, size: 12),
-              ),
-          ],
           if (report.prunedTagIds.isNotEmpty) ...[
             const SizedBox(height: 10),
             Text(

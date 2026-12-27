@@ -63,36 +63,46 @@ final class AerospacePillOption extends StatelessWidget {
                   width: selected ? 1.2 : 1.0,
                 ),
               ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (swatchColor != null) ...[
-                    Container(
-                      width: 9,
-                      height: 9,
-                      decoration: BoxDecoration(
-                        color: swatchColor,
-                        shape: BoxShape.circle,
-                      ),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final textWidget = Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: PolyglotTypography.uiLabel(
+                      selected ? colors.textPrimary : colors.textSecondary,
+                      size: 12.5,
+                      weight: selected ? FontWeight.w600 : FontWeight.w500,
                     ),
-                    const SizedBox(width: 7),
-                  ] else if (selected) ...[
-                    Icon(Icons.check_rounded, size: 14, color: activeColor),
-                    const SizedBox(width: 5),
-                  ],
-                  Flexible(
-                    child: Text(
-                      label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: PolyglotTypography.uiLabel(
-                        selected ? colors.textPrimary : colors.textSecondary,
-                        size: 12.5,
-                        weight: selected ? FontWeight.w600 : FontWeight.w500,
-                      ),
-                    ),
-                  ),
-                ],
+                  );
+                  return Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (swatchColor != null) ...[
+                        Container(
+                          width: 9,
+                          height: 9,
+                          decoration: BoxDecoration(
+                            color: swatchColor,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        const SizedBox(width: 7),
+                      ] else if (selected) ...[
+                        Icon(
+                          Icons.check_rounded,
+                          size: 14,
+                          color: activeColor,
+                        ),
+                        const SizedBox(width: 5),
+                      ],
+                      if (constraints.hasBoundedWidth)
+                        Flexible(child: textWidget)
+                      else
+                        textWidget,
+                    ],
+                  );
+                },
               ),
             ),
           ),

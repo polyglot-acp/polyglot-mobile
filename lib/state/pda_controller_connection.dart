@@ -200,8 +200,9 @@ extension PdaControllerConnection on PdaController {
           .toCompactionPolicyJson(agentId: agentId, modelId: modelId),
       syncExistingSessions: false,
     );
+    final tenantReady = _configureKnowledgeTenant();
+    unawaited(tenantReady);
     unawaited(_initVoiceState());
-    unawaited(_configureKnowledgeTenant());
     unawaited(_keepAlive.refreshPlatformStatus());
     unawaited(_phoneUse.refreshStatus());
     unawaited(refreshRoomPack());
@@ -217,7 +218,13 @@ extension PdaControllerConnection on PdaController {
       );
     }
     if (autoConnect && _settings.isPaired) {
-      unawaited(connect());
+      unawaited(
+        tenantReady.then((_) {
+          if (!_disposed && _settings.isPaired) {
+            return connect();
+          }
+        }),
+      );
     }
   }
 

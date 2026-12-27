@@ -19,7 +19,7 @@ bool isSessionNeedsAction(HubRemoteSession session) =>
     session.status == 'awaitingApproval';
 
 /// Temporal grouping buckets for open-canvas editorial history rows.
-enum HomeTemporalBucket { today, yesterday, earlier }
+enum HomeTemporalBucket { today, yesterday, thisWeek, thisMonth, earlier }
 
 /// Classifies [updatedAt] into [HomeTemporalBucket] relative to [now].
 HomeTemporalBucket classifyHomeTemporalBucket(
@@ -33,6 +33,10 @@ HomeTemporalBucket classifyHomeTemporalBucket(
   if (!local.isBefore(todayStart)) return HomeTemporalBucket.today;
   final yesterdayStart = todayStart.subtract(const Duration(days: 1));
   if (!local.isBefore(yesterdayStart)) return HomeTemporalBucket.yesterday;
+  final weekStart = todayStart.subtract(const Duration(days: 6));
+  if (!local.isBefore(weekStart)) return HomeTemporalBucket.thisWeek;
+  final monthStart = todayStart.subtract(const Duration(days: 29));
+  if (!local.isBefore(monthStart)) return HomeTemporalBucket.thisMonth;
   return HomeTemporalBucket.earlier;
 }
 
@@ -41,6 +45,8 @@ String labelForHomeTemporalBucket(HomeTemporalBucket bucket) =>
     switch (bucket) {
       HomeTemporalBucket.today => 'TODAY',
       HomeTemporalBucket.yesterday => 'YESTERDAY',
+      HomeTemporalBucket.thisWeek => 'THIS WEEK',
+      HomeTemporalBucket.thisMonth => 'THIS MONTH',
       HomeTemporalBucket.earlier => 'EARLIER',
     };
 
@@ -102,7 +108,6 @@ final class HomeSessionItem {
     this.knowledgeOverlay,
     this.digestSummary,
     this.knowledgeFolderName,
-    this.knowledgeFolderScope,
     this.knowledgeTagLabels = const <String>[],
     this.isKnowledgePinned = false,
   });
@@ -123,7 +128,6 @@ final class HomeSessionItem {
   final SessionOverlay? knowledgeOverlay;
   final String? digestSummary;
   final String? knowledgeFolderName;
-  final FolderScope? knowledgeFolderScope;
   final List<String> knowledgeTagLabels;
   final bool isKnowledgePinned;
 

@@ -26,6 +26,7 @@ final class _FakePrimaryKnowledgeRelay {
 
   bool connected = false;
   bool forceRequiresSnapshot = false;
+  void Function(HubEnvelope req, void Function() deliver)? interceptRequest;
   final List<HubEnvelope> sentEnvelopes = <HubEnvelope>[];
   late final HubKnowledgeSyncPort port = HubKnowledgeSyncPort(
     isConnected: () => connected,
@@ -34,6 +35,11 @@ final class _FakePrimaryKnowledgeRelay {
 
   void _handleClientSend(HubEnvelope env) {
     sentEnvelopes.add(env);
+    final interceptor = interceptRequest;
+    if (interceptor != null) {
+      interceptor(env, () => _dispatchPrimaryResponse(env));
+      return;
+    }
     // Deliver correlated response asynchronously via microtask (zero sleeps).
     scheduleMicrotask(() => _dispatchPrimaryResponse(env));
   }
@@ -284,7 +290,15 @@ void main() {
             actor: CurationActor.user,
             deviceId: 'phone-dev-1',
             createdAtMs: nowMs,
-            ops: const <CurationOp>[],
+            ops: const <CurationOp>[
+              CurationOp(
+                op: 'upsert_folder',
+                fields: <String, Object?>{
+                  'folderId': 'fld-mobile-notes',
+                  'name': 'Mobile Notes',
+                },
+              ),
+            ],
           ),
         );
         expect(dupResult.ok, isTrue);
@@ -503,6 +517,345 @@ void main() {
           ),
         ];
         expect(service.primaryAuthorityNodeId, 'node-headless-1');
+      },
+    );
+
+    test(
+      'R1: concurrent local edit queued during in-flight sync preserves committed remote patches without poisoning clientOpId',
+      () async {
+        const nowMs = 1700005000000;
+        const authorityId = 'node-desktop-1';
+        final relay = _FakePrimaryKnowledgeRelay(
+          authorityNodeId: authorityId,
+          clock: () => nowMs,
+        );
+        relay.connected = true;
+
+        final nodes = <HubNodeInfo>[
+          const HubNodeInfo(
+            nodeId: authorityId,
+            name: 'Workstation',
+            kind: 'desktop',
+            platform: 'windows',
+            online: true,
+          ),
+        ];
+
+        final service = MobileKnowledgeService(
+          store: MobileKnowledgeStore(clock: () => nowMs),
+          syncPort: relay.port,
+          isHubConnectedProvider: () => relay.connected,
+          nodesProvider: () => nodes,
+          localHubDeviceIdProvider: () => 'phone-dev-1',
+          clock: () => nowMs,
+        );
+        addTearDown(service.dispose);
+
+        // Seed offline P1 on follower.
+        relay.connected = false;
+        await service.upsertFolder(folderId: 'fld-p1', name: 'Local P1');
+        expect(service.pendingOutboxCount, 1);
+
+        // Primary independently commits a remote folder.
+        relay.primaryEngine.commitPatch(
+          const CurationPatch(
+            patchId: 'desk-remote-1',
+            clientOpId: 'desk-remote-op-1',
+            baseRev: 0,
+            actor: CurationActor.user,
+            deviceId: authorityId,
+            createdAtMs: nowMs,
+            ops: <CurationOp>[
+              CurationOp(
+                op: 'upsert_folder',
+                fields: <String, Object?>{
+                  'folderId': 'fld-remote',
+                  'name': 'Desktop Remote',
+                },
+              ),
+            ],
+          ),
+        );
+
+        // Intercept the first commitPatch(P1) so we can enqueue P2 while P1 is in flight.
+        final p1Gate = Completer<void>();
+        var pausedP1 = false;
+        relay.interceptRequest = (req, deliver) {
+          if (!pausedP1 && req.type == KnowledgeMessageType.patchCommitReq) {
+            pausedP1 = true;
+            unawaited(p1Gate.future.then((_) => deliver()));
+            return;
+          }
+          scheduleMicrotask(deliver);
+        };
+
+        relay.connected = true;
+        final syncFuture = service.syncWithAuthority();
+        await pumpEventQueue();
+        expect(pausedP1, isTrue);
+
+        // Enqueue P2 locally while P1 is still awaiting Primary ack.
+        // upsertFolder enqueues synchronously and awaits the coalesced sync.
+        final p2Future = service.upsertFolder(
+          folderId: 'fld-p2',
+          name: 'Local P2',
+        );
+        expect(service.pendingOutboxCount, 2);
+
+        // Release P1 -> sync pass 1 drains P1, fetches Remote + P1, and keeps P2
+        // projected; coalesced pass 2 drains P2 cleanly.
+        p1Gate.complete();
+        final results = await Future.wait<Object?>(<Future<Object?>>[
+          syncFuture,
+          p2Future,
+        ]);
+        final finalRev = results[0]! as int;
+        final p2Result = results[1]! as MobileKnowledgeMutationResult;
+        expect(p2Result.ok, isTrue);
+        expect(p2Result.synced, isTrue);
+
+        expect(finalRev, 3);
+        expect(service.currentRev, 3);
+        expect(service.pendingOutboxCount, 0);
+        expect(service.getFolder('fld-remote')?.name, 'Desktop Remote');
+        expect(service.getFolder('fld-p1')?.name, 'Local P1');
+        expect(service.getFolder('fld-p2')?.name, 'Local P2');
+      },
+    );
+
+    test(
+      'R2: follower undo rejects already-committed patches without inventing local rev and stays in sync with Primary',
+      () async {
+        const nowMs = 1700006000000;
+        const authorityId = 'node-desktop-1';
+        final relay = _FakePrimaryKnowledgeRelay(
+          authorityNodeId: authorityId,
+          clock: () => nowMs,
+        );
+        relay.connected = true;
+
+        final nodes = <HubNodeInfo>[
+          const HubNodeInfo(
+            nodeId: authorityId,
+            name: 'Workstation',
+            kind: 'desktop',
+            platform: 'windows',
+            online: true,
+          ),
+        ];
+
+        final service = MobileKnowledgeService(
+          store: MobileKnowledgeStore(clock: () => nowMs),
+          syncPort: relay.port,
+          isHubConnectedProvider: () => relay.connected,
+          nodesProvider: () => nodes,
+          clock: () => nowMs,
+        );
+        addTearDown(service.dispose);
+
+        final created = await service.upsertFolder(
+          folderId: 'fld-committed',
+          name: 'Committed Folder',
+        );
+        expect(created.ok, isTrue);
+        expect(created.synced, isTrue);
+        expect(service.currentRev, 1);
+
+        // Attempting local undo on a synced patch must fail cleanly without bumping rev.
+        final undoRes = service.undoPatch(targetPatchId: created.patchId!);
+        expect(undoRes.ok, isFalse);
+        expect(undoRes.conflictCode, 'undo_requires_primary_authority');
+        expect(service.currentRev, 1);
+        expect(service.getFolder('fld-committed')?.name, 'Committed Folder');
+
+        // Primary commits rev=2 and pushes knowledge.changed -> follower catches up cleanly.
+        relay.primaryEngine.commitPatch(
+          const CurationPatch(
+            patchId: 'desk-rev-2',
+            clientOpId: 'desk-op-2',
+            baseRev: 1,
+            actor: CurationActor.user,
+            deviceId: authorityId,
+            createdAtMs: nowMs + 1000,
+            ops: <CurationOp>[
+              CurationOp(
+                op: 'upsert_folder',
+                fields: <String, Object?>{
+                  'folderId': 'fld-primary-2',
+                  'name': 'Primary Rev 2',
+                },
+              ),
+            ],
+          ),
+        );
+        relay.pushKnowledgeChanged();
+        await pumpEventQueue();
+        expect(service.currentRev, 2);
+        expect(service.getFolder('fld-primary-2')?.name, 'Primary Rev 2');
+      },
+    );
+
+    test(
+      'R3: configureTenant fences in-flight syncs and concurrent tenant switches without cross-tenant contamination',
+      () async {
+        const nowMs = 1700007000000;
+        const authorityId = 'node-desktop-1';
+        final relay = _FakePrimaryKnowledgeRelay(
+          authorityNodeId: authorityId,
+          clock: () => nowMs,
+        );
+        relay.connected = true;
+        relay.primaryEngine.commitPatch(
+          const CurationPatch(
+            patchId: 'tenant-a-p1',
+            clientOpId: 'tenant-a-op-1',
+            baseRev: 0,
+            actor: CurationActor.user,
+            deviceId: authorityId,
+            createdAtMs: nowMs,
+            ops: <CurationOp>[
+              CurationOp(
+                op: 'upsert_folder',
+                fields: <String, Object?>{
+                  'folderId': 'fld-tenant-a',
+                  'name': 'Tenant A Secret',
+                },
+              ),
+            ],
+          ),
+        );
+
+        final holdPatches = Completer<void>();
+        relay.interceptRequest = (req, deliver) {
+          unawaited(holdPatches.future.then((_) => deliver()));
+        };
+
+        final service = MobileKnowledgeService(
+          store: MobileKnowledgeStore(clock: () => nowMs),
+          syncPort: relay.port,
+          isHubConnectedProvider: () => relay.connected,
+          nodesProvider: () => const <HubNodeInfo>[
+            HubNodeInfo(
+              nodeId: authorityId,
+              name: 'Workstation',
+              kind: 'desktop',
+              platform: 'windows',
+              online: true,
+            ),
+          ],
+          clock: () => nowMs,
+        );
+        addTearDown(() async {
+          await service.flush();
+          service.dispose();
+        });
+
+        const tenantA = KnowledgeTenantScope(
+          hubServerUrl: 'https://hub-a.example.com',
+          userId: 'user-a',
+        );
+        const tenantB = KnowledgeTenantScope(
+          hubServerUrl: 'https://hub-b.example.com',
+          userId: 'user-b',
+        );
+        await service.configureTenant(
+          storageRootDir: tempRoot.path,
+          tenant: tenantA,
+        );
+
+        // Start a sync for Tenant A that blocks on patches.req.
+        final staleSync = service.syncWithAuthority();
+        await pumpEventQueue();
+        expect(relay.port.pendingRequestCount, 1);
+
+        // Switch to Tenant B mid-sync -> pending RPCs fail fast and Tenant B stays isolated.
+        await service.configureTenant(
+          storageRootDir: tempRoot.path,
+          tenant: tenantB,
+        );
+        holdPatches.complete();
+        await staleSync;
+        await pumpEventQueue();
+
+        expect(service.tenant, tenantB);
+        expect(service.currentRev, 0);
+        expect(service.syncStatus, MobileKnowledgeSyncStatus.idle);
+        expect(service.getFolder('fld-tenant-a'), isNull);
+        expect(service.lastSyncedAtMs, isNull);
+      },
+    );
+
+    test(
+      'evicts compaction_stale outbox patches and rewinds optimistic overlay on reconnect',
+      () async {
+        const nowMs = 1700008000000;
+        const authorityId = 'node-desktop-1';
+        final relay = _FakePrimaryKnowledgeRelay(
+          authorityNodeId: authorityId,
+          clock: () => nowMs,
+        );
+        relay.primaryEngine.commitPatch(
+          const CurationPatch(
+            patchId: 'desk-1',
+            clientOpId: 'desk-op-1',
+            baseRev: 0,
+            actor: CurationActor.user,
+            deviceId: authorityId,
+            createdAtMs: nowMs,
+            ops: <CurationOp>[
+              CurationOp(
+                op: 'upsert_folder',
+                fields: <String, Object?>{
+                  'folderId': 'fld-primary',
+                  'name': 'Primary Folder',
+                },
+              ),
+            ],
+          ),
+        );
+
+        final service = MobileKnowledgeService(
+          store: MobileKnowledgeStore(clock: () => nowMs),
+          syncPort: relay.port,
+          isHubConnectedProvider: () => relay.connected,
+          nodesProvider: () => const <HubNodeInfo>[
+            HubNodeInfo(
+              nodeId: authorityId,
+              name: 'Workstation',
+              kind: 'desktop',
+              platform: 'windows',
+              online: true,
+            ),
+          ],
+          clock: () => nowMs,
+        );
+        addTearDown(service.dispose);
+
+        // Offline follower submits a CAS-guarded compaction patch at stale expectedRev=0.
+        final stalePatch = await service.submitPatch(
+          expectedRev: 0,
+          ops: const <CurationOp>[
+            CurationOp(
+              op: 'upsert_folder',
+              fields: <String, Object?>{
+                'folderId': 'fld-stale-promoted',
+                'name': 'Stale Promoted',
+              },
+            ),
+          ],
+          reason: 'counter_triggered_compaction',
+        );
+        expect(stalePatch.ok, isTrue);
+        expect(service.getFolder('fld-stale-promoted'), isNotNull);
+
+        // Reconnect: Primary rejects with compaction_stale -> follower evicts outbox
+        // and rewinds optimistic state cleanly to Primary's authoritative rev=1.
+        relay.connected = true;
+        final syncedRev = await service.syncWithAuthority();
+        expect(syncedRev, 1);
+        expect(service.pendingOutboxCount, 0);
+        expect(service.getFolder('fld-stale-promoted'), isNull);
+        expect(service.getFolder('fld-primary')?.name, 'Primary Folder');
       },
     );
   });
