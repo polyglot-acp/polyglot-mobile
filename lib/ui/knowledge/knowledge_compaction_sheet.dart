@@ -9,6 +9,7 @@ import '../home/home_session_models.dart';
 import '../sky_islands/sky_island_tokens.dart';
 import '../widgets/aerospace_controls.dart';
 import '../widgets/aerospace_sheet.dart';
+import 'knowledge_consolidation_section.dart';
 import 'knowledge_folder_sheet.dart';
 
 /// Descriptor for a recent curation patch eligible for 1-tap Undo inside
@@ -23,10 +24,18 @@ final class UndoableKnowledgePatch {
   final CurationPatch patch;
   final bool isPendingOutbox;
 
-  bool get isCompaction => patch.reason == 'counter_triggered_compaction';
+  bool get isCompaction =>
+      patch.reason == 'counter_triggered_compaction' ||
+      patch.reason == 'stage2_auto_moc_consolidation';
 
   String get displayTitle {
-    if (isCompaction) {
+    if (patch.reason == 'stage2_auto_moc_consolidation') {
+      return 'Auto-MOC Consolidation';
+    }
+    if (patch.reason == 'black_hole_crystallize') {
+      return 'Crystallized Knowledge Card';
+    }
+    if (patch.reason == 'counter_triggered_compaction') {
       return 'Taxonomy Compaction';
     }
     if (patch.ops.length == 1) {
@@ -36,6 +45,10 @@ final class UndoableKnowledgePatch {
         'archive_folder' => 'Archived Topic Folder',
         'merge_tag_alias' => 'Merged Tag Alias',
         'prune_tag' => 'Pruned Cold Tag',
+        'upsert_card' => 'Saved Knowledge Card',
+        'delete_card' => 'Removed Knowledge Card',
+        'upsert_edge' => 'Linked Knowledge Cards',
+        'delete_edge' => 'Unlinked Knowledge Cards',
         _ => 'Taxonomy Update',
       };
     }
@@ -46,17 +59,36 @@ final class UndoableKnowledgePatch {
 /// Returns locally undoable pending outbox patches sorted newest-first,
 /// prioritizing compaction passes. Already-synced Primary Authority patches
 /// cannot be reverted locally on a follower without fabricating `rev`.
+///
+/// When [callerFolderId] is supplied, patches touching folders/cards/edges
+/// across a `FolderScope.isolated` boundary are excluded (fail-closed).
 List<UndoableKnowledgePatch> listUndoableKnowledgePatches(
   MobileKnowledgeService service, {
   int limit = 12,
+  String? callerFolderId,
 }) {
   final results = <UndoableKnowledgePatch>[];
   final seenPatchIds = <String>{};
+  final foldersById = callerFolderId == null
+      ? null
+      : <String, TopicFolder>{
+          for (final f in service.listFolders(includeArchived: true)) f.id: f,
+        };
 
   final outbox = service.store.peekOutbox();
   for (var i = outbox.length - 1; i >= 0; i--) {
     final patch = outbox[i];
     if (patch.revertsPatchId != null) continue;
+    if (callerFolderId != null &&
+        foldersById != null &&
+        !_isPatchVisibleForCallerScope(
+          service,
+          patch,
+          callerFolderId: callerFolderId,
+          foldersById: foldersById,
+        )) {
+      continue;
+    }
     if (seenPatchIds.add(patch.patchId)) {
       results.add(UndoableKnowledgePatch(patch: patch, isPendingOutbox: true));
     }
@@ -73,6 +105,63 @@ List<UndoableKnowledgePatch> listUndoableKnowledgePatches(
   return results.sublist(0, limit);
 }
 
+bool _isPatchVisibleForCallerScope(
+  MobileKnowledgeService service,
+  CurationPatch patch, {
+  required String callerFolderId,
+  required Map<String, TopicFolder> foldersById,
+}) {
+  bool checkFolder(String? targetFolderId) =>
+      areFolderIsolationScopesCompatible(
+        sourceFolderId: callerFolderId,
+        targetFolderId: targetFolderId,
+        foldersById: foldersById,
+      );
+
+  for (final op in patch.ops) {
+    final f = op.fields;
+    final explicitFolder = (f['folderId'] as String?)?.trim();
+    if (explicitFolder != null &&
+        explicitFolder.isNotEmpty &&
+        !checkFolder(explicitFolder)) {
+      return false;
+    }
+    final cardMap =
+        (f['card'] as Map<Object?, Object?>?)?.cast<String, Object?>() ?? f;
+    final cardFolder = (cardMap['folderId'] as String?)?.trim();
+    if (cardFolder != null &&
+        cardFolder.isNotEmpty &&
+        !checkFolder(cardFolder)) {
+      return false;
+    }
+    for (final idKey in const <String>[
+      'cardId',
+      'edgeId',
+      'id',
+      'fromId',
+      'toId',
+    ]) {
+      final rawId = (cardMap[idKey] as String?)?.trim();
+      if (rawId != null && rawId.isNotEmpty) {
+        final card = service.getCard(rawId);
+        if (card != null && !checkFolder(card.folderId)) {
+          return false;
+        }
+        final edge = service.store.getEdge(rawId);
+        if (edge != null) {
+          final fromCard = service.getCard(edge.fromId);
+          final toCard = service.getCard(edge.toId);
+          if ((fromCard != null && !checkFolder(fromCard.folderId)) ||
+              (toCard != null && !checkFolder(toCard.folderId))) {
+            return false;
+          }
+        }
+      }
+    }
+  }
+  return true;
+}
+
 /// Opens the non-intrusive Taxonomy Compaction & Undo sheet triggered from the
 /// Home Topics bar (`ADR 0016`, Node N6).
 ///
@@ -83,21 +172,30 @@ List<UndoableKnowledgePatch> listUndoableKnowledgePatches(
 Future<void> showKnowledgeCompactionSheet(
   BuildContext context, {
   required MobileKnowledgeService knowledgeService,
+  String? callerFolderId,
+  ValueChanged<MobileKbConsolidationOutcome>? onConsolidationApplied,
 }) {
   return showAerospaceSheet<void>(
     context: context,
     maxHeightFactor: 0.90,
-    builder: (sheetCtx) =>
-        _KnowledgeCompactionSheetBody(knowledgeService: knowledgeService),
+    builder: (sheetCtx) => _KnowledgeCompactionSheetBody(
+      knowledgeService: knowledgeService,
+      callerFolderId: callerFolderId,
+      onConsolidationApplied: onConsolidationApplied,
+    ),
   );
 }
 
 final class _KnowledgeCompactionSheetBody extends StatefulWidget {
   const _KnowledgeCompactionSheetBody({
     required this.knowledgeService,
+    this.callerFolderId,
+    this.onConsolidationApplied,
   });
 
   final MobileKnowledgeService knowledgeService;
+  final String? callerFolderId;
+  final ValueChanged<MobileKbConsolidationOutcome>? onConsolidationApplied;
 
   @override
   State<_KnowledgeCompactionSheetBody> createState() =>
@@ -164,6 +262,7 @@ final class _KnowledgeCompactionSheetBodyState
     final res = widget.knowledgeService.undoPatch(
       targetPatchId: entry.patch.patchId,
       actor: CurationActor.user,
+      callerFolderId: widget.callerFolderId,
     );
     if (!mounted) return;
     setState(() {
@@ -185,7 +284,10 @@ final class _KnowledgeCompactionSheetBodyState
       listenable: widget.knowledgeService,
       builder: (context, _) {
         final report = _report;
-        final undoable = listUndoableKnowledgePatches(widget.knowledgeService);
+        final undoable = listUndoableKnowledgePatches(
+          widget.knowledgeService,
+          callerFolderId: widget.callerFolderId,
+        );
         final pendingCount = widget.knowledgeService.pendingOutboxCount;
 
         return SafeArea(
@@ -304,6 +406,12 @@ final class _KnowledgeCompactionSheetBodyState
                       ),
                     ),
                   ],
+                ),
+                const SizedBox(height: 16),
+                KnowledgeConsolidationSection(
+                  knowledgeService: widget.knowledgeService,
+                  callerFolderId: widget.callerFolderId,
+                  onConsolidationApplied: widget.onConsolidationApplied,
                 ),
                 const SizedBox(height: 18),
                 Row(

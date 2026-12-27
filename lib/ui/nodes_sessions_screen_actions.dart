@@ -27,6 +27,7 @@ extension _NodesSessionsScreenActions on _NodesSessionsScreenState {
     String nodeId,
     String sessionId, {
     String? initialQuotedSnippet,
+    String? initialAnchorEntryId,
   }) {
     final mirror = _controller.mirrorFor(nodeId, sessionId);
     final hasCachedEntries = mirror != null && mirror.entries.isNotEmpty;
@@ -38,6 +39,7 @@ extension _NodesSessionsScreenActions on _NodesSessionsScreenState {
       nodeId: nodeId,
       sessionId: sessionId,
       initialQuotedSnippet: initialQuotedSnippet,
+      initialAnchorEntryId: initialAnchorEntryId,
     );
     final PageRoute<void> route = hasCachedEntries
         ? _DeferredSubscribeMaterialPageRoute(

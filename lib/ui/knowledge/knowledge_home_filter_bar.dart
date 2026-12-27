@@ -158,6 +158,8 @@ final class KnowledgeHomeFilterBar extends StatefulWidget {
     required this.isRoomMode,
     required this.inboxCount,
     required this.folderSessionCounts,
+    this.onOpenIndexLens,
+    this.onConsolidationApplied,
   });
 
   final MobileKnowledgeService knowledgeService;
@@ -167,6 +169,8 @@ final class KnowledgeHomeFilterBar extends StatefulWidget {
   final bool isRoomMode;
   final int inboxCount;
   final Map<String, int> folderSessionCounts;
+  final VoidCallback? onOpenIndexLens;
+  final ValueChanged<MobileKbConsolidationOutcome>? onConsolidationApplied;
 
   @override
   State<KnowledgeHomeFilterBar> createState() => _KnowledgeHomeFilterBarState();
@@ -253,6 +257,21 @@ final class _KnowledgeHomeFilterBarState extends State<KnowledgeHomeFilterBar> {
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
+                        if (widget.onOpenIndexLens != null) ...[
+                          _KnowledgeBarPill(
+                            pillKey: const ValueKey<String>(
+                              'knowledge-index-lens-btn',
+                            ),
+                            icon: Icons.auto_awesome_mosaic_outlined,
+                            semanticLabel: 'Open Knowledge Base Index Lens',
+                            tooltip: 'Knowledge Base Index Lens',
+                            surface: surface,
+                            accent: accent,
+                            compact: true,
+                            onTap: widget.onOpenIndexLens!,
+                          ),
+                          const SizedBox(width: 4),
+                        ],
                         if (pendingOutbox > 0) ...[
                           _KnowledgeBarPill(
                             pillKey: const ValueKey<String>(
@@ -270,7 +289,7 @@ final class _KnowledgeHomeFilterBarState extends State<KnowledgeHomeFilterBar> {
                             compact: true,
                             onTap: () => unawaited(service.syncWithAuthority()),
                           ),
-                          const SizedBox(width: 5),
+                          const SizedBox(width: 4),
                         ],
                         if (filter.viewMode == KnowledgeHomeViewMode.topics) ...[
                           _KnowledgeBarPill(
@@ -290,7 +309,7 @@ final class _KnowledgeHomeFilterBarState extends State<KnowledgeHomeFilterBar> {
                               ),
                             ),
                           ),
-                          const SizedBox(width: 5),
+                          const SizedBox(width: 4),
                           _KnowledgeBarPill(
                             pillKey: const ValueKey<String>(
                               'knowledge-compact-btn',
@@ -305,6 +324,13 @@ final class _KnowledgeHomeFilterBarState extends State<KnowledgeHomeFilterBar> {
                               showKnowledgeCompactionSheet(
                                 context,
                                 knowledgeService: service,
+                                callerFolderId: filter.hasFolderFilter &&
+                                        filter.selectedFolderId !=
+                                            kKnowledgeInboxFolderId
+                                    ? filter.selectedFolderId
+                                    : '',
+                                onConsolidationApplied:
+                                    widget.onConsolidationApplied,
                               ),
                             ),
                           ),

@@ -346,4 +346,21 @@ extension SkyIslandsStageActions on SkyIslandsStageController {
     _ensureTickerRunning();
     _notifyStageChanged();
   }
+
+  /// Releases the Singularity Black Hole immediately after a successful
+  /// zero-modal `Crystallize -> KB` capture, pulsing the horizon rim cleanly.
+  void completeSingularityCrystallize() {
+    _salvoTimer?.cancel();
+    _salvoTimer = null;
+    singularity.deckOpen = false;
+    singularity.store.clear();
+    singularity
+      ..holdFieldSec = 0.32
+      ..massPulseVelocity = math.max(singularity.massPulseVelocity, 4.2);
+    _emitGiantHorizonWave(warmAccent);
+    if (hapticsEnabled) unawaited(HapticFeedback.mediumImpact());
+    _bumpMembership();
+    _ensureTickerRunning();
+    _notifyStageChanged();
+  }
 }

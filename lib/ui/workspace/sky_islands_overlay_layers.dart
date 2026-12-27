@@ -172,6 +172,8 @@ final class SkyIslandsDeckOverlay extends StatelessWidget {
     required this.onQuoteCards,
     this.onOpenNewSession,
     this.creatingNewSession = false,
+    this.onCrystallizeToKb,
+    this.crystallizingToKb = false,
     this.onCopyMarkdown,
   });
 
@@ -185,6 +187,8 @@ final class SkyIslandsDeckOverlay extends StatelessWidget {
   final ValueChanged<List<WorkspaceCardItem>> onQuoteCards;
   final VoidCallback? onOpenNewSession;
   final bool creatingNewSession;
+  final VoidCallback? onCrystallizeToKb;
+  final bool crystallizingToKb;
   final VoidCallback? onCopyMarkdown;
 
   @override
@@ -253,6 +257,8 @@ final class SkyIslandsDeckOverlay extends StatelessWidget {
                 onQuoteCards: onQuoteCards,
                 onOpenNewSession: onOpenNewSession,
                 creatingNewSession: creatingNewSession,
+                onCrystallizeToKb: onCrystallizeToKb,
+                crystallizingToKb: crystallizingToKb,
                 onCopyMarkdown: onCopyMarkdown,
                 onClearAll: stageController.clearSingularity,
                 onClose: stageController.closeDeck,

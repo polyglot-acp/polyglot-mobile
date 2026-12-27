@@ -22,8 +22,13 @@ import 'home/home_projects_overlay.dart';
 import 'home/home_session_feed_rows.dart';
 import 'home/home_session_models.dart';
 import 'home/home_settings_constellation.dart';
+import 'knowledge/chat_knowledge_ui_controller.dart';
+import 'knowledge/knowledge_card_pill.dart';
+import 'knowledge/knowledge_card_sheet.dart';
+import 'knowledge/knowledge_floating_island.dart';
 import 'knowledge/knowledge_folder_sheet.dart';
 import 'knowledge/knowledge_home_filter_bar.dart';
+import 'knowledge/knowledge_index_lens.dart';
 import 'pairing_screen.dart';
 import 'settings/settings_automation_cards.dart';
 import 'sheets/local_providers_sheet.dart';
@@ -111,6 +116,7 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen>
 
   final List<WorkspaceCardItem> _attachedSessionRefs = <WorkspaceCardItem>[];
   SkyIslandsStageController? _workspaceStage;
+  late ChatKnowledgeUiController _knowledgeUi;
 
   // Home Omnibar voice capture state.
   PdaVoiceSttSession? _voiceSttSession;
@@ -156,6 +162,7 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen>
       _handleVoiceBackgroundCancel,
     );
     _syncWorkspaceController();
+    _initHomeKnowledgeUi();
   }
 
   @override
@@ -182,6 +189,8 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen>
         _handleVoiceBackgroundCancel,
       );
       _syncWorkspaceController();
+      _disposeHomeKnowledgeUi();
+      _initHomeKnowledgeUi();
     }
   }
 
@@ -205,6 +214,7 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen>
       _stagedVoiceClip = null;
     }
     _disposeWorkspaceController();
+    _disposeHomeKnowledgeUi();
     _omnibarFocusNode
       ..removeListener(_onOmnibarFocusChanged)
       ..dispose();
@@ -625,28 +635,48 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen>
                   ),
                 ),
 
+                // Compact non-chat Knowledge Card Pill (Home Crystallize / Auto-MOC).
+                _buildHomeKnowledgeFeedbackPill(
+                  surface: surface,
+                  topClearance: topClearance,
+                ),
+
+                // Torn-off 2D Floating Knowledge Islands on Home.
+                _buildHomeKnowledgeFloatingOverlay(
+                  surface: surface,
+                  stageSize: stageSize,
+                  topClearance: topClearance,
+                ),
+
                 // Cross-page Singularity Deck Sheet above Home Omnibar.
                 if (_workspaceStage != null)
                   ValueListenableBuilder<double>(
                     valueListenable: _omnibarDockHeightNotifier,
                     builder: (context, dockHeight, _) =>
-                        SkyIslandsDeckOverlay(
-                          stageController: _workspaceStage!,
-                          surface: surface,
-                          isDark: isDark,
-                          currentSessionId: '',
-                          stageSize: stageSize,
-                          bottomClearance: dockHeight,
-                          onQuoteAll: _handleWorkspaceQuoteAll,
-                          onQuoteCards: (cards) =>
-                              _handleAttachWorkspaceCardsToOmnibar(
-                                cards,
-                                consumeFromSingularity: true,
+                        ValueListenableBuilder<bool>(
+                          valueListenable: _knowledgeUi.crystallizingNotifier,
+                          builder: (context, crystallizing, _) =>
+                              SkyIslandsDeckOverlay(
+                                stageController: _workspaceStage!,
+                                surface: surface,
+                                isDark: isDark,
+                                currentSessionId: '',
+                                stageSize: stageSize,
+                                bottomClearance: dockHeight,
+                                onQuoteAll: _handleWorkspaceQuoteAll,
+                                onQuoteCards: (cards) =>
+                                    _handleAttachWorkspaceCardsToOmnibar(
+                                      cards,
+                                      consumeFromSingularity: true,
+                                    ),
+                                onOpenNewSession: () =>
+                                    unawaited(_handleWorkspaceNewSession()),
+                                creatingNewSession: _creatingWorkspaceSession,
+                                onCrystallizeToKb: () =>
+                                    unawaited(_handleHomeCrystallizeToKb()),
+                                crystallizingToKb: crystallizing,
+                                onCopyMarkdown: _handleWorkspaceCopyMarkdown,
                               ),
-                          onOpenNewSession: () =>
-                              unawaited(_handleWorkspaceNewSession()),
-                          creatingNewSession: _creatingWorkspaceSession,
-                          onCopyMarkdown: _handleWorkspaceCopyMarkdown,
                         ),
                   ),
 

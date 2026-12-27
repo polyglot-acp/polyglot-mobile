@@ -185,6 +185,8 @@ extension _NodesSessionsScreenFeed on _NodesSessionsScreenState {
               isRoomMode: isRoomMode,
               inboxCount: inboxCount,
               folderSessionCounts: folderSessionCounts,
+              onOpenIndexLens: _openHomeKnowledgeIndexLens,
+              onConsolidationApplied: _knowledgeUi.showConsolidationFeedback,
             ),
             if (aliveItems.isEmpty && editorialItems.isEmpty)
               _buildEmptyBody(

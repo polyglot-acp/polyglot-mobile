@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
+import '../knowledge/mobile_knowledge_service.dart';
 import '../state/pda_attachments.dart';
 import '../state/pda_branches.dart';
 import '../state/pda_controller.dart';
@@ -16,6 +17,13 @@ import '../state/pda_voice_audio_bridge.dart';
 import '../state/pda_voice_models.dart';
 import '../state/pda_voice_stt.dart';
 import '../state/quoted_prompt_parser.dart';
+import 'knowledge/chat_knowledge_ui_controller.dart';
+import 'knowledge/knowledge_card_pill.dart';
+import 'knowledge/knowledge_card_sheet.dart';
+import 'knowledge/knowledge_floating_island.dart';
+import 'knowledge/knowledge_index_lens.dart';
+import 'knowledge/knowledge_jump_breadcrumb.dart';
+import 'knowledge/knowledge_semantic_scrubber.dart';
 import 'knowledge/session_curation_pill.dart';
 import 'sheets/branch_fanout_sheet.dart';
 import 'sheets/switch_provider_sheet.dart';
@@ -51,6 +59,7 @@ part 'chat_screen_models.dart';
 part 'chat_screen_actions.dart';
 part 'chat_screen_composer.dart';
 part 'chat_screen_header.dart';
+part 'chat_screen_knowledge.dart';
 part 'chat_screen_room_peek.dart';
 part 'chat_screen_timeline.dart';
 part 'chat_screen_voice.dart';
@@ -64,12 +73,16 @@ final class ChatScreen extends StatefulWidget {
     required this.nodeId,
     required this.sessionId,
     this.initialQuotedSnippet,
+    this.initialAnchorEntryId,
+    this.jumpReturnStack,
   });
 
   final PdaController controller;
   final String nodeId;
   final String sessionId;
   final String? initialQuotedSnippet;
+  final String? initialAnchorEntryId;
+  final KnowledgeJumpReturnStack? jumpReturnStack;
 
   @visibleForTesting
   static int debugTimelineBuildCount = 0;
@@ -180,6 +193,9 @@ final class _ChatScreenState extends State<ChatScreen>
   int _draftLiftSeq = 0;
   int _composerSwallowEpoch = 0;
   SkyIslandsStageController? _workspaceStage;
+  late ChatKnowledgeUiController _knowledgeUi;
+  String? _pendingInitialAnchorEntryId;
+  bool _initialAnchorJumpScheduled = false;
   late Listenable _chatListenable;
 
   Listenable _createChatListenable() => Listenable.merge(<Listenable>[
@@ -214,6 +230,7 @@ final class _ChatScreenState extends State<ChatScreen>
       value: 0.0,
     )..addListener(_onRoomWhisperRetractTick);
     _syncWorkspaceController();
+    _initKnowledgeUi();
     widget.controller.settingsListenable.addListener(
       _onWorkspaceSettingChanged,
     );
@@ -290,9 +307,15 @@ final class _ChatScreenState extends State<ChatScreen>
       if (!identical(oldWidget.controller, widget.controller)) {
         _disposeWorkspaceController();
         _syncWorkspaceController();
+        _disposeKnowledgeUi();
+        _initKnowledgeUi();
       } else {
         _workspaceStage?.resetSessionStage(notify: false);
+        _knowledgeUi.dismissFeedback();
+        _armInitialAnchorJump();
       }
+    } else if (oldWidget.initialAnchorEntryId != widget.initialAnchorEntryId) {
+      _armInitialAnchorJump();
     }
   }
 
@@ -346,6 +369,7 @@ final class _ChatScreenState extends State<ChatScreen>
     _composerFocusNode.removeListener(_onFocusChanged);
     _scrollController.removeListener(_onScroll);
     _disposeWorkspaceController();
+    _disposeKnowledgeUi();
     _settingsOpenNotifier.dispose();
     _fleetDrawerOpenNotifier.dispose();
     _arcRecedeCanvas.dispose();
@@ -585,6 +609,10 @@ final class _ChatScreenState extends State<ChatScreen>
         final mainlineEntries = _cachedMainlineEntries;
         final timelineItems = _cachedTimelineItems;
         final timelineViewport = _cachedTimelineViewport!;
+        _consumePendingInitialAnchorJump(
+          timelineItems,
+          hasMoreBefore: hasLoadMore,
+        );
         final nextPeekEnabled = showRoomFooter && timelineItems.isNotEmpty;
         if (_roomWhisperPeekEnabled && !nextPeekEnabled) {
           _resetRoomWhisperPeek(immediate: true);
@@ -786,6 +814,15 @@ final class _ChatScreenState extends State<ChatScreen>
                     surface: surface,
                     bottomClearance: bottomClearance,
                   ),
+                // Layer 2.5: Stage 2 Invisible Semantic Scrubber rail.
+                if (timelineItems.isNotEmpty)
+                  _buildKnowledgeScrubberLayer(
+                    surface: surface,
+                    isDark: isDark,
+                    topClearance: topClearance,
+                    bottomClearance: bottomClearance,
+                    timelineItems: timelineItems,
+                  ),
                 // Layer 3 (Altitude 1): Spatial Adaptive Top Arc Header +
                 // compact non-chat Session Curation Pill below the crown.
                 ..._buildHeaderAndCurationLayers(
@@ -848,26 +885,21 @@ final class _ChatScreenState extends State<ChatScreen>
                       onQuoteCards: _handleWorkspaceQuoteCards,
                     ),
                   ),
+                // Layer 4.3: Torn-off 2D Floating Knowledge Islands.
+                _buildKnowledgeFloatingIslandLayer(
+                  surface: surface,
+                  stageSize: stageSize,
+                  topClearance: topClearance,
+                  bottomClearance: bottomClearance,
+                  title: title,
+                ),
                 // Layer 4.5 (Altitude 2): Scrollable Singularity Deck.
                 if (workspaceStage != null)
-                  Positioned.fill(
-                    child: SkyIslandsDeckOverlay(
-                      stageController: workspaceStage,
-                      surface: surface,
-                      isDark: isDark,
-                      currentSessionId: widget.sessionId,
-                      stageSize: stageSize,
-                      bottomClearance: _dockHeight,
-                      onQuoteAll: _handleWorkspaceQuoteAll,
-                      onQuoteCards: (cards) => _handleWorkspaceQuoteCards(
-                        cards,
-                        consumeFromSingularity: true,
-                      ),
-                      onOpenNewSession: () =>
-                          unawaited(_handleWorkspaceNewSession()),
-                      creatingNewSession: _creatingWorkspaceSession,
-                      onCopyMarkdown: _handleWorkspaceCopyMarkdown,
-                    ),
+                  _buildWorkspaceDeckLayer(
+                    workspaceStage: workspaceStage,
+                    surface: surface,
+                    isDark: isDark,
+                    stageSize: stageSize,
                   ),
                 // Layers 4.8 & 5 (Altitude 2): Fleet Drawer & Borderless
                 // SETTINGS Constellation isolated behind a single

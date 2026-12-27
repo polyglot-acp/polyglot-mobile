@@ -18,22 +18,45 @@ extension _ChatScreenHeader on _ChatScreenState {
     required List<HubRemoteApprovalRequest> pendingApprovals,
     required SkyIslandsStageController? workspaceStage,
   }) => <Widget>[
-    // Place the compact curation pill beneath ChatFloatingHeader so pulling
-    // down the header's arc-dial preview renders cleanly above it.
+    // Place the compact curation pill, Index Lens trigger, Jump Breadcrumb,
+    // and non-chat Knowledge Card Pill beneath ChatFloatingHeader so pulling
+    // down the header's arc-dial preview renders cleanly above them.
     if (overlaysAllowed)
       Positioned(
         left: 14,
         right: 14,
         top: topClearance - 4.0,
-        child: Center(
-          child: SessionCurationPill(
-            knowledgeService: widget.controller.knowledgeService,
-            nodeId: widget.nodeId,
-            sessionId: widget.sessionId,
-            sessionTitle: title,
-            surface: surface,
-            isRoomMode: isRoomMode,
-          ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Flexible(
+                  child: SessionCurationPill(
+                    knowledgeService: widget.controller.knowledgeService,
+                    nodeId: widget.nodeId,
+                    sessionId: widget.sessionId,
+                    sessionTitle: title,
+                    surface: surface,
+                    isRoomMode: isRoomMode,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                _buildKnowledgeIndexLensTrigger(
+                  surface: surface,
+                  isRoomMode: isRoomMode,
+                  title: title,
+                ),
+              ],
+            ),
+            _buildKnowledgeHeaderFeedbackStack(
+              surface: surface,
+              isRoomMode: isRoomMode,
+              title: title,
+            ),
+          ],
         ),
       ),
     Positioned(

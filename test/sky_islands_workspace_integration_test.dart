@@ -414,9 +414,12 @@ void main() {
         await tester.tap(find.byKey(const ValueKey<String>('composer-mass-slot')));
         await tester.pumpAndSettle();
 
-        // Zero fake KB / deposit buttons exist in Wave 4A.
+        // Real ADR 0016 Stage 2 Crystallize -> KB action replaces legacy stubs.
         expect(find.textContaining('沉淀入库'), findsNothing);
-        expect(find.textContaining('KB'), findsNothing);
+        expect(
+          find.byKey(const ValueKey<String>('deck-crystallize-kb')),
+          findsOneWidget,
+        );
 
         // Tap real「带去引用」button.
         await tester.tap(find.byKey(const ValueKey<String>('deck-quote-all')));

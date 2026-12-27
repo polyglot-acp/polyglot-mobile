@@ -217,4 +217,147 @@ extension _NodesSessionsScreenWorkspace on _NodesSessionsScreenState {
       },
     );
   }
+
+  void _initHomeKnowledgeUi() {
+    _knowledgeUi = ChatKnowledgeUiController(
+      knowledgeService: _controller.knowledgeService,
+    );
+  }
+
+  void _disposeHomeKnowledgeUi() {
+    _knowledgeUi.dispose();
+  }
+
+  String _homeKnowledgeCallerFolderId() {
+    if (_knowledgeFilter.hasFolderFilter &&
+        _knowledgeFilter.selectedFolderId != kKnowledgeInboxFolderId) {
+      return _knowledgeFilter.selectedFolderId!;
+    }
+    return '';
+  }
+
+  String? _resolveHomeSessionTitle(String nodeId, String sessionId) =>
+      resolveKnowledgeAnchorSessionTitle(_controller, nodeId, sessionId);
+
+  Future<void> _handleHomeCrystallizeToKb() async {
+    final entries = List<SingularityCollectedEntry>.of(
+      _controller.singularityWorkspace.collected,
+    );
+    if (entries.isEmpty) return;
+    final res = await _knowledgeUi.crystallizeBlackHoleEntries(
+      entries,
+      callerFolderId: _homeKnowledgeCallerFolderId(),
+    );
+    if (!mounted) return;
+    if (res.ok) {
+      _workspaceStage?.completeSingularityCrystallize();
+    } else {
+      _workspaceStage?.closeDeck();
+    }
+  }
+
+  void _openHomeKnowledgeIndexLens() {
+    _workspaceStage?.collapseOverlays();
+    _targetConstellationOpenNotifier.value = false;
+    _settingsOpenNotifier.value = false;
+    _projectsOpenNotifier.value = false;
+    unawaited(
+      showKnowledgeIndexLensSheet(
+        context,
+        knowledgeService: _controller.knowledgeService,
+        callerFolderId: _homeKnowledgeCallerFolderId(),
+        sessionTitleResolver: _resolveHomeSessionTitle,
+        onJumpToAnchor: _handleHomeJumpToAnchor,
+        onTearOffToFloatingIsland: _knowledgeUi.floatingCards.floatCard,
+      ),
+    );
+  }
+
+  void _handleHomeInspectKnowledgeCard(String cardId) {
+    unawaited(
+      showKnowledgeCardSheet(
+        context,
+        knowledgeService: _controller.knowledgeService,
+        cardId: cardId,
+        callerFolderId: _homeKnowledgeCallerFolderId(),
+        sessionTitleResolver: _resolveHomeSessionTitle,
+        onJumpToAnchor: _handleHomeJumpToAnchor,
+        onTearOffToFloatingIsland: _knowledgeUi.floatingCards.floatCard,
+      ),
+    );
+  }
+
+  void _handleHomeJumpToAnchor(SourceAnchor anchor) {
+    final targetNodeId = resolveKnowledgeAnchorNodeId(_controller, anchor);
+    _openSession(
+      context,
+      targetNodeId,
+      anchor.sessionId,
+      initialAnchorEntryId: anchor.entryId,
+    );
+  }
+
+  Widget _buildHomeKnowledgeFeedbackPill({
+    required PolyglotSurfaceTheme surface,
+    required double topClearance,
+  }) {
+    final callerFolderId = _homeKnowledgeCallerFolderId();
+    return Positioned(
+      left: 14,
+      right: 14,
+      top: topClearance - 2.0,
+      child: Center(
+        child: ValueListenableBuilder<KnowledgeCardFeedback?>(
+          valueListenable: _knowledgeUi.feedbackNotifier,
+          builder: (context, feedback, _) {
+            if (feedback == null ||
+                !_knowledgeUi.isFeedbackVisibleForScope(
+                  feedback,
+                  callerFolderId: callerFolderId,
+                )) {
+              return const SizedBox.shrink();
+            }
+            return KnowledgeCardPill(
+              feedback: feedback,
+              surface: surface,
+              onDismiss: _knowledgeUi.dismissFeedback,
+              onUndo: feedback.canUndo
+                  ? () => _knowledgeUi.undoActiveFeedback(
+                      callerFolderId: callerFolderId,
+                    )
+                  : null,
+              onInspect:
+                  (feedback.cardId != null && feedback.cardId!.isNotEmpty)
+                  ? () => _handleHomeInspectKnowledgeCard(feedback.cardId!)
+                  : null,
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHomeKnowledgeFloatingOverlay({
+    required PolyglotSurfaceTheme surface,
+    required Size stageSize,
+    required double topClearance,
+  }) {
+    return Positioned.fill(
+      child: ValueListenableBuilder<double>(
+        valueListenable: _omnibarDockHeightNotifier,
+        builder: (context, dockHeight, _) => KnowledgeFloatingIslandOverlay(
+          controller: _knowledgeUi.floatingCards,
+          knowledgeService: _controller.knowledgeService,
+          surface: surface,
+          stageSize: stageSize,
+          topClearance: topClearance + 24.0,
+          bottomClearance: dockHeight + 8.0,
+          callerFolderId: _homeKnowledgeCallerFolderId(),
+          sessionTitleResolver: _resolveHomeSessionTitle,
+          onInspectCard: (card) => _handleHomeInspectKnowledgeCard(card.id),
+          onJumpToAnchor: _handleHomeJumpToAnchor,
+        ),
+      ),
+    );
+  }
 }

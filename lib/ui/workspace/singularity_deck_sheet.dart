@@ -38,6 +38,8 @@ final class SingularityDeckSheet extends StatefulWidget {
     this.onVacuumAllFloating,
     this.onOpenNewSession,
     this.creatingNewSession = false,
+    this.onCrystallizeToKb,
+    this.crystallizingToKb = false,
     this.onCopyMarkdown,
     this.onEjectSingleMemberFromGroup,
   });
@@ -58,6 +60,8 @@ final class SingularityDeckSheet extends StatefulWidget {
   final VoidCallback? onVacuumAllFloating;
   final VoidCallback? onOpenNewSession;
   final bool creatingNewSession;
+  final VoidCallback? onCrystallizeToKb;
+  final bool crystallizingToKb;
   final VoidCallback? onCopyMarkdown;
   final void Function(
     SingularityCollectedEntry group,
@@ -330,65 +334,91 @@ final class _SingularityDeckSheetState extends State<SingularityDeckSheet> {
 
   Widget _buildBottomActionBar({required PolyglotSurfaceTheme surface}) {
     final creating = widget.creatingNewSession;
+    final crystallizing = widget.crystallizingToKb;
     return Padding(
       key: const ValueKey<String>('singularity-deck-bottom-actions'),
       padding: const EdgeInsets.fromLTRB(12, 9, 12, 10),
-      child: Row(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Expanded(
-            child: _DeckExitButton(
-              key: const ValueKey<String>('deck-quote-all'),
-              icon: Icons.format_quote_rounded,
-              label: '带去引用',
-              foreground: surface.inkPrimary,
-              background: surface.accentSecondary.withValues(alpha: 0.16),
-              border: surface.accentSecondary.withValues(alpha: 0.46),
-              bold: true,
-              onTap: () {
-                unawaited(HapticFeedback.selectionClick());
-                widget.onQuoteAll();
-              },
-            ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: _DeckExitButton(
-              key: const ValueKey<String>('deck-new-session'),
-              icon: Icons.add_comment_outlined,
-              label: creating ? '创建中…' : '新会话',
+          if (widget.onCrystallizeToKb != null) ...[
+            _DeckExitButton(
+              key: const ValueKey<String>('deck-crystallize-kb'),
+              icon: Icons.auto_awesome_rounded,
+              label: crystallizing ? '结晶中…' : 'Crystallize → KB',
               foreground: surface.accent,
-              background: surface.accent.withValues(alpha: 0.14),
-              border: surface.accent.withValues(alpha: 0.44),
+              background: surface.accent.withValues(alpha: 0.18),
+              border: surface.accent.withValues(alpha: 0.54),
               bold: true,
-              loading: creating,
-              onTap: (creating || widget.onOpenNewSession == null)
+              loading: crystallizing,
+              onTap: crystallizing
                   ? null
                   : () {
-                      unawaited(HapticFeedback.selectionClick());
-                      widget.onOpenNewSession!();
+                      unawaited(HapticFeedback.mediumImpact());
+                      widget.onCrystallizeToKb!();
                     },
             ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: _DeckExitButton(
-              key: const ValueKey<String>('deck-copy-markdown'),
-              icon: _copiedFeedback
-                  ? Icons.check_rounded
-                  : Icons.copy_rounded,
-              label: _copiedFeedback ? '已复制' : '复制',
-              foreground: _copiedFeedback
-                  ? surface.accent
-                  : surface.inkSecondary,
-              background: _copiedFeedback
-                  ? surface.accent.withValues(alpha: 0.14)
-                  : surface.slipSurface,
-              border: _copiedFeedback
-                  ? surface.accent.withValues(alpha: 0.44)
-                  : surface.hairlineBorder,
-              bold: _copiedFeedback,
-              onTap: widget.onCopyMarkdown == null ? null : _handleCopyTap,
-            ),
+            const SizedBox(height: 8),
+          ],
+          Row(
+            children: [
+              Expanded(
+                child: _DeckExitButton(
+                  key: const ValueKey<String>('deck-quote-all'),
+                  icon: Icons.format_quote_rounded,
+                  label: '带去引用',
+                  foreground: surface.inkPrimary,
+                  background: surface.accentSecondary.withValues(alpha: 0.16),
+                  border: surface.accentSecondary.withValues(alpha: 0.46),
+                  bold: true,
+                  onTap: () {
+                    unawaited(HapticFeedback.selectionClick());
+                    widget.onQuoteAll();
+                  },
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _DeckExitButton(
+                  key: const ValueKey<String>('deck-new-session'),
+                  icon: Icons.add_comment_outlined,
+                  label: creating ? '创建中…' : '新会话',
+                  foreground: surface.accent,
+                  background: surface.accent.withValues(alpha: 0.14),
+                  border: surface.accent.withValues(alpha: 0.44),
+                  bold: true,
+                  loading: creating,
+                  onTap: (creating || widget.onOpenNewSession == null)
+                      ? null
+                      : () {
+                          unawaited(HapticFeedback.selectionClick());
+                          widget.onOpenNewSession!();
+                        },
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _DeckExitButton(
+                  key: const ValueKey<String>('deck-copy-markdown'),
+                  icon: _copiedFeedback
+                      ? Icons.check_rounded
+                      : Icons.copy_rounded,
+                  label: _copiedFeedback ? '已复制' : '复制',
+                  foreground: _copiedFeedback
+                      ? surface.accent
+                      : surface.inkSecondary,
+                  background: _copiedFeedback
+                      ? surface.accent.withValues(alpha: 0.14)
+                      : surface.slipSurface,
+                  border: _copiedFeedback
+                      ? surface.accent.withValues(alpha: 0.44)
+                      : surface.hairlineBorder,
+                  bold: _copiedFeedback,
+                  onTap: widget.onCopyMarkdown == null ? null : _handleCopyTap,
+                ),
+              ),
+            ],
           ),
         ],
       ),
