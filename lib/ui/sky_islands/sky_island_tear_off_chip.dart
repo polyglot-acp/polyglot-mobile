@@ -78,38 +78,138 @@ final class _HorizontalOnlyTearOffClipper extends CustomClipper<Rect> {
 }
 
 /// Clips vertically to the scroll viewport height while leaving horizontal sky
-/// space unclipped so [SkyIslandTearOffChip] widgets inside a vertically
-/// scrollable pre-composer tray can slide left/right cleanly without hard-edge
-/// clipping.
-final class SkyIslandVerticalTearOffClip extends StatelessWidget {
-  const SkyIslandVerticalTearOffClip({super.key, required this.child});
+/// space and generous vertical tilt headroom unclipped so wide
+/// [SkyIslandTearOffChip] widgets inside a vertically scrollable pre-composer
+/// tray can slide and tilt left/right cleanly without hard-edge clipping.
+///
+/// Automatically tightens the top or bottom edge to the viewport boundary when
+/// a direct child vertical scrollable (`depth == 0`) actually overflows past
+/// that edge so scrolled-out chips never bleed outside the tray at rest.
+final class SkyIslandVerticalTearOffClip extends StatefulWidget {
+  const SkyIslandVerticalTearOffClip({
+    super.key,
+    required this.child,
+    this.topHeadroom = defaultTopHeadroom,
+    this.bottomHeadroom = defaultBottomHeadroom,
+  });
+
+  /// Vertical headroom above the viewport so wide (~330dp) tilted/lifted
+  /// [SkyIslandTearOffChip] widgets never get top-clipped during sideways
+  /// tear-off drags or shatter bursts.
+  static const double defaultTopHeadroom = 120.0;
+
+  /// Vertical headroom below the viewport so rotated lower corners of wide
+  /// [SkyIslandTearOffChip] widgets clear the clip rect during sideways drag.
+  static const double defaultBottomHeadroom = 48.0;
 
   final Widget child;
+  final double topHeadroom;
+  final double bottomHeadroom;
+
+  @override
+  State<SkyIslandVerticalTearOffClip> createState() =>
+      _SkyIslandVerticalTearOffClipState();
+}
+
+final class _SkyIslandVerticalTearOffClipState
+    extends State<SkyIslandVerticalTearOffClip> {
+  final ValueNotifier<({bool canScrollUp, bool canScrollDown})> _edgesNotifier =
+      ValueNotifier<({bool canScrollUp, bool canScrollDown})>((
+        canScrollUp: false,
+        canScrollDown: false,
+      ));
+  ({bool canScrollUp, bool canScrollDown}) _pendingEdges = (
+    canScrollUp: false,
+    canScrollDown: false,
+  );
+  bool _postFrameScheduled = false;
+
+  @override
+  void dispose() {
+    _edgesNotifier.dispose();
+    super.dispose();
+  }
+
+  void _recordMetrics(ScrollMetrics metrics, {required bool deferToPostFrame}) {
+    if (metrics.axis != Axis.vertical) return;
+    final hasOverflow = metrics.maxScrollExtent > 2.0;
+    final next = (
+      canScrollUp: hasOverflow && metrics.pixels > 2.0,
+      canScrollDown: hasOverflow && metrics.pixels < metrics.maxScrollExtent - 2.0,
+    );
+    _pendingEdges = next;
+    if (_edgesNotifier.value == next) return;
+    if (!deferToPostFrame) {
+      _edgesNotifier.value = next;
+      return;
+    }
+    if (_postFrameScheduled) return;
+    _postFrameScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _postFrameScheduled = false;
+      if (!mounted) return;
+      if (_edgesNotifier.value != _pendingEdges) {
+        _edgesNotifier.value = _pendingEdges;
+      }
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
-    return ClipRect(
-      clipper: const _VerticalOnlyTearOffClipper(),
-      child: child,
+    final trackedChild = NotificationListener<ScrollMetricsNotification>(
+      onNotification: (notification) {
+        if (notification.depth == 0) {
+          _recordMetrics(notification.metrics, deferToPostFrame: true);
+        }
+        return false;
+      },
+      child: NotificationListener<ScrollNotification>(
+        onNotification: (notification) {
+          if (notification.depth == 0) {
+            _recordMetrics(notification.metrics, deferToPostFrame: false);
+          }
+          return false;
+        },
+        child: widget.child,
+      ),
+    );
+    return ValueListenableBuilder<({bool canScrollUp, bool canScrollDown})>(
+      valueListenable: _edgesNotifier,
+      child: trackedChild,
+      builder: (context, edges, child) => ClipRect(
+        clipper: _VerticalOnlyTearOffClipper(
+          topHeadroom: edges.canScrollUp ? 0.0 : widget.topHeadroom,
+          bottomHeadroom: edges.canScrollDown ? 0.0 : widget.bottomHeadroom,
+        ),
+        child: child,
+      ),
     );
   }
 }
 
 final class _VerticalOnlyTearOffClipper extends CustomClipper<Rect> {
-  const _VerticalOnlyTearOffClipper();
+  const _VerticalOnlyTearOffClipper({
+    this.topHeadroom = SkyIslandVerticalTearOffClip.defaultTopHeadroom,
+    this.bottomHeadroom = SkyIslandVerticalTearOffClip.defaultBottomHeadroom,
+  });
 
   static const double _kHorizontalHeadroom = 240.0;
+
+  final double topHeadroom;
+  final double bottomHeadroom;
 
   @override
   Rect getClip(Size size) => Rect.fromLTRB(
     -_kHorizontalHeadroom,
-    0.0,
+    -topHeadroom,
     size.width + _kHorizontalHeadroom,
-    size.height,
+    size.height + bottomHeadroom,
   );
 
   @override
-  bool shouldReclip(covariant _VerticalOnlyTearOffClipper oldClipper) => false;
+  bool shouldReclip(covariant _VerticalOnlyTearOffClipper oldClipper) =>
+      oldClipper.topHeadroom != topHeadroom ||
+      oldClipper.bottomHeadroom != bottomHeadroom;
 }
 
 /// Unified elastic tear-off dismiss primitive for staged chips (quotes,
