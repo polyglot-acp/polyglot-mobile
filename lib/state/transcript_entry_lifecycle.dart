@@ -196,8 +196,22 @@ HubRemoteTranscriptEntry settleTranscriptEntry(
   final nextStatus = isActiveEntryStatus(entry.status)
       ? (mode == EntrySettleMode.completed ? 'completed' : 'failed')
       : entry.status;
+  final existingError = entry.error?.trim() ?? '';
+  final nextError =
+      (entry.type == 'compaction' &&
+          mode != EntrySettleMode.completed &&
+          existingError.isEmpty)
+      ? (mode == EntrySettleMode.coldRestore
+            ? 'Compaction interrupted by app restart.'
+            : 'Compaction interrupted before completion.')
+      : entry.error;
   if (!entry.isRunning) {
-    return entry.copyWith(isStreaming: false, status: nextStatus);
+    return entry.copyWith(
+      isStreaming: false,
+      status: nextStatus,
+      error: nextError,
+      updateError: true,
+    );
   }
   return HubRemoteTranscriptEntry(
     id: entry.id,
@@ -212,6 +226,7 @@ HubRemoteTranscriptEntry settleTranscriptEntry(
     kind: entry.kind,
     command: entry.command,
     output: entry.output,
+    error: nextError,
     toolCallId: entry.toolCallId,
     rawInput: entry.rawInput,
     diffFiles: entry.diffFiles,

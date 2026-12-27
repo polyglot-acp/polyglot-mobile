@@ -134,6 +134,10 @@ extension _TranscriptEntryCardBlocks on _TranscriptEntryCardState {
   ) {
     final colors = context.colors;
     final isError = entry.type == 'error';
+    final normalizedStatus = (entry.status ?? 'completed').trim().toLowerCase();
+    final isFailedCompaction =
+        entry.type == 'compaction' &&
+        (normalizedStatus == 'failed' || normalizedStatus == 'error');
     final message = entry.text.trim().isNotEmpty
         ? entry.text.trim()
         : switch (entry.type) {
@@ -142,27 +146,115 @@ extension _TranscriptEntryCardBlocks on _TranscriptEntryCardState {
               'Switched provider${entry.modelLabel != null ? ' · ${entry.modelLabel}' : ''}',
             _ => entry.type,
           };
+    final rawError = entry.error?.trim() ?? '';
+    final compactionError =
+        isFailedCompaction && rawError.isNotEmpty && rawError != message
+        ? rawError
+        : '';
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 6),
       child: Container(
+        key: entry.type == 'compaction'
+            ? ValueKey<String>('compaction-banner-${entry.id}')
+            : null,
         width: double.infinity,
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
         decoration: BoxDecoration(
           color: isError
               ? colors.statusDanger.withValues(alpha: 0.12)
+              : isFailedCompaction
+              ? colors.statusDanger.withValues(alpha: 0.08)
               : colors.bgSubtle,
           borderRadius: BorderRadius.circular(9),
           border: Border.all(
-            color: isError ? colors.statusDanger : colors.borderSubtle,
+            color: isError
+                ? colors.statusDanger
+                : isFailedCompaction
+                ? colors.statusDanger.withValues(alpha: 0.45)
+                : colors.borderSubtle,
           ),
         ),
-        child: Text(
-          message,
-          style: PolyglotTypography.uiLabel(
-            isError ? colors.statusDanger : colors.textSecondary,
-            size: 12,
-          ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              message,
+              style: PolyglotTypography.uiLabel(
+                (isError || isFailedCompaction)
+                    ? colors.statusDanger
+                    : colors.textSecondary,
+                size: 12,
+              ),
+            ),
+            if (compactionError.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              _CompactionErrorSnippet(
+                entryId: entry.id,
+                error: compactionError,
+              ),
+            ],
+          ],
         ),
+      ),
+    );
+  }
+}
+
+const int _kCompactionErrorCollapseChars = 120;
+
+final class _CompactionErrorSnippet extends StatefulWidget {
+  const _CompactionErrorSnippet({
+    required this.entryId,
+    required this.error,
+  });
+
+  final String entryId;
+  final String error;
+
+  @override
+  State<_CompactionErrorSnippet> createState() =>
+      _CompactionErrorSnippetState();
+}
+
+final class _CompactionErrorSnippetState
+    extends State<_CompactionErrorSnippet> {
+  bool _expanded = false;
+
+  bool get _isExpandable =>
+      widget.error.length > _kCompactionErrorCollapseChars ||
+      widget.error.contains('\n');
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final expandable = _isExpandable;
+    final textWidget = Text(
+      widget.error,
+      key: ValueKey<String>('compaction-error-${widget.entryId}'),
+      maxLines: (expandable && !_expanded) ? 2 : null,
+      overflow: (expandable && !_expanded)
+          ? TextOverflow.ellipsis
+          : TextOverflow.visible,
+      softWrap: true,
+      style: PolyglotTypography.body(colors.textSecondary, size: 11.5),
+    );
+    if (!expandable) return textWidget;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () => setState(() => _expanded = !_expanded),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          textWidget,
+          const SizedBox(height: 2),
+          Text(
+            _expanded ? 'Show less' : 'Show more',
+            key: ValueKey<String>('compaction-error-toggle-${widget.entryId}'),
+            style: PolyglotTypography.uiLabel(colors.textMuted, size: 10.5),
+          ),
+        ],
       ),
     );
   }

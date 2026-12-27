@@ -661,6 +661,7 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
     kind: cur.kind,
     command: cur.command,
     output: cur.output,
+    error: cur.error,
     toolCallId: cur.toolCallId,
     rawInput: cur.rawInput,
     diffFiles: cur.diffFiles,
