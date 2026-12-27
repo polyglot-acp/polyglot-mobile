@@ -41,7 +41,7 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
         return <String, Object?>{
           'jsonrpc': '2.0',
           'id': id,
-          'result': <String, Object?>{'tools': PdaMcpServer._appToolDefinitions},
+          'result': <String, Object?>{'tools': _effectiveAppToolDefinitions},
         };
 
       case 'tools/call':
@@ -191,6 +191,15 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
     }
 
     // Local phone execution.
+    if (_taxonomyHandler != null &&
+        PdaMcpTaxonomyHandler.isTaxonomyTool(toolName)) {
+      return _taxonomyHandler.handleToolCall(
+        toolName: toolName,
+        args: args,
+        callerSessionId: callerSessionId,
+      );
+    }
+
     switch (toolName) {
       case 'polyglot_list_projects':
       case 'polyglot_list_folders':

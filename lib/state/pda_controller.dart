@@ -3,8 +3,13 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 
+import '../knowledge/hub_knowledge_sync_port.dart';
+import '../knowledge/mobile_context_radar_hook.dart';
+import '../knowledge/mobile_knowledge_service.dart';
+import '../knowledge/mobile_knowledge_store.dart';
 import 'local_acpd_service.dart';
 import 'local_linux_container.dart';
 import 'local_runtime_installer.dart';
@@ -67,6 +72,8 @@ final class PdaController extends ChangeNotifier {
     PdaVoiceStore? voiceStore,
     PdaVoiceSecretStore? voiceSecretStore,
     PdaVoiceAudioBridge? voiceAudioBridge,
+    MobileKnowledgeService? knowledgeService,
+    Future<Directory> Function()? knowledgeSupportDirProvider,
     this.remoteFileUploaderOverride,
     this.remoteFileAborterOverride,
     this.fileBytesReaderOverride,
@@ -81,6 +88,8 @@ final class PdaController extends ChangeNotifier {
        _attachmentPicker = attachmentPicker ?? AndroidPdaAttachmentPicker(),
        _voiceSecretStore = voiceSecretStore ?? KeystorePdaVoiceSecretStore(),
        _voiceAudioBridge = voiceAudioBridge ?? AndroidPdaVoiceAudioBridge(),
+       _knowledgeSupportDirProvider =
+           knowledgeSupportDirProvider ?? getApplicationSupportDirectory,
        _clock = clock ?? DateTime.now {
     if (voiceStore != null) {
       _voiceStore = voiceStore;
@@ -145,11 +154,39 @@ final class PdaController extends ChangeNotifier {
         _handleLocalEngineEnvelope,
       );
     }
+    _knowledgeSyncPort = HubKnowledgeSyncPort(
+      isConnected: () => _transport.isConnected,
+      sendEnvelope: (env) => _transport.sendIfOpen(env),
+    );
+    if (knowledgeService != null) {
+      _knowledgeService = knowledgeService;
+      _ownsKnowledgeService = false;
+    } else {
+      _knowledgeService = MobileKnowledgeService(
+        syncPort: _knowledgeSyncPort,
+        isHubConnectedProvider: () => _transport.isConnected,
+        nodesProvider: () => nodes,
+        localNodeIdProvider: () => kLocalPhoneNodeId,
+        localHubDeviceIdProvider: () => _settings.deviceId,
+      );
+      _ownsKnowledgeService = true;
+    }
+    _knowledgeService.addListener(_notifySettingsChanged);
     _mcpServer = PdaMcpServer(
       delegate: _PdaControllerMcpDelegate(this),
       phoneUseService: _phoneUse,
+      knowledgeService: _knowledgeService,
     );
     if (_localAcpd != null) {
+      _localAcpd!.hookPipeline.addRunner(
+        MobileContextRadarHook(
+          knowledgeService: _knowledgeService,
+          hasExistingTranscriptProvider: (sessionId) {
+            final rec = _localAcpd?.sessionStore.records[sessionId];
+            return rec != null && rec.entries.isNotEmpty;
+          },
+        ),
+      );
       _localAcpd!.setMcpServersProvider((sessionId) async {
         if (_disposed) return const <Map<String, Object?>>[];
         await _mcpServer.ensureStarted();
@@ -232,6 +269,7 @@ final class PdaController extends ChangeNotifier {
       onTeardown: ({required preserveMirrors}) {
         _knownOnlineRemoteNodeIds.clear();
         _relayHostBridge.resetConnectionState();
+        _knowledgeService.handleHubDisconnected();
         if (!preserveMirrors) {
           _cancelRemoteWatchdogs();
           _mirrors.clearRemoteMirrors(localNodeId: kLocalPhoneNodeId);
@@ -244,12 +282,14 @@ final class PdaController extends ChangeNotifier {
         );
         _cancelRemoteWatchdogs();
         _relayHostBridge.resetConnectionState();
+        _knowledgeService.handleHubDisconnected();
         _mirrors.beginReconnectResyncAll(excludeNodeId: kLocalPhoneNodeId);
       },
       onAfterConnectedRefresh: ({
         required isAutoReconnect,
         required preserveMirrors,
       }) {
+        _knowledgeService.handleHubConnected();
         if (!isAutoReconnect && !preserveMirrors) return;
         final targets = _mirrors.resubscribeTargets();
         if (targets.isNotEmpty) {
@@ -302,6 +342,7 @@ final class PdaController extends ChangeNotifier {
   final PdaAttachmentPicker _attachmentPicker;
   final PdaVoiceSecretStore _voiceSecretStore;
   final PdaVoiceAudioBridge _voiceAudioBridge;
+  final Future<Directory> Function() _knowledgeSupportDirProvider;
   final DateTime Function() _clock;
   final Duration cancelRecoveryTimeout;
   final Map<String, Timer> _cancelWatchdogs = <String, Timer>{};
@@ -323,6 +364,9 @@ final class PdaController extends ChangeNotifier {
   final Future<List<int>> Function(String path)? fileBytesReaderOverride;
   final VoiceWebSocketConnector? voiceSttConnectorOverride;
   LocalAcpdService? _localAcpd;
+  late final HubKnowledgeSyncPort _knowledgeSyncPort;
+  late final MobileKnowledgeService _knowledgeService;
+  late final bool _ownsKnowledgeService;
   late final PdaMcpServer _mcpServer;
   late final LocalRuntimeInstaller _localRuntimeInstaller;
   late final bool _ownsLocalRuntimeInstaller;
@@ -345,6 +389,8 @@ final class PdaController extends ChangeNotifier {
   int get keepAliveSyncCountForTesting => _keepAliveSyncCount;
   @visibleForTesting
   PdaMcpServer get mcpServerForTesting => _mcpServer;
+  @visibleForTesting
+  HubKnowledgeSyncPort get knowledgeSyncPortForTesting => _knowledgeSyncPort;
   @visibleForTesting
   PdaSessionMirrorStore get mirrorsForTesting => _mirrors;
   StreamSubscription<void>? _localChangeSub;
@@ -410,6 +456,7 @@ final class PdaController extends ChangeNotifier {
   ValueListenable<int> get voiceCancelEpoch => _voiceCancelEpoch;
   PdaKeepAliveCoordinator get keepAlive => _keepAlive;
   PdaMcpServer get mcpServer => _mcpServer;
+  MobileKnowledgeService get knowledgeService => _knowledgeService;
   PdaSleepTier get sleepTier => PdaSleepTier.fromId(_settings.sleepTier);
   bool get initialized => _initialized;
   bool get isPaired => _settings.isPaired;
@@ -498,6 +545,9 @@ final class PdaController extends ChangeNotifier {
   }
 
   void _handleRemoteHubEnvelope(HubEnvelope env) {
+    if (_knowledgeSyncPort.handleIncomingEnvelope(env)) {
+      return;
+    }
     final isChildCompleted =
         env.type == LocalHubMessageType.orchestrationChildCompleted;
     if (_relayHostBridge.handleIncomingEnvelope(env)) {
@@ -760,6 +810,9 @@ final class PdaController extends ChangeNotifier {
     if (_ownsKeepAlive) _keepAlive.dispose();
     _phoneUse.removeListener(_notifySettingsChanged);
     if (_ownsPhoneUse) _phoneUse.dispose();
+    _knowledgeService.removeListener(_notifySettingsChanged);
+    if (_ownsKnowledgeService) _knowledgeService.dispose();
+    _knowledgeSyncPort.dispose();
     unawaited(_localChangeSub?.cancel());
     unawaited(_localEnvelopeSub?.cancel());
     _mirrors.dispose();
