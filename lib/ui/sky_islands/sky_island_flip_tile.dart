@@ -95,7 +95,15 @@ final class SkyIslandFlipTileState extends State<SkyIslandFlipTile>
           commitTarget: widget.value,
         );
       } else if (widget.value != _pendingTargetValue) {
-        _pendingTargetValue = widget.value;
+        if (widget.value == _baseFaceValue) {
+          _animateAngleTo(
+            0.0,
+            velocity: 0.0,
+            commitTarget: _baseFaceValue,
+          );
+        } else {
+          _pendingTargetValue = widget.value;
+        }
       }
     }
   }
@@ -144,6 +152,7 @@ final class SkyIslandFlipTileState extends State<SkyIslandFlipTile>
   void _flipByTap() {
     final next = !widget.value;
     _baseFaceValue = widget.value;
+    _pendingTargetValue = next;
     _verticalAxis = false;
     _axisLocked = false;
     unawaited(HapticFeedback.mediumImpact());
@@ -244,6 +253,7 @@ final class SkyIslandFlipTileState extends State<SkyIslandFlipTile>
     }
 
     final nextValue = shouldCommitFlip ? !_baseFaceValue : _baseFaceValue;
+    _pendingTargetValue = nextValue;
     if (nextValue != widget.value) {
       if (!_crossedMid && shouldCommitFlip) {
         unawaited(HapticFeedback.mediumImpact());
@@ -417,7 +427,10 @@ final class SkyIslandFlipTileState extends State<SkyIslandFlipTile>
               child: Transform(
                 alignment: Alignment.center,
                 transform: innerMatrix,
-                child: showingOn ? onFace : offFace,
+                child: IndexedStack(
+                  index: showingOn ? 0 : 1,
+                  children: <Widget>[onFace, offFace],
+                ),
               ),
             );
           },

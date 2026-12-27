@@ -658,40 +658,36 @@ void main() {
         await tester.pump();
         expect(retried, <String>['img-1']);
 
-        // Purely horizontal drag scrolls the strip instead of tearing off.
-        final listFinder = find.byKey(
-          const ValueKey<String>('composer-attachment-strip'),
+        // Vertically stacked strip lets vertical drags scroll without tearing off.
+        final scrollFinder = find.byKey(
+          const ValueKey<String>('composer-attachment-strip-scroll'),
         );
-        final listView = tester.widget<ListView>(listFinder);
-        expect(listView.scrollDirection, Axis.horizontal);
+        final scrollView = tester.widget<SingleChildScrollView>(scrollFinder);
+        expect(scrollView.scrollDirection, Axis.vertical);
         await tester.drag(
           find.byKey(const ValueKey<String>('tear-off-attachment-file-1')),
-          const Offset(-140, 0),
+          const Offset(0, -100),
         );
         await tester.pumpAndSettle();
         expect(removed, isEmpty);
 
-        // Scroll back to start so img-1 and file-1 are visible, then tear off both.
-        await tester.drag(listFinder, const Offset(140, 0));
-        await tester.pumpAndSettle();
-
-        // Short pull (< 24dp) on image chip rebounds without dismissing.
+        // Short horizontal pull (< 44dp) on image chip rebounds without dismissing.
         await tester.drag(
           find.byKey(const ValueKey<String>('tear-off-attachment-img-1')),
-          const Offset(0, -18),
+          const Offset(18, 0),
         );
         await tester.pumpAndSettle();
         expect(removed, isEmpty);
 
-        // Tear-off >= 44dp on image chip & file chip dismisses cleanly.
+        // Horizontal tear-off >= 44dp on image chip & file chip dismisses cleanly.
         await tester.drag(
           find.byKey(const ValueKey<String>('tear-off-attachment-img-1')),
-          const Offset(0, -56),
+          const Offset(-58, 0),
         );
         await tester.pumpAndSettle();
         await tester.drag(
           find.byKey(const ValueKey<String>('tear-off-attachment-file-1')),
-          const Offset(0, -56),
+          const Offset(58, 0),
         );
         await tester.pumpAndSettle();
         expect(removed, <String>['img-1', 'file-1']);
@@ -844,11 +840,11 @@ void main() {
         final chipA = find.byKey(
           const ValueKey<String>('home-omnibar-ref-tear-off-ref-a'),
         );
-        await tester.drag(chipA, const Offset(0, -18));
+        await tester.drag(chipA, const Offset(18, 0));
         await tester.pumpAndSettle();
         expect(removedIds, isEmpty);
 
-        await tester.drag(chipA, const Offset(0, -56));
+        await tester.drag(chipA, const Offset(-58, 0));
         await tester.pumpAndSettle();
         expect(removedIds, <String>['ref-a']);
         expect(tester.takeException(), isNull);
@@ -1355,7 +1351,8 @@ void main() {
           find.descendant(of: firstChip, matching: find.byType(SizedBox)).first,
         );
 
-        // Straight downward drag in horizontal strip must NOT engage tear-off.
+        // Vertical drags in the vertically-stacked attachment strip must NOT
+        // engage tear-off (reserved for scrolling).
         final downGesture = await tester.startGesture(
           tester.getCenter(firstChip),
         );
@@ -1367,13 +1364,24 @@ void main() {
         await tester.pumpAndSettle();
         expect(dismissed, 0);
 
-        // Pull edge chip #0 upward past 40dp -> RELEASE TO REMOVE overlay cue
-        // stays clamped cleanly inside [0, 360] with zero left-edge clipping,
-        // and child Element stays mounted mid-drag.
         final upGesture = await tester.startGesture(
           tester.getCenter(firstChip),
         );
         await upGesture.moveBy(const Offset(0.0, -56.0));
+        await tester.pump();
+        expect(chipState.isDraggingForTesting, isFalse);
+        expect(chipState.isArmedForTesting, isFalse);
+        await upGesture.up();
+        await tester.pumpAndSettle();
+        expect(dismissed, 0);
+
+        // Pull chip #0 horizontally past 44dp -> RELEASE TO REMOVE overlay cue
+        // stays clamped cleanly inside [0, 360] with zero horizontal clipping,
+        // and child Element stays mounted mid-drag.
+        final horizontalGesture = await tester.startGesture(
+          tester.getCenter(firstChip),
+        );
+        await horizontalGesture.moveBy(const Offset(68.0, 0.0));
         await tester.pump();
         expect(chipState.isArmedForTesting, isTrue);
         final cueFinder = find.byKey(
@@ -1396,7 +1404,7 @@ void main() {
         );
 
         // Release -> shatter completes at opacity 0.0 (no flash-back to 1.0).
-        await upGesture.up();
+        await horizontalGesture.up();
         await tester.pumpAndSettle();
         expect(dismissed, 1);
         expect(chipState.opacityForTesting, 0.0);

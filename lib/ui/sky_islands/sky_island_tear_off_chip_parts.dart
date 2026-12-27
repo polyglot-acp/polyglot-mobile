@@ -43,10 +43,12 @@ final class _TearOffDragGestureRecognizer extends OneSequenceGestureRecognizer {
   _TearOffDragGestureRecognizer({
     required this.engageDistance,
     required this.allowHorizontalScrollCoexistence,
+    required this.allowVerticalScrollCoexistence,
   });
 
   double engageDistance;
   bool allowHorizontalScrollCoexistence;
+  bool allowVerticalScrollCoexistence;
   void Function(Offset downGlobal)? onStart;
   void Function(Offset globalPos)? onUpdate;
   VoidCallback? onEnd;
@@ -75,9 +77,17 @@ final class _TearOffDragGestureRecognizer extends OneSequenceGestureRecognizer {
       if (!_engaged) {
         final delta = event.position - _downGlobal;
         if (delta.distance < engageDistance) return;
-        final accepted = allowHorizontalScrollCoexistence
-            ? (delta.dy < 0.0 && -delta.dy >= delta.dx.abs() * 0.55)
-            : (delta.dy <= 0.0 || delta.dx.abs() >= delta.dy.abs() * 0.75);
+        final bool accepted;
+        if (allowVerticalScrollCoexistence) {
+          accepted =
+              delta.dx.abs() >
+              delta.dy.abs() *
+                  SkyIslandTokens.tearOffChipHorizontalDominanceRatio;
+        } else if (allowHorizontalScrollCoexistence) {
+          accepted = delta.dy < 0.0 && -delta.dy >= delta.dx.abs() * 0.55;
+        } else {
+          accepted = delta.dy <= 0.0 || delta.dx.abs() >= delta.dy.abs() * 0.75;
+        }
         if (accepted) {
           _engaged = true;
           resolve(GestureDisposition.accepted);

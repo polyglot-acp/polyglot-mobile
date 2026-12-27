@@ -400,31 +400,14 @@ final class HomeOmnibarState extends State<HomeOmnibar>
                               widget.onToggleTargetConstellation(false),
                           onManageProjects: widget.onManageProjects,
                         ),
-                      if (widget.attachedSessionRefs.isNotEmpty &&
+                      if ((widget.attachedSessionRefs.isNotEmpty ||
+                              widget.stagedVoiceClip != null) &&
                           !isRecording &&
                           !widget.isSearchMode)
-                        _buildAttachedSessionChips(
+                        _buildPreComposerTray(
+                          context,
                           palette: palette,
                           accent: modeAccent,
-                        ),
-                      if (widget.stagedVoiceClip != null &&
-                          !isRecording &&
-                          !widget.isSearchMode)
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(
-                            SkyIslandTokens.composerHorizontalMargin,
-                            0.0,
-                            SkyIslandTokens.composerHorizontalMargin,
-                            SkyIslandTokens.spaceXs,
-                          ),
-                          child: SkyIslandStagedVoiceChip(
-                            clip: widget.stagedVoiceClip!,
-                            accentColor: modeAccent,
-                            playbackListenable: widget.voicePlaybackListenable,
-                            onTogglePlay:
-                                widget.onToggleStagedVoicePlay ?? () {},
-                            onRemove: widget.onRemoveStagedVoiceClip ?? () {},
-                          ),
                         ),
                       Stack(
                         clipBehavior: Clip.none,
@@ -488,37 +471,74 @@ final class HomeOmnibarState extends State<HomeOmnibar>
         );
   }
 
-  Widget _buildAttachedSessionChips({
+  Widget _buildPreComposerTray(
+    BuildContext context, {
     required SkyIslandPalette palette,
     required Color accent,
   }) {
+    final maxTrayHeight = SkyIslandTokens.preComposerTrayMaxHeightFor(context);
     return Padding(
-      key: const ValueKey<String>('home-omnibar-session-refs-strip'),
+      key: const ValueKey<String>('home-omnibar-staged-tray'),
       padding: const EdgeInsets.fromLTRB(
         SkyIslandTokens.composerHorizontalMargin,
         0.0,
         SkyIslandTokens.composerHorizontalMargin,
         SkyIslandTokens.spaceXs,
       ),
-      child: SkyIslandHorizontalTearOffClip(
-        child: SingleChildScrollView(
-          clipBehavior: Clip.none,
-          scrollDirection: Axis.horizontal,
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (var i = 0; i < widget.attachedSessionRefs.length; i++) ...[
-                if (i > 0) const SizedBox(width: SkyIslandTokens.spaceXs),
-                _buildSessionRefChip(
-                  palette: palette,
-                  accent: accent,
-                  card: widget.attachedSessionRefs[i],
-                ),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: maxTrayHeight),
+        child: SkyIslandVerticalTearOffClip(
+          child: SingleChildScrollView(
+            key: const ValueKey<String>('home-omnibar-staged-tray-scroll'),
+            clipBehavior: Clip.none,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (widget.attachedSessionRefs.isNotEmpty)
+                  _buildAttachedSessionChips(
+                    palette: palette,
+                    accent: accent,
+                  ),
+                if (widget.attachedSessionRefs.isNotEmpty &&
+                    widget.stagedVoiceClip != null)
+                  const SizedBox(height: SkyIslandTokens.spaceXs),
+                if (widget.stagedVoiceClip != null)
+                  SkyIslandStagedVoiceChip(
+                    clip: widget.stagedVoiceClip!,
+                    accentColor: accent,
+                    playbackListenable: widget.voicePlaybackListenable,
+                    onTogglePlay: widget.onToggleStagedVoicePlay ?? () {},
+                    onRemove: widget.onRemoveStagedVoiceClip ?? () {},
+                    allowVerticalScrollCoexistence: true,
+                    expandWidth: true,
+                  ),
               ],
-            ],
+            ),
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildAttachedSessionChips({
+    required SkyIslandPalette palette,
+    required Color accent,
+  }) {
+    return Column(
+      key: const ValueKey<String>('home-omnibar-session-refs-strip'),
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (var i = 0; i < widget.attachedSessionRefs.length; i++) ...[
+          if (i > 0) const SizedBox(height: SkyIslandTokens.spaceXs),
+          _buildSessionRefChip(
+            palette: palette,
+            accent: accent,
+            card: widget.attachedSessionRefs[i],
+          ),
+        ],
+      ],
     );
   }
 
@@ -546,28 +566,26 @@ final class HomeOmnibarState extends State<HomeOmnibar>
       key: ValueKey<String>('home-omnibar-ref-tear-off-${card.id}'),
       onDismiss: () => widget.onRemoveAttachedRef(card.id),
       dismissSemanticLabel: 'Remove session reference $label',
-      allowHorizontalScrollCoexistence: true,
+      allowVerticalScrollCoexistence: true,
       borderRadius: SkyIslandTokens.composerChipRadius,
       child: SkyIslandSurface(
         key: ValueKey<String>('home-omnibar-ref-chip-${card.id}'),
         altitude: SkyIslandAltitude.ephemeralFocus,
         radius: SkyIslandTokens.composerChipRadius,
-        baseColor: palette.surfaceBase,
+        baseColor: palette.frostedIslandBase(isRoomMode: widget.isRoomMode),
         accentColor: accent,
         rimStrength: SkyIslandTokens.rimStrengthResting,
         opacity: SkyIslandTokens.surfaceOpacityElevated,
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         child: Row(
-          mainAxisSize: MainAxisSize.min,
           children: [
             Icon(
               icon,
-              size: 12,
+              size: 13,
               color: accent,
             ),
-            const SizedBox(width: 5),
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 180),
+            const SizedBox(width: 6),
+            Expanded(
               child: Text(
                 label,
                 maxLines: 1,
@@ -752,7 +770,9 @@ final class HomeOmnibarState extends State<HomeOmnibar>
                 ? SkyIslandAltitude.ephemeralFocus
                 : SkyIslandAltitude.anchoredChrome,
             radius: islandRadius,
-            baseColor: palette.surfaceBase,
+            baseColor: palette.frostedIslandBase(
+              isRoomMode: widget.isRoomMode,
+            ),
             accentColor: activeAccent,
             rimStrength: rimStrength,
             rimWidth: engaged

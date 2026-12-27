@@ -17,6 +17,7 @@ import 'sky_island_solo_composer_chrome.dart';
 import 'sky_island_solo_composer_solver.dart';
 import 'sky_island_solo_composer_voice.dart';
 import 'sky_island_surface.dart';
+import 'sky_island_tear_off_chip.dart';
 import 'sky_island_tokens.dart';
 
 export 'sky_island_solo_composer_chrome.dart'
@@ -100,6 +101,7 @@ final class SkyIslandSoloComposer extends StatefulWidget {
     this.isDropTargetArmed = false,
     this.dropTargetHint,
     this.swallowPulseEpoch,
+    this.quotedContextSlot,
     this.attachmentStripSlot,
     this.singularitySlot,
     this.topAccessorySlots = const <Widget>[],
@@ -144,6 +146,7 @@ final class SkyIslandSoloComposer extends StatefulWidget {
   final bool isDropTargetArmed;
   final String? dropTargetHint;
   final int? swallowPulseEpoch;
+  final Widget? quotedContextSlot;
   final Widget? attachmentStripSlot;
   final Widget? singularitySlot;
   final List<Widget> topAccessorySlots;
@@ -506,35 +509,13 @@ final class SkyIslandSoloComposerState extends State<SkyIslandSoloComposer>
                               );
                             },
                           ),
-                          if (widget.stagedVoiceClip != null && !isRecording)
-                            Padding(
-                              padding: const EdgeInsets.fromLTRB(
-                                SkyIslandTokens.composerHorizontalMargin,
-                                0.0,
-                                SkyIslandTokens.composerHorizontalMargin,
-                                SkyIslandTokens.spaceXs,
-                              ),
-                              child: SkyIslandStagedVoiceChip(
-                                clip: widget.stagedVoiceClip!,
-                                accentColor: modeAccent,
-                                playbackListenable:
-                                    widget.voicePlaybackListenable,
-                                onTogglePlay:
-                                    widget.onToggleStagedVoicePlay ?? () {},
-                                onRemove:
-                                    widget.onRemoveStagedVoiceClip ?? () {},
-                              ),
-                            ),
-                          if (widget.attachmentStripSlot != null &&
-                              !isRecording)
-                            Padding(
-                              padding: const EdgeInsets.fromLTRB(
-                                SkyIslandTokens.composerHorizontalMargin,
-                                0.0,
-                                SkyIslandTokens.composerHorizontalMargin,
-                                SkyIslandTokens.spaceXs,
-                              ),
-                              child: widget.attachmentStripSlot!,
+                          if (!isRecording &&
+                              (widget.quotedContextSlot != null ||
+                                  widget.stagedVoiceClip != null ||
+                                  widget.attachmentStripSlot != null))
+                            _buildPreComposerTray(
+                              context,
+                              modeAccent: modeAccent,
                             ),
                           Padding(
                             padding: const EdgeInsets.symmetric(
@@ -676,7 +657,9 @@ final class SkyIslandSoloComposerState extends State<SkyIslandSoloComposer>
                     ? SkyIslandAltitude.ephemeralFocus
                     : SkyIslandAltitude.anchoredChrome,
                 radius: islandRadius,
-                baseColor: palette.surfaceBase,
+                baseColor: palette.frostedIslandBase(
+                  isRoomMode: widget.isRoomMode,
+                ),
                 accentColor: activeAccent,
                 rimStrength: rimStrength,
                 rimWidth: engaged
@@ -736,6 +719,55 @@ final class SkyIslandSoloComposerState extends State<SkyIslandSoloComposer>
               child: child,
             );
           },
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPreComposerTray(
+    BuildContext context, {
+    required Color modeAccent,
+  }) {
+    final maxTrayHeight = SkyIslandTokens.preComposerTrayMaxHeightFor(context);
+    final items = <Widget>[
+      if (widget.quotedContextSlot != null) widget.quotedContextSlot!,
+      if (widget.stagedVoiceClip != null)
+        SkyIslandStagedVoiceChip(
+          clip: widget.stagedVoiceClip!,
+          accentColor: modeAccent,
+          playbackListenable: widget.voicePlaybackListenable,
+          onTogglePlay: widget.onToggleStagedVoicePlay ?? () {},
+          onRemove: widget.onRemoveStagedVoiceClip ?? () {},
+          allowVerticalScrollCoexistence: true,
+          expandWidth: true,
+        ),
+      if (widget.attachmentStripSlot != null) widget.attachmentStripSlot!,
+    ];
+    return Padding(
+      key: const ValueKey<String>('solo-composer-staged-tray'),
+      padding: const EdgeInsets.fromLTRB(
+        SkyIslandTokens.composerHorizontalMargin,
+        0.0,
+        SkyIslandTokens.composerHorizontalMargin,
+        SkyIslandTokens.spaceXs,
+      ),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: maxTrayHeight),
+        child: SkyIslandVerticalTearOffClip(
+          child: SingleChildScrollView(
+            key: const ValueKey<String>('solo-composer-staged-tray-scroll'),
+            clipBehavior: Clip.none,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (var i = 0; i < items.length; i++) ...[
+                  if (i > 0) const SizedBox(height: SkyIslandTokens.spaceXs),
+                  items[i],
+                ],
+              ],
+            ),
+          ),
         ),
       ),
     );

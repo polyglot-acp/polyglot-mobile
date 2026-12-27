@@ -348,11 +348,25 @@ void main() {
         await tester.pump(const Duration(milliseconds: 350));
 
         // Room declutter invariants: quiet tools, activity group & thought hidden.
+        // In active Room chats, RoomFooterMark takes 0 dp at rest and peeks on bottom overscroll.
         expect(find.text('quiet_read_file'), findsNothing);
         expect(find.byType(ActivityStepGroupCard), findsNothing);
         expect(find.text('Hidden internal thought'), findsNothing);
         expect(find.text('Write quietly…'), findsOneWidget);
+        expect(find.text('quiet note'), findsNothing);
+
+        final listRect = tester.getRect(find.byType(ListView));
+        final peekOrigin = Offset(listRect.center.dx, listRect.top + 140.0);
+        final initialPeek = await tester.startGesture(peekOrigin);
+        await initialPeek.moveBy(const Offset(0.0, -30.0));
+        await tester.pump();
+        await initialPeek.moveBy(const Offset(0.0, -76.0));
+        await tester.pump();
         expect(find.text('quiet note'), findsOneWidget);
+        await initialPeek.up();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 600));
+        expect(find.text('quiet note'), findsNothing);
 
         // SAFETY INVARIANT: pending approval & failed tool stay visible & expandable.
         expect(find.text('Permission Required'), findsOneWidget);
@@ -430,7 +444,16 @@ void main() {
         await tester.pump(const Duration(milliseconds: 350));
 
         expect(controller.roomPack?.ambientWhisper, 'after tool completion');
+        expect(find.text('after tool completion'), findsNothing);
+        final reloadedPeek = await tester.startGesture(peekOrigin);
+        await reloadedPeek.moveBy(const Offset(0.0, -30.0));
+        await tester.pump();
+        await reloadedPeek.moveBy(const Offset(0.0, -76.0));
+        await tester.pump();
         expect(find.text('after tool completion'), findsOneWidget);
+        await reloadedPeek.up();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 600));
         expect(
           tester.widget<Scaffold>(find.byType(Scaffold)).backgroundColor,
           const Color(0xFF141218),

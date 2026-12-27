@@ -55,3 +55,112 @@ final class _ChildCompletionTimelineItem extends _ChatTimelineItem {
 
   final PdaChildCompletionNotice notice;
 }
+
+/// Memoization key for `ChatScreen`'s timeline list so pure config-option
+/// updates (`PERMISSIONS`, `EFFORT`, `MODEL`) never re-run `_buildTimelineItems`
+/// or rebuild the Markdown `ListView` mid-animation.
+final class _TimelineSnapshotKey {
+  const _TimelineSnapshotKey({
+    required this.mirrorExists,
+    required this.allEntries,
+    required this.pendingApprovals,
+    required this.sideBranches,
+    required this.childCompletions,
+    required this.isRoomMode,
+    required this.showChainOfThought,
+    required this.roomStyle,
+    required this.surface,
+    required this.hasLoadMore,
+    required this.loadingMoreBefore,
+    required this.loadMoreError,
+    required this.isSubscribed,
+    required this.isLoadingEmpty,
+    required this.title,
+    required this.fallbackSpeakerLabel,
+    required this.replyBranchId,
+    required this.branchActionInFlight,
+    required this.topClearance,
+    required this.bottomClearance,
+    required this.workspaceStage,
+    required this.voiceStoreEpoch,
+  });
+
+  final bool mirrorExists;
+  final List<HubRemoteTranscriptEntry> allEntries;
+  final List<HubRemoteApprovalRequest> pendingApprovals;
+  final List<PdaSideBranch> sideBranches;
+  final List<PdaChildCompletionNotice> childCompletions;
+  final bool isRoomMode;
+  final bool showChainOfThought;
+  final RoomStyle roomStyle;
+  final PolyglotSurfaceTheme surface;
+  final bool hasLoadMore;
+  final bool loadingMoreBefore;
+  final String? loadMoreError;
+  final bool isSubscribed;
+  final bool isLoadingEmpty;
+  final String title;
+  final String? fallbackSpeakerLabel;
+  final String? replyBranchId;
+  final bool branchActionInFlight;
+  final double topClearance;
+  final double bottomClearance;
+  final SkyIslandsStageController? workspaceStage;
+  final int voiceStoreEpoch;
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is _TimelineSnapshotKey &&
+        mirrorExists == other.mirrorExists &&
+        identical(allEntries, other.allEntries) &&
+        identical(pendingApprovals, other.pendingApprovals) &&
+        identical(sideBranches, other.sideBranches) &&
+        identical(childCompletions, other.childCompletions) &&
+        isRoomMode == other.isRoomMode &&
+        showChainOfThought == other.showChainOfThought &&
+        roomStyle == other.roomStyle &&
+        surface == other.surface &&
+        hasLoadMore == other.hasLoadMore &&
+        loadingMoreBefore == other.loadingMoreBefore &&
+        loadMoreError == other.loadMoreError &&
+        isSubscribed == other.isSubscribed &&
+        isLoadingEmpty == other.isLoadingEmpty &&
+        title == other.title &&
+        fallbackSpeakerLabel == other.fallbackSpeakerLabel &&
+        replyBranchId == other.replyBranchId &&
+        branchActionInFlight == other.branchActionInFlight &&
+        topClearance == other.topClearance &&
+        bottomClearance == other.bottomClearance &&
+        identical(workspaceStage, other.workspaceStage) &&
+        voiceStoreEpoch == other.voiceStoreEpoch;
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    mirrorExists,
+    identityHashCode(allEntries),
+    identityHashCode(pendingApprovals),
+    identityHashCode(sideBranches),
+    identityHashCode(childCompletions),
+    isRoomMode,
+    showChainOfThought,
+    roomStyle,
+    surface,
+    hasLoadMore,
+    loadingMoreBefore,
+    loadMoreError,
+    isSubscribed,
+    isLoadingEmpty,
+    title,
+    fallbackSpeakerLabel,
+    replyBranchId,
+    branchActionInFlight,
+    topClearance,
+    Object.hash(
+      bottomClearance,
+      identityHashCode(workspaceStage),
+      voiceStoreEpoch,
+    ),
+  );
+}

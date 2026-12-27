@@ -634,10 +634,22 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
       header = header.copyWith(entryCount: effectiveTotal);
     }
 
+    var entriesChanged = entries.length != existing.entries.length;
+    if (!entriesChanged) {
+      for (var i = 0; i < entries.length; i++) {
+        if (!identical(entries[i], existing.entries[i])) {
+          entriesChanged = true;
+          break;
+        }
+      }
+    }
+
     _runtimeStates[key] = runtimeState;
     _mirrors[key] = existing.copyWith(
       header: header,
-      entries: List<HubRemoteTranscriptEntry>.unmodifiable(entries),
+      entries: entriesChanged
+          ? List<HubRemoteTranscriptEntry>.unmodifiable(entries)
+          : existing.entries,
       configOptions: configOptions,
       lastSeq: seq > existing.lastSeq ? seq : existing.lastSeq,
       totalEntryCount: effectiveTotal,
