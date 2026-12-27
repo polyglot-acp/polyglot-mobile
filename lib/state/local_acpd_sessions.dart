@@ -12,6 +12,9 @@ extension LocalAcpdSessions on LocalAcpdService {
     String? modelId,
     String? thoughtLevel,
     bool bypassPermissions = false,
+    String? parentSessionId,
+    String? parentNodeId,
+    bool notifyParentOnComplete = false,
   }) async {
     final effectiveWorkspace =
         (workspacePath != null && workspacePath.trim().isNotEmpty)
@@ -77,6 +80,11 @@ extension LocalAcpdSessions on LocalAcpdService {
         if (thoughtLevel != null && thoughtLevel.trim().isNotEmpty)
           'thoughtLevel': thoughtLevel.trim(),
         if (bypassPermissions) 'bypassPermissions': true,
+        if (parentSessionId != null && parentSessionId.trim().isNotEmpty)
+          'parentSessionId': parentSessionId.trim(),
+        if (parentNodeId != null && parentNodeId.trim().isNotEmpty)
+          'parentNodeId': parentNodeId.trim(),
+        if (notifyParentOnComplete) 'notifyParentOnComplete': true,
         if (seededConfigOptions.isNotEmpty)
           'configOptions': seededConfigOptions,
         'compactionPolicy': _resolveCompactionPolicy(
@@ -433,6 +441,9 @@ extension LocalAcpdSessions on LocalAcpdService {
     String? senderDeviceName,
     String dispatchMode = 'normal',
     bool forceInterrupt = false,
+    String? sourceNodeId,
+    String? sourceSessionId,
+    bool? notifyParentOnComplete,
   }) async {
     final trimmed = prompt.trim();
     if (trimmed.isEmpty && attachments.isEmpty) return;
@@ -450,6 +461,11 @@ extension LocalAcpdSessions on LocalAcpdService {
         if (forceInterrupt) 'forceInterrupt': true,
         if (senderDeviceName != null && senderDeviceName.trim().isNotEmpty)
           'senderDeviceName': senderDeviceName.trim(),
+        if (sourceNodeId != null && sourceNodeId.trim().isNotEmpty)
+          'sourceNodeId': sourceNodeId.trim(),
+        if (sourceSessionId != null && sourceSessionId.trim().isNotEmpty)
+          'sourceSessionId': sourceSessionId.trim(),
+        'notifyParentOnComplete': ?notifyParentOnComplete,
         if (mcpServers.isNotEmpty) 'mcpServers': mcpServers,
       },
     );

@@ -33,7 +33,7 @@ abstract final class LocalHubMessageType {
   static const String sessionBackgroundTaskCancel =
       'session.background_task.cancel';
   static const String orchestrationChildCompleted =
-      'orchestration.child_completed';
+      HubMessageType.orchestrationChildCompleted;
 }
 
 /// Outcome of the in-process `execve()` verification inside `files/runtime/`.

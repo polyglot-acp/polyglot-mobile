@@ -67,8 +67,25 @@ final class FakeMcpDelegate implements PdaMcpDelegate {
   setSessionConfigHandler;
   final Map<String, List<Map<String, Object?>>> _plans =
       <String, List<Map<String, Object?>>>{};
-  final List<({String sessionId, String prompt})> sentLocalPrompts =
-      <({String sessionId, String prompt})>[];
+  final List<
+    ({
+      String sessionId,
+      String prompt,
+      String? sourceNodeId,
+      String? sourceSessionId,
+      bool? notifyParentOnComplete,
+    })
+  >
+  sentLocalPrompts =
+      <
+        ({
+          String sessionId,
+          String prompt,
+          String? sourceNodeId,
+          String? sourceSessionId,
+          bool? notifyParentOnComplete,
+        })
+      >[];
   final List<({String nodeId, String sessionId, String prompt})>
   sentRemotePrompts =
       <({String nodeId, String sessionId, String prompt})>[];
@@ -82,6 +99,9 @@ final class FakeMcpDelegate implements PdaMcpDelegate {
       String? initialPrompt,
       String? reasoningEffort,
       bool bypassPermissions,
+      String? parentSessionId,
+      String? parentNodeId,
+      bool notifyParentOnComplete,
     })
   >
   createdSessions =
@@ -95,6 +115,9 @@ final class FakeMcpDelegate implements PdaMcpDelegate {
           String? initialPrompt,
           String? reasoningEffort,
           bool bypassPermissions,
+          String? parentSessionId,
+          String? parentNodeId,
+          bool notifyParentOnComplete,
         })
       >[];
   final List<({String nodeId, String toolName, Map<String, Object?> args})>
@@ -209,6 +232,9 @@ final class FakeMcpDelegate implements PdaMcpDelegate {
     String? initialPrompt,
     String? reasoningEffort,
     bool bypassPermissions = false,
+    String? parentSessionId,
+    String? parentNodeId,
+    bool notifyParentOnComplete = false,
   }) async {
     createdSessions.add((
       nodeId: nodeId,
@@ -219,6 +245,9 @@ final class FakeMcpDelegate implements PdaMcpDelegate {
       initialPrompt: initialPrompt,
       reasoningEffort: reasoningEffort,
       bypassPermissions: bypassPermissions,
+      parentSessionId: parentSessionId,
+      parentNodeId: parentNodeId,
+      notifyParentOnComplete: notifyParentOnComplete,
     ));
     return HubRemoteSession(
       id: 'sess_created_1',
@@ -253,8 +282,17 @@ final class FakeMcpDelegate implements PdaMcpDelegate {
   Future<void> sendLocalPrompt({
     required String sessionId,
     required String prompt,
+    String? sourceNodeId,
+    String? sourceSessionId,
+    bool? notifyParentOnComplete,
   }) async {
-    sentLocalPrompts.add((sessionId: sessionId, prompt: prompt));
+    sentLocalPrompts.add((
+      sessionId: sessionId,
+      prompt: prompt,
+      sourceNodeId: sourceNodeId,
+      sourceSessionId: sourceSessionId,
+      notifyParentOnComplete: notifyParentOnComplete,
+    ));
   }
 
   @override

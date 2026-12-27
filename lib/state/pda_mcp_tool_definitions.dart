@@ -213,7 +213,7 @@ const List<Map<String, Object?>> _baseAppToolDefinitions =
       <String, Object?>{
         'name': 'polyglot_create_session',
         'description':
-            'Create a new Polyglot session on this phone or on a remote desktop node (via nodeId). Optionally pass initialPrompt (and optional reasoningEffort) to create and dispatch the first prompt atomically in one call.',
+            'Create a new Polyglot session on this phone or on a remote desktop node (via nodeId). Optionally pass initialPrompt (and optional reasoningEffort) to create and dispatch the first prompt atomically in one call. Delegated turns automatically wake the parent session via orchestration.child_completed upon completion; do not poll with timers.',
         'annotations': <String, Object?>{
           'readOnlyHint': false,
           'destructiveHint': false,
@@ -238,6 +238,11 @@ const List<Map<String, Object?>> _baseAppToolDefinitions =
                   'Optional initial reasoning / thought-level effort (e.g. "low", "medium", "high", "xhigh") to apply before dispatching initialPrompt.',
             },
             'bypassPermissions': <String, Object?>{'type': 'boolean'},
+            'notifyParentOnComplete': <String, Object?>{
+              'type': 'boolean',
+              'description':
+                  'Automatically wake the calling parent session via orchestration.child_completed when the delegated turn finishes (defaults to true when initialPrompt is dispatched by a parent session).',
+            },
             'select': <String, Object?>{'type': 'boolean'},
             'createFolderIfMissing': <String, Object?>{'type': 'boolean'},
           },
@@ -396,7 +401,7 @@ const List<Map<String, Object?>> _baseAppToolDefinitions =
       <String, Object?>{
         'name': 'polyglot_send_to_session',
         'description':
-            'Send a prompt to another local or remote Polyglot session (or create a new sibling session and dispatch to it).',
+            'Send a prompt to another local or remote Polyglot session (or create a new sibling session and dispatch to it). Delegated turns automatically wake the parent session via orchestration.child_completed upon completion; do not poll with timers.',
         'annotations': <String, Object?>{
           'readOnlyHint': false,
           'destructiveHint': false,
@@ -424,6 +429,11 @@ const List<Map<String, Object?>> _baseAppToolDefinitions =
               'type': 'boolean',
               'description':
                   'Wait for target turn completion and return the reply (default false).',
+            },
+            'notifyParentOnComplete': <String, Object?>{
+              'type': 'boolean',
+              'description':
+                  'Automatically wake the calling parent session via orchestration.child_completed when the delegated turn finishes (defaults to true when waitForTurn is false).',
             },
             'timeoutSec': <String, Object?>{
               'type': 'integer',

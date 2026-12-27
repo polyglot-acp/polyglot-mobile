@@ -89,6 +89,9 @@ abstract interface class PdaMcpDelegate {
     String? initialPrompt,
     String? reasoningEffort,
     bool bypassPermissions = false,
+    String? parentSessionId,
+    String? parentNodeId,
+    bool notifyParentOnComplete = false,
   });
 
   Future<void> deleteLocalSession(String sessionId);
@@ -109,6 +112,9 @@ abstract interface class PdaMcpDelegate {
   Future<void> sendLocalPrompt({
     required String sessionId,
     required String prompt,
+    String? sourceNodeId,
+    String? sourceSessionId,
+    bool? notifyParentOnComplete,
   });
 
   Future<void> sendRemotePrompt({
@@ -211,6 +217,7 @@ final class PdaMcpServer {
   Future<PdaMcpToolResult?> executeRemoteMcpTool({
     required String toolName,
     required Map<String, Object?> args,
+    String? callerNodeId,
     String? callerSessionId,
   }) async {
     final clean = toolName.trim();
@@ -238,6 +245,7 @@ final class PdaMcpServer {
     return _executeAppTool(
       toolName: clean,
       args: args,
+      callerNodeId: callerNodeId,
       callerSessionId: callerSessionId,
       allowRemoteRouting: false,
     );

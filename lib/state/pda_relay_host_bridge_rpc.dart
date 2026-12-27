@@ -24,6 +24,30 @@ extension _PdaRelayHostBridgeRpc on PdaRelayHostBridge {
       final initialPrompt = (env.payload['initialPrompt'] as String?)?.trim();
       final senderDeviceName =
           (env.payload['senderDeviceName'] as String?)?.trim();
+      final parentSessionId =
+          (env.payload['parentSessionId'] as String?)?.trim();
+      final rawParentNodeId = (env.payload['parentNodeId'] as String?)?.trim();
+      final effectiveParentNodeId =
+          (rawParentNodeId != null &&
+              rawParentNodeId.isNotEmpty &&
+              !HubChildCompletionRouting.isLocalNodeRef(
+                rawParentNodeId,
+                localNodeId: getLocalNodeId(),
+              ))
+          ? rawParentNodeId
+          : null;
+      final explicitNotify = env.payload['notifyParentOnComplete'] is bool
+          ? env.payload['notifyParentOnComplete']! as bool
+          : null;
+      final effectiveParentSessionId =
+          parentSessionId != null && parentSessionId.isNotEmpty
+          ? parentSessionId
+          : null;
+      final notifyParentOnComplete =
+          explicitNotify ??
+          (initialPrompt != null &&
+              initialPrompt.isNotEmpty &&
+              effectiveParentSessionId != null);
       final modeId = (env.payload['modeId'] as String?)?.trim();
       final bypassPermissions =
           env.payload['bypassPermissions'] == true ||
@@ -40,6 +64,9 @@ extension _PdaRelayHostBridgeRpc on PdaRelayHostBridge {
         modelId: modelId != null && modelId.isNotEmpty ? modelId : null,
         thoughtLevel: effectiveThoughtLevel,
         bypassPermissions: bypassPermissions,
+        parentSessionId: effectiveParentSessionId,
+        parentNodeId: effectiveParentNodeId,
+        notifyParentOnComplete: notifyParentOnComplete,
       );
 
       _relayedSessions.add(created.id);
@@ -52,6 +79,9 @@ extension _PdaRelayHostBridgeRpc on PdaRelayHostBridge {
               (senderDeviceName != null && senderDeviceName.isNotEmpty)
               ? senderDeviceName
               : null,
+          sourceNodeId: effectiveParentNodeId,
+          sourceSessionId: effectiveParentSessionId,
+          notifyParentOnComplete: notifyParentOnComplete ? true : null,
         );
         dispatched = true;
       }
@@ -479,12 +509,23 @@ extension _PdaRelayHostBridgeRpc on PdaRelayHostBridge {
         ? rawArgs.map((k, v) => MapEntry(k.toString(), v))
         : const <String, Object?>{};
     final callerSessionId = (env.payload['callerSessionId'] as String?)?.trim();
+    final rawCallerNodeId = (env.payload['callerNodeId'] as String?)?.trim();
+    final effectiveCallerNodeId =
+        (rawCallerNodeId != null &&
+            rawCallerNodeId.isNotEmpty &&
+            !HubChildCompletionRouting.isLocalNodeRef(
+              rawCallerNodeId,
+              localNodeId: getLocalNodeId(),
+            ))
+        ? rawCallerNodeId
+        : null;
 
     final sw = Stopwatch()..start();
     try {
       final resp = await getMcpServer().executeRemoteMcpTool(
         toolName: toolName,
         args: args,
+        callerNodeId: effectiveCallerNodeId,
         callerSessionId: callerSessionId != null && callerSessionId.isNotEmpty
             ? callerSessionId
             : null,

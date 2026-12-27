@@ -309,7 +309,8 @@ void main() {
         isTrue,
       );
       expect(harness.sent, hasLength(1));
-      expect(harness.sent.single.type, LocalHubMessageType.orchestrationChildCompleted);
+      expect(harness.sent.single.type, HubMessageType.orchestrationChildCompleted);
+      expect(harness.sent.single.payload['parentNodeId'], kLocalPhoneNodeId);
       expect(harness.sent.single.payload['childSessionId'], 'c-remote-2');
     });
 

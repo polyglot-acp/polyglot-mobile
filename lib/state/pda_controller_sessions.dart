@@ -57,6 +57,9 @@ extension PdaControllerSessions on PdaController {
     String? initialPrompt,
     String? reasoningEffort,
     bool bypassPermissions = false,
+    String? parentSessionId,
+    String? parentNodeId,
+    bool notifyParentOnComplete = false,
   }) async {
     final cleanInitialPrompt = initialPrompt?.trim();
     final hasInitialPrompt =
@@ -78,6 +81,9 @@ extension PdaControllerSessions on PdaController {
         modelId: modelId,
         thoughtLevel: effectiveThoughtLevel,
         bypassPermissions: bypassPermissions,
+        parentSessionId: parentSessionId,
+        parentNodeId: parentNodeId,
+        notifyParentOnComplete: notifyParentOnComplete,
       );
       subscribeSession(nodeId, created.id);
       if (hasInitialPrompt) {
@@ -85,6 +91,9 @@ extension PdaControllerSessions on PdaController {
           sessionId: created.id,
           prompt: cleanInitialPrompt,
           senderDeviceName: _settings.deviceName,
+          sourceNodeId: parentNodeId,
+          sourceSessionId: parentSessionId,
+          notifyParentOnComplete: notifyParentOnComplete ? true : null,
         );
         _syncKeepAliveWorkload();
       }
@@ -105,6 +114,9 @@ extension PdaControllerSessions on PdaController {
           (cleanReasoningEffort != null && cleanReasoningEffort.isNotEmpty)
           ? cleanReasoningEffort
           : null,
+      parentSessionId: parentSessionId,
+      parentNodeId: parentNodeId,
+      notifyParentOnComplete: notifyParentOnComplete,
     );
     final created = result.session;
     subscribeSession(nodeId, created.id);

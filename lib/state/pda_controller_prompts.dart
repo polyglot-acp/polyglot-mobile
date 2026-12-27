@@ -300,6 +300,9 @@ extension PdaControllerPrompts on PdaController {
     List<Map<String, Object?>> attachments = const <Map<String, Object?>>[],
     String dispatchMode = 'normal',
     bool forceInterrupt = false,
+    String? sourceNodeId,
+    String? sourceSessionId,
+    bool? notifyParentOnComplete,
   }) async {
     final trimmed = rawInput.trim();
     if (trimmed.isEmpty && attachments.isEmpty) return;
@@ -366,6 +369,9 @@ extension PdaControllerPrompts on PdaController {
         senderDeviceName: _settings.deviceName,
         dispatchMode: dispatchMode,
         forceInterrupt: forceInterrupt,
+        sourceNodeId: sourceNodeId,
+        sourceSessionId: sourceSessionId,
+        notifyParentOnComplete: notifyParentOnComplete,
       );
       _syncKeepAliveWorkload();
       return;

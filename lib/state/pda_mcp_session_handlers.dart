@@ -167,7 +167,11 @@ extension _PdaMcpSessionHandlers on PdaMcpServer {
     }
   }
 
-  Future<PdaMcpToolResult> _createLocalSession(Map<String, Object?> args) async {
+  Future<PdaMcpToolResult> _createLocalSession(
+    Map<String, Object?> args, {
+    String? callerNodeId,
+    String? callerSessionId,
+  }) async {
     final parsed = _parseCreateSessionOptionalArgs(args);
     if (parsed.error != null) return parsed.error!;
 
@@ -188,6 +192,14 @@ extension _PdaMcpSessionHandlers on PdaMcpServer {
         }
       }
     }
+    final notifyParent =
+        HubChildCompletionRouting.resolveDelegatedNotifyParentOnComplete(
+          explicitValue: args['notifyParentOnComplete'] is bool
+              ? args['notifyParentOnComplete']! as bool
+              : null,
+          callerSessionId: callerSessionId,
+          waitForTurn: parsed.initialPrompt == null,
+        );
     try {
       final created = await delegate.createSession(
         nodeId: kLocalPhoneNodeId,
@@ -199,6 +211,9 @@ extension _PdaMcpSessionHandlers on PdaMcpServer {
         title: args['title'] is String ? args['title']! as String : null,
         reasoningEffort: parsed.reasoningEffort,
         bypassPermissions: args['bypassPermissions'] == true,
+        parentSessionId: callerSessionId,
+        parentNodeId: callerNodeId,
+        notifyParentOnComplete: notifyParent,
       );
       if (parsed.reasoningEffort != null) {
         await _applyInitialReasoningEffortBestEffort(
@@ -212,6 +227,9 @@ extension _PdaMcpSessionHandlers on PdaMcpServer {
         await delegate.sendLocalPrompt(
           sessionId: created.id,
           prompt: parsed.initialPrompt!,
+          sourceNodeId: callerNodeId,
+          sourceSessionId: callerSessionId,
+          notifyParentOnComplete: notifyParent ? true : null,
         );
         dispatched = true;
       }
@@ -683,6 +701,7 @@ extension _PdaMcpSessionHandlers on PdaMcpServer {
 
   Future<PdaMcpToolResult> _sendToLocalSession(
     Map<String, Object?> args, {
+    String? callerNodeId,
     String? callerSessionId,
   }) async {
     final rawPrompt = args['prompt'] ?? args['message'] ?? args['text'];
@@ -704,6 +723,16 @@ extension _PdaMcpSessionHandlers on PdaMcpServer {
       );
     }
 
+    final waitForTurn = args['waitForTurn'] == true;
+    final notifyParent =
+        HubChildCompletionRouting.resolveDelegatedNotifyParentOnComplete(
+          explicitValue: args['notifyParentOnComplete'] is bool
+              ? args['notifyParentOnComplete']! as bool
+              : null,
+          callerSessionId: callerSessionId,
+          waitForTurn: waitForTurn,
+        );
+
     var createdNew = false;
     if (targetSessionId == null) {
       final rawWs = args['workspacePath'] ?? args['folderPath'];
@@ -716,6 +745,9 @@ extension _PdaMcpSessionHandlers on PdaMcpServer {
               : null,
           workspacePath: rawWs is String ? rawWs : null,
           title: args['title'] is String ? args['title']! as String : null,
+          parentSessionId: callerSessionId,
+          parentNodeId: callerNodeId,
+          notifyParentOnComplete: notifyParent,
         );
         targetSessionId = created.id;
         createdNew = true;
@@ -736,6 +768,9 @@ extension _PdaMcpSessionHandlers on PdaMcpServer {
       await delegate.sendLocalPrompt(
         sessionId: targetSessionId,
         prompt: prompt,
+        sourceNodeId: callerNodeId,
+        sourceSessionId: callerSessionId,
+        notifyParentOnComplete: notifyParent ? true : null,
       );
     } catch (err) {
       return PdaMcpToolResult.error(
@@ -744,7 +779,6 @@ extension _PdaMcpSessionHandlers on PdaMcpServer {
       );
     }
 
-    final waitForTurn = args['waitForTurn'] == true;
     String? reply;
     if (waitForTurn) {
       final timeoutSec = (args['timeoutSec'] is num

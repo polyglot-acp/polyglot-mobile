@@ -81,6 +81,9 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
     String? initialPrompt,
     String? reasoningEffort,
     bool bypassPermissions = false,
+    String? parentSessionId,
+    String? parentNodeId,
+    bool notifyParentOnComplete = false,
   }) => _controller.createRemoteSession(
     nodeId: nodeId,
     agentId: agentId,
@@ -90,6 +93,9 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
     initialPrompt: initialPrompt,
     reasoningEffort: reasoningEffort,
     bypassPermissions: bypassPermissions,
+    parentSessionId: parentSessionId,
+    parentNodeId: parentNodeId,
+    notifyParentOnComplete: notifyParentOnComplete,
   );
 
   @override
@@ -127,10 +133,16 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
   Future<void> sendLocalPrompt({
     required String sessionId,
     required String prompt,
+    String? sourceNodeId,
+    String? sourceSessionId,
+    bool? notifyParentOnComplete,
   }) => _controller.sendMessage(
     nodeId: kLocalPhoneNodeId,
     sessionId: sessionId,
     rawInput: prompt,
+    sourceNodeId: sourceNodeId,
+    sourceSessionId: sourceSessionId,
+    notifyParentOnComplete: notifyParentOnComplete,
   );
 
   @override
@@ -232,9 +244,14 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
         'Not connected to Relay Hub.',
       );
     }
+    final pairedDeviceId = _controller._settings.deviceId.trim();
+    final effectiveCallerNodeId = pairedDeviceId.isNotEmpty
+        ? pairedDeviceId
+        : kLocalPhoneNodeId;
     final nextChain = <String>[
       ...delegationChain,
-      if (!delegationChain.contains(kLocalPhoneNodeId)) kLocalPhoneNodeId,
+      if (!delegationChain.contains(effectiveCallerNodeId))
+        effectiveCallerNodeId,
     ];
     final waitForTurn =
         toolName == 'polyglot_send_to_session' && args['waitForTurn'] == true;
@@ -252,7 +269,7 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
         'nodeId': nodeId,
         'toolName': toolName,
         'args': args,
-        'callerNodeId': kLocalPhoneNodeId,
+        'callerNodeId': effectiveCallerNodeId,
         if (callerSessionId != null && callerSessionId.isNotEmpty)
           'callerSessionId': callerSessionId,
         if (nextChain.isNotEmpty) 'delegationChain': nextChain,

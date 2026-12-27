@@ -549,7 +549,7 @@ final class PdaController extends ChangeNotifier {
       return;
     }
     final isChildCompleted =
-        env.type == LocalHubMessageType.orchestrationChildCompleted;
+        env.type == HubMessageType.orchestrationChildCompleted;
     if (_relayHostBridge.handleIncomingEnvelope(env)) {
       if (isChildCompleted) {
         _handleEnvelope(env);
@@ -623,7 +623,7 @@ final class PdaController extends ChangeNotifier {
         _mirrors.handleApprovalResolved(env);
       case HubMessageType.sessionBranchDisposed:
         _mirrors.handleBranchDisposed(env);
-      case LocalHubMessageType.orchestrationChildCompleted:
+      case HubMessageType.orchestrationChildCompleted:
         _mirrors.handleChildCompleted(
           env,
           localDeviceNodeId: _settings.deviceId.trim(),

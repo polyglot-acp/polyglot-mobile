@@ -132,6 +132,7 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
   Future<PdaMcpToolResult?> _executeAppTool({
     required String toolName,
     required Map<String, Object?> args,
+    String? callerNodeId,
     String? callerSessionId,
     bool allowRemoteRouting = true,
   }) async {
@@ -217,7 +218,11 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
       case 'polyglot_list_sessions':
         return _listLocalSessions(args);
       case 'polyglot_create_session':
-        return _createLocalSession(args);
+        return _createLocalSession(
+          args,
+          callerNodeId: callerNodeId,
+          callerSessionId: callerSessionId,
+        );
       case 'polyglot_update_session':
         return _updateLocalSession(args);
       case 'polyglot_delete_session':
@@ -229,7 +234,11 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
       case 'polyglot_read_session_diffs':
         return _readLocalSessionDiffs(args);
       case 'polyglot_send_to_session':
-        return _sendToLocalSession(args, callerSessionId: callerSessionId);
+        return _sendToLocalSession(
+          args,
+          callerNodeId: callerNodeId,
+          callerSessionId: callerSessionId,
+        );
       case 'polyglot_set_reasoning_effort':
         return _handleReasoningEffort(
           args,
