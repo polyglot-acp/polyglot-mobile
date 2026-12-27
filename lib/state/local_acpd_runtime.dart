@@ -435,18 +435,19 @@ extension LocalAcpdRuntime on LocalAcpdService {
             rawSession.map((k, v) => MapEntry(k.toString(), v)),
             fallbackNodeId: kLocalPhoneNodeId,
           );
-          header = rec.hasAuthoritativeTimestamp
-              ? withAuthoritativeUpdatedAt(parsed, rec.sortTimestamp())
-              : parsed;
+          header = reconcileLocalSessionHeader(parsed, rec);
         } else {
           header = HubRemoteSession(
             id: rec.sessionId,
             nodeId: kLocalPhoneNodeId,
-            title: rec.title.trim().isNotEmpty ? rec.title.trim() : 'Session',
+            title: rec.effectiveTitle.trim().isNotEmpty
+                ? rec.effectiveTitle.trim()
+                : 'Session',
             agentId: rec.agentId,
             status: 'idle',
             workspacePath: rec.workspacePath,
             projectId: rec.projectId,
+            pinned: rec.pinned,
             entryCount: rec.entries.length,
             updatedAt: rec.sortTimestamp(),
           );
@@ -687,6 +688,7 @@ extension LocalAcpdRuntime on LocalAcpdService {
           currentNode: _localNode!,
           envelope: env,
           pendingApprovalsBySession: _pendingApprovalsBySession,
+          storeRecord: storeRec,
           storeEntryCount: storeRec?.entries.length,
           storeUpdatedAt: storeRec != null && storeRec.hasAuthoritativeTimestamp
               ? storeRec.sortTimestamp()

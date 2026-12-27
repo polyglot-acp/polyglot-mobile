@@ -80,6 +80,59 @@ final class LocalSessionRecord {
     cachedLatestPreview = extractLatestSessionPreviewFromMaps(entries);
   }
 
+  /// Authoritative user-explicit title override when non-empty.
+  String? get authoritativeCustomTitle {
+    final trimmed = customTitle?.trim();
+    return (trimmed != null && trimmed.isNotEmpty) ? trimmed : null;
+  }
+
+  /// Display title reconciled against [customTitle] precedence.
+  String get effectiveTitle => authoritativeCustomTitle ?? title;
+
+  /// Applies non-authoritative `node.inventory` session header updates while
+  /// preserving persisted user-owned fields (`customTitle`, `pinned`,
+  /// `createdAt`, and non-empty `updatedAt`). Returns `true` if mutated.
+  bool applyInventoryHeader(Map<String, Object?> map) {
+    var changed = false;
+    final nextTitle = (map['title'] as String?)?.trim();
+    if (nextTitle != null &&
+        nextTitle.isNotEmpty &&
+        nextTitle != title &&
+        authoritativeCustomTitle == null) {
+      title = nextTitle;
+      changed = true;
+    }
+    final nextAgentId = (map['agentId'] as String?)?.trim();
+    if (nextAgentId != null && nextAgentId.isNotEmpty && nextAgentId != agentId) {
+      agentId = nextAgentId;
+      changed = true;
+    }
+    final ws = (map['workspacePath'] as String?)?.trim();
+    if (ws != null && ws.isNotEmpty && ws != workspacePath) {
+      workspacePath = ws;
+      changed = true;
+    }
+    final nextProjectId = (map['projectId'] as String?)?.trim();
+    if (nextProjectId != null &&
+        nextProjectId.isNotEmpty &&
+        nextProjectId != projectId) {
+      projectId = nextProjectId;
+      changed = true;
+    }
+    if (map['currentModeId'] == 'bypass-permissions' && !bypassPermissions) {
+      bypassPermissions = true;
+      changed = true;
+    }
+    final incomingUpdatedAt = (map['updatedAt'] as String?)?.trim();
+    if ((updatedAt == null || updatedAt!.trim().isEmpty) &&
+        incomingUpdatedAt != null &&
+        incomingUpdatedAt.isNotEmpty) {
+      updatedAt = incomingUpdatedAt;
+      changed = true;
+    }
+    return changed;
+  }
+
   /// True when either [updatedAt] or [createdAt] holds a valid ISO-8601 timestamp.
   bool get hasAuthoritativeTimestamp {
     final raw = (updatedAt != null && updatedAt!.trim().isNotEmpty)

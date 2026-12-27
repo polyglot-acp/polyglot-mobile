@@ -213,7 +213,8 @@ final class LocalSessionStore {
     final nowIso = DateTime.now().toUtc().toIso8601String();
     final existing = _records[session.id];
     if (existing != null) {
-      if (session.title.trim().isNotEmpty) {
+      if (session.title.trim().isNotEmpty &&
+          existing.authoritativeCustomTitle == null) {
         existing.title = session.title.trim();
       }
       if (session.agentId.trim().isNotEmpty) {
@@ -374,17 +375,26 @@ final class LocalSessionStore {
     final nowIso = DateTime.now().toUtc().toIso8601String();
     final agentId =
         (header['agentId'] as String?)?.trim() ?? existing?.agentId ?? '';
-    final title = (header['title'] as String?) ?? existing?.title ?? '';
-    final customTitle =
-        (header['customTitle'] as String?) ?? existing?.customTitle;
+    final existingCustomTitle = existing?.authoritativeCustomTitle;
+    final title = existingCustomTitle != null
+        ? (existing!.title.trim().isNotEmpty
+              ? existing.title
+              : existingCustomTitle)
+        : ((header['title'] as String?) ?? existing?.title ?? '');
+    final customTitle = existingCustomTitle ??
+        (header['customTitle'] as String?) ??
+        existing?.customTitle;
     final workspacePath =
         (header['workspacePath'] as String?) ?? existing?.workspacePath ?? '';
     final projectId = (header['projectId'] as String?) ?? existing?.projectId;
-    final pinned = header.containsKey('pinned')
-        ? header['pinned'] == true
-        : (existing?.pinned ?? false);
+    final pinned = existing != null
+        ? existing.pinned
+        : (header.containsKey('pinned') ? header['pinned'] == true : false);
+    final existingCreatedAt = existing?.createdAt?.trim();
     final createdAt =
-        (header['createdAt'] as String?) ?? existing?.createdAt ?? nowIso;
+        (existingCreatedAt != null && existingCreatedAt.isNotEmpty)
+        ? existingCreatedAt
+        : ((header['createdAt'] as String?) ?? nowIso);
     final seq = payload['seq'] is num
         ? (payload['seq']! as num).toInt()
         : (existing?.seq ?? 0);
@@ -794,7 +804,9 @@ final class LocalSessionStore {
           }
         case 'title_update':
           final nextTitle = (op['title'] as String?)?.trim();
-          if (nextTitle != null && nextTitle.isNotEmpty) {
+          if (nextTitle != null &&
+              nextTitle.isNotEmpty &&
+              rec.authoritativeCustomTitle == null) {
             rec.title = nextTitle;
             changed = true;
             flushImmediately = true;
@@ -802,24 +814,29 @@ final class LocalSessionStore {
         case 'status_update':
           final nextStatus = op['status'] as String?;
           final nextTitle = (op['title'] as String?)?.trim();
-          if (nextTitle != null && nextTitle.isNotEmpty) {
+          if (nextTitle != null &&
+              nextTitle.isNotEmpty &&
+              rec.authoritativeCustomTitle == null) {
             rec.title = nextTitle;
             changed = true;
           }
           if (isTerminalSessionStatus(nextStatus)) {
             final failed =
                 nextStatus != null && nextStatus.trim().toLowerCase() != 'idle';
-            settleOpenRawTranscriptEntries(
+            final settled = settleOpenRawTranscriptEntries(
               rec.entries,
               mode: failed ? EntrySettleMode.failed : EntrySettleMode.completed,
               nowIso: nowIso,
             );
+            var usageSettled = false;
             if (isUsageCompactionInProgress(rec.usage)) {
               rec.usage = settleUsageForTerminalState(rec.usage);
+              usageSettled = true;
             }
-            changed = true;
-            bumpUpdatedAt = true;
-            flushImmediately = true;
+            if (settled || usageSettled) {
+              changed = true;
+              flushImmediately = true;
+            }
           }
         case 'queue_replace':
           rec.queuedPrompts = _copyMapList(op['queuedPrompts']);
@@ -830,7 +847,6 @@ final class LocalSessionStore {
               ? reason
               : null;
           changed = true;
-          bumpUpdatedAt = true;
           flushImmediately = true;
         case 'affinities_replace':
           if (op['providerAffinities'] is Map) {
@@ -869,46 +885,7 @@ final class LocalSessionStore {
       final id = (map['id'] as String?)?.trim() ?? '';
       if (id.isEmpty) continue;
       final rec = _records[id];
-      if (rec == null) continue;
-      var changed = false;
-      final title = (map['title'] as String?)?.trim();
-      if (title != null && title.isNotEmpty && title != rec.title) {
-        rec.title = title;
-        changed = true;
-      }
-      final agentId = (map['agentId'] as String?)?.trim();
-      if (agentId != null && agentId.isNotEmpty && agentId != rec.agentId) {
-        rec.agentId = agentId;
-        changed = true;
-      }
-      final ws = (map['workspacePath'] as String?)?.trim();
-      if (ws != null && ws.isNotEmpty && ws != rec.workspacePath) {
-        rec.workspacePath = ws;
-        changed = true;
-      }
-      final projectId = (map['projectId'] as String?)?.trim();
-      if (projectId != null &&
-          projectId.isNotEmpty &&
-          projectId != rec.projectId) {
-        rec.projectId = projectId;
-        changed = true;
-      }
-      if (map['currentModeId'] == 'bypass-permissions' &&
-          !rec.bypassPermissions) {
-        rec.bypassPermissions = true;
-        changed = true;
-      }
-      // LocalSessionStore is authoritative for persisted session `updatedAt`.
-      // Only backfill from `node.inventory` when missing to prevent stateless
-      // engine hydrate/update broadcasts from clobbering historical timestamps.
-      final updatedAt = (map['updatedAt'] as String?)?.trim();
-      if ((rec.updatedAt == null || rec.updatedAt!.trim().isEmpty) &&
-          updatedAt != null &&
-          updatedAt.isNotEmpty) {
-        rec.updatedAt = updatedAt;
-        changed = true;
-      }
-      if (changed) {
+      if (rec != null && rec.applyInventoryHeader(map)) {
         _markDirtyAndFlush(id, immediate: false);
       }
     }

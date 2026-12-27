@@ -11,21 +11,32 @@ HubRemoteSession withAuthoritativeUpdatedAt(
   DateTime updatedAt,
 ) => _rebuildSession(session, updatedAt: updatedAt);
 
+/// Reconciles an incoming engine session header against persisted store-owned
+/// fields (`updatedAt`, `pinned`, and `customTitle` override).
+HubRemoteSession reconcileLocalSessionHeader(
+  HubRemoteSession session,
+  LocalSessionRecord? record,
+) {
+  if (record == null) return session;
+  return _rebuildSession(
+    session,
+    title: record.authoritativeCustomTitle ?? session.title,
+    pinned: record.pinned,
+    updatedAt: record.hasAuthoritativeTimestamp
+        ? record.sortTimestamp()
+        : session.updatedAt,
+  );
+}
+
 /// Reconciles an incoming `node.inventory` snapshot against persisted
-/// [LocalSessionRecord] timestamps and returns sessions sorted newest-first
-/// with a deterministic ID tie-breaker.
+/// [LocalSessionRecord] ownership (`updatedAt`, `pinned`, `customTitle`) and
+/// returns sessions sorted newest-first with a deterministic ID tie-breaker.
 HubNodeInfo reconcileLocalNodeInventory(
   HubNodeInfo incoming,
   Map<String, LocalSessionRecord> records,
 ) {
   final reconciled = incoming.sessions
-      .map((s) {
-        final rec = records[s.id];
-        if (rec != null && rec.hasAuthoritativeTimestamp) {
-          return _rebuildSession(s, updatedAt: rec.sortTimestamp());
-        }
-        return s;
-      })
+      .map((s) => reconcileLocalSessionHeader(s, records[s.id]))
       .toList();
   DateTime ts(HubRemoteSession s) =>
       s.updatedAt?.toUtc() ?? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
@@ -50,6 +61,7 @@ HubNodeInfo? projectLocalSessionEnvelope({
   required HubNodeInfo currentNode,
   required HubEnvelope envelope,
   required Map<String, Map<String, String>> pendingApprovalsBySession,
+  LocalSessionRecord? storeRecord,
   int? storeEntryCount,
   DateTime? storeUpdatedAt,
   required String localNodeId,
@@ -58,6 +70,14 @@ HubNodeInfo? projectLocalSessionEnvelope({
   final sessionId = (payload['sessionId'] as String?)?.trim() ?? '';
   if (sessionId.isEmpty) return null;
 
+  final effectiveStoreEntryCount =
+      storeEntryCount ?? storeRecord?.entries.length;
+  final effectiveStoreUpdatedAt =
+      storeUpdatedAt ??
+      (storeRecord != null && storeRecord.hasAuthoritativeTimestamp
+          ? storeRecord.sortTimestamp()
+          : null);
+
   switch (envelope.type) {
     case HubMessageType.sessionSnapshot:
       return _projectSnapshot(
@@ -65,8 +85,9 @@ HubNodeInfo? projectLocalSessionEnvelope({
         envelope: envelope,
         sessionId: sessionId,
         pendingApprovalsBySession: pendingApprovalsBySession,
-        storeEntryCount: storeEntryCount,
-        storeUpdatedAt: storeUpdatedAt,
+        storeRecord: storeRecord,
+        storeEntryCount: effectiveStoreEntryCount,
+        storeUpdatedAt: effectiveStoreUpdatedAt,
         localNodeId: localNodeId,
       );
     case HubMessageType.sessionDelta:
@@ -75,7 +96,9 @@ HubNodeInfo? projectLocalSessionEnvelope({
         envelope: envelope,
         sessionId: sessionId,
         pendingApprovalsBySession: pendingApprovalsBySession,
-        storeEntryCount: storeEntryCount,
+        storeRecord: storeRecord,
+        storeEntryCount: effectiveStoreEntryCount,
+        storeUpdatedAt: effectiveStoreUpdatedAt,
       );
     case HubMessageType.approvalRequested:
       return _projectApprovalRequested(
@@ -101,6 +124,7 @@ HubNodeInfo? _projectSnapshot({
   required HubEnvelope envelope,
   required String sessionId,
   required Map<String, Map<String, String>> pendingApprovalsBySession,
+  required LocalSessionRecord? storeRecord,
   required int? storeEntryCount,
   required DateTime? storeUpdatedAt,
   required String localNodeId,
@@ -145,6 +169,11 @@ HubNodeInfo? _projectSnapshot({
 
   final trackedApprovals = pendingApprovalsBySession[sessionId];
   final hasApprovalsFromPayload = payload['pendingApprovals'] is List;
+  final payloadActiveBranchCount = header?['activeBranchCount'] is num
+      ? (header!['activeBranchCount']! as num).toInt()
+      : (payload.containsKey('sideBranches')
+            ? _countActiveSideBranches(payload['sideBranches'])
+            : null);
 
   if (existing == null) {
     if (header == null) return null;
@@ -162,12 +191,15 @@ HubNodeInfo? _projectSnapshot({
               _hasApprovalKind(trackedApprovals, isQuestion: true));
     final inserted = _rebuildSession(
       parsed,
+      title: storeRecord?.authoritativeCustomTitle ?? parsed.title,
+      pinned: storeRecord?.pinned ?? parsed.pinned,
       entryCount: computedEntryCount,
       currentModelId: _nonEmpty(parsed.currentModelId) ?? configModel.id,
       currentModelLabel:
           _nonEmpty(parsed.currentModelLabel) ?? configModel.label,
       hasPendingPermission: hasPerm,
       hasPendingQuestion: hasQuest,
+      activeBranchCount: payloadActiveBranchCount ?? parsed.activeBranchCount,
       updatedAt:
           storeUpdatedAt ?? parsed.updatedAt ?? _parseEnvelopeTimestamp(envelope),
     );
@@ -188,7 +220,9 @@ HubNodeInfo? _projectSnapshot({
   final headerModelLabel = _nonEmpty(header?['currentModelLabel'] as String?);
   final headerUpdatedAt = _parseDateTime(header?['updatedAt']);
 
-  final nextTitle = headerTitle ?? existing.title;
+  final nextTitle =
+      storeRecord?.authoritativeCustomTitle ?? headerTitle ?? existing.title;
+  final nextPinned = storeRecord?.pinned ?? existing.pinned;
   final nextStatus = headerStatus ?? existing.status;
   final nextModelId = headerModelId ?? configModel.id ?? existing.currentModelId;
   final nextModelLabel =
@@ -203,15 +237,19 @@ HubNodeInfo? _projectSnapshot({
       : (header?['hasPendingQuestion'] is bool
             ? header!['hasPendingQuestion']! as bool
             : existing.hasPendingQuestion);
+  final nextActiveBranchCount =
+      payloadActiveBranchCount ?? existing.activeBranchCount;
 
   final metadataChanged =
       nextTitle != existing.title ||
+      nextPinned != existing.pinned ||
       nextStatus != existing.status ||
       computedEntryCount != existing.entryCount ||
       nextModelId != existing.currentModelId ||
       nextModelLabel != existing.currentModelLabel ||
       nextHasPerm != existing.hasPendingPermission ||
-      nextHasQuest != existing.hasPendingQuestion;
+      nextHasQuest != existing.hasPendingQuestion ||
+      nextActiveBranchCount != existing.activeBranchCount;
 
   final hasTranscriptGrowth = computedEntryCount > existing.entryCount;
   final DateTime? nextUpdatedAt;
@@ -225,12 +263,14 @@ HubNodeInfo? _projectSnapshot({
   final updated = _rebuildSession(
     existing,
     title: nextTitle,
+    pinned: nextPinned,
     status: nextStatus,
     entryCount: computedEntryCount,
     currentModelId: nextModelId,
     currentModelLabel: nextModelLabel,
     hasPendingPermission: nextHasPerm,
     hasPendingQuestion: nextHasQuest,
+    activeBranchCount: nextActiveBranchCount,
     updatedAt: nextUpdatedAt,
   );
   sessions[idx] = updated;
@@ -257,7 +297,9 @@ HubNodeInfo? _projectDelta({
   required HubEnvelope envelope,
   required String sessionId,
   required Map<String, Map<String, String>> pendingApprovalsBySession,
+  required LocalSessionRecord? storeRecord,
   required int? storeEntryCount,
+  required DateTime? storeUpdatedAt,
 }) {
   final rawOps = envelope.payload['ops'];
   if (rawOps is! List || rawOps.isEmpty) return null;
@@ -267,10 +309,13 @@ HubNodeInfo? _projectDelta({
   if (idx < 0) return null;
   final existing = sessions[idx];
 
-  var nextTitle = existing.title;
+  final lockedTitle = storeRecord?.authoritativeCustomTitle;
+  var nextTitle = lockedTitle ?? existing.title;
+  final nextPinned = storeRecord?.pinned ?? existing.pinned;
   var nextStatus = existing.status;
   var nextModelId = existing.currentModelId;
   var nextModelLabel = existing.currentModelLabel;
+  var nextActiveBranchCount = existing.activeBranchCount;
   var appendedCount = 0;
   int? explicitEntryCount;
 
@@ -280,7 +325,7 @@ HubNodeInfo? _projectDelta({
     switch (op['op']) {
       case 'title_update':
         final t = _nonEmpty(op['title'] as String?);
-        if (t != null) nextTitle = t;
+        if (t != null && lockedTitle == null) nextTitle = t;
       case 'status_update':
         final st = _nonEmpty(op['status'] as String?);
         if (st != null) {
@@ -310,10 +355,14 @@ HubNodeInfo? _projectDelta({
         final fromOpts = _extractModelFromConfigOptions(op['configOptions']);
         nextModelId = directId ?? fromOpts.id ?? nextModelId;
         nextModelLabel = directLabel ?? fromOpts.label ?? nextModelLabel;
+      case 'side_branches_replace':
+        nextActiveBranchCount = _countActiveSideBranches(op['sideBranches']);
       case 'header_update':
         final rawHeader = op['header'] is Map ? op['header']! as Map : op;
         final h = rawHeader.map((k, v) => MapEntry(k.toString(), v));
-        nextTitle = _nonEmpty(h['title'] as String?) ?? nextTitle;
+        if (lockedTitle == null) {
+          nextTitle = _nonEmpty(h['title'] as String?) ?? nextTitle;
+        }
         nextStatus = _nonEmpty(h['status'] as String?) ?? nextStatus;
         nextModelId =
             _nonEmpty(h['currentModelId'] as String?) ?? nextModelId;
@@ -321,6 +370,9 @@ HubNodeInfo? _projectDelta({
             _nonEmpty(h['currentModelLabel'] as String?) ?? nextModelLabel;
         if (h['entryCount'] is num) {
           explicitEntryCount = (h['entryCount']! as num).toInt();
+        }
+        if (h['activeBranchCount'] is num) {
+          nextActiveBranchCount = (h['activeBranchCount']! as num).toInt();
         }
       default:
         // Ignore pure token streaming (`text_append`) and non-inventory ops.
@@ -346,28 +398,30 @@ HubNodeInfo? _projectDelta({
 
   final metadataChanged =
       nextTitle != existing.title ||
+      nextPinned != existing.pinned ||
       nextStatus != existing.status ||
       nextEntryCount != existing.entryCount ||
       nextModelId != existing.currentModelId ||
-      nextModelLabel != existing.currentModelLabel;
+      nextModelLabel != existing.currentModelLabel ||
+      nextActiveBranchCount != existing.activeBranchCount;
 
   if (!metadataChanged) return null;
 
   final hasActivityUpdate =
-      appendedCount > 0 ||
-      nextEntryCount > existing.entryCount ||
-      nextStatus != existing.status;
+      appendedCount > 0 || nextEntryCount > existing.entryCount;
 
   sessions[idx] = _rebuildSession(
     existing,
     title: nextTitle,
+    pinned: nextPinned,
     status: nextStatus,
     entryCount: nextEntryCount,
     currentModelId: nextModelId,
     currentModelLabel: nextModelLabel,
+    activeBranchCount: nextActiveBranchCount,
     updatedAt: hasActivityUpdate
-        ? _parseEnvelopeTimestamp(envelope)
-        : existing.updatedAt,
+        ? (storeUpdatedAt ?? _parseEnvelopeTimestamp(envelope))
+        : (storeUpdatedAt ?? existing.updatedAt),
   );
   return currentNode.copyWith(
     sessions: List<HubRemoteSession>.unmodifiable(sessions),
@@ -452,7 +506,7 @@ HubNodeInfo? _applyApprovalFlags({
         existing,
         hasPendingPermission: nextHasPerm,
         hasPendingQuestion: nextHasQuest,
-        updatedAt: _parseEnvelopeTimestamp(envelope),
+        updatedAt: existing.updatedAt,
       );
       changed = true;
     }
@@ -530,15 +584,30 @@ int _totalPendingApprovals(
   return (id: null, label: null);
 }
 
+int _countActiveSideBranches(Object? raw) {
+  if (raw is! List) return 0;
+  var count = 0;
+  for (final item in raw) {
+    if (item is! Map) continue;
+    final status = (item['status'] as String?)?.trim().toLowerCase() ?? '';
+    if (status.isEmpty || status == 'active') {
+      count += 1;
+    }
+  }
+  return count;
+}
+
 HubRemoteSession _rebuildSession(
   HubRemoteSession base, {
   String? title,
+  bool? pinned,
   String? status,
   int? entryCount,
   bool? hasPendingPermission,
   bool? hasPendingQuestion,
   String? currentModelId,
   String? currentModelLabel,
+  int? activeBranchCount,
   DateTime? updatedAt,
 }) => HubRemoteSession(
   id: base.id,
@@ -550,7 +619,7 @@ HubRemoteSession _rebuildSession(
   projectId: base.projectId,
   worktreeBranch: base.worktreeBranch,
   hasWorkspace: base.hasWorkspace,
-  pinned: base.pinned,
+  pinned: pinned ?? base.pinned,
   isActive: base.isActive,
   entryCount: entryCount ?? base.entryCount,
   queuedPromptCount: base.queuedPromptCount,
@@ -561,7 +630,7 @@ HubRemoteSession _rebuildSession(
   currentModeId: base.currentModeId,
   currentThoughtLevelLabel: base.currentThoughtLevelLabel,
   mainlineEpoch: base.mainlineEpoch,
-  activeBranchCount: base.activeBranchCount,
+  activeBranchCount: activeBranchCount ?? base.activeBranchCount,
   updatedAt: updatedAt ?? base.updatedAt,
 );
 
