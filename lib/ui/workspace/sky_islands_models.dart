@@ -385,6 +385,7 @@ IconData iconForWorkspaceKind(WorkspaceCardKind kind) => switch (kind) {
   WorkspaceCardKind.quote => Icons.format_quote_rounded,
   WorkspaceCardKind.note => Icons.notes_rounded,
   WorkspaceCardKind.session => Icons.forum_outlined,
+  WorkspaceCardKind.knowledge => Icons.star_rounded,
   WorkspaceCardKind.assistant => Icons.auto_awesome_rounded,
 };
 
@@ -405,5 +406,7 @@ Color accentForWorkspaceKind(
     isDark ? const Color(0xFF7DBFA3) : const Color(0xFF2F8564),
   WorkspaceCardKind.session =>
     isDark ? const Color(0xFF9AD6E8) : const Color(0xFF3E6F88),
+  WorkspaceCardKind.knowledge =>
+    isDark ? const Color(0xFFE5BE6B) : const Color(0xFFB8862B),
   WorkspaceCardKind.assistant => warmAccent,
 };

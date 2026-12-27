@@ -338,4 +338,91 @@ void main() {
       expect(sim.isDone(1.5), isTrue);
     });
   });
+
+  group('KnowledgeCard workspace contract, reorder & SingularityDeckTab', () {
+    test('WorkspaceCardItem.fromKnowledgeCard strips Markdown for preview and preserves provenance', () {
+      final card = KnowledgeCard(
+        id: 'card-tt-01',
+        folderId: 'folder-tt',
+        title: '## **Backhand Loop** Mechanics',
+        summary:
+            '### Key Drill\n'
+            '- **Wrist snap** at [apex](https://example.com) with `D09C`\n'
+            '> [!TIP]\n'
+            '> Keep elbow forward and <mark>relaxed</mark>.',
+        anchors: const <SourceAnchor>[
+          SourceAnchor(
+            nodeId: 'node-home',
+            sessionId: 'sess-tt',
+            entryId: 'entry-98',
+          ),
+        ],
+        createdAtMs: 1766700000000,
+        updatedAtMs: 1766703600000,
+      );
+
+      final item = WorkspaceCardItem.fromKnowledgeCard(
+        card,
+        folderName: 'Table Tennis',
+      );
+      expect(item.id, 'kb::card-tt-01');
+      expect(item.kind, WorkspaceCardKind.knowledge);
+      expect(item.isKnowledgeCard, isTrue);
+      expect(item.knowledgeCardId, 'card-tt-01');
+      expect(item.roleLabel, 'Knowledge');
+      expect(item.nodeId, 'node-home');
+      expect(item.sessionId, 'sess-tt');
+      expect(item.entryId, 'entry-98');
+      expect(item.sessionTitle, 'Table Tennis');
+      expect(item.title, 'Backhand Loop Mechanics');
+      expect(item.preview, isNot(contains('###')));
+      expect(item.preview, isNot(contains('**')));
+      expect(item.preview, isNot(contains('`')));
+      expect(item.preview, isNot(contains('<mark>')));
+      expect(item.preview, isNot(contains('[!TIP]')));
+      expect(item.preview, contains('Key Drill'));
+      expect(item.preview, contains('Wrist snap at apex with D09C'));
+
+      final quoted = SingularityWorkspaceController.formatCardsForQuote(
+        <WorkspaceCardItem>[item],
+      );
+      expect(quoted, startsWith('[Knowledge · Backhand Loop Mechanics]\n'));
+      expect(quoted, contains('Key Drill'));
+    });
+
+    test('SingularityWorkspaceController.reorder & activeDeckTab notify deterministically', () {
+      final controller = SingularityWorkspaceController();
+      addTearDown(controller.dispose);
+      var notifications = 0;
+      controller.addListener(() => notifications++);
+
+      expect(controller.activeDeckTab, SingularityDeckTab.blackHole);
+      expect(controller.toggleDeckTab(), SingularityDeckTab.knowledge);
+      expect(controller.activeDeckTab, SingularityDeckTab.knowledge);
+      expect(notifications, 1);
+
+      controller.setActiveDeckTab(SingularityDeckTab.knowledge);
+      expect(notifications, 1);
+      controller.setActiveDeckTab(SingularityDeckTab.blackHole);
+      expect(controller.activeDeckTab, SingularityDeckTab.blackHole);
+      expect(notifications, 2);
+
+      controller.collectMembers(<WorkspaceCardItem>[_syntheticCard(1)]);
+      controller.collectMembers(<WorkspaceCardItem>[_syntheticCard(2)]);
+      controller.collectMembers(<WorkspaceCardItem>[_syntheticCard(3)]);
+      final beforeReorder = notifications;
+
+      expect(controller.reorder(0, 2), isTrue);
+      expect(
+        controller.collected.map((e) => e.head.entryId).toList(),
+        <String>['entry-2', 'entry-3', 'entry-1'],
+      );
+      expect(notifications, beforeReorder + 1);
+
+      expect(controller.reorder(1, 1), isFalse);
+      expect(controller.reorder(-1, 0), isFalse);
+      expect(controller.reorder(99, 0), isFalse);
+      expect(notifications, beforeReorder + 1);
+    });
+  });
 }

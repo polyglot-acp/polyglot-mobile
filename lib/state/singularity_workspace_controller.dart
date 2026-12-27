@@ -13,8 +13,14 @@ import 'transcript_entry_lifecycle.dart';
 /// Hard cap on cards inside a single temporary fused workspace group.
 const int kMaxFusionGroupSize = 6;
 
-/// Semantic card category mapped from a live [HubRemoteTranscriptEntry]
-/// or a peeled Home session reference.
+/// Active tab inside the unified isomorphic `Black Hole ⇄ KB` space deck.
+enum SingularityDeckTab {
+  blackHole,
+  knowledge,
+}
+
+/// Semantic card category mapped from a live [HubRemoteTranscriptEntry],
+/// a peeled Home session reference, or a crystallized [KnowledgeCard].
 enum WorkspaceCardKind {
   assistant,
   user,
@@ -23,6 +29,7 @@ enum WorkspaceCardKind {
   quote,
   note,
   session,
+  knowledge,
 }
 
 /// Domain adapter mapping a real transcript entry into a lightweight spatial
@@ -49,6 +56,7 @@ final class WorkspaceCardItem {
     this.voiceLocalPath,
     this.voiceDurationLabel,
     this.voiceBars = const <int>[],
+    this.knowledgeCardId,
   });
 
   /// Builds a canonical cross-session identifier for
@@ -184,6 +192,51 @@ final class WorkspaceCardItem {
       preview: previewText,
       fullText: bodyLines.join('\n'),
       timestamp: _formatTimestamp(updatedAt),
+    );
+  }
+
+  /// Adapts a persisted [KnowledgeCard] into a first-class Sky Islands
+  /// [WorkspaceCardItem] (`WorkspaceCardKind.knowledge`) so it natively
+  /// inherits 2D physics, collision fusion, composer quoting, and Black Hole
+  /// storage without a parallel overlay widget.
+  static WorkspaceCardItem fromKnowledgeCard(
+    KnowledgeCard card, {
+    String? folderName,
+    String? sessionTitle,
+  }) {
+    final firstAnchor = card.anchors.isNotEmpty ? card.anchors.first : null;
+    final cleanTitle = stripMarkdownForPreview(
+      card.title,
+      maxRunes: 64,
+    );
+    final resolvedTitle = cleanTitle.isNotEmpty ? cleanTitle : 'Knowledge note';
+    final cleanSummary = card.summary.trim();
+    final preview = stripMarkdownForPreview(
+      cleanSummary.isNotEmpty ? cleanSummary : resolvedTitle,
+      maxRunes: 140,
+    );
+    final cleanSessionTitle = (sessionTitle ?? '').trim().isNotEmpty
+        ? sessionTitle!.trim()
+        : ((folderName ?? '').trim().isNotEmpty
+            ? folderName!.trim()
+            : 'Knowledge');
+    final updatedAt = card.updatedAtMs > 0
+        ? DateTime.fromMillisecondsSinceEpoch(card.updatedAtMs)
+        : null;
+
+    return WorkspaceCardItem(
+      id: 'kb::${card.id}',
+      nodeId: firstAnchor?.nodeId ?? '',
+      sessionId: firstAnchor?.sessionId ?? '',
+      sessionTitle: cleanSessionTitle,
+      entryId: firstAnchor?.entryId ?? card.id,
+      role: 'knowledge',
+      kind: WorkspaceCardKind.knowledge,
+      title: _truncateRunes(resolvedTitle, 36),
+      preview: preview,
+      fullText: cleanSummary.isNotEmpty ? cleanSummary : resolvedTitle,
+      timestamp: _formatTimestamp(updatedAt),
+      knowledgeCardId: card.id,
     );
   }
 
@@ -369,10 +422,12 @@ final class WorkspaceCardItem {
   final String? voiceLocalPath;
   final String? voiceDurationLabel;
   final List<int> voiceBars;
+  final String? knowledgeCardId;
 
   bool get isUser => role == 'user';
   bool get isVoice => kind == WorkspaceCardKind.voice;
   bool get isSessionReference => kind == WorkspaceCardKind.session;
+  bool get isKnowledgeCard => kind == WorkspaceCardKind.knowledge;
   bool get isBlockExcerpt => blockIndex != null;
   bool get isComposerDraft => entryId.startsWith('draft_');
 
@@ -408,12 +463,14 @@ final class WorkspaceCardItem {
     'user' => 'You',
     'thought' => 'Reasoning',
     'session' => 'Session',
+    'knowledge' => 'Knowledge',
     _ => 'Assistant',
   };
 
   static final RegExp _markdownHeadingOrQuote = RegExp(
     r'^\s*(?:[#>*+-]+\s+|\d+[.)]\s+)',
   );
+  static final RegExp _markdownLink = RegExp(r'\[([^\]]+)\]\([^)]+\)');
   static final RegExp _calloutTag = RegExp(
     r'^\s*\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*',
     caseSensitive: false,
@@ -428,6 +485,18 @@ final class WorkspaceCardItem {
   );
   static final RegExp _markdownInlineDecor = RegExp(r'[*_`~]+');
   static final RegExp _whitespaceRun = RegExp(r'\s+');
+
+  /// Strips Markdown headings, list bullets, bold/italic/code punctuation,
+  /// links, callout prefixes, and inline HTML into a single-line plain preview.
+  static String stripMarkdownForPreview(String raw, {int maxRunes = 140}) {
+    final flat = raw
+        .replaceAll('\r\n', '\n')
+        .split('\n')
+        .map(_stripMarkdownLine)
+        .where((line) => line.isNotEmpty && !line.startsWith('```'))
+        .join(' ');
+    return _truncateRunes(flat, maxRunes);
+  }
 
   static bool _isCalloutOrBlockquote(String text) {
     for (final line in text.split('\n')) {
@@ -445,7 +514,11 @@ final class WorkspaceCardItem {
     final withoutPrefix = raw
         .replaceFirst(_markdownHeadingOrQuote, '')
         .replaceFirst(_calloutTag, '');
-    final withoutHtml = withoutPrefix.replaceAll(_htmlTag, '');
+    final withoutLinks = withoutPrefix.replaceAllMapped(
+      _markdownLink,
+      (m) => m.group(1) ?? '',
+    );
+    final withoutHtml = withoutLinks.replaceAll(_htmlTag, '');
     final withoutDecor = withoutHtml.replaceAll(_markdownInlineDecor, '');
     return withoutDecor.replaceAll(_whitespaceRun, ' ').trim();
   }
@@ -565,10 +638,28 @@ final class SingularityCollectedEntry {
 final class SingularityWorkspaceController extends ChangeNotifier {
   final List<SingularityCollectedEntry> _collected =
       <SingularityCollectedEntry>[];
+  SingularityDeckTab _activeDeckTab = SingularityDeckTab.blackHole;
   bool _disposed = false;
 
   UnmodifiableListView<SingularityCollectedEntry> get collected =>
       UnmodifiableListView<SingularityCollectedEntry>(_collected);
+
+  /// Currently selected tab in the unified `Black Hole ⇄ KB` space deck.
+  SingularityDeckTab get activeDeckTab => _activeDeckTab;
+
+  void setActiveDeckTab(SingularityDeckTab tab) {
+    if (_disposed || _activeDeckTab == tab) return;
+    _activeDeckTab = tab;
+    notifyListeners();
+  }
+
+  SingularityDeckTab toggleDeckTab() {
+    final next = _activeDeckTab == SingularityDeckTab.blackHole
+        ? SingularityDeckTab.knowledge
+        : SingularityDeckTab.blackHole;
+    setActiveDeckTab(next);
+    return next;
+  }
 
   int get entryCount => _collected.length;
 
@@ -679,6 +770,21 @@ final class SingularityWorkspaceController extends ChangeNotifier {
     return changed;
   }
 
+  /// Moves an entry from [oldIndex] to destination index [newIndex] inside
+  /// [collected] (0-based indices on [collected]). Returns `true` when order
+  /// changed.
+  bool reorder(int oldIndex, int newIndex) {
+    if (_disposed) return false;
+    final len = _collected.length;
+    if (len < 2 || oldIndex < 0 || oldIndex >= len) return false;
+    final clampedTarget = newIndex.clamp(0, len - 1);
+    if (oldIndex == clampedTarget) return false;
+    final item = _collected.removeAt(oldIndex);
+    _collected.insert(clampedTarget, item);
+    notifyListeners();
+    return true;
+  }
+
   /// Empties the entire cross-session Singularity stash.
   void clear() {
     if (_collected.isEmpty) return;
@@ -733,6 +839,13 @@ final class SingularityWorkspaceController extends ChangeNotifier {
     WorkspaceCardItem card, {
     String? currentSessionId,
   }) {
+    if (card.isKnowledgeCard) {
+      final parts = <String>[
+        'Knowledge',
+        if (card.title.trim().isNotEmpty) card.title.trim(),
+      ];
+      return parts.join(' · ');
+    }
     if (card.isSessionReference) {
       final label = card.title.trim().isNotEmpty
           ? card.title.trim()
