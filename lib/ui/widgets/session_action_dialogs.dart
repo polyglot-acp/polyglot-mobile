@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../../state/pda_controller.dart';
+import '../knowledge/session_curation_pill.dart';
 import 'aerospace_controls.dart';
 import 'aerospace_sheet.dart';
 
@@ -187,6 +190,26 @@ Future<void> showHomeSessionActionsSheet(
                 style: PolyglotTypography.uiLabel(c.textMuted, size: 12),
               ),
               const SizedBox(height: 14),
+              _SheetActionTile(
+                tileKey: const ValueKey<String>('home-session-action-organize'),
+                icon: Icons.folder_outlined,
+                label: 'Organize (Folder & Tags)',
+                color: c.textPrimary,
+                enabled: true,
+                onTap: () {
+                  Navigator.of(sheetCtx).pop();
+                  unawaited(
+                    showSessionCurationSheet(
+                      context,
+                      knowledgeService: controller.knowledgeService,
+                      nodeId: node.nodeId,
+                      sessionId: session.id,
+                      sessionTitle: currentTitle,
+                    ),
+                  );
+                },
+              ),
+              const SizedBox(height: 8),
               _SheetActionTile(
                 tileKey: const ValueKey<String>('home-session-action-rename'),
                 icon: Icons.drive_file_rename_outline_rounded,

@@ -58,11 +58,16 @@ final class HomeAliveSessionIsland extends StatelessWidget {
     final timeText = formatHomeRelativeTime(item.updatedAt);
     final metaParts = <String>[
       shortHomeNodeLabel(item.node),
+      if (item.knowledgeFolderName != null) item.knowledgeFolderName!,
       if (item.workspaceLabel != null) item.workspaceLabel!,
       if (!isRoomMode && item.modelLabel != null) item.modelLabel!,
+      for (final tag in item.knowledgeTagLabels.take(2)) '#$tag',
       if (timeText.isNotEmpty) timeText,
     ];
-    final excerpt = item.excerpt?.trim();
+    final digest = item.digestSummary?.trim();
+    final excerpt = (digest != null && digest.isNotEmpty)
+        ? digest
+        : item.excerpt?.trim();
 
     return Semantics(
       key: ValueKey<String>(
@@ -138,6 +143,17 @@ final class HomeAliveSessionIsland extends StatelessWidget {
                       ),
                     ),
                     const Spacer(),
+                    if (item.isKnowledgePinned) ...[
+                      Icon(
+                        Icons.bookmark_rounded,
+                        key: ValueKey<String>(
+                          'home-row-knowledge-pin-${item.session.id}',
+                        ),
+                        size: 12.0,
+                        color: accent,
+                      ),
+                      const SizedBox(width: 6),
+                    ],
                     if (timeText.isNotEmpty)
                       Text(
                         timeText,
@@ -162,7 +178,12 @@ final class HomeAliveSessionIsland extends StatelessWidget {
                   const SizedBox(height: 4),
                   Text(
                     excerpt,
-                    maxLines: 2,
+                    key: (digest != null && digest.isNotEmpty)
+                        ? ValueKey<String>(
+                            'home-row-digest-${item.session.id}',
+                          )
+                        : null,
+                    maxLines: (digest != null && digest.isNotEmpty) ? 1 : 2,
                     overflow: TextOverflow.ellipsis,
                     style: PolyglotTypography.body(
                       surface.inkSecondary,
@@ -261,12 +282,19 @@ final class HomeEditorialSessionRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final palette = SkyIslandPalette.of(context);
+    final accent = isRoomMode ? palette.roomAccent : palette.studioAccent;
     final timeText = formatHomeRelativeTime(item.updatedAt);
-    final excerpt = item.excerpt?.trim();
+    final digest = item.digestSummary?.trim();
+    final excerpt = (digest != null && digest.isNotEmpty)
+        ? digest
+        : item.excerpt?.trim();
     final subtleTags = <String>[
       shortHomeNodeLabel(item.node),
+      if (item.knowledgeFolderName != null) item.knowledgeFolderName!,
       if (item.workspaceLabel != null) item.workspaceLabel!,
       if (!isRoomMode && item.branchLabel != null) item.branchLabel!,
+      for (final tag in item.knowledgeTagLabels.take(2)) '#$tag',
     ];
 
     final semanticLabel = item.isError
@@ -328,6 +356,17 @@ final class HomeEditorialSessionRow extends StatelessWidget {
                         ).copyWith(fontWeight: FontWeight.w500, height: 1.28),
                       ),
                     ),
+                    if (item.isKnowledgePinned) ...[
+                      const SizedBox(width: 6),
+                      Icon(
+                        Icons.push_pin_rounded,
+                        key: ValueKey<String>(
+                          'home-row-knowledge-pin-${item.session.id}',
+                        ),
+                        size: 11.5,
+                        color: accent,
+                      ),
+                    ],
                     if (item.isError) ...[
                       const SizedBox(width: 8),
                       Text(
@@ -355,6 +394,11 @@ final class HomeEditorialSessionRow extends StatelessWidget {
                   const SizedBox(height: 3),
                   Text(
                     excerpt,
+                    key: (digest != null && digest.isNotEmpty)
+                        ? ValueKey<String>(
+                            'home-row-digest-${item.session.id}',
+                          )
+                        : null,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: PolyglotTypography.body(

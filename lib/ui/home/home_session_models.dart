@@ -99,6 +99,12 @@ final class HomeSessionItem {
     this.modelLabel,
     this.workspaceLabel,
     this.branchLabel,
+    this.knowledgeOverlay,
+    this.digestSummary,
+    this.knowledgeFolderName,
+    this.knowledgeFolderScope,
+    this.knowledgeTagLabels = const <String>[],
+    this.isKnowledgePinned = false,
   });
 
   final HubNodeInfo node;
@@ -114,6 +120,12 @@ final class HomeSessionItem {
   final String? modelLabel;
   final String? workspaceLabel;
   final String? branchLabel;
+  final SessionOverlay? knowledgeOverlay;
+  final String? digestSummary;
+  final String? knowledgeFolderName;
+  final FolderScope? knowledgeFolderScope;
+  final List<String> knowledgeTagLabels;
+  final bool isKnowledgePinned;
 
   /// Only Running, Needs-Approval, or Pinned sessions elevate into floating
   /// `SkyIslandSurface` cards; regular history remains unobstructed editorial

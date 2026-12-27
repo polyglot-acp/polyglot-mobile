@@ -6,6 +6,7 @@ import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../../state/pda_controller.dart';
+import '../knowledge/session_curation_pill.dart';
 import 'aerospace_controls.dart';
 import 'aerospace_sheet.dart';
 import 'session_action_dialogs.dart';
@@ -182,6 +183,26 @@ Future<void> showChatSessionActionsSheet(
                 ),
               ),
               const SizedBox(height: 14),
+              _ActionRow(
+                tileKey: const ValueKey<String>('chat-action-organize'),
+                icon: Icons.folder_outlined,
+                label: 'Organize (Folder & Tags)',
+                color: c.textPrimary,
+                enabled: true,
+                onTap: () {
+                  Navigator.of(sheetCtx).pop();
+                  unawaited(
+                    showSessionCurationSheet(
+                      context,
+                      knowledgeService: controller.knowledgeService,
+                      nodeId: nodeId,
+                      sessionId: sessionId,
+                      sessionTitle: title,
+                    ),
+                  );
+                },
+              ),
+              const SizedBox(height: 8),
               _ActionRow(
                 tileKey: const ValueKey<String>('chat-action-rename'),
                 icon: Icons.drive_file_rename_outline_rounded,
