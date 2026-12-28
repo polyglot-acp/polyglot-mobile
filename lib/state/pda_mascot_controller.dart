@@ -351,7 +351,9 @@ final class PdaMascotController extends ChangeNotifier {
     var clipAtRim = true;
     double? overscrollPeekT;
 
-    if (!_input.overlaysBlocking) {
+    // Single-character invariant: hide the composer anchor while the top crown
+    // curtain-tug actor is on stage so two instances never appear at once.
+    if (!_input.overlaysBlocking && !showCurtain) {
       final peekProgress = _input.whisperPeekProgress.clamp(0.0, 1.0);
       final isOverscrollPeeking = peekProgress > 0.02;
 

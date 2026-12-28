@@ -581,9 +581,55 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 120));
         expect(curtainFinder, findsOneWidget);
-        await tester.pump(const Duration(milliseconds: 2800));
+        // Single-character invariant: composer mascot ducks away while top
+        // curtain actor is active.
+        await tester.pump(const Duration(milliseconds: 600));
+        expect(tapFinder, findsNothing);
+        await tester.pump(const Duration(milliseconds: 2200));
         await tester.pumpAndSettle();
         expect(curtainFinder, findsNothing);
+
+        // 4b. Running state (Stop Pebble visible): thinkingTea stays strictly
+        // inside the narrowed glass composer island right edge.
+        mascotController.mirrorStore.handleSessionDelta(
+          wireDeltaEnvelope(
+            nodeId: kLocalPhoneNodeId,
+            sessionId: 'sess-mascot-1',
+            seq: 2,
+            ops: <Map<String, Object?>>[
+              <String, Object?>{
+                'op': 'status_update',
+                'status': 'running',
+                'activityState': 'thinking',
+              },
+            ],
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 600));
+        final runningComposerRect = tester.getRect(
+          find.byKey(const ValueKey<String>('solo-composer-island')),
+        );
+        final thinkingMascotRect = tester.getRect(tapFinder);
+        expect(
+          thinkingMascotRect.right,
+          lessThanOrEqualTo(runningComposerRect.right + 1.0),
+        );
+        mascotController.mirrorStore.handleSessionDelta(
+          wireDeltaEnvelope(
+            nodeId: kLocalPhoneNodeId,
+            sessionId: 'sess-mascot-1',
+            seq: 3,
+            ops: <Map<String, Object?>>[
+              <String, Object?>{
+                'op': 'status_update',
+                'status': 'idle',
+                'activityState': 'idle',
+              },
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
 
         // 5. Toggling spatialWorkspaceEnabled true -> false -> true live and
         // disposing ChatScreen never touches a disposed deckOpenListenable (R3).

@@ -379,6 +379,9 @@ void main() {
       mascot.observeUiModeEpoch(2);
       expect(mascot.state.curtainTugActive, isTrue);
       expect(mascot.state.curtainTugEpoch, 1);
+      // Single-character invariant: composer mascot hides while top curtain
+      // actor is on stage so two instances never appear simultaneously.
+      expect(mascot.state.composerVisible, isFalse);
 
       // Same epoch is idempotent.
       mascot.observeUiModeEpoch(2);
@@ -387,6 +390,7 @@ void main() {
       expect(scheduledTimers, hasLength(1));
       scheduledTimers.single.fire();
       expect(mascot.state.curtainTugActive, isFalse);
+      expect(mascot.state.composerVisible, isTrue);
 
       // Swapping to a fresh PdaController resets the observed epoch baseline.
       mascot.resetObservedUiModeEpoch(0);

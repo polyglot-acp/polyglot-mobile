@@ -111,7 +111,7 @@ final class ChatMascotStageHost {
         MediaQuery.paddingOf(context).top +
         SkyIslandTokens.spaceXs +
         SkyIslandTokens.crownSideSlotExtent -
-        6.0;
+        2.0;
     return <Widget>[
       Positioned(
         left: 0,
@@ -143,7 +143,10 @@ final class ChatMascotStageHost {
     const maxRimOverlap = 24.0;
     final maxSpriteSize = pack.maxComposerSpriteSizeDp;
     final margin = SkyIslandTokens.composerHorizontalMargin;
-    final usableWidth = stageSize.width - margin * 2.0;
+    final trailingReserve = isThinking
+        ? SkyIslandTokens.spaceSm + SkyIslandTokens.composerStopPebbleHitTarget
+        : 0.0;
+    final usableWidth = stageSize.width - margin * 2.0 - trailingReserve;
     final effectiveWidth = usableWidth > maxSpriteSize
         ? usableWidth
         : maxSpriteSize;

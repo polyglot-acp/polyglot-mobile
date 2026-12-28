@@ -532,7 +532,7 @@ final class _ChatScreenState extends State<ChatScreen>
         // Leave a 28dp open-sky skylight cushion above the slim solo island so
         // floating compass cues (top: -20dp) never crowd the latest message and
         // horizontal peels of the bottom-most message stay clear of the Black Hole.
-        final bottomClearance = _dockHeight + 28.0;
+        final bottomClearance = _dockHeight + _mascotBottomCushionDp;
         final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 80;
         final overlaysAllowed = !keyboardOpen && pendingApprovals.isEmpty;
         final timelineTopClearance = topClearance;

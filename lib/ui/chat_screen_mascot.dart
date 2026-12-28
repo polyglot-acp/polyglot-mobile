@@ -109,6 +109,9 @@ extension _ChatScreenMascot on _ChatScreenState {
     _syncMascotReactiveInput(notify: false);
   }
 
+  double get _mascotBottomCushionDp =>
+      (widget.controller.roomPack?.mascot?.isActive ?? false) ? 54.0 : 28.0;
+
   List<Widget> _buildMascotTopCurtainLayers(BuildContext context) =>
       _mascotHost.buildTopCurtainLayers(
         context,
