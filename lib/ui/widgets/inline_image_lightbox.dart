@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io' show File;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -9,6 +10,7 @@ import 'room_style.dart';
 
 final RegExp _windowsDrivePathRe = RegExp(r'^[a-zA-Z]:[\\/]');
 final RegExp _windowsFileUriDriveRe = RegExp(r'^/[a-zA-Z]:/');
+final RegExp _uriSchemePrefixRe = RegExp(r'^[a-zA-Z][a-zA-Z0-9+.-]*:');
 final RegExp _trailingTitleRe = RegExp(r'''\s+(?:"[^"]*"|'[^']*')\s*$''');
 
 /// Resolves a Markdown image source into a local filesystem path when it
@@ -17,7 +19,19 @@ final RegExp _trailingTitleRe = RegExp(r'''\s+(?:"[^"]*"|'[^']*')\s*$''');
 ///
 /// Returns `null` for `http://`, `https://`, `data:`, relative paths, or
 /// malformed URIs. Never throws.
-String? resolveLocalMarkdownImagePath(String rawSource) {
+String? resolveLocalMarkdownImagePath(String rawSource) =>
+    resolveMarkdownImagePath(rawSource, allowRelative: false);
+
+/// Resolves a Markdown image source into a filesystem path for either local
+/// absolute paths or (when [allowRelative] is true) workspace-relative paths.
+///
+/// Rejects network and non-file URI schemes (`http:`, `https:`, `data:`,
+/// `mailto:`, etc.) structurally while preserving Windows drive paths and
+/// `file://` URIs. Never throws.
+String? resolveMarkdownImagePath(
+  String rawSource, {
+  bool allowRelative = false,
+}) {
   var source = rawSource.trim();
   if (source.isEmpty) return null;
 
@@ -86,7 +100,32 @@ String? resolveLocalMarkdownImagePath(String rawSource) {
     return source;
   }
 
-  return null;
+  if (!allowRelative) {
+    return null;
+  }
+
+  // Reject fragment-only references and any other URI scheme (mailto:, tel:,
+  // custom protocols) while permitting workspace-relative file paths.
+  if (source.startsWith('#') || _uriSchemePrefixRe.hasMatch(source)) {
+    return null;
+  }
+
+  var rel = source;
+  final qIdx = rel.indexOf('?');
+  final hIdx = rel.indexOf('#');
+  var cut = rel.length;
+  if (qIdx >= 0 && qIdx < cut) cut = qIdx;
+  if (hIdx >= 0 && hIdx < cut) cut = hIdx;
+  rel = rel.substring(0, cut).trim();
+  if (rel.isEmpty) return null;
+  if (rel.contains('%')) {
+    try {
+      rel = Uri.decodeFull(rel);
+    } catch (_) {
+      // Keep raw path when percent sequence is malformed.
+    }
+  }
+  return rel;
 }
 
 /// Renders an inline local Markdown image (`![alt](/abs/path.jpg)` or
@@ -291,10 +330,14 @@ final class _InlineLocalImageCardState extends State<InlineLocalImageCard> {
 }
 
 /// Opens a smooth full-screen dark [InteractiveViewer] lightbox for [file].
+///
+/// When [fullResLoader] is supplied (for remote thumbnails), displays [file]
+/// immediately and upgrades smoothly to the full-resolution file once ready.
 Future<void> showInlineImageLightbox(
   BuildContext context, {
   required File file,
   String alt = '',
+  Future<File> Function()? fullResLoader,
 }) {
   return Navigator.of(context).push<void>(
     PageRouteBuilder<void>(
@@ -302,7 +345,11 @@ Future<void> showInlineImageLightbox(
       barrierColor: const Color(0xEE0A0908),
       transitionDuration: const Duration(milliseconds: 260),
       reverseTransitionDuration: const Duration(milliseconds: 220),
-      pageBuilder: (_, _, _) => InlineImageLightbox(file: file, alt: alt),
+      pageBuilder: (_, _, _) => InlineImageLightbox(
+        file: file,
+        alt: alt,
+        fullResLoader: fullResLoader,
+      ),
       transitionsBuilder: (_, animation, _, child) {
         final curved = CurvedAnimation(
           parent: animation,
@@ -314,20 +361,61 @@ Future<void> showInlineImageLightbox(
   );
 }
 
-/// Full-screen dark pinch-to-zoom lightbox for inspecting inline local images.
-final class InlineImageLightbox extends StatelessWidget {
+/// Full-screen dark pinch-to-zoom lightbox for inspecting inline images.
+final class InlineImageLightbox extends StatefulWidget {
   const InlineImageLightbox({
     super.key,
     required this.file,
     this.alt = '',
+    this.fullResLoader,
   });
 
+  /// Initial image file displayed immediately when opening the lightbox.
   final File file;
+
+  /// Optional caption displayed along the bottom edge of the lightbox.
   final String alt;
+
+  /// Optional asynchronous loader that fetches full-resolution remote bytes.
+  final Future<File> Function()? fullResLoader;
+
+  @override
+  State<InlineImageLightbox> createState() => _InlineImageLightboxState();
+}
+
+final class _InlineImageLightboxState extends State<InlineImageLightbox> {
+  late File _activeFile;
+  bool _loadingFullRes = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _activeFile = widget.file;
+    if (widget.fullResLoader != null) {
+      unawaited(_upgradeToFullRes());
+    }
+  }
+
+  Future<void> _upgradeToFullRes() async {
+    final loader = widget.fullResLoader;
+    if (loader == null) return;
+    setState(() => _loadingFullRes = true);
+    try {
+      final fullFile = await loader();
+      if (!mounted) return;
+      setState(() {
+        _activeFile = fullFile;
+        _loadingFullRes = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _loadingFullRes = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    final trimmedAlt = alt.trim();
+    final trimmedAlt = widget.alt.trim();
     return Scaffold(
       key: const ValueKey<String>('inline-image-lightbox'),
       backgroundColor: const Color(0xF50A0908),
@@ -343,8 +431,9 @@ final class InlineImageLightbox extends StatelessWidget {
                   maxScale: 4.5,
                   child: Center(
                     child: Image.file(
-                      file,
+                      _activeFile,
                       fit: BoxFit.contain,
+                      gaplessPlayback: true,
                       errorBuilder: (_, _, _) => const Icon(
                         Icons.broken_image_outlined,
                         size: 40,
@@ -355,6 +444,47 @@ final class InlineImageLightbox extends StatelessWidget {
                 ),
               ),
             ),
+            if (_loadingFullRes)
+              Positioned(
+                top: 16,
+                left: 16,
+                child: IgnorePointer(
+                  child: Container(
+                    key: const ValueKey<String>(
+                      'inline-image-lightbox-fullres-loading',
+                    ),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xAA151412),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const SizedBox(
+                          width: 12,
+                          height: 12,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 1.8,
+                            color: Color(0xFFE4DFD7),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          'Full resolution…',
+                          style: PolyglotTypography.uiLabel(
+                            const Color(0xFFE4DFD7),
+                            size: 11,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
             Positioned(
               top: 8,
               right: 8,

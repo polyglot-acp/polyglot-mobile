@@ -376,6 +376,17 @@ extension _ChatScreenRoomPeek on _ChatScreenState {
                             widget.sessionId,
                             entryId,
                           ),
+                      remoteMediaContext:
+                          widget.controller.isLocalNode(widget.nodeId)
+                          ? null
+                          : PdaRemoteMediaContext(
+                              nodeId: widget.nodeId,
+                              workspacePath: widget.controller
+                                  .mirrorFor(widget.nodeId, widget.sessionId)
+                                  ?.header
+                                  ?.workspacePath,
+                              cache: widget.controller.remoteMediaCache,
+                            ),
                       onToggleReplyTarget: (branch) {
                         _updateState(() {
                           _replyBranchId = branch?.branchId;

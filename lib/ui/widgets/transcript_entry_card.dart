@@ -14,6 +14,7 @@ import 'aerospace_controls.dart';
 import 'assistant_markdown_blocks.dart';
 import 'polyglot_session_portal.dart';
 import 'quoted_context_pill.dart';
+import 'remote_media_image.dart';
 import 'room_style.dart';
 import 'voice_message_bubble.dart';
 
@@ -43,6 +44,7 @@ final class TranscriptEntryCard extends StatefulWidget {
     this.isExpanded,
     this.onExpandedChanged,
     this.onThoughtEngaged,
+    this.remoteMediaContext,
   });
 
   final HubRemoteTranscriptEntry entry;
@@ -95,6 +97,9 @@ final class TranscriptEntryCard extends StatefulWidget {
   /// Callback invoked when the user engages with an expanded streaming thought
   /// body so settlement does not auto-collapse it.
   final VoidCallback? onThoughtEngaged;
+
+  /// Optional remote node media context for streaming Desktop images & GIFs.
+  final PdaRemoteMediaContext? remoteMediaContext;
 
   @override
   State<TranscriptEntryCard> createState() => _TranscriptEntryCardState();
@@ -459,8 +464,23 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
     RoomStyle? roomStyle,
   }) {
     final style = roomStyle ?? RoomStyle.editorialNight;
-    File? localImageFile;
     final trimmedPath = att.path?.trim() ?? '';
+    final remoteCtx = widget.remoteMediaContext;
+    if (att.isImage && remoteCtx != null) {
+      final remotePath = trimmedPath.isNotEmpty
+          ? trimmedPath
+          : (att.relativePath?.trim() ?? '');
+      if (remotePath.isNotEmpty) {
+        return RemoteAttachmentImageBadge(
+          attachment: att,
+          remotePath: remotePath,
+          remoteContext: remoteCtx,
+          isRoomMode: isRoomMode,
+          roomStyle: style,
+        );
+      }
+    }
+    File? localImageFile;
     if (!kIsWeb && att.isImage && trimmedPath.isNotEmpty) {
       localImageFile = File(trimmedPath);
     }
@@ -561,6 +581,7 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
               roomStyle: style,
               blockPeelWrapper: widget.blockPeelWrapper,
               onTapLink: widget.onTapLink,
+              remoteMediaContext: widget.remoteMediaContext,
             )
           else if (entry.isStreaming)
             Text(

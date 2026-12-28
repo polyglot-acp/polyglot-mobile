@@ -3,6 +3,7 @@ import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../../state/quoted_prompt_parser.dart';
 import 'inline_image_lightbox.dart';
+import 'remote_media_image.dart';
 import 'responsive_markdown_table.dart';
 import 'rich_inline_markdown.dart';
 import 'room_style.dart';
@@ -219,9 +220,13 @@ bool _isInsideMarkdownTableRow(String text, int imageStart, int imageEnd) {
 }
 
 /// Splits assistant [markdown] into top-level prose paragraphs, intact fenced
-/// code blocks, and inline local image embeds (`![alt](/abs/path)` or
-/// `![alt](file:///abs/path)`).
-List<AssistantMarkdownBlock> parseAssistantMarkdownBlocks(String markdown) {
+/// code blocks, and inline image embeds (`![alt](/abs/path)`,
+/// `![alt](file:///abs/path)`, and when [allowRelativeImages] is true,
+/// workspace-relative paths such as `![alt](assets/chart.png)`).
+List<AssistantMarkdownBlock> parseAssistantMarkdownBlocks(
+  String markdown, {
+  bool allowRelativeImages = false,
+}) {
   final normalized = markdown.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
   if (normalized.trim().isEmpty) return const <AssistantMarkdownBlock>[];
 
@@ -311,7 +316,10 @@ List<AssistantMarkdownBlock> parseAssistantMarkdownBlocks(String markdown) {
         if (parsed != null &&
             !_isInsideMarkdownLink(combined, i, parsed.end) &&
             !_isInsideMarkdownTableRow(combined, i, parsed.end)) {
-          final localPath = resolveLocalMarkdownImagePath(parsed.rawDest);
+          final localPath = resolveMarkdownImagePath(
+            parsed.rawDest,
+            allowRelative: allowRelativeImages,
+          );
           if (localPath != null) {
             foundLocalImage = true;
             // Absorb bare list/blockquote markers (`- `, `1. `, `> `) when the
@@ -440,6 +448,7 @@ final class AssistantMarkdownBody extends StatelessWidget {
     this.baseTextStyle,
     this.blockPeelWrapper,
     this.onTapLink,
+    this.remoteMediaContext,
   });
 
   final String entryId;
@@ -451,13 +460,20 @@ final class AssistantMarkdownBody extends StatelessWidget {
   final AssistantBlockPeelWrapper? blockPeelWrapper;
   final void Function(String url, String title)? onTapLink;
 
+  /// Optional remote Relay Hub media context; when non-null, inline image
+  /// blocks stream over HTTP binary streams instead of local filesystem reads.
+  final PdaRemoteMediaContext? remoteMediaContext;
+
   @override
   Widget build(BuildContext context) {
     final style =
         roomStyle ??
         (context.isDark ? RoomStyle.editorialNight : RoomStyle.editorialLight);
     final colors = context.colors;
-    final blocks = parseAssistantMarkdownBlocks(data);
+    final blocks = parseAssistantMarkdownBlocks(
+      data,
+      allowRelativeImages: remoteMediaContext != null,
+    );
     if (blocks.isEmpty) {
       return const SizedBox.shrink();
     }
@@ -508,12 +524,20 @@ final class AssistantMarkdownBody extends StatelessWidget {
                 blockPlainText: alt.isNotEmpty ? alt : 'Image',
                 isCodeBlock: false,
                 child: SelectionContainer.disabled(
-                  child: InlineLocalImageCard(
-                    localPath: localPath,
-                    alt: alt,
-                    roomStyle: style,
-                    isRoomMode: isRoomMode,
-                  ),
+                  child: remoteMediaContext != null
+                      ? InlineRemoteImageCard(
+                          remotePath: localPath,
+                          remoteContext: remoteMediaContext!,
+                          alt: alt,
+                          roomStyle: style,
+                          isRoomMode: isRoomMode,
+                        )
+                      : InlineLocalImageCard(
+                          localPath: localPath,
+                          alt: alt,
+                          roomStyle: style,
+                          isRoomMode: isRoomMode,
+                        ),
                 ),
               ),
               AssistantCodeBlock(:final rawMarkdown) => wrapBlock(

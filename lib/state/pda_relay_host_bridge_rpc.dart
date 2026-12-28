@@ -426,7 +426,9 @@ extension _PdaRelayHostBridgeRpc on PdaRelayHostBridge {
       final bytes = await file.readAsBytes();
       final isBinary = _looksBinary(bytes);
       final text = isBinary ? null : utf8.decode(bytes, allowMalformed: true);
-      final b64 = isBinary ? base64Encode(bytes) : null;
+      final mimeType = isBinary
+          ? PdaRemoteMediaCache.sniffImageMimeType(bytes, fallbackPath: resolved)
+          : 'text/plain';
 
       _sendAck(corr, <String, Object?>{
         'ok': true,
@@ -435,16 +437,120 @@ extension _PdaRelayHostBridgeRpc on PdaRelayHostBridge {
           resolvedPath: resolved,
           exists: true,
           isBinary: isBinary,
-          mimeType: isBinary ? 'application/octet-stream' : 'text/plain',
+          mimeType: mimeType,
           byteSize: bytes.length,
           truncated: false,
           text: text,
-          base64Bytes: b64,
+          error: isBinary
+              ? 'Binary file payloads are forbidden over WebSocket JSON; stream raw bytes over HTTP GET /v1/nodes/{nodeId}/files/raw instead.'
+              : null,
           modifiedAtMs: stat.modified.millisecondsSinceEpoch,
         ).toJson(),
       });
     } catch (err) {
       _sendError(corr, 'file_read_failed', err.toString());
+    }
+  }
+
+  /// Handles a Hub `node.file.stream.pull` trigger by streaming raw file bytes
+  /// directly to the Hub HTTP producer endpoint without Base64 encoding.
+  Future<void> _handleNodeFileStreamPull(HubEnvelope env) async {
+    final streamId = (env.payload['streamId'] as String?)?.trim() ?? '';
+    final rawPath = (env.payload['path'] as String?)?.trim() ?? '';
+    final workspacePath = (env.payload['workspacePath'] as String?)?.trim();
+    if (streamId.isEmpty) return;
+
+    void reportStreamError(String code, String message, int statusCode) {
+      sendEnvelope(
+        HubEnvelope(
+          type: HubMessageType.nodeFileStreamError,
+          nodeId: getLocalNodeId().trim(),
+          payload: <String, Object?>{
+            'streamId': streamId,
+            'code': code,
+            'message': message,
+            'statusCode': statusCode,
+          },
+        ),
+      );
+    }
+
+    final localAcpd = getLocalAcpd();
+    final uploader = uploadNodeFileStream;
+    final nodeId = getLocalNodeId().trim();
+    if (localAcpd == null || uploader == null || nodeId.isEmpty) {
+      reportStreamError(
+        'node_unavailable',
+        'Mobile relay node is not ready to stream files.',
+        503,
+      );
+      return;
+    }
+    if (rawPath.isEmpty) {
+      reportStreamError(
+        'invalid_payload',
+        'node.file.stream.pull requires path.',
+        400,
+      );
+      return;
+    }
+
+    try {
+      final resolved = _resolveSafeWorkspacePath(
+        localAcpd: localAcpd,
+        rawPath: rawPath,
+        workspacePath: workspacePath,
+      );
+      if (resolved == null) {
+        reportStreamError(
+          'forbidden_path',
+          'Requested file path is outside this phone node workspace boundary.',
+          403,
+        );
+        return;
+      }
+      final file = File(resolved);
+      if (!file.existsSync()) {
+        reportStreamError(
+          'not_found',
+          'File not found on mobile node: $resolved',
+          404,
+        );
+        return;
+      }
+      final stat = file.statSync();
+      if (stat.size > PdaRelayHostBridge.hardMaxRemoteFileReadBytes) {
+        reportStreamError(
+          'file_too_large',
+          'Remote file exceeds transfer limit.',
+          413,
+        );
+        return;
+      }
+
+      RandomAccessFile? raf;
+      var headerBytes = const <int>[];
+      try {
+        raf = await file.open();
+        headerBytes = await raf.read(16);
+      } finally {
+        await raf?.close();
+      }
+      final contentType = PdaRemoteMediaCache.sniffImageMimeType(
+        headerBytes,
+        fallbackPath: resolved,
+      );
+      final etag = '"${stat.size}-${stat.modified.millisecondsSinceEpoch}"';
+      await uploader(
+        nodeId: nodeId,
+        streamId: streamId,
+        body: file.openRead(),
+        contentType: contentType,
+        contentLength: stat.size,
+        etag: etag,
+      );
+    } catch (err) {
+      reportStreamError('stream_failed', err.toString(), 502);
     }
   }
 

@@ -164,12 +164,30 @@ extension _ChatScreenWorkspace on _ChatScreenState {
     required PolyglotSurfaceTheme surface,
   }) {
     final stage = _workspaceStage;
+    final isRemoteNode = !widget.controller.isLocalNode(widget.nodeId);
+    final mirrorWorkspace = isRemoteNode
+        ? widget.controller
+              .mirrorFor(widget.nodeId, widget.sessionId)
+              ?.header
+              ?.workspacePath
+        : null;
+    final remoteMediaContext = isRemoteNode
+        ? PdaRemoteMediaContext(
+            nodeId: widget.nodeId,
+            workspacePath: mirrorWorkspace,
+            cache: widget.controller.remoteMediaCache,
+          )
+        : null;
     final isAssistant = isAssistantTranscriptEntryType(entry.type);
     final isMultiBlockAssistant =
         stage != null &&
         isAssistant &&
         !entry.isStreaming &&
-        parseAssistantMarkdownBlocks(entry.text).length > 1;
+        parseAssistantMarkdownBlocks(
+              entry.text,
+              allowRelativeImages: isRemoteNode,
+            ).length >
+            1;
 
     final audioAtt = attachments.where((a) => a.isAudio).firstOrNull;
     final voiceRecord = audioAtt == null
@@ -257,6 +275,7 @@ extension _ChatScreenWorkspace on _ChatScreenState {
       blockPeelWrapper: blockPeelWrapper,
       speakerHeaderWrapper: speakerHeaderWrapper,
       onTapLink: (url, _) => unawaited(_openExternalUrl(url)),
+      remoteMediaContext: remoteMediaContext,
     );
 
     final annotatedCard = _wrapEntryWithKnowledgeAnchorDot(

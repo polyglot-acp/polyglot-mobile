@@ -21,6 +21,7 @@ import 'pda_diagnostics_log.dart';
 import 'pda_keep_alive_coordinator.dart';
 import 'pda_mcp_server.dart';
 import 'pda_relay_host_bridge.dart';
+import 'pda_remote_media_cache.dart';
 import 'pda_room_pack_loader.dart';
 import 'pda_self_updater.dart';
 import 'pda_session_mirror.dart';
@@ -76,6 +77,8 @@ final class PdaController extends ChangeNotifier {
     Future<Directory> Function()? knowledgeSupportDirProvider,
     this.remoteFileUploaderOverride,
     this.remoteFileAborterOverride,
+    this.remoteFileBytesFetcherOverride,
+    this.remoteMediaCacheDirProvider,
     this.fileBytesReaderOverride,
     this.voiceSttConnectorOverride,
     DateTime Function()? clock,
@@ -333,7 +336,12 @@ final class PdaController extends ChangeNotifier {
           _scanLocalSkills(workspacePath),
       availableCommandsForLocal: ({String? agentId}) =>
           _localCommandsForAgent(agentId),
+      uploadNodeFileStream: _transport.uploadNodeFileStream,
       onStateChanged: _notifySettingsChanged,
+    );
+    _remoteMediaCache = PdaRemoteMediaCache(
+      fetcher: fetchRemoteFileBytes,
+      cacheDirProvider: remoteMediaCacheDirProvider,
     );
   }
 
@@ -343,6 +351,7 @@ final class PdaController extends ChangeNotifier {
   final PdaVoiceSecretStore _voiceSecretStore;
   final PdaVoiceAudioBridge _voiceAudioBridge;
   final Future<Directory> Function() _knowledgeSupportDirProvider;
+  final Future<Directory> Function()? remoteMediaCacheDirProvider;
   final DateTime Function() _clock;
   final Duration cancelRecoveryTimeout;
   final Map<String, Timer> _cancelWatchdogs = <String, Timer>{};
@@ -361,6 +370,7 @@ final class PdaController extends ChangeNotifier {
   String _voiceSttApiKey = '';
   final RemoteFileUploader? remoteFileUploaderOverride;
   final RemoteFileTransferAborter? remoteFileAborterOverride;
+  final RemoteFileBytesFetcher? remoteFileBytesFetcherOverride;
   final Future<List<int>> Function(String path)? fileBytesReaderOverride;
   final VoiceWebSocketConnector? voiceSttConnectorOverride;
   LocalAcpdService? _localAcpd;
@@ -397,6 +407,7 @@ final class PdaController extends ChangeNotifier {
   StreamSubscription<HubEnvelope>? _localEnvelopeSub;
   late final HubClientTransport _transport;
   late final PdaRelayHostBridge _relayHostBridge;
+  late final PdaRemoteMediaCache _remoteMediaCache;
   late final PdaSessionMirrorStore _mirrors;
   final PdaControllerSlices _slices = PdaControllerSlices();
   final SingularityWorkspaceController _singularityWorkspace =
@@ -485,6 +496,35 @@ final class PdaController extends ChangeNotifier {
   bool get relayNodeRoleUpgradeRequired => _relayHostBridge.roleUpgradeRequired;
   String? get relayNodeRegistrationError => _relayHostBridge.registrationError;
   PdaRelayHostBridge get relayHostBridge => _relayHostBridge;
+
+  /// Bounded on-device remote media loader and SHA-256 LRU disk cache.
+  PdaRemoteMediaCache get remoteMediaCache => _remoteMediaCache;
+
+  /// Streams raw binary file bytes from a remote Relay Hub node over HTTP
+  /// (`GET /v1/nodes/{nodeId}/files/raw`).
+  Future<HubRemoteFileBytesResult> fetchRemoteFileBytes({
+    required String nodeId,
+    required String path,
+    String? workspacePath,
+    int? maxWidth,
+  }) {
+    final override = remoteFileBytesFetcherOverride;
+    if (override != null) {
+      return override(
+        nodeId: nodeId,
+        path: path,
+        workspacePath: workspacePath,
+        maxWidth: maxWidth,
+      );
+    }
+    return _transport.fetchRemoteFileBytes(
+      nodeId: nodeId,
+      path: path,
+      workspacePath: workspacePath,
+      maxWidth: maxWidth,
+    );
+  }
+
   String? get connectionError => _transport.lastError;
   HubHealthInfo? get lastHealth => _transport.lastHealth;
 

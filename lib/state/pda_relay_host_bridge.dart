@@ -8,6 +8,7 @@ import 'package:polyglot_core/polyglot_core.dart';
 import 'local_acpd_service.dart';
 import 'pda_diagnostics_log.dart';
 import 'pda_mcp_server.dart';
+import 'pda_remote_media_cache.dart';
 
 part 'pda_relay_host_bridge_rpc.dart';
 
@@ -36,6 +37,7 @@ final class PdaRelayHostBridge {
     required this.listLocalSkills,
     required this.availableCommandsForLocal,
     required this.onStateChanged,
+    this.uploadNodeFileStream,
     this.inventoryDebounceDuration = const Duration(milliseconds: 150),
   });
 
@@ -83,6 +85,17 @@ final class PdaRelayHostBridge {
   final List<HubRemoteCommandSummary> Function({String? agentId})
   availableCommandsForLocal;
   final VoidCallback onStateChanged;
+
+  /// Uploads raw file bytes to the Hub HTTP stream producer endpoint.
+  final Future<void> Function({
+    required String nodeId,
+    required String streamId,
+    required Stream<List<int>> body,
+    required String contentType,
+    int? contentLength,
+    String? etag,
+  })?
+  uploadNodeFileStream;
   final Duration inventoryDebounceDuration;
 
   final Set<String> _relayedSessions = <String>{};
@@ -546,6 +559,9 @@ final class PdaRelayHostBridge {
         return true;
       case HubMessageType.nodeFileRead:
         unawaited(_handleNodeFileRead(env));
+        return true;
+      case HubMessageType.nodeFileStreamPull:
+        unawaited(_handleNodeFileStreamPull(env));
         return true;
       case HubMessageType.nodeFileWrite:
         unawaited(_handleNodeFileWrite(env));

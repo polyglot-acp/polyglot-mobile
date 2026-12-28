@@ -1,0 +1,476 @@
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:polyglot_core/polyglot_core.dart';
+import 'package:polyglot_mobile/state/pda_attachments.dart';
+import 'package:polyglot_mobile/state/pda_remote_media_cache.dart';
+import 'package:polyglot_mobile/ui/widgets/inline_image_lightbox.dart';
+import 'package:polyglot_mobile/ui/widgets/remote_media_image.dart';
+import 'package:polyglot_mobile/ui/widgets/transcript_entry_card.dart';
+import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
+
+// Minimal valid 1x1 PNG bytes.
+final Uint8List _kPngBytes = Uint8List.fromList(const <int>[
+  0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+  0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+  0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+  0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+  0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41,
+  0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+  0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+  0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+  0x42, 0x60, 0x82,
+]);
+
+// Minimal valid 1x1 GIF89a bytes.
+final Uint8List _kGifBytes = Uint8List.fromList(const <int>[
+  0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00,
+  0x01, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0xFF, 0xFF, 0xFF, 0x21, 0xF9, 0x04, 0x01, 0x00,
+  0x00, 0x00, 0x00, 0x2C, 0x00, 0x00, 0x00, 0x00,
+  0x01, 0x00, 0x01, 0x00, 0x00, 0x02, 0x02, 0x44,
+  0x01, 0x00, 0x3B,
+]);
+
+Widget _wrap360({required Widget child}) {
+  return MaterialApp(
+    theme: buildPolyglotTheme(
+      brightness: Brightness.dark,
+      accentId: 'supernova',
+    ),
+    home: Scaffold(
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        child: child,
+      ),
+    ),
+  );
+}
+
+Future<void> _pumpUntil(
+  WidgetTester tester,
+  bool Function() condition, {
+  int maxSteps = 40,
+}) async {
+  for (var i = 0; i < maxSteps; i++) {
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+    await tester.pump();
+    if (condition()) return;
+  }
+}
+
+void main() {
+  late Directory tempDir;
+
+  setUp(() {
+    tempDir = Directory.systemTemp.createTempSync('pda_remote_media_ui_');
+  });
+
+  tearDown(() {
+    PaintingBinding.instance.imageCache.clear();
+    PaintingBinding.instance.imageCache.clearLiveImages();
+    if (tempDir.existsSync()) {
+      try {
+        tempDir.deleteSync(recursive: true);
+      } on FileSystemException {
+        // Windows may briefly retain an image decoder handle until GC.
+      }
+    }
+  });
+
+  testWidgets(
+    'renders remote Markdown absolute and relative images at 360x792 and upgrades lightbox to full-res',
+    (tester) async {
+      tester.view.physicalSize = const Size(360, 792);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final calls = <({String nodeId, String path, String? ws, int? maxWidth})>[];
+      final cache = PdaRemoteMediaCache(
+        cacheDirProvider: () async => tempDir,
+        fetcher: ({
+          required nodeId,
+          required path,
+          workspacePath,
+          maxWidth,
+        }) async {
+          calls.add((
+            nodeId: nodeId,
+            path: path,
+            ws: workspacePath,
+            maxWidth: maxWidth,
+          ));
+          return HubRemoteFileBytesResult(
+            bytes: _kPngBytes,
+            mimeType: 'image/png',
+          );
+        },
+      );
+
+      final remoteCtx = PdaRemoteMediaContext(
+        nodeId: 'desktop-win',
+        workspacePath: 'C:/Users/chen/project',
+        cache: cache,
+      );
+
+      final entry = HubRemoteTranscriptEntry(
+        id: 'e-img-1',
+        type: 'assistant_message',
+        timestamp: DateTime.utc(2026, 12, 28),
+        text:
+            'Here are the charts:\n\n'
+            '![Plot](file:///C:/Users/chen/project/out/plot.png)\n\n'
+            '![Relative](assets/chart.png)',
+      );
+
+      await tester.pumpWidget(
+        _wrap360(
+          child: TranscriptEntryCard(
+            entry: entry,
+            remoteMediaContext: remoteCtx,
+          ),
+        ),
+      );
+      await _pumpUntil(
+        tester,
+        () =>
+            find
+                .byKey(
+                  const ValueKey<String>(
+                    'inline-remote-image-C:/Users/chen/project/out/plot.png',
+                  ),
+                )
+                .evaluate()
+                .isNotEmpty &&
+            find
+                .byKey(
+                  const ValueKey<String>(
+                    'inline-remote-image-assets/chart.png',
+                  ),
+                )
+                .evaluate()
+                .isNotEmpty,
+      );
+
+      expect(tester.takeException(), isNull);
+      expect(
+        find.byKey(
+          const ValueKey<String>(
+            'inline-remote-image-C:/Users/chen/project/out/plot.png',
+          ),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(
+          const ValueKey<String>('inline-remote-image-assets/chart.png'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        calls.where((c) => c.maxWidth == kRemoteMediaThumbMaxWidth).length,
+        2,
+      );
+
+      // Tap first image -> opens full-screen lightbox and triggers full-res fetch.
+      await tester.tap(
+        find.byKey(
+          const ValueKey<String>(
+            'inline-remote-image-C:/Users/chen/project/out/plot.png',
+          ),
+        ),
+      );
+      await _pumpUntil(
+        tester,
+        () =>
+            find.byType(InlineImageLightbox).evaluate().isNotEmpty &&
+            calls.any(
+              (c) =>
+                  c.path == 'C:/Users/chen/project/out/plot.png' &&
+                  c.maxWidth == null,
+            ),
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(find.byType(InlineImageLightbox), findsOneWidget);
+      expect(
+        calls.any(
+          (c) =>
+              c.path == 'C:/Users/chen/project/out/plot.png' &&
+              c.maxWidth == null,
+        ),
+        isTrue,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'renders remote animated GIF without cacheWidth and preserves original bytes on lightbox',
+    (tester) async {
+      tester.view.physicalSize = const Size(360, 792);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      var fetchCount = 0;
+      int? lastMaxWidth = 999;
+      final cache = PdaRemoteMediaCache(
+        cacheDirProvider: () async => tempDir,
+        fetcher: ({
+          required nodeId,
+          required path,
+          workspacePath,
+          maxWidth,
+        }) async {
+          fetchCount++;
+          lastMaxWidth = maxWidth;
+          return HubRemoteFileBytesResult(
+            bytes: _kGifBytes,
+            mimeType: 'image/gif',
+          );
+        },
+      );
+
+      final remoteCtx = PdaRemoteMediaContext(
+        nodeId: 'desktop-win',
+        workspacePath: 'C:/Users/chen/project',
+        cache: cache,
+      );
+
+      final entry = HubRemoteTranscriptEntry(
+        id: 'e-gif-1',
+        type: 'assistant_message',
+        timestamp: DateTime.utc(2026, 12, 28, 0, 1),
+        text: '![Spinning demo](demos/anim.gif)',
+      );
+
+      await tester.pumpWidget(
+        _wrap360(
+          child: TranscriptEntryCard(
+            entry: entry,
+            remoteMediaContext: remoteCtx,
+          ),
+        ),
+      );
+      await _pumpUntil(
+        tester,
+        () => find
+            .byKey(
+              const ValueKey<String>('inline-remote-image-demos/anim.gif'),
+            )
+            .evaluate()
+            .isNotEmpty,
+      );
+
+      expect(fetchCount, 1);
+      expect(lastMaxWidth, isNull);
+      final imgFinder = find.descendant(
+        of: find.byKey(
+          const ValueKey<String>('inline-remote-image-demos/anim.gif'),
+        ),
+        matching: find.byType(Image),
+      );
+      expect(imgFinder, findsOneWidget);
+      final imageWidget = tester.widget<Image>(imgFinder);
+      // Native GIF animation requires FileImage (not ResizeImage wrapper).
+      expect(imageWidget.image, isA<FileImage>());
+
+      await tester.tap(
+        find.byKey(
+          const ValueKey<String>('inline-remote-image-demos/anim.gif'),
+        ),
+      );
+      await _pumpUntil(
+        tester,
+        () => find.byType(InlineImageLightbox).evaluate().isNotEmpty,
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byType(InlineImageLightbox), findsOneWidget);
+      // Already original GIF bytes — lightbox must not fire a redundant fetch.
+      expect(fetchCount, 1);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'renders remote user image attachment badge at 360x792 and opens lightbox on tap',
+    (tester) async {
+      tester.view.physicalSize = const Size(360, 792);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final requestedWidths = <int?>[];
+      final cache = PdaRemoteMediaCache(
+        cacheDirProvider: () async => tempDir,
+        fetcher: ({
+          required nodeId,
+          required path,
+          workspacePath,
+          maxWidth,
+        }) async {
+          requestedWidths.add(maxWidth);
+          return HubRemoteFileBytesResult(
+            bytes: _kPngBytes,
+            mimeType: 'image/png',
+          );
+        },
+      );
+
+      final remoteCtx = PdaRemoteMediaContext(
+        nodeId: 'desktop-win',
+        workspacePath: 'C:/Users/chen/project',
+        cache: cache,
+      );
+
+      const attachment = PdaEntryAttachmentSummary(
+        kind: 'image',
+        displayName: 'desktop_capture.png',
+        path: 'C:/Users/chen/project/desktop_capture.png',
+        sizeLabel: '128 KB',
+        mimeType: 'image/png',
+      );
+      final entry = HubRemoteTranscriptEntry(
+        id: 'u-att-1',
+        type: 'user_prompt',
+        timestamp: DateTime.utc(2026, 12, 28, 0, 2),
+        text: 'Inspect this screenshot please.',
+      );
+
+      await tester.pumpWidget(
+        _wrap360(
+          child: TranscriptEntryCard(
+            entry: entry,
+            attachments: const <PdaEntryAttachmentSummary>[attachment],
+            remoteMediaContext: remoteCtx,
+          ),
+        ),
+      );
+      await _pumpUntil(
+        tester,
+        () => find.byType(Image).evaluate().isNotEmpty,
+      );
+
+      final badgeFinder = find.byKey(
+        const ValueKey<String>(
+          'remote-attachment-image-C:/Users/chen/project/desktop_capture.png',
+        ),
+      );
+      expect(badgeFinder, findsOneWidget);
+      expect(requestedWidths, <int?>[kRemoteMediaThumbMaxWidth]);
+
+      await tester.tap(badgeFinder);
+      await _pumpUntil(
+        tester,
+        () =>
+            find.byType(InlineImageLightbox).evaluate().isNotEmpty &&
+            requestedWidths.length == 2,
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(find.byType(InlineImageLightbox), findsOneWidget);
+      expect(requestedWidths, <int?>[kRemoteMediaThumbMaxWidth, null]);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'shows graceful error fallback when remote node is offline and recovers on retry tap',
+    (tester) async {
+      tester.view.physicalSize = const Size(360, 792);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      var attempt = 0;
+      final cache = PdaRemoteMediaCache(
+        cacheDirProvider: () async => tempDir,
+        fetcher: ({
+          required nodeId,
+          required path,
+          workspacePath,
+          maxWidth,
+        }) async {
+          attempt++;
+          if (attempt == 1) {
+            throw const HubRelayException(
+              'Node offline',
+              code: 'http_504',
+              statusCode: 504,
+            );
+          }
+          return HubRemoteFileBytesResult(
+            bytes: _kPngBytes,
+            mimeType: 'image/png',
+          );
+        },
+      );
+
+      final remoteCtx = PdaRemoteMediaContext(
+        nodeId: 'desktop-win',
+        workspacePath: 'C:/Users/chen/project',
+        cache: cache,
+      );
+
+      final entry = HubRemoteTranscriptEntry(
+        id: 'e-err-1',
+        type: 'assistant_message',
+        timestamp: DateTime.utc(2026, 12, 28, 0, 3),
+        text: '![Offline shot](C:/Users/chen/offline.png)',
+      );
+
+      await tester.pumpWidget(
+        _wrap360(
+          child: TranscriptEntryCard(
+            entry: entry,
+            remoteMediaContext: remoteCtx,
+          ),
+        ),
+      );
+      await _pumpUntil(
+        tester,
+        () => find
+            .byKey(
+              const ValueKey<String>(
+                'inline-remote-image-error-C:/Users/chen/offline.png',
+              ),
+            )
+            .evaluate()
+            .isNotEmpty,
+      );
+
+      final errorFinder = find.byKey(
+        const ValueKey<String>(
+          'inline-remote-image-error-C:/Users/chen/offline.png',
+        ),
+      );
+      expect(errorFinder, findsOneWidget);
+      expect(find.text('Retry'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(errorFinder);
+      await _pumpUntil(
+        tester,
+        () => find
+            .byKey(
+              const ValueKey<String>(
+                'inline-remote-image-C:/Users/chen/offline.png',
+              ),
+            )
+            .evaluate()
+            .isNotEmpty,
+      );
+
+      expect(attempt, 2);
+      expect(
+        find.byKey(
+          const ValueKey<String>(
+            'inline-remote-image-C:/Users/chen/offline.png',
+          ),
+        ),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+}

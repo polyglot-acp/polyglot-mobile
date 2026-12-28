@@ -43,6 +43,7 @@ import 'widgets/inline_anchor_branch_strip.dart';
 import 'widgets/liquid_spring_physics.dart';
 import 'widgets/polyglot_surface_theme.dart';
 import 'widgets/quoted_context_pill.dart';
+import 'widgets/remote_media_image.dart';
 import 'widgets/room_action_whitelist.dart';
 import 'widgets/room_style.dart';
 import 'widgets/sky_fleet_drawer.dart';

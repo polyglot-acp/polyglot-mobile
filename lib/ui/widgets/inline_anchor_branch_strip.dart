@@ -4,6 +4,7 @@ import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../../state/pda_attachments.dart';
 import '../../state/pda_branches.dart';
+import 'remote_media_image.dart';
 import 'transcript_entry_card.dart';
 
 /// ADR 0007 v2 inline side-branch strip anchored directly beneath its
@@ -29,6 +30,7 @@ final class InlineAnchorBranchStrip extends StatefulWidget {
     this.isOrphan = false,
     this.showChainOfThought = true,
     this.onTapLink,
+    this.remoteMediaContext,
   });
 
   final String anchorEntryId;
@@ -43,6 +45,9 @@ final class InlineAnchorBranchStrip extends StatefulWidget {
   final ValueChanged<PdaSideBranch> onPruneBranch;
   final ValueChanged<PdaSideBranch> onCancelBranch;
   final void Function(String url, String title)? onTapLink;
+
+  /// Optional remote node media context for streaming Desktop images & GIFs.
+  final PdaRemoteMediaContext? remoteMediaContext;
 
   /// True when the anchor `user_prompt` is not present in the currently loaded
   /// mainline transcript window (e.g. older pagination page or pre-echo state).
@@ -236,6 +241,7 @@ final class _InlineAnchorBranchStripState
                               fallbackSpeakerLabel: selected.displayLabel,
                               attachments: widget.attachmentsForEntry(entry.id),
                               onTapLink: widget.onTapLink,
+                              remoteMediaContext: widget.remoteMediaContext,
                             ),
                         ],
                       ),
