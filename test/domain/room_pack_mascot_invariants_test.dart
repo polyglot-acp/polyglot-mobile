@@ -27,7 +27,6 @@ PdaMascotPackConfig _syntheticPack({
   Iterable<PdaMascotSlot> slots = PdaMascotSlot.values,
 }) {
   return PdaMascotPackConfig(
-    enabled: true,
     baseSizeDp: 92.0,
     composerAlignX: 0.84,
     clips: <PdaMascotSlot, PdaMascotClipSpec>{
@@ -142,8 +141,12 @@ void main() {
 
         final mascot = pack.mascot;
         expect(mascot, isNotNull);
-        expect(mascot!.baseSizeDp, PdaMascotPackConfig.maxBaseSizeDp);
+        expect(mascot!.baseSizeDp, PdaMascotPackConfig.maxSpriteSizeDp);
         expect(mascot.composerAlignX, 0.92);
+        expect(
+          mascot.maxComposerSpriteSizeDp,
+          PdaMascotPackConfig.maxSpriteSizeDp,
+        );
         expect(
           mascot.clips.keys.toSet(),
           equals(<PdaMascotSlot>{
@@ -194,6 +197,34 @@ void main() {
       expect(PdaMascotPackConfig.isSafeRelativePath(r'\\host\share\a.webp'), isFalse);
       expect(PdaMascotPackConfig.isSafeRelativePath(r'C:\temp\a.webp'), isFalse);
       expect(PdaMascotPackConfig.isSafeRelativePath('a\u0000.webp'), isFalse);
+    });
+
+    test('maxComposerSpriteSizeDp excludes top-only curtainTug clip scale', () {
+      const pack = PdaMascotPackConfig(
+        baseSizeDp: 90.0,
+        clips: <PdaMascotSlot, PdaMascotClipSpec>{
+          PdaMascotSlot.idleSit: PdaMascotClipSpec(
+            slot: PdaMascotSlot.idleSit,
+            resolvedPath: '/example/idle.webp',
+            fileLength: 100,
+            modifiedEpochMs: 1,
+            scale: 1.0,
+          ),
+          PdaMascotSlot.curtainTug: PdaMascotClipSpec(
+            slot: PdaMascotSlot.curtainTug,
+            resolvedPath: '/example/curtain.webp',
+            fileLength: 100,
+            modifiedEpochMs: 1,
+            scale: 1.5,
+          ),
+        },
+      );
+      expect(pack.maxComposerSpriteSizeDp, 90.0);
+      expect(
+        pack.resolvedSpriteSize(pack.clipFor(PdaMascotSlot.curtainTug)!),
+        135.0,
+      );
+      expect(PdaMascotResolvedState.hidden.overscrollPeekT, isNull);
     });
   });
 
@@ -302,7 +333,7 @@ void main() {
       expect(scheduledTimers.last.isActive, isFalse);
     });
 
-    test('triggers curtainTug once per uiModeTransitionCue epoch and respects PdaController MCP cues', () async {
+    test('triggers curtainTug once per uiModeTransitionEpoch and handles controller-swap reset', () async {
       final pda = PdaController(
         settingsStore: MemoryPdaSettingsStore(),
         autoReconnect: false,
@@ -310,23 +341,16 @@ void main() {
       );
       addTearDown(pda.dispose);
 
-      expect(pda.uiModeTransitionCue.value, isNull);
+      expect(pda.uiModeTransitionEpoch.value, 0);
       await pda.setUiModeFromMcp(mode: 'studio');
-      final mcpCue = pda.uiModeTransitionCue.value;
-      expect(mcpCue, isNotNull);
-      expect(mcpCue!.targetMode, 'studio');
-      expect(mcpCue.triggeredByMcp, isTrue);
-      expect(mcpCue.epoch, 1);
+      expect(pda.uiModeTransitionEpoch.value, 1);
 
       // No-op repeat does not advance epoch.
       await pda.setUiModeFromMcp(mode: 'studio');
-      expect(pda.uiModeTransitionCue.value!.epoch, 1);
+      expect(pda.uiModeTransitionEpoch.value, 1);
 
       await pda.setUiMode('room', isManual: true);
-      final manualCue = pda.uiModeTransitionCue.value!;
-      expect(manualCue.targetMode, 'room');
-      expect(manualCue.triggeredByMcp, isFalse);
-      expect(manualCue.epoch, 2);
+      expect(pda.uiModeTransitionEpoch.value, 2);
 
       final scheduledTimers = <_FakeOneShotTimer>[];
       final pack = _syntheticPack();
@@ -352,16 +376,24 @@ void main() {
         ),
       );
 
-      mascot.observeUiModeCue(mcpCue);
+      mascot.observeUiModeEpoch(2);
       expect(mascot.state.curtainTugActive, isTrue);
       expect(mascot.state.curtainTugEpoch, 1);
 
       // Same epoch is idempotent.
-      mascot.observeUiModeCue(mcpCue);
+      mascot.observeUiModeEpoch(2);
       expect(mascot.state.curtainTugEpoch, 1);
 
       expect(scheduledTimers, hasLength(1));
       scheduledTimers.single.fire();
+      expect(mascot.state.curtainTugActive, isFalse);
+
+      // Swapping to a fresh PdaController resets the observed epoch baseline.
+      mascot.resetObservedUiModeEpoch(0);
+      mascot.observeUiModeEpoch(1);
+      expect(mascot.state.curtainTugActive, isTrue);
+      expect(mascot.state.curtainTugEpoch, 2);
+      scheduledTimers.last.fire();
       expect(mascot.state.curtainTugActive, isFalse);
 
       expect(PdaMascotController.isRateLimitSummary('HTTP 429 Too Many Requests'), isTrue);

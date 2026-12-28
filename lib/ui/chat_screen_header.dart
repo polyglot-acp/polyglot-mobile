@@ -68,19 +68,8 @@ extension _ChatScreenHeader on _ChatScreenState {
     required Color statusColor,
     required String? fallbackSpeakerLabel,
     required List<HubRemoteApprovalRequest> pendingApprovals,
-    required bool showCompletionPopover,
     required SkyIslandsStageController? workspaceStage,
-  }) {
-    _syncMascotHostFromBuild(
-      context,
-      isRoomMode: isRoomMode,
-      resolvedStatus: resolvedStatus,
-      overlaysAllowed: overlaysAllowed,
-      pendingApprovals: pendingApprovals,
-      showCompletionPopover: showCompletionPopover,
-      workspaceStage: workspaceStage,
-    );
-    return <Widget>[
+  }) => <Widget>[
     // Transient jump return breadcrumb & undoable KB feedback pill beneath
     // ChatFloatingHeader (strictly 0 dp when idle so scrolled chat text is
     // never obscured).
@@ -150,5 +139,4 @@ extension _ChatScreenHeader on _ChatScreenState {
       ),
     ),
   ];
-  }
 }

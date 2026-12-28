@@ -11,7 +11,7 @@ import '../widgets/liquid_spring_physics.dart';
 import 'mascot_sprite_player.dart';
 
 /// Composer-docked mascot stage anchor physically coupled to:
-/// - Soft keyboard height & multi-line composer growth via [bottomAnchorPx]
+/// - Soft keyboard height & multi-line composer growth via parent positioning
 /// - 1:1 live drag and spring rebound of `SkyIslandSoloComposer` via
 ///   [islandOffsetListenable]
 /// - 1:1 finger-driven bottom overscroll peek in Room Mode via
@@ -78,6 +78,11 @@ final class _MascotComposerAnchorState extends State<MascotComposerAnchor>
     if (widget.state.overscrollPeekT == null &&
         (oldWidget.state.composerVisible != widget.state.composerVisible ||
             oldWidget.state.overscrollPeekT != null)) {
+      if (oldWidget.state.overscrollPeekT != null) {
+        _visibilityController.value = Curves.easeOutCubic.transform(
+          oldWidget.state.overscrollPeekT!.clamp(0.0, 1.0),
+        );
+      }
       _animateVisibilityTo(
         widget.state.composerVisible ? 1.0 : 0.0,
         immediate: disableAnimations,
@@ -176,10 +181,7 @@ final class _MascotComposerAnchorState extends State<MascotComposerAnchor>
       return const SizedBox.shrink();
     }
 
-    final spriteSize = (widget.state.baseSizeDp * clip.scale).clamp(
-      52.0,
-      140.0,
-    );
+    final spriteSize = widget.state.resolvedSpriteSize(clip);
     final rimOverlap = widget.state.clipAtRim ? 0.0 : clip.rimOverlapDp;
     final bottomClipPad = (widget.maxRimOverlapDp - rimOverlap).clamp(
       0.0,
@@ -206,10 +208,6 @@ final class _MascotComposerAnchorState extends State<MascotComposerAnchor>
             ? Curves.easeOutCubic.transform(overscrollT.clamp(0.0, 1.0))
             : _visibilityController.value;
         final vis = rawVis.clamp(0.0, 1.15);
-
-        if (vis <= 0.01 && !widget.state.composerVisible) {
-          return const SizedBox.shrink();
-        }
 
         final islandOffset =
             widget.islandOffsetListenable?.value ?? Offset.zero;

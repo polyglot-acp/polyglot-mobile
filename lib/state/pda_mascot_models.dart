@@ -83,29 +83,49 @@ final class PdaMascotClipSpec {
 @immutable
 final class PdaMascotPackConfig {
   const PdaMascotPackConfig({
-    this.enabled = true,
     this.baseSizeDp = 92.0,
     this.composerAlignX = 0.84,
     this.clips = const <PdaMascotSlot, PdaMascotClipSpec>{},
   });
 
   static const int maxClipBytes = 4 * 1024 * 1024;
-  static const double minBaseSizeDp = 56.0;
-  static const double maxBaseSizeDp = 148.0;
+  static const double minSpriteSizeDp = 56.0;
+  static const double maxSpriteSizeDp = 144.0;
   static final RegExp _windowsDrivePrefixRe = RegExp(r'^[a-zA-Z]:');
+  static final RegExp _pathSplitRe = RegExp(r'[/\\]+');
 
-  final bool enabled;
   final double baseSizeDp;
 
   /// Normalized horizontal placement along the composer island width
-  /// (`0.1..0.92`, where `0.84` sits toward the right side clear of the left
+  /// (`0.12..0.92`, where `0.84` sits toward the right side clear of the left
   /// cursor and right stop pebble).
   final double composerAlignX;
   final Map<PdaMascotSlot, PdaMascotClipSpec> clips;
 
-  bool get isActive => enabled && clips.isNotEmpty;
+  bool get isActive => clips.isNotEmpty;
 
   PdaMascotClipSpec? clipFor(PdaMascotSlot slot) => clips[slot];
+
+  /// Single source of truth clamping a computed sprite size to safe logical
+  /// pixel bounds.
+  static double clampSpriteSize(double rawDp) =>
+      rawDp.clamp(minSpriteSizeDp, maxSpriteSizeDp);
+
+  /// Clamped rendered size in logical pixels for [clip].
+  double resolvedSpriteSize(PdaMascotClipSpec clip) =>
+      clampSpriteSize(baseSizeDp * clip.scale);
+
+  /// Maximum clamped sprite size across all composer-anchored clips (excluding
+  /// the top-crown-only [PdaMascotSlot.curtainTug]).
+  double get maxComposerSpriteSizeDp {
+    var maxSize = 0.0;
+    for (final clip in clips.values) {
+      if (clip.slot == PdaMascotSlot.curtainTug) continue;
+      final size = resolvedSpriteSize(clip);
+      if (size > maxSize) maxSize = size;
+    }
+    return maxSize > 0.0 ? maxSize : clampSpriteSize(baseSizeDp);
+  }
 
   /// Validates that [rawRelativePath] is a safe relative path without drive
   /// prefixes, UNC shares, leading slashes, null bytes, or parent traversals.
@@ -113,10 +133,9 @@ final class PdaMascotPackConfig {
     final trimmed = rawRelativePath.trim();
     if (trimmed.isEmpty || trimmed.contains('\u0000')) return false;
     if (trimmed.startsWith('/') || trimmed.startsWith(r'\')) return false;
-    if (trimmed.startsWith('//') || trimmed.startsWith(r'\\')) return false;
     if (_windowsDrivePrefixRe.hasMatch(trimmed)) return false;
     if (p.isAbsolute(trimmed)) return false;
-    final segments = trimmed.split(RegExp(r'[/\\]+'));
+    final segments = trimmed.split(_pathSplitRe);
     for (final seg in segments) {
       if (seg == '..') return false;
     }
@@ -241,8 +260,8 @@ final class PdaMascotPackConfig {
     final baseSizeDp = _parseBoundedDouble(
       raw['baseSizeDp'],
       fallback: 92.0,
-      min: minBaseSizeDp,
-      max: maxBaseSizeDp,
+      min: minSpriteSizeDp,
+      max: maxSpriteSizeDp,
     );
     final composerAlignX = _parseBoundedDouble(
       raw['composerAlignX'],
@@ -326,7 +345,6 @@ final class PdaMascotPackConfig {
     if (resolvedClips.isEmpty) return null;
 
     return PdaMascotPackConfig(
-      enabled: true,
       baseSizeDp: baseSizeDp,
       composerAlignX: composerAlignX,
       clips: Map<PdaMascotSlot, PdaMascotClipSpec>.unmodifiable(resolvedClips),
@@ -337,47 +355,17 @@ final class PdaMascotPackConfig {
   bool operator ==(Object other) {
     if (identical(this, other)) return true;
     if (other is! PdaMascotPackConfig) return false;
-    return enabled == other.enabled &&
-        baseSizeDp == other.baseSizeDp &&
+    return baseSizeDp == other.baseSizeDp &&
         composerAlignX == other.composerAlignX &&
         mapEquals(clips, other.clips);
   }
 
   @override
   int get hashCode => Object.hash(
-    enabled,
     baseSizeDp,
     composerAlignX,
     Object.hashAllUnordered(
       clips.entries.map((e) => Object.hash(e.key, e.value)),
     ),
   );
-}
-
-/// Immutable event emitted by `PdaController` when global `uiMode` transitions
-/// between `'room'` and `'studio'`, allowing physics-coupled UI actors (such as
-/// a top curtain actor) to react without polling.
-@immutable
-final class PdaUiModeTransitionCue {
-  const PdaUiModeTransitionCue({
-    required this.epoch,
-    required this.targetMode,
-    required this.triggeredByMcp,
-  });
-
-  final int epoch;
-  final String targetMode;
-  final bool triggeredByMcp;
-
-  @override
-  bool operator ==(Object other) {
-    if (identical(this, other)) return true;
-    if (other is! PdaUiModeTransitionCue) return false;
-    return epoch == other.epoch &&
-        targetMode == other.targetMode &&
-        triggeredByMcp == other.triggeredByMcp;
-  }
-
-  @override
-  int get hashCode => Object.hash(epoch, targetMode, triggeredByMcp);
 }

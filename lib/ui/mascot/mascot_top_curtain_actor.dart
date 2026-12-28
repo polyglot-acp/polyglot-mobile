@@ -136,10 +136,7 @@ final class _MascotTopCurtainActorState extends State<MascotTopCurtainActor>
       return const SizedBox.shrink();
     }
 
-    final spriteSize = (widget.state.baseSizeDp * clip.scale).clamp(
-      56.0,
-      144.0,
-    );
+    final spriteSize = widget.state.resolvedSpriteSize(clip);
 
     return SizedBox(
       key: const ValueKey<String>('mascot-top-curtain-actor'),
@@ -153,9 +150,6 @@ final class _MascotTopCurtainActorState extends State<MascotTopCurtainActor>
           ),
           builder: (context, spriteChild) {
             final t = _dropController.value.clamp(0.0, 1.12);
-            if (t <= 0.01 && !widget.state.curtainTugActive) {
-              return const SizedBox.shrink();
-            }
             final slideY = -(1.0 - t) * spriteSize - clip.topOverlapDp;
             return ClipRect(
               child: Align(

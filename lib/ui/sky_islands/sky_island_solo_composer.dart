@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
@@ -194,6 +195,7 @@ final class SkyIslandSoloComposerState extends State<SkyIslandSoloComposer>
   Offset _reboundFrom = Offset.zero;
   int _reboundSeq = 0;
   int _effectiveSwallowEpoch = 0;
+  bool _deferredOffsetSyncScheduled = false;
   Timer? _voiceHoldTimer;
   Timer? _steerSecondHapticTimer;
 
@@ -242,19 +244,6 @@ final class SkyIslandSoloComposerState extends State<SkyIslandSoloComposer>
     final next = widget.textController.text.trim().isNotEmpty;
     if (next != _hasTextDraft) {
       setState(() => _hasTextDraft = next);
-    }
-  }
-
-  void _syncIslandOffset() {
-    final notifier = widget.islandOffsetNotifier;
-    if (notifier == null) return;
-    final pose = _poseNotifier.value;
-    final reboundT = _reboundController.value.clamp(0.0, 1.0);
-    final next = pose.isDragging
-        ? Offset(pose.translateX, pose.translateY)
-        : _reboundFrom * reboundT;
-    if (notifier.value != next) {
-      notifier.value = next;
     }
   }
 

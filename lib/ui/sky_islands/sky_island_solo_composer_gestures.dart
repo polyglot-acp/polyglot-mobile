@@ -3,6 +3,29 @@ part of 'sky_island_solo_composer.dart';
 /// 120Hz zero-rebuild pointer/compass gesture engine for
 /// [SkyIslandSoloComposerState].
 extension _SkyIslandSoloComposerGestures on SkyIslandSoloComposerState {
+  void _syncIslandOffset() {
+    final notifier = widget.islandOffsetNotifier;
+    if (notifier == null) return;
+    final pose = _poseNotifier.value;
+    final reboundT = _reboundController.value.clamp(0.0, 1.0);
+    final next = pose.isDragging
+        ? Offset(pose.translateX, pose.translateY)
+        : _reboundFrom * reboundT;
+    if (notifier.value == next) return;
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      if (_deferredOffsetSyncScheduled) return;
+      _deferredOffsetSyncScheduled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _deferredOffsetSyncScheduled = false;
+        if (!mounted) return;
+        _syncIslandOffset();
+      });
+      return;
+    }
+    notifier.value = next;
+  }
+
   void _triggerVoiceHoldFromTimer() {
     _voiceHoldTimer = null;
     if (!mounted || _activePointerId == null || _axis != SoloComposerAxis.none) {

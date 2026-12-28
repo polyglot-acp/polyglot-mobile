@@ -24,7 +24,7 @@ import 'knowledge/knowledge_card_sheet.dart';
 import 'knowledge/knowledge_jump_breadcrumb.dart';
 import 'knowledge/knowledge_semantic_scrubber.dart';
 import 'knowledge/session_curation_sheet.dart';
-import 'mascot/mascot_stage.dart';
+import 'mascot/chat_mascot_stage_host.dart';
 import 'sheets/branch_fanout_sheet.dart';
 import 'sheets/switch_provider_sheet.dart';
 import 'sky_islands/sky_island_arc_dial.dart';
@@ -200,7 +200,7 @@ final class _ChatScreenState extends State<ChatScreen>
   int _composerSwallowEpoch = 0;
   SkyIslandsStageController? _workspaceStage;
   late ChatKnowledgeUiController _knowledgeUi;
-  final _ChatScreenMascotHost _mascotHost = _ChatScreenMascotHost();
+  final ChatMascotStageHost _mascotHost = ChatMascotStageHost();
   String? _pendingInitialAnchorEntryId;
   bool _initialAnchorJumpScheduled = false;
   late Listenable _chatListenable;
@@ -388,9 +388,9 @@ final class _ChatScreenState extends State<ChatScreen>
     _composerFocusNode.removeListener(_onFocusChanged);
     _scrollController.removeListener(_onScroll);
     _expansionController.removeListener(_onExpansionStateChanged);
+    _disposeMascotHost();
     _disposeWorkspaceController();
     _disposeKnowledgeUi();
-    _disposeMascotHost();
     _expansionController.dispose();
     _settingsOpenNotifier.dispose();
     _fleetDrawerOpenNotifier.dispose();
@@ -707,6 +707,12 @@ final class _ChatScreenState extends State<ChatScreen>
           atSuggestions: atSuggestions,
           workspaceStage: workspaceStage,
         );
+        _syncMascotHostFromBuild(
+          context,
+          resolvedStatus: resolvedStatus,
+          overlaysAllowed: overlaysAllowed,
+          overlaysBlocked: pendingApprovals.isNotEmpty || showCompletionPopover,
+        );
 
         return ListenableBuilder(
           listenable: _popScopeListenable,
@@ -840,7 +846,6 @@ final class _ChatScreenState extends State<ChatScreen>
                   statusColor: statusColor,
                   fallbackSpeakerLabel: fallbackSpeakerLabel,
                   pendingApprovals: pendingApprovals,
-                  showCompletionPopover: showCompletionPopover,
                   workspaceStage: workspaceStage,
                 ),
                 // Layer 4 (Altitude 1): Solo Translucent Sky Island Composer.
@@ -868,8 +873,7 @@ final class _ChatScreenState extends State<ChatScreen>
                     ),
                   ),
                 ),
-                // Layer 4.05: Optional local room_pack mascot anchored to the
-                // composer island rim (0 children when pack has no mascot).
+                // Layer 4.05: Optional composer-anchored room_pack mascot.
                 ..._buildMascotComposerLayers(context, stageSize: stageSize),
                 // Layer 4.2: Spatial Workspace (Sky Islands) physics field &
                 // floating 2D capsules elevated above the composer dock.

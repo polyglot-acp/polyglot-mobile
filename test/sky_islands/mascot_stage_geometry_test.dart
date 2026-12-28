@@ -6,15 +6,20 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:polyglot_mobile/state/local_acpd_service.dart';
 import 'package:polyglot_mobile/state/pda_controller.dart';
+import 'package:polyglot_mobile/state/pda_mascot_controller.dart';
+import 'package:polyglot_mobile/state/pda_mascot_models.dart';
 import 'package:polyglot_mobile/state/pda_room_pack_loader.dart';
 import 'package:polyglot_mobile/state/pda_settings_store.dart';
+import 'package:polyglot_mobile/state/pda_voice_models.dart';
 import 'package:polyglot_mobile/state/pda_voice_secret_store.dart';
 import 'package:polyglot_mobile/state/pda_voice_store.dart';
 import 'package:polyglot_mobile/ui/chat_screen.dart';
-import 'package:polyglot_mobile/ui/mascot/mascot_stage.dart';
+import 'package:polyglot_mobile/ui/mascot/mascot_composer_anchor.dart';
+import 'package:polyglot_mobile/ui/mascot/mascot_top_curtain_actor.dart';
 import 'package:polyglot_mobile/ui/sky_islands/sky_island_arc_dial.dart';
-import 'package:polyglot_mobile/ui/sky_islands/sky_island_tokens.dart';
+import 'package:polyglot_mobile/ui/sky_islands/sky_island_solo_composer.dart';
 import 'package:polyglot_mobile/ui/sky_islands/sky_island_top_crown.dart';
+import 'package:polyglot_mobile/ui/widgets/composer_intellisense.dart';
 import 'package:polyglot_mobile/ui/widgets/polyglot_surface_theme.dart';
 import 'package:polyglot_mobile/ui/widgets/room_style.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
@@ -40,7 +45,6 @@ PdaMascotPackConfig _buildDiskPack(Directory dir) {
     );
   }
   return PdaMascotPackConfig(
-    enabled: true,
     baseSizeDp: 92.0,
     composerAlignX: 0.84,
     clips: clips,
@@ -50,7 +54,7 @@ PdaMascotPackConfig _buildDiskPack(Directory dir) {
 void main() {
   group('Mascot stage geometry & physics coupling on 360x792 viewport', () {
     testWidgets(
-      'keeps sprite within 360dp bounds, responds to tap poke & island offset, hides on overlay/reduced motion, and pulses top crown on curtain tug',
+      'keeps sprite within 360dp bounds, responds to tap poke & island offset, preserves TopArcDial State across tug pulse, and hides on overlay/reduced motion',
       (tester) async {
         tester.view.physicalSize = const Size(360, 792);
         tester.view.devicePixelRatio = 1.0;
@@ -177,6 +181,9 @@ void main() {
         );
         await tester.pump(const Duration(milliseconds: 32));
 
+        // Capture SkyIslandTopArcDial State identity before any tug pulse.
+        final dialStateBefore = tester.state(find.byType(SkyIslandTopArcDial));
+
         // 1. Resting idleSit fits strictly inside 360x792 viewport.
         final tapFinder = find.byKey(const ValueKey<String>('mascot-composer-tap'));
         expect(tapFinder, findsOneWidget);
@@ -206,15 +213,10 @@ void main() {
           PdaMascotSlot.tailPoked429,
         );
 
-        // 4. Curtain tug drops below top crown and fires crown tug impulse at 550ms.
+        // 4. Curtain tug drops below top crown, fires impulse at 550ms, and
+        // preserves SkyIslandTopArcDial State identity (never unmounts mid-pulse).
         expect(find.byKey(const ValueKey<String>('mascot-top-curtain-actor')), findsNothing);
-        mascotController.observeUiModeCue(
-          const PdaUiModeTransitionCue(
-            epoch: 1,
-            targetMode: 'studio',
-            triggeredByMcp: true,
-          ),
-        );
+        mascotController.observeUiModeEpoch(1);
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 100));
         expect(find.byKey(const ValueKey<String>('mascot-top-curtain-actor')), findsOneWidget);
@@ -222,11 +224,26 @@ void main() {
 
         await tester.pump(const Duration(milliseconds: 500));
         expect(crownImpulseCount.value, 1);
+        await tester.pump(const Duration(milliseconds: 32));
+        expect(
+          identical(
+            dialStateBefore,
+            tester.state(find.byType(SkyIslandTopArcDial)),
+          ),
+          isTrue,
+        );
 
-        // Let cooldowns and springs settle cleanly.
+        // Let cooldowns and springs settle cleanly; State identity still intact.
         await tester.pump(const Duration(milliseconds: 3000));
         await tester.pumpAndSettle();
         expect(find.byKey(const ValueKey<String>('mascot-top-curtain-actor')), findsNothing);
+        expect(
+          identical(
+            dialStateBefore,
+            tester.state(find.byType(SkyIslandTopArcDial)),
+          ),
+          isTrue,
+        );
 
         // 5. Blocking overlay retracts mascot to zero hit-test footprint.
         syncState(overlaysBlocking: true);
@@ -265,12 +282,129 @@ void main() {
         );
         expect(find.byKey(const ValueKey<String>('mascot-composer-anchor')), findsNothing);
         expect(find.byKey(const ValueKey<String>('mascot-top-curtain-actor')), findsNothing);
-        expect(SkyIslandTokens.composerHorizontalMargin, greaterThan(0));
       },
     );
 
     testWidgets(
-      'ChatScreen on 360x792 preserves single-line composer height with mascot enabled and couples MCP mode toggle to top curtain actor',
+      'SkyIslandSoloComposer defers islandOffsetNotifier sync during build phase when disableAnimations toggles mid-rebound',
+      (tester) async {
+        final textController = TextEditingController();
+        final focusNode = FocusNode();
+        final playbackNotifier = ValueNotifier<PdaVoicePlaybackState>(
+          PdaVoicePlaybackState.idle,
+        );
+        final islandOffsetNotifier = ValueNotifier<Offset>(Offset.zero);
+        addTearDown(() {
+          textController.dispose();
+          focusNode.dispose();
+          playbackNotifier.dispose();
+          islandOffsetNotifier.dispose();
+        });
+
+        var disableAnimations = false;
+        late StateSetter setHostState;
+
+        await tester.pumpWidget(
+          StatefulBuilder(
+            builder: (context, setState) {
+              setHostState = setState;
+              return MaterialApp(
+                theme: buildPolyglotTheme(
+                  brightness: Brightness.dark,
+                  accentId: 'supernova',
+                ),
+                home: MediaQuery(
+                  data: MediaQueryData(
+                    size: kNarrowPhoneViewport,
+                    disableAnimations: disableAnimations,
+                  ),
+                  child: Scaffold(
+                    body: Stack(
+                      children: [
+                        Positioned(
+                          left: 0,
+                          right: 0,
+                          bottom: 0,
+                          child: SkyIslandSoloComposer(
+                            surface: PolyglotSurfaceTheme.room(
+                              RoomStyle.editorialNight,
+                            ),
+                            roomStyle: RoomStyle.editorialNight,
+                            isRoomMode: true,
+                            textController: textController,
+                            focusNode: focusNode,
+                            isFocused: false,
+                            isRunning: false,
+                            isSending: false,
+                            isPickingAttachment: false,
+                            hasPendingAttachments: false,
+                            inSideBranch: false,
+                            inShellMode: false,
+                            shellMode: PdaComposerShellMode.none,
+                            hintText: 'Write…',
+                            voiceSnapshot: PdaVoiceRecordingSnapshot.inactive,
+                            isVoiceStarting: false,
+                            voicePlaybackListenable: playbackNotifier,
+                            islandOffsetNotifier: islandOffsetNotifier,
+                            onPickAttachmentSource: (_) {},
+                            onSend: ({dispatchModeOverride}) {},
+                            onStop: _noop,
+                            onVoiceHoldStart: (_) {},
+                            onVoicePointerMove: (_) {},
+                            onVoicePointerUp: (_) {},
+                            onVoicePointerCancel: (_) {},
+                            onVoiceCancel: _noop,
+                            onVoiceSend: _noop,
+                            onVoiceStageClip: _noop,
+                            onVoiceLockHandsFree: _noop,
+                          ),
+                        ),
+                        // Sibling listener mirroring MascotComposerAnchor
+                        // subscribing to islandOffsetNotifier during build.
+                        Positioned(
+                          right: 16,
+                          bottom: 80,
+                          child: ValueListenableBuilder<Offset>(
+                            valueListenable: islandOffsetNotifier,
+                            builder: (context, offset, _) => SizedBox(
+                              width: 10,
+                              height: 10,
+                              key: ValueKey<String>('offset-${offset.dx.round()}'),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Drag the composer island horizontally, release to trigger spring
+        // rebound, then flip disableAnimations during build (didChangeDependencies).
+        final islandCenter = tester.getCenter(
+          find.byKey(const ValueKey<String>('solo-composer-island')),
+        );
+        final gesture = await tester.startGesture(islandCenter);
+        await gesture.moveBy(const Offset(42, 0));
+        await tester.pump();
+        await gesture.up();
+        await tester.pump(const Duration(milliseconds: 16));
+
+        setHostState(() => disableAnimations = true);
+        await tester.pump();
+        await tester.pump();
+
+        expect(islandOffsetNotifier.value, Offset.zero);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'ChatScreen on 360x792 enforces geometry & safe areas, couples symmetric MCP room<->studio curtain tug, ducks under Settings, and handles live workspace toggle & dispose cleanly',
       (tester) async {
         tester.view.physicalSize = kNarrowPhoneViewport;
         tester.view.devicePixelRatio = 1.0;
@@ -303,8 +437,9 @@ void main() {
             }),
           );
 
-        Future<(PdaController, double)> mountAndMeasure({
+        Future<(PdaController, Rect)> mountAndMeasure({
           required bool withMascotPack,
+          bool spatialWorkspaceEnabled = false,
         }) async {
           final loader = PdaRoomPackLoader(
             candidateFilesOverride: () async =>
@@ -313,11 +448,12 @@ void main() {
           await tester.runAsync(loader.reloadIfChanged);
           final controller = PdaController(
             settingsStore: MemoryPdaSettingsStore(
-              const PdaSettings(
+              PdaSettings(
                 serverUrl: 'https://hub.example.com',
                 token: 'pgt_example0001',
                 deviceName: 'Test Phone',
                 uiMode: PdaSettings.uiModeRoom,
+                spatialWorkspaceEnabled: spatialWorkspaceEnabled,
               ),
             ),
             voiceStore: PdaVoiceStore(directoryProvider: () async => tmp),
@@ -369,25 +505,30 @@ void main() {
           final composerRect = tester.getRect(
             find.byKey(const ValueKey<String>('solo-composer-island')),
           );
-          return (controller, composerRect.height);
+          return (controller, composerRect);
         }
 
-        final (plainController, plainHeight) = await mountAndMeasure(
+        final (plainController, plainComposerRect) = await mountAndMeasure(
           withMascotPack: false,
         );
         expect(
           find.byKey(const ValueKey<String>('mascot-composer-anchor')),
           findsNothing,
         );
+        await tester.pumpWidget(const SizedBox.shrink());
         plainController.dispose();
 
-        final (mascotController, mascotHeight) = await mountAndMeasure(
+        final (mascotController, mascotComposerRect) = await mountAndMeasure(
           withMascotPack: true,
+          spatialWorkspaceEnabled: true,
         );
         addTearDown(mascotController.dispose);
 
-        // Single-line empty composer height is strictly invariant.
-        expect(mascotHeight, closeTo(plainHeight, 0.5));
+        // 1. Single-line empty composer height is strictly invariant.
+        expect(mascotComposerRect.height, closeTo(plainComposerRect.height, 0.5));
+
+        // 2. Mascot sits cleanly within horizontal & vertical safe areas,
+        // anchored at the composer island rim.
         final tapFinder = find.byKey(
           const ValueKey<String>('mascot-composer-tap'),
         );
@@ -395,21 +536,63 @@ void main() {
         final mascotRect = tester.getRect(tapFinder);
         expect(mascotRect.left, greaterThanOrEqualTo(0.0));
         expect(mascotRect.right, lessThanOrEqualTo(kNarrowPhoneViewport.width));
+        expect(mascotRect.top, greaterThanOrEqualTo(44.0));
+        expect(
+          mascotRect.bottom,
+          lessThanOrEqualTo(kNarrowPhoneViewport.height - 24.0),
+        );
+        expect(
+          (mascotRect.bottom - mascotComposerRect.top).abs(),
+          lessThanOrEqualTo(16.0),
+        );
 
-        // MCP room -> studio switch drops top curtain actor beneath crown.
+        // 3. Opening real Settings Constellation via top arc dial ducks mascot away.
+        await tester.tap(find.byKey(const ValueKey<String>('chat-top-arc-dial')));
+        await tester.pumpAndSettle();
+        expect(tapFinder, findsNothing);
+        expect(tester.takeException(), isNull);
+
+        // Dismiss Settings Constellation -> idleSit springs back cleanly.
+        await tester.tap(find.text('SETTINGS'));
+        await tester.pumpAndSettle();
+        expect(tapFinder, findsOneWidget);
+
+        // 4. Symmetric MCP transitions: room -> studio AND studio -> room both
+        // drop the top curtain actor inside safe area beneath the crown.
         await mascotController.setUiModeFromMcp(mode: 'studio');
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 120));
+        final curtainFinder = find.byKey(
+          const ValueKey<String>('mascot-top-curtain-actor'),
+        );
+        expect(curtainFinder, findsOneWidget);
+        final studioCurtainRect = tester.getRect(curtainFinder);
+        expect(studioCurtainRect.top, greaterThanOrEqualTo(44.0));
+        expect(studioCurtainRect.left, greaterThanOrEqualTo(0.0));
         expect(
-          find.byKey(const ValueKey<String>('mascot-top-curtain-actor')),
-          findsOneWidget,
+          studioCurtainRect.right,
+          lessThanOrEqualTo(kNarrowPhoneViewport.width),
         );
         await tester.pump(const Duration(milliseconds: 2800));
         await tester.pumpAndSettle();
-        expect(
-          find.byKey(const ValueKey<String>('mascot-top-curtain-actor')),
-          findsNothing,
-        );
+        expect(curtainFinder, findsNothing);
+
+        await mascotController.setUiModeFromMcp(mode: 'room');
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 120));
+        expect(curtainFinder, findsOneWidget);
+        await tester.pump(const Duration(milliseconds: 2800));
+        await tester.pumpAndSettle();
+        expect(curtainFinder, findsNothing);
+
+        // 5. Toggling spatialWorkspaceEnabled true -> false -> true live and
+        // disposing ChatScreen never touches a disposed deckOpenListenable (R3).
+        await mascotController.setSpatialWorkspaceEnabled(false);
+        await tester.pumpAndSettle();
+        await mascotController.setSpatialWorkspaceEnabled(true);
+        await tester.pumpAndSettle();
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
         expect(tester.takeException(), isNull);
       },
     );

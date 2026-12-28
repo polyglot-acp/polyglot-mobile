@@ -33,14 +33,21 @@ extension _ChatScreenWorkspace on _ChatScreenState {
         stageKey: _stackKey,
         onDropCardToComposer: _handleWorkspaceQuoteCards,
       );
+      _mascotHost.attachDeckListenable(
+        _workspaceStage!.deckOpenListenable,
+        _onMascotReactiveSignalChanged,
+      );
     } else if (!enabled && _workspaceStage != null) {
+      _mascotHost.detachDeckListenable();
       _workspaceStage!.dispose();
       _workspaceStage = null;
+      _onMascotReactiveSignalChanged();
     }
     _refreshPopScopeListenable();
   }
 
   void _disposeWorkspaceController() {
+    _mascotHost.detachDeckListenable();
     _workspaceStage?.dispose();
     _workspaceStage = null;
     _refreshPopScopeListenable();

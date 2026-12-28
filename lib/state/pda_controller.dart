@@ -19,7 +19,6 @@ import 'pda_branches.dart';
 import 'pda_controller_slices.dart';
 import 'pda_diagnostics_log.dart';
 import 'pda_keep_alive_coordinator.dart';
-import 'pda_mascot_models.dart';
 import 'pda_mcp_server.dart';
 import 'pda_relay_host_bridge.dart';
 import 'pda_remote_media_cache.dart';
@@ -367,9 +366,7 @@ final class PdaController extends ChangeNotifier {
   final ValueNotifier<PdaVoicePlaybackState> _voicePlaybackNotifier =
       ValueNotifier<PdaVoicePlaybackState>(PdaVoicePlaybackState.idle);
   final ValueNotifier<int> _voiceCancelEpoch = ValueNotifier<int>(0);
-  final ValueNotifier<PdaUiModeTransitionCue?> _uiModeTransitionCue =
-      ValueNotifier<PdaUiModeTransitionCue?>(null);
-  int _uiModeCueEpoch = 0;
+  final ValueNotifier<int> _uiModeTransitionEpoch = ValueNotifier<int>(0);
   StreamSubscription<PdaVoicePlaybackState>? _voicePlaybackSub;
   String _voiceSttApiKey = '';
   final RemoteFileUploader? remoteFileUploaderOverride;
@@ -469,8 +466,7 @@ final class PdaController extends ChangeNotifier {
   PdaVoiceStore get voiceStore => _voiceStore;
   PdaVoiceAudioBridge get voiceAudioBridge => _voiceAudioBridge;
   ValueListenable<int> get voiceCancelEpoch => _voiceCancelEpoch;
-  ValueListenable<PdaUiModeTransitionCue?> get uiModeTransitionCue =>
-      _uiModeTransitionCue;
+  ValueListenable<int> get uiModeTransitionEpoch => _uiModeTransitionEpoch;
   PdaKeepAliveCoordinator get keepAlive => _keepAlive;
   PdaMcpServer get mcpServer => _mcpServer;
   MobileKnowledgeService get knowledgeService => _knowledgeService;
@@ -852,7 +848,7 @@ final class PdaController extends ChangeNotifier {
     unawaited(_voicePlaybackSub?.cancel());
     _voicePlaybackNotifier.dispose();
     _voiceCancelEpoch.dispose();
-    _uiModeTransitionCue.dispose();
+    _uiModeTransitionEpoch.dispose();
     _voiceStore.removeListener(_notifySettingsChanged);
     if (_ownsVoiceStore) _voiceStore.dispose();
     _localRuntimeInstaller.removeListener(_notifyRuntimeAndSettingsChanged);

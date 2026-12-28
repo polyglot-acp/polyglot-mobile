@@ -85,21 +85,19 @@ final class PdaMascotResolvedState {
     required this.tapBounceEpoch,
     required this.pokeShakeEpoch,
     required this.baseSizeDp,
-    required this.composerAlignX,
   });
 
   static const PdaMascotResolvedState hidden = PdaMascotResolvedState(
     composerClip: null,
     composerVisible: false,
     clipAtRim: true,
-    overscrollPeekT: 0.0,
+    overscrollPeekT: null,
     curtainClip: null,
     curtainTugActive: false,
     curtainTugEpoch: 0,
     tapBounceEpoch: 0,
     pokeShakeEpoch: 0,
     baseSizeDp: 92.0,
-    composerAlignX: 0.84,
   );
 
   final PdaMascotClipSpec? composerClip;
@@ -120,7 +118,10 @@ final class PdaMascotResolvedState {
   final int tapBounceEpoch;
   final int pokeShakeEpoch;
   final double baseSizeDp;
-  final double composerAlignX;
+
+  /// Clamped rendered size in logical pixels for [clip].
+  double resolvedSpriteSize(PdaMascotClipSpec clip) =>
+      PdaMascotPackConfig.clampSpriteSize(baseSizeDp * clip.scale);
 
   @override
   bool operator ==(Object other) {
@@ -135,8 +136,7 @@ final class PdaMascotResolvedState {
         curtainTugEpoch == other.curtainTugEpoch &&
         tapBounceEpoch == other.tapBounceEpoch &&
         pokeShakeEpoch == other.pokeShakeEpoch &&
-        baseSizeDp == other.baseSizeDp &&
-        composerAlignX == other.composerAlignX;
+        baseSizeDp == other.baseSizeDp;
   }
 
   @override
@@ -151,7 +151,6 @@ final class PdaMascotResolvedState {
     tapBounceEpoch,
     pokeShakeEpoch,
     baseSizeDp,
-    composerAlignX,
   );
 }
 
@@ -196,9 +195,11 @@ final class PdaMascotController extends ChangeNotifier {
   bool _tailPokedActive = false;
   Timer? _tailPokeTimer;
 
+  static final RegExp _http429Re = RegExp(r'\b429\b');
+
   bool _curtainTugActive = false;
   int _curtainTugEpoch = 0;
-  int _lastObservedUiModeCueEpoch = 0;
+  int _lastObservedUiModeEpoch = 0;
   Timer? _curtainTugTimer;
 
   int _tapBounceEpoch = 0;
@@ -260,12 +261,18 @@ final class PdaMascotController extends ChangeNotifier {
     _recompute(notify: true);
   }
 
-  /// Observes a [PdaUiModeTransitionCue] from `PdaController` and triggers the
-  /// top crown curtain-tug actor once per distinct cue epoch.
-  void observeUiModeCue(PdaUiModeTransitionCue? cue) {
-    if (_disposed || cue == null) return;
-    if (cue.epoch <= _lastObservedUiModeCueEpoch) return;
-    _lastObservedUiModeCueEpoch = cue.epoch;
+  /// Synchronizes the last observed `PdaController.uiModeTransitionEpoch`
+  /// without firing a curtain-tug animation (e.g., on initial mount or when
+  /// swapping to a different `PdaController` instance).
+  void resetObservedUiModeEpoch(int currentEpoch) {
+    _lastObservedUiModeEpoch = currentEpoch;
+  }
+
+  /// Observes `PdaController.uiModeTransitionEpoch` and triggers the top crown
+  /// curtain-tug actor once per advancing epoch.
+  void observeUiModeEpoch(int epoch) {
+    if (_disposed || epoch <= _lastObservedUiModeEpoch) return;
+    _lastObservedUiModeEpoch = epoch;
 
     final pack = _input.pack;
     if (pack == null || !pack.isActive || _input.animationsDisabled) return;
@@ -287,7 +294,7 @@ final class PdaMascotController extends ChangeNotifier {
   static bool isRateLimitSummary(String? summary) {
     if (summary == null || summary.isEmpty) return false;
     final lower = summary.toLowerCase();
-    return RegExp(r'\b429\b').hasMatch(lower) ||
+    return _http429Re.hasMatch(lower) ||
         lower.contains('rate limit') ||
         lower.contains('rate_limit') ||
         lower.contains('too many requests');
@@ -405,7 +412,6 @@ final class PdaMascotController extends ChangeNotifier {
       tapBounceEpoch: _tapBounceEpoch,
       pokeShakeEpoch: _pokeShakeEpoch,
       baseSizeDp: pack.baseSizeDp,
-      composerAlignX: pack.composerAlignX,
     );
   }
 

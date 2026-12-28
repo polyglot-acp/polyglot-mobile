@@ -219,26 +219,26 @@ final class _SkyIslandTopCrownState extends State<SkyIslandTopCrown>
                   final pulse = disableAnimations
                       ? 0.0
                       : _tugPulseController.value;
+                  final Matrix4 matrix;
                   if (pulse.abs() <= 0.002) {
-                    return child!;
+                    matrix = Matrix4.identity();
+                  } else {
+                    final dipDy = (pulse * 14.0).clamp(-3.0, 7.5);
+                    final squash = LiquidSpringPhysics.squashAndStretch(
+                      pulse.abs().clamp(0.0, 1.0),
+                      compressFactor: 0.06,
+                      expandFactor: 0.04,
+                    );
+                    matrix = Matrix4.diagonal3Values(
+                      squash.scaleX,
+                      squash.scaleY,
+                      1.0,
+                    )..setEntry(1, 3, dipDy);
                   }
-                  final dipDy = (pulse * 14.0).clamp(-3.0, 7.5);
-                  final squash = LiquidSpringPhysics.squashAndStretch(
-                    pulse.abs().clamp(0.0, 1.0),
-                    compressFactor: 0.06,
-                    expandFactor: 0.04,
-                  );
-                  return Transform.translate(
-                    offset: Offset(0.0, dipDy),
-                    child: Transform(
-                      alignment: Alignment.topCenter,
-                      transform: Matrix4.diagonal3Values(
-                        squash.scaleX,
-                        squash.scaleY,
-                        1.0,
-                      ),
-                      child: child,
-                    ),
+                  return Transform(
+                    alignment: Alignment.topCenter,
+                    transform: matrix,
+                    child: child,
                   );
                 },
               ),
