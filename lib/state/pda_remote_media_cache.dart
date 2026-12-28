@@ -1,3 +1,7 @@
+// Async dart:io calls are intentional in this disk cache so directory scans,
+// stat/exists probes, and LRU eviction never block the Flutter UI isolate.
+// ignore_for_file: avoid_slow_async_io
+
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
@@ -9,6 +13,8 @@ import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:polyglot_core/polyglot_core.dart';
+
+import 'pda_image_magic_sniffer.dart' as magic;
 
 /// Fetches raw binary file bytes from a remote Relay Hub node over HTTP.
 typedef RemoteFileBytesFetcher =
@@ -48,13 +54,22 @@ final class PdaCachedRemoteMedia {
   final String? etag;
 }
 
+final class _CachedEntryMeta {
+  const _CachedEntryMeta({required this.generation, this.etag});
+
+  final int generation;
+  final String? etag;
+}
+
 /// Bounded on-device remote media loader and SHA-256 LRU disk cache.
 ///
 /// Streams binary image payloads via [RemoteFileBytesFetcher] (zero Base64),
-/// deduplicates concurrent in-flight requests for identical keys, enforces a
-/// strict concurrency semaphore ([maxConcurrent], default 3), persists bytes
-/// atomically under `<cacheDir>/remote_media/`, and evicts least-recently-used
-/// entries above [maxCacheBytes] or [maxCacheFiles].
+/// verifies image MIME and magic header bytes before persisting, writes
+/// immutable `<key>.<gen>.bin` versioned files so Flutter's `ImageCache` never
+/// serves stale textures across any decode width, deduplicates concurrent
+/// in-flight requests, enforces a concurrency semaphore ([maxConcurrent],
+/// default 3), and evicts least-recently-used entries asynchronously above
+/// [maxCacheBytes] or [maxCacheFiles].
 final class PdaRemoteMediaCache {
   PdaRemoteMediaCache({
     required this.fetcher,
@@ -62,16 +77,29 @@ final class PdaRemoteMediaCache {
     this.maxConcurrent = 3,
     this.maxCacheBytes = 100 * 1024 * 1024,
     this.maxCacheFiles = 200,
+    @visibleForTesting Future<void> Function(File tmpFile, File targetFile)?
+    atomicRenameForTest,
   }) : assert(maxConcurrent > 0),
        assert(maxCacheBytes > 0),
        assert(maxCacheFiles > 0),
-       _cacheDirProvider = cacheDirProvider ?? getTemporaryDirectory;
+       _cacheDirProvider = cacheDirProvider ?? getTemporaryDirectory,
+       _atomicRenameOverride = atomicRenameForTest;
 
   static const String _kSubdirName = 'remote_media';
+  static final RegExp _versionedBinNameRe = RegExp(
+    r'^([0-9a-fA-F]{64})\.(\d+)\.bin$',
+  );
+
+  // Process-wide monotonic generation counter (O(1) memory) so every new
+  // versioned `<key>.<gen>.bin` path is strictly unique within the process even
+  // after LRU eviction deletes the disk metadata sidecar.
+  static int _monotonicGen = 0;
 
   /// Underlying HTTP binary stream fetcher used on disk cache misses.
   final RemoteFileBytesFetcher fetcher;
   final Future<Directory> Function() _cacheDirProvider;
+  final Future<void> Function(File tmpFile, File targetFile)?
+  _atomicRenameOverride;
 
   /// Maximum simultaneous HTTP binary stream fetches allowed on this device.
   final int maxConcurrent;
@@ -87,11 +115,21 @@ final class PdaRemoteMediaCache {
   final Map<String, Future<PdaCachedRemoteMedia?>> _revalidating =
       <String, Future<PdaCachedRemoteMedia?>>{};
   final Set<String> _validatedKeysThisSession = <String>{};
+  final Map<String, int> _protectedFileRefCounts = <String, int>{};
+  final Set<String> _activeTmpNames = <String>{};
+  final Map<String, Future<void>> _persistChainByKey = <String, Future<void>>{};
   final Queue<Completer<void>> _waiters = Queue<Completer<void>>();
+  Future<void>? _evictionChain;
   int _activeFetches = 0;
   int _tmpSeq = 0;
-  bool _evicting = false;
   Directory? _resolvedDir;
+
+  /// Resets the process-wide monotonic generation counter for cold-restart
+  /// regression tests.
+  @visibleForTesting
+  static void resetGenerationCounterForTest() {
+    _monotonicGen = 0;
+  }
 
   /// Number of HTTP fetches currently executing inside the semaphore.
   @visibleForTesting
@@ -139,8 +177,8 @@ final class PdaRemoteMediaCache {
       maxWidth: maxWidth,
     );
     final cacheDir = await _ensureCacheDir();
-    final cacheFile = File(p.join(cacheDir.path, '$key.bin'));
-    return cacheFile.existsSync() && cacheFile.statSync().size > 0;
+    final active = await _resolveActiveCachedEntry(cacheDir, key);
+    return active != null;
   }
 
   /// Computes the deterministic SHA-256 cache key for a remote file request.
@@ -220,44 +258,20 @@ final class PdaRemoteMediaCache {
   }) async {
     try {
       final cacheDir = await _ensureCacheDir();
-      final cacheFile = File(p.join(cacheDir.path, '$key.bin'));
-      final etagFile = File(p.join(cacheDir.path, '$key.etag'));
 
       // Fast path: disk cache hit returns immediately without taking a network
       // semaphore slot (stale-while-revalidate happens asynchronously).
-      if (cacheFile.existsSync()) {
-        final stat = cacheFile.statSync();
-        if (stat.size > 0) {
-          _touchBestEffort(cacheFile);
-          final header = await _readHeaderBytes(cacheFile, 16);
-          final sniffedMime = sniffImageMimeType(header, fallbackPath: path);
-          return PdaCachedRemoteMedia(
-            file: cacheFile,
-            mimeType: sniffedMime,
-            byteSize: stat.size,
-            isAnimatedGif: isGifMimeOrBytes(sniffedMime, header, path: path),
-            etag: _readStoredEtag(etagFile),
-          );
-        }
+      final fastHit = await _readCachedMediaIfPresent(cacheDir, key, path);
+      if (fastHit != null) {
+        return fastHit;
       }
 
       await _acquireSlot();
       try {
         // Re-check disk in case another call populated the file while queued.
-        if (cacheFile.existsSync()) {
-          final stat = cacheFile.statSync();
-          if (stat.size > 0) {
-            _touchBestEffort(cacheFile);
-            final header = await _readHeaderBytes(cacheFile, 16);
-            final sniffedMime = sniffImageMimeType(header, fallbackPath: path);
-            return PdaCachedRemoteMedia(
-              file: cacheFile,
-              mimeType: sniffedMime,
-              byteSize: stat.size,
-              isAnimatedGif: isGifMimeOrBytes(sniffedMime, header, path: path),
-              etag: _readStoredEtag(etagFile),
-            );
-          }
+        final queuedHit = await _readCachedMediaIfPresent(cacheDir, key, path);
+        if (queuedHit != null) {
+          return queuedHit;
         }
 
         final result = await fetcher(
@@ -266,30 +280,11 @@ final class PdaRemoteMediaCache {
           workspacePath: workspacePath,
           maxWidth: maxWidth,
         );
-        final bytes = result.bytes;
-        if (bytes.isEmpty) {
-          throw const FormatException(
-            'Remote file stream returned empty body.',
-          );
-        }
-
-        await _writeAtomicBytes(cacheDir, key, cacheFile, bytes);
-        _writeStoredEtag(etagFile, result.etag);
-        _validatedKeysThisSession.add(key);
-
-        await _evictIfNeeded(cacheDir);
-
-        final normalizedMime = _resolveMimeType(
-          declaredMime: result.mimeType,
-          bytes: bytes,
+        return await _persistValidatedResult(
+          cacheDir: cacheDir,
+          key: key,
           path: path,
-        );
-        return PdaCachedRemoteMedia(
-          file: cacheFile,
-          mimeType: normalizedMime,
-          byteSize: bytes.length,
-          isAnimatedGif: isGifMimeOrBytes(normalizedMime, bytes, path: path),
-          etag: result.etag,
+          result: result,
         );
       } finally {
         _releaseSlot();
@@ -303,8 +298,9 @@ final class PdaRemoteMediaCache {
   /// HTTP `If-None-Match`.
   ///
   /// Returns `null` when the remote node responds `304 Not Modified` (leaving
-  /// the cached disk bytes untouched), or returns the refreshed
-  /// [PdaCachedRemoteMedia] when the remote file changed and streamed `200`.
+  /// the cached disk bytes untouched), or writes a brand-new immutable
+  /// `<key>.<gen+1>.bin` file and returns the refreshed [PdaCachedRemoteMedia]
+  /// when the remote file changed and streamed `200`.
   Future<PdaCachedRemoteMedia?> revalidate({
     required String nodeId,
     required String path,
@@ -360,9 +356,8 @@ final class PdaRemoteMediaCache {
   }) async {
     try {
       final cacheDir = await _ensureCacheDir();
-      final cacheFile = File(p.join(cacheDir.path, '$key.bin'));
-      final etagFile = File(p.join(cacheDir.path, '$key.etag'));
-      final storedEtag = _readStoredEtag(etagFile);
+      final metaFile = _metaFileFor(cacheDir, key);
+      final storedMeta = await _readStoredMeta(metaFile);
 
       await _acquireSlot();
       try {
@@ -371,43 +366,46 @@ final class PdaRemoteMediaCache {
           path: path,
           workspacePath: workspacePath,
           maxWidth: maxWidth,
-          ifNoneMatch: storedEtag,
+          ifNoneMatch: storedMeta?.etag,
         );
 
         if (result.notModified) {
-          if (cacheFile.existsSync()) {
-            _touchBestEffort(cacheFile);
-          }
-          if (result.etag != null && result.etag!.trim().isNotEmpty) {
-            _writeStoredEtag(etagFile, result.etag);
+          if (storedMeta != null) {
+            final currentFile = _versionedFileFor(
+              cacheDir,
+              key,
+              storedMeta.generation,
+            );
+            final incomingEtag = result.etag?.trim();
+            await _withKeyPersistLock(key, () async {
+              final latestMeta = await _readStoredMeta(metaFile);
+              if (latestMeta == null ||
+                  latestMeta.generation != storedMeta.generation ||
+                  !await currentFile.exists()) {
+                return;
+              }
+              await _touchBestEffort(currentFile);
+              if (incomingEtag != null &&
+                  incomingEtag.isNotEmpty &&
+                  latestMeta.etag != incomingEtag) {
+                await _writeStoredMeta(
+                  cacheDir,
+                  key,
+                  generation: latestMeta.generation,
+                  etag: incomingEtag,
+                );
+              }
+            });
           }
           _validatedKeysThisSession.add(key);
           return null;
         }
 
-        final bytes = result.bytes;
-        if (bytes.isEmpty) {
-          throw const FormatException(
-            'Remote file stream returned empty body.',
-          );
-        }
-
-        await _writeAtomicBytes(cacheDir, key, cacheFile, bytes);
-        _writeStoredEtag(etagFile, result.etag);
-        _validatedKeysThisSession.add(key);
-        await _evictIfNeeded(cacheDir);
-
-        final normalizedMime = _resolveMimeType(
-          declaredMime: result.mimeType,
-          bytes: bytes,
+        return await _persistValidatedResult(
+          cacheDir: cacheDir,
+          key: key,
           path: path,
-        );
-        return PdaCachedRemoteMedia(
-          file: cacheFile,
-          mimeType: normalizedMime,
-          byteSize: bytes.length,
-          isAnimatedGif: isGifMimeOrBytes(normalizedMime, bytes, path: path),
-          etag: result.etag,
+          result: result,
         );
       } finally {
         _releaseSlot();
@@ -417,59 +415,264 @@ final class PdaRemoteMediaCache {
     }
   }
 
-  Future<void> _writeAtomicBytes(
-    Directory cacheDir,
-    String key,
-    File cacheFile,
-    List<int> bytes,
-  ) async {
-    final tmpFile = File(p.join(cacheDir.path, '$key.bin.tmp.${++_tmpSeq}'));
-    await tmpFile.writeAsBytes(bytes, flush: true);
+  Future<PdaCachedRemoteMedia> _persistValidatedResult({
+    required Directory cacheDir,
+    required String key,
+    required String path,
+    required HubRemoteFileBytesResult result,
+  }) async {
+    final bytes = result.bytes;
+    if (bytes.isEmpty) {
+      throw const FormatException('Remote file stream returned empty body.');
+    }
+
+    final verifiedMime = _validateImagePayload(
+      declaredMime: result.mimeType,
+      bytes: bytes,
+    );
+
+    String? protectedFileName;
+    var handedOffToEviction = false;
     try {
-      await tmpFile.rename(cacheFile.path);
-    } on FileSystemException {
-      // Windows rename fails if the target already exists; replace cleanly.
-      if (cacheFile.existsSync()) {
-        await cacheFile.delete();
+      final persisted = await _withKeyPersistLock(key, () async {
+        final metaFile = _metaFileFor(cacheDir, key);
+        final prevMeta = await _readStoredMeta(metaFile);
+        final nextGen = _nextGeneration(prevMeta?.generation ?? 0);
+        final newFileName = '$key.$nextGen.bin';
+        final newFile = File(p.join(cacheDir.path, newFileName));
+
+        // Protect the target filename BEFORE writing it to disk so a concurrent
+        // eviction from another fetch can never delete it between rename and
+        // metadata commit.
+        _protectFile(newFileName);
+        protectedFileName = newFileName;
+
+        await _writeAtomicBytes(cacheDir, newFile, bytes);
+        final metaOk = await _writeStoredMeta(
+          cacheDir,
+          key,
+          generation: nextGen,
+          etag: result.etag,
+        );
+        if (!metaOk) {
+          await _deleteBestEffort(newFile);
+          throw FileSystemException(
+            'Failed to persist remote media metadata index.',
+            metaFile.path,
+          );
+        }
+        _validatedKeysThisSession.add(key);
+
+        if (prevMeta != null && prevMeta.generation != nextGen) {
+          final prevFile = _versionedFileFor(
+            cacheDir,
+            key,
+            prevMeta.generation,
+          );
+          unawaited(_deleteBestEffort(prevFile));
+        }
+        // Sweep any legacy unversioned files left by older app builds.
+        unawaited(_deleteBestEffort(File(p.join(cacheDir.path, '$key.bin'))));
+        unawaited(_deleteBestEffort(File(p.join(cacheDir.path, '$key.etag'))));
+
+        return (file: newFile, fileName: newFileName);
+      });
+
+      handedOffToEviction = true;
+      await _scheduleEviction(
+        cacheDir,
+        protectedFileName: persisted.fileName,
+        alreadyProtected: true,
+      );
+
+      return PdaCachedRemoteMedia(
+        file: persisted.file,
+        mimeType: verifiedMime,
+        byteSize: bytes.length,
+        isAnimatedGif: isGifMimeOrBytes(verifiedMime, bytes, path: path),
+        etag: result.etag,
+      );
+    } finally {
+      if (protectedFileName != null && !handedOffToEviction) {
+        _unprotectFile(protectedFileName!);
       }
-      await tmpFile.rename(cacheFile.path);
     }
   }
 
-  static String? _readStoredEtag(File etagFile) {
+  Future<T> _withKeyPersistLock<T>(String key, Future<T> Function() action) {
+    final prev = _persistChainByKey[key];
+    final Future<T> run = prev == null
+        ? action()
+        : prev.then((_) => action(), onError: (_, _) => action());
+    late final Future<void> tail;
+    tail = run.then<void>((_) {}, onError: (_, _) {}).whenComplete(() {
+      if (identical(_persistChainByKey[key], tail)) {
+        _persistChainByKey.remove(key);
+      }
+    });
+    _persistChainByKey[key] = tail;
+    return run;
+  }
+
+  Future<PdaCachedRemoteMedia?> _readCachedMediaIfPresent(
+    Directory cacheDir,
+    String key,
+    String path,
+  ) async {
+    final active = await _resolveActiveCachedEntry(cacheDir, key);
+    if (active == null) return null;
+    await _touchBestEffort(active.file);
+    final header = await _readHeaderBytes(active.file, 512);
+    final sniffedMime = sniffImageMimeType(header, fallbackPath: path);
+    return PdaCachedRemoteMedia(
+      file: active.file,
+      mimeType: sniffedMime,
+      byteSize: active.size,
+      isAnimatedGif: isGifMimeOrBytes(sniffedMime, header, path: path),
+      etag: active.etag,
+    );
+  }
+
+  Future<({File file, int size, int generation, String? etag})?>
+  _resolveActiveCachedEntry(Directory cacheDir, String key) async {
+    final meta = await _readStoredMeta(_metaFileFor(cacheDir, key));
+    if (meta == null || meta.generation <= 0) return null;
+    final file = _versionedFileFor(cacheDir, key, meta.generation);
     try {
-      if (!etagFile.existsSync()) return null;
-      final raw = etagFile.readAsStringSync().trim();
-      return raw.isNotEmpty ? raw : null;
+      if (!await file.exists()) return null;
+      final stat = await file.stat();
+      if (stat.type != FileSystemEntityType.file || stat.size <= 0) {
+        return null;
+      }
+      return (
+        file: file,
+        size: stat.size,
+        generation: meta.generation,
+        etag: meta.etag,
+      );
     } on FileSystemException {
       return null;
     }
   }
 
-  static void _writeStoredEtag(File etagFile, String? etag) {
-    final clean = etag?.trim() ?? '';
+  static void _observeGeneration(int gen) {
+    if (gen > _monotonicGen) {
+      _monotonicGen = gen;
+    }
+  }
+
+  static int _nextGeneration(int existingDiskGen) {
+    _observeGeneration(existingDiskGen);
+    _monotonicGen++;
+    return _monotonicGen;
+  }
+
+  static File _versionedFileFor(Directory cacheDir, String key, int gen) =>
+      File(p.join(cacheDir.path, '$key.$gen.bin'));
+
+  static File _metaFileFor(Directory cacheDir, String key) =>
+      File(p.join(cacheDir.path, '$key.meta'));
+
+  Future<void> _writeAtomicBytes(
+    Directory cacheDir,
+    File targetFile,
+    List<int> bytes,
+  ) async {
+    final baseName = p.basename(targetFile.path);
+    final tmpName = '$baseName.tmp.${++_tmpSeq}';
+    final tmpFile = File(p.join(cacheDir.path, tmpName));
+    _activeTmpNames.add(tmpName);
+    var renamed = false;
     try {
-      if (clean.isEmpty) {
-        if (etagFile.existsSync()) {
-          etagFile.deleteSync();
-        }
-        return;
+      await tmpFile.writeAsBytes(bytes, flush: true);
+      await _renameAtomic(tmpFile, targetFile);
+      renamed = true;
+    } finally {
+      if (!renamed) {
+        await _deleteBestEffort(tmpFile);
       }
-      etagFile.writeAsStringSync(clean, flush: true);
+      _activeTmpNames.remove(tmpName);
+    }
+  }
+
+  Future<void> _renameAtomic(File tmpFile, File targetFile) async {
+    final override = _atomicRenameOverride;
+    if (override != null) {
+      await override(tmpFile, targetFile);
+      return;
+    }
+    try {
+      await tmpFile.rename(targetFile.path);
     } on FileSystemException {
-      // Best-effort sidecar write; disk bytes remain valid even without ETag.
+      // Windows rename fails if the target already exists; replace cleanly.
+      if (await targetFile.exists()) {
+        await targetFile.delete();
+      }
+      await tmpFile.rename(targetFile.path);
+    }
+  }
+
+  Future<_CachedEntryMeta?> _readStoredMeta(File metaFile) async {
+    try {
+      if (!await metaFile.exists()) return null;
+      final raw = (await metaFile.readAsString()).trim();
+      if (raw.isEmpty) return null;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return null;
+      final genRaw = decoded['gen'];
+      final gen = genRaw is int ? genRaw : (genRaw is num ? genRaw.toInt() : 0);
+      if (gen <= 0) return null;
+      _observeGeneration(gen);
+      final etagRaw = decoded['etag'];
+      final etag = etagRaw is String && etagRaw.trim().isNotEmpty
+          ? etagRaw.trim()
+          : null;
+      return _CachedEntryMeta(generation: gen, etag: etag);
+    } on Object {
+      return null;
+    }
+  }
+
+  Future<bool> _writeStoredMeta(
+    Directory cacheDir,
+    String key, {
+    required int generation,
+    required String? etag,
+  }) async {
+    final metaFile = _metaFileFor(cacheDir, key);
+    final cleanEtag = etag?.trim();
+    final payload = jsonEncode(<String, Object?>{
+      'gen': generation,
+      if (cleanEtag != null && cleanEtag.isNotEmpty) 'etag': cleanEtag,
+    });
+    final tmpName = '$key.meta.tmp.${++_tmpSeq}';
+    final tmpFile = File(p.join(cacheDir.path, tmpName));
+    _activeTmpNames.add(tmpName);
+    var renamed = false;
+    try {
+      await tmpFile.writeAsString(payload, flush: true);
+      await _renameAtomic(tmpFile, metaFile);
+      renamed = true;
+      return true;
+    } on FileSystemException {
+      return false;
+    } finally {
+      if (!renamed) {
+        await _deleteBestEffort(tmpFile);
+      }
+      _activeTmpNames.remove(tmpName);
     }
   }
 
   Future<Directory> _ensureCacheDir() async {
     final existing = _resolvedDir;
-    if (existing != null && existing.existsSync()) {
+    if (existing != null && await existing.exists()) {
       return existing;
     }
     final root = await _cacheDirProvider();
     final dir = Directory(p.join(root.path, _kSubdirName));
-    if (!dir.existsSync()) {
-      dir.createSync(recursive: true);
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
     }
     _resolvedDir = dir;
     return dir;
@@ -496,27 +699,84 @@ final class PdaRemoteMediaCache {
     }
   }
 
-  Future<void> _evictIfNeeded(Directory cacheDir) async {
-    if (_evicting) return;
-    _evicting = true;
-    try {
-      if (!cacheDir.existsSync()) return;
-      final List<FileSystemEntity> listed;
-      try {
-        listed = cacheDir.listSync(followLinks: false);
-      } on FileSystemException {
-        return;
+  void _protectFile(String fileName) {
+    _protectedFileRefCounts[fileName] =
+        (_protectedFileRefCounts[fileName] ?? 0) + 1;
+  }
+
+  void _unprotectFile(String fileName) {
+    final current = _protectedFileRefCounts[fileName];
+    if (current == null || current <= 1) {
+      _protectedFileRefCounts.remove(fileName);
+    } else {
+      _protectedFileRefCounts[fileName] = current - 1;
+    }
+  }
+
+  bool _isProtectedFile(String fileName) =>
+      (_protectedFileRefCounts[fileName] ?? 0) > 0;
+
+  Future<void> _scheduleEviction(
+    Directory cacheDir, {
+    required String protectedFileName,
+    bool alreadyProtected = false,
+  }) {
+    if (!alreadyProtected) {
+      _protectFile(protectedFileName);
+    }
+    final prev = _evictionChain;
+    final Future<void> run = prev == null
+        ? _runEviction(cacheDir)
+        : prev.then(
+            (_) => _runEviction(cacheDir),
+            onError: (_, _) => _runEviction(cacheDir),
+          );
+    late final Future<void> tracked;
+    tracked = run.whenComplete(() {
+      _unprotectFile(protectedFileName);
+      if (identical(_evictionChain, tracked)) {
+        _evictionChain = null;
       }
-      final entries = <({File file, int size, DateTime modified})>[];
+    });
+    _evictionChain = tracked;
+    return tracked;
+  }
+
+  Future<void> _runEviction(Directory cacheDir) async {
+    try {
+      if (!await cacheDir.exists()) return;
+      final entries =
+          <({File file, String name, String? key, int? gen, int size, DateTime modified})>[];
       var totalBytes = 0;
-      for (final entity in listed) {
+
+      await for (final entity in cacheDir.list(followLinks: false)) {
         if (entity is! File) continue;
         final name = p.basename(entity.path);
+        if (name.contains('.tmp.')) {
+          if (!_activeTmpNames.contains(name)) {
+            await _deleteBestEffort(entity);
+          }
+          continue;
+        }
         if (!name.endsWith('.bin')) continue;
+
+        final match = _versionedBinNameRe.firstMatch(name);
+        final key = match?.group(1);
+        final gen = match != null ? int.tryParse(match.group(2)!) : null;
+        if (gen != null && gen > 0) {
+          _observeGeneration(gen);
+        }
         try {
-          final stat = entity.statSync();
+          final stat = await entity.stat();
           totalBytes += stat.size;
-          entries.add((file: entity, size: stat.size, modified: stat.modified));
+          entries.add((
+            file: entity,
+            name: name,
+            key: key,
+            gen: gen,
+            size: stat.size,
+            modified: stat.modified,
+          ));
         } on FileSystemException {
           // Ignore concurrently removed files.
         }
@@ -532,28 +792,52 @@ final class PdaRemoteMediaCache {
         if (remainingCount <= maxCacheFiles && totalBytes <= maxCacheBytes) {
           break;
         }
+        if (_isProtectedFile(entry.name)) {
+          continue;
+        }
         try {
-          entry.file.deleteSync();
-          final sidecar = File(
-            '${entry.file.path.substring(0, entry.file.path.length - 4)}.etag',
-          );
-          if (sidecar.existsSync()) {
-            sidecar.deleteSync();
-          }
+          await entry.file.delete();
           totalBytes -= entry.size;
           remainingCount--;
+
+          if (entry.key != null && entry.gen != null) {
+            final entryKey = entry.key!;
+            final entryGen = entry.gen!;
+            await _withKeyPersistLock(entryKey, () async {
+              final metaFile = _metaFileFor(cacheDir, entryKey);
+              final stored = await _readStoredMeta(metaFile);
+              if (stored == null || stored.generation == entryGen) {
+                await _deleteBestEffort(metaFile);
+              }
+            });
+          } else {
+            final legacyEtag = File(
+              '${entry.file.path.substring(0, entry.file.path.length - 4)}.etag',
+            );
+            await _deleteBestEffort(legacyEtag);
+          }
         } on FileSystemException {
           // Ignore concurrently deleted files.
         }
       }
-    } finally {
-      _evicting = false;
+    } on Object {
+      // Ignore transient cache directory I/O failures during eviction.
     }
   }
 
-  static void _touchBestEffort(File file) {
+  static Future<void> _deleteBestEffort(File file) async {
     try {
-      file.setLastModifiedSync(DateTime.now());
+      if (await file.exists()) {
+        await file.delete();
+      }
+    } on FileSystemException {
+      // Best-effort cleanup; ignore locked or already-deleted files.
+    }
+  }
+
+  static Future<void> _touchBestEffort(File file) async {
+    try {
+      await file.setLastModified(DateTime.now());
     } on FileSystemException {
       // Best-effort LRU touch; ignore read-only or race failures.
     }
@@ -574,72 +858,28 @@ final class PdaRemoteMediaCache {
 
   static int? _effectiveMaxWidth(String path, int? requestedMaxWidth) {
     if (requestedMaxWidth == null || requestedMaxWidth <= 0) return null;
-    if (_hasGifSuffix(path)) return null;
+    if (magic.hasGifPathSuffix(path)) return null;
     return requestedMaxWidth;
   }
 
-  static bool _hasGifSuffix(String path) =>
-      path.trim().toLowerCase().endsWith('.gif');
-
-  static String _resolveMimeType({
+  static String _validateImagePayload({
     required String declaredMime,
     required List<int> bytes,
-    required String path,
-  }) {
-    final cleanDeclared = declaredMime.split(';').first.trim().toLowerCase();
-    if (cleanDeclared.startsWith('image/')) {
-      return cleanDeclared;
-    }
-    return sniffImageMimeType(bytes, fallbackPath: path);
-  }
+  }) => magic.validateRemoteImagePayload(
+    declaredMime: declaredMime,
+    bytes: bytes,
+  );
 
-  /// Sniffs common raster image MIME types from magic header bytes.
-  static String sniffImageMimeType(List<int> bytes, {String? fallbackPath}) {
-    if (bytes.length >= 6 &&
-        bytes[0] == 0x47 &&
-        bytes[1] == 0x49 &&
-        bytes[2] == 0x46 &&
-        bytes[3] == 0x38 &&
-        (bytes[4] == 0x37 || bytes[4] == 0x39) &&
-        bytes[5] == 0x61) {
-      return 'image/gif';
-    }
-    if (bytes.length >= 8 &&
-        bytes[0] == 0x89 &&
-        bytes[1] == 0x50 &&
-        bytes[2] == 0x4E &&
-        bytes[3] == 0x47 &&
-        bytes[4] == 0x0D &&
-        bytes[5] == 0x0A &&
-        bytes[6] == 0x1A &&
-        bytes[7] == 0x0A) {
-      return 'image/png';
-    }
-    if (bytes.length >= 3 &&
-        bytes[0] == 0xFF &&
-        bytes[1] == 0xD8 &&
-        bytes[2] == 0xFF) {
-      return 'image/jpeg';
-    }
-    if (bytes.length >= 12 &&
-        bytes[0] == 0x52 &&
-        bytes[1] == 0x49 &&
-        bytes[2] == 0x46 &&
-        bytes[3] == 0x46 &&
-        bytes[8] == 0x57 &&
-        bytes[9] == 0x45 &&
-        bytes[10] == 0x42 &&
-        bytes[11] == 0x50) {
-      return 'image/webp';
-    }
-    if (bytes.length >= 2 && bytes[0] == 0x42 && bytes[1] == 0x4D) {
-      return 'image/bmp';
-    }
-    if (fallbackPath != null && _hasGifSuffix(fallbackPath)) {
-      return 'image/gif';
-    }
-    return 'application/octet-stream';
-  }
+  /// Validates and returns the real image MIME type from [bytes] magic headers
+  /// (PNG, JPEG, GIF, WebP, BMP, ICO, AVIF/HEIF, or SVG root tag), or `null`
+  /// when the payload is not a recognized image format.
+  static String? sniffValidatedImageMimeType(List<int> bytes) =>
+      magic.sniffValidatedImageMimeType(bytes);
+
+  /// Sniffs common image MIME types from magic header bytes, falling back to
+  /// optional [fallbackPath] GIF suffix or `application/octet-stream`.
+  static String sniffImageMimeType(List<int> bytes, {String? fallbackPath}) =>
+      magic.sniffImageMimeType(bytes, fallbackPath: fallbackPath);
 
   /// Returns true when the asset represents a GIF image by MIME, magic bytes,
   /// or path suffix.
@@ -647,11 +887,7 @@ final class PdaRemoteMediaCache {
     String mimeType,
     List<int> bytes, {
     String? path,
-  }) {
-    if (mimeType.toLowerCase() == 'image/gif') return true;
-    if (sniffImageMimeType(bytes) == 'image/gif') return true;
-    return path != null && _hasGifSuffix(path);
-  }
+  }) => magic.isGifMimeOrBytes(mimeType, bytes, path: path);
 
   /// Checks whether an HTTP `If-None-Match` header matches [currentEtag] using
   /// weak comparison (RFC 9110 §13.1.2).

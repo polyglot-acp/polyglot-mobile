@@ -589,4 +589,68 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  test(
+    'resolveMarkdownImagePath blocks UNC, protocol-relative, Win32 device, and percent-encoded bypass prefixes',
+    () {
+      const blocked = <String>[
+        r'\\192.0.2.1\share\leak.png',
+        '//192.0.2.1/share/leak.png',
+        'file://192.0.2.1/share/leak.png',
+        'file:////192.0.2.1/share/leak.png',
+        r'\\.\pipe\ntlm',
+        r'\\?\C:\Windows\win.ini',
+        r'\??\C:\Windows\win.ini',
+        r'/\192.0.2.1/share/leak.png',
+        r'\/192.0.2.1/share/leak.png',
+        // Percent-encoded relative bypasses must be rejected post-decode.
+        '%5C%5C192.0.2.1%5Cshare%5Cleak.png',
+        '%2F%2F192.0.2.1/share/leak.png',
+        '%5C%3F%3F%5CC:/Windows/win.ini',
+        '%20//192.0.2.1/share/leak.png',
+        '%66%69%6C%65://192.0.2.1/share/leak.png',
+        '%2Fetc/passwd',
+        'C%3A/Windows/win.ini',
+        'innocent%00.png',
+        '/tmp/img%00.png',
+        'C:/repo/img%00.png',
+        r'\Device\Mup\192.0.2.1\share\a.png',
+        r'\Windows\win.ini',
+        '%5CDevice%5CMup%5C192.0.2.1%5Cshare%5Ca.png',
+      ];
+      for (final raw in blocked) {
+        expect(
+          resolveMarkdownImagePath(raw, allowRelative: true),
+          isNull,
+          reason: 'Expected UNC/device path to be rejected: $raw',
+        );
+        expect(
+          resolveLocalMarkdownImagePath(raw),
+          isNull,
+          reason: 'Expected local UNC/device path to be rejected: $raw',
+        );
+      }
+
+      // Legitimate local POSIX, Windows drive, file://localhost, and relative paths still work.
+      expect(
+        resolveMarkdownImagePath('/tmp/photo.png', allowRelative: true),
+        '/tmp/photo.png',
+      );
+      expect(
+        resolveMarkdownImagePath(r'C:\repo\shot.png', allowRelative: true),
+        r'C:\repo\shot.png',
+      );
+      expect(
+        resolveMarkdownImagePath(
+          'file:///C:/repo/shot.png',
+          allowRelative: true,
+        ),
+        'C:/repo/shot.png',
+      );
+      expect(
+        resolveMarkdownImagePath('assets/plot.png', allowRelative: true),
+        'assets/plot.png',
+      );
+    },
+  );
 }

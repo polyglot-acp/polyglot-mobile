@@ -155,11 +155,6 @@ final class _InlineRemoteImageCardState extends State<InlineRemoteImageCard> {
         maxWidth: kRemoteMediaThumbMaxWidth,
       );
       if (updated == null || !mounted || epoch != _loadEpoch) return;
-      await _evictImageProvider(
-        updated.file,
-        cacheWidth: updated.isAnimatedGif ? null : kRemoteMediaThumbMaxWidth,
-      );
-      if (!mounted || epoch != _loadEpoch) return;
       setState(() {
         _media = updated;
         _decodeFailed = false;
@@ -195,7 +190,6 @@ final class _InlineRemoteImageCardState extends State<InlineRemoteImageCard> {
         maxWidth: null,
       );
       if (updated != null) {
-        await _evictImageProvider(updated.file);
         return updated.file;
       }
     } catch (_) {
@@ -534,11 +528,6 @@ final class _RemoteAttachmentImageBadgeState
         maxWidth: kRemoteMediaThumbMaxWidth,
       );
       if (updated == null || !mounted || epoch != _loadEpoch) return;
-      await _evictImageProvider(
-        updated.file,
-        cacheWidth: updated.isAnimatedGif ? null : 160,
-      );
-      if (!mounted || epoch != _loadEpoch) return;
       setState(() {
         _media = updated;
         _failed = false;
@@ -574,7 +563,6 @@ final class _RemoteAttachmentImageBadgeState
         maxWidth: null,
       );
       if (updated != null) {
-        await _evictImageProvider(updated.file);
         return updated.file;
       }
     } catch (_) {
@@ -707,12 +695,4 @@ final class _RemoteAttachmentImageBadgeState
 String _basenameOfRemotePath(String rawPath) {
   final normalized = rawPath.replaceAll('\\', '/');
   return p.posix.basename(normalized);
-}
-
-Future<void> _evictImageProvider(File file, {int? cacheWidth}) async {
-  final fileProvider = FileImage(file);
-  await fileProvider.evict();
-  if (cacheWidth != null) {
-    await ResizeImage(fileProvider, width: cacheWidth).evict();
-  }
 }

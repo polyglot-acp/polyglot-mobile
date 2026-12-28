@@ -12,22 +12,33 @@ final RegExp _windowsDrivePathRe = RegExp(r'^[a-zA-Z]:[\\/]');
 final RegExp _windowsFileUriDriveRe = RegExp(r'^/[a-zA-Z]:/');
 final RegExp _uriSchemePrefixRe = RegExp(r'^[a-zA-Z][a-zA-Z0-9+.-]*:');
 final RegExp _trailingTitleRe = RegExp(r'''\s+(?:"[^"]*"|'[^']*')\s*$''');
+final RegExp _encodedNulRe = RegExp(r'%00', caseSensitive: false);
+
+bool _isUncOrDevicePrefix(String value) {
+  if (value.contains('\u0000') || _encodedNulRe.hasMatch(value)) return true;
+  return value.startsWith('//') ||
+      value.startsWith(r'\\') ||
+      value.startsWith(r'\/') ||
+      value.startsWith(r'/\') ||
+      value.startsWith(r'\??\');
+}
 
 /// Resolves a Markdown image source into a local filesystem path when it
 /// targets an absolute POSIX path, an absolute Windows path, or a `file://`
 /// URI.
 ///
-/// Returns `null` for `http://`, `https://`, `data:`, relative paths, or
-/// malformed URIs. Never throws.
+/// Returns `null` for `http://`, `https://`, `data:`, UNC/device paths,
+/// relative paths, or malformed URIs. Never throws.
 String? resolveLocalMarkdownImagePath(String rawSource) =>
     resolveMarkdownImagePath(rawSource, allowRelative: false);
 
 /// Resolves a Markdown image source into a filesystem path for either local
 /// absolute paths or (when [allowRelative] is true) workspace-relative paths.
 ///
-/// Rejects network and non-file URI schemes (`http:`, `https:`, `data:`,
-/// `mailto:`, etc.) structurally while preserving Windows drive paths and
-/// `file://` URIs. Never throws.
+/// Rejects network, UNC/protocol-relative (`//`, `\\`), Win32 device, and
+/// non-file URI schemes (`http:`, `https:`, `data:`, `mailto:`, etc.)
+/// structurally while preserving Windows drive paths and local `file://` URIs.
+/// Never throws.
 String? resolveMarkdownImagePath(
   String rawSource, {
   bool allowRelative = false,
@@ -43,7 +54,7 @@ String? resolveMarkdownImagePath(
   if (source.startsWith('<') && source.endsWith('>') && source.length > 2) {
     source = source.substring(1, source.length - 1).trim();
   }
-  if (source.isEmpty) return null;
+  if (source.isEmpty || _isUncOrDevicePrefix(source)) return null;
 
   final lower = source.toLowerCase();
   if (lower.startsWith('http://') ||
@@ -53,25 +64,34 @@ String? resolveMarkdownImagePath(
   }
 
   if (lower.startsWith('file://')) {
+    final rawRemainder = source.substring('file://'.length);
+    if (_isUncOrDevicePrefix(rawRemainder) ||
+        rawRemainder.startsWith(r'/\\') ||
+        rawRemainder.startsWith('/?') ||
+        rawRemainder.startsWith('/.')) {
+      return null;
+    }
     try {
       final uri = Uri.parse(source);
       if (uri.scheme.toLowerCase() != 'file') return null;
-      final normalizedHost = uri.host.toLowerCase() == 'localhost'
-          ? ''
-          : uri.host;
+      final hostLower = uri.host.toLowerCase();
+      if (hostLower.isNotEmpty && hostLower != 'localhost') {
+        return null;
+      }
       final cleanUri = Uri(
         scheme: 'file',
-        host: normalizedHost,
+        host: '',
         pathSegments: uri.pathSegments,
       );
       final isWinUri = _windowsFileUriDriveRe.hasMatch(cleanUri.path);
       final decoded = cleanUri.toFilePath(windows: isWinUri);
       final trimmed = decoded.trim();
-      if (trimmed.isEmpty) return null;
-      return isWinUri ? trimmed.replaceAll('\\', '/') : trimmed;
+      if (trimmed.isEmpty || _isUncOrDevicePrefix(trimmed)) return null;
+      final normalized = isWinUri ? trimmed.replaceAll('\\', '/') : trimmed;
+      return _isUncOrDevicePrefix(normalized) ? null : normalized;
     } catch (_) {
       // Fallback for unencoded spaces or malformed escapes inside file:// paths.
-      var remainder = source.substring('file://'.length);
+      var remainder = rawRemainder;
       final qIdx = remainder.indexOf('?');
       final hIdx = remainder.indexOf('#');
       var cut = remainder.length;
@@ -81,13 +101,18 @@ String? resolveMarkdownImagePath(
       if (remainder.toLowerCase().startsWith('localhost/')) {
         remainder = remainder.substring('localhost'.length);
       }
+      if (!remainder.startsWith('/') || _isUncOrDevicePrefix(remainder)) {
+        return null;
+      }
       try {
         remainder = Uri.decodeFull(remainder);
       } catch (_) {
         // Keep raw remainder if percent sequence is malformed.
       }
+      if (_isUncOrDevicePrefix(remainder)) return null;
       if (_windowsFileUriDriveRe.hasMatch(remainder)) {
-        return remainder.substring(1);
+        final winPath = remainder.substring(1);
+        return _isUncOrDevicePrefix(winPath) ? null : winPath;
       }
       if (remainder.startsWith('/')) {
         return remainder;
@@ -104,9 +129,12 @@ String? resolveMarkdownImagePath(
     return null;
   }
 
-  // Reject fragment-only references and any other URI scheme (mailto:, tel:,
-  // custom protocols) while permitting workspace-relative file paths.
-  if (source.startsWith('#') || _uriSchemePrefixRe.hasMatch(source)) {
+  // Reject fragment-only references, single-leading-backslash root-relative
+  // Windows/NT paths, and any other URI scheme (mailto:, tel:, custom
+  // protocols) while permitting workspace-relative file paths.
+  if (source.startsWith('#') ||
+      source.startsWith(r'\') ||
+      _uriSchemePrefixRe.hasMatch(source)) {
     return null;
   }
 
@@ -124,6 +152,16 @@ String? resolveMarkdownImagePath(
     } catch (_) {
       // Keep raw path when percent sequence is malformed.
     }
+  }
+  rel = rel.trim();
+  if (rel.isEmpty ||
+      _isUncOrDevicePrefix(rel) ||
+      rel.startsWith('/') ||
+      rel.startsWith(r'\') ||
+      rel.startsWith('#') ||
+      _windowsDrivePathRe.hasMatch(rel) ||
+      _uriSchemePrefixRe.hasMatch(rel)) {
+    return null;
   }
   return rel;
 }
