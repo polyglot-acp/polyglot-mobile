@@ -581,16 +581,6 @@ extension LocalAcpdRuntime on LocalAcpdService {
   void handleRawEngineEventForTesting(Map<String, Object?> raw) =>
       _handleRawEngineEvent(raw);
 
-  static const Set<String> _correlatedResultTypes = <String>{
-    HubMessageType.ack,
-    HubMessageType.sessionBranchBroadcastResult,
-    HubMessageType.sessionBranchLandResult,
-    HubMessageType.sessionBranchLandBatchResult,
-    HubMessageType.sessionBranchPeekResult,
-    HubMessageType.sessionBranchDisposed,
-    HubMessageType.sessionMainlineResetResult,
-  };
-
   void _handleRawEngineEvent(Map<String, Object?> raw) {
     if (_disposed) return;
     try {
@@ -614,15 +604,9 @@ extension LocalAcpdRuntime on LocalAcpdService {
 
       final corrId = env.correlationId;
       if (corrId != null && corrId.isNotEmpty) {
-        final pending = _pendingRpcs[corrId];
-        if (pending != null) {
-          if (_correlatedResultTypes.contains(env.type)) {
-            _pendingRpcs.remove(corrId);
-            if (!pending.isCompleted) {
-              pending.complete(env.payload);
-            }
-          } else if (env.type == HubMessageType.error) {
-            _pendingRpcs.remove(corrId);
+        final pending = _pendingRpcs.remove(corrId);
+        if (pending != null && !pending.isCompleted) {
+          if (env.type == HubMessageType.error) {
             final code = (env.payload['code'] as String?)?.trim();
             final msg =
                 (env.payload['message'] as String?)?.trim() ??
@@ -631,14 +615,14 @@ extension LocalAcpdRuntime on LocalAcpdService {
               'local',
               'RPC error${code != null && code.isNotEmpty ? ' [$code]' : ''}: $msg',
             );
-            if (!pending.isCompleted) {
-              pending.completeError(
-                HubRelayException(
-                  msg.isNotEmpty ? msg : 'Local engine RPC failed',
-                  code: code,
-                ),
-              );
-            }
+            pending.completeError(
+              HubRelayException(
+                msg.isNotEmpty ? msg : 'Local engine RPC failed',
+                code: code,
+              ),
+            );
+          } else {
+            pending.complete(env.payload);
           }
         }
       }
@@ -682,7 +666,10 @@ extension LocalAcpdRuntime on LocalAcpdService {
               env.type == HubMessageType.sessionDelta ||
               env.type == HubMessageType.approvalRequested ||
               env.type == HubMessageType.approvalResolved)) {
-        final sid = (env.payload['sessionId'] as String?)?.trim() ?? '';
+        var sid = (env.payload['sessionId'] as String?)?.trim() ?? '';
+        if (sid.isEmpty && env.payload['header'] is Map) {
+          sid = ((env.payload['header']! as Map)['id'] as String?)?.trim() ?? '';
+        }
         final storeRec = sid.isNotEmpty ? _sessionStore.records[sid] : null;
         final projected = projectLocalSessionEnvelope(
           currentNode: _localNode!,
@@ -834,8 +821,11 @@ extension LocalAcpdRuntime on LocalAcpdService {
 
     for (final rawOp in ops) {
       if (rawOp is! Map) continue;
-      final op = (rawOp['op'] as String?)?.trim() ?? '';
-      if (op != 'entry_append' && op != 'entry_update') continue;
+      final kind = HubDeltaOpKind.tryParse(rawOp['op'] as String?);
+      if (kind != HubDeltaOpKind.entryAppend &&
+          kind != HubDeltaOpKind.entryUpdate) {
+        continue;
+      }
       final rawEntry = rawOp['entry'];
       if (rawEntry is! Map) continue;
       final entryMap = rawEntry.map((k, v) => MapEntry(k.toString(), v));

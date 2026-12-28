@@ -530,7 +530,9 @@ final class PdaMcpTaxonomyHandler {
 
     if (!result.ok) {
       return PdaMcpToolResult(
-        statusCode: HttpStatus.badRequest,
+        statusCode: KnowledgeConflictCode.httpStatusForWireCode(
+          result.conflictCode,
+        ),
         body: result.toJson(),
       );
     }
@@ -562,10 +564,12 @@ final class PdaMcpTaxonomyHandler {
         actor: CurationActor.agent,
       );
       if (!result.ok) {
-        final code = result.conflictCode == 'folder_not_found'
-            ? HttpStatus.notFound
-            : HttpStatus.badRequest;
-        return PdaMcpToolResult(statusCode: code, body: result.toJson());
+        return PdaMcpToolResult(
+          statusCode: KnowledgeConflictCode.httpStatusForWireCode(
+            result.conflictCode,
+          ),
+          body: result.toJson(),
+        );
       }
       final updated = knowledgeService.getFolder(folderId);
       return PdaMcpToolResult.ok(<String, Object?>{
@@ -637,10 +641,12 @@ final class PdaMcpTaxonomyHandler {
       actor: CurationActor.agent,
     );
     if (!result.ok) {
-      final status = result.conflictCode == 'active_folder_cap_reached'
-          ? HttpStatus.conflict
-          : HttpStatus.badRequest;
-      return PdaMcpToolResult(statusCode: status, body: result.toJson());
+      return PdaMcpToolResult(
+        statusCode: KnowledgeConflictCode.httpStatusForWireCode(
+          result.conflictCode,
+        ),
+        body: result.toJson(),
+      );
     }
 
     final resolvedId = result.entityId ?? folderId;
@@ -682,12 +688,12 @@ final class PdaMcpTaxonomyHandler {
         actor: CurationActor.agent,
       );
       if (!result.ok) {
-        final status = switch (result.conflictCode) {
-          'undo_snapshot_missing' => HttpStatus.notFound,
-          'undo_requires_primary_authority' => HttpStatus.conflict,
-          _ => HttpStatus.badRequest,
-        };
-        return PdaMcpToolResult(statusCode: status, body: result.toJson());
+        return PdaMcpToolResult(
+          statusCode: KnowledgeConflictCode.httpStatusForWireCode(
+            result.conflictCode,
+          ),
+          body: result.toJson(),
+        );
       }
       return PdaMcpToolResult.ok(<String, Object?>{
         ...result.toJson(),
@@ -733,11 +739,10 @@ final class PdaMcpTaxonomyHandler {
       actor: CurationActor.agent,
     );
     if (!outcome.result.ok) {
-      final status = outcome.result.conflictCode == 'compaction_stale'
-          ? HttpStatus.conflict
-          : HttpStatus.badRequest;
       return PdaMcpToolResult(
-        statusCode: status,
+        statusCode: KnowledgeConflictCode.httpStatusForWireCode(
+          outcome.result.conflictCode,
+        ),
         body: <String, Object?>{
           ...outcome.result.toJson(),
           'mode': 'apply',

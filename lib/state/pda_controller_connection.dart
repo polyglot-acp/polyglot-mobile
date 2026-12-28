@@ -154,10 +154,15 @@ extension PdaControllerConnection on PdaController {
       for (final node in override) {
         if (node.nodeId == nodeId) return node;
       }
+      if (isLocalNode(nodeId)) {
+        for (final node in override) {
+          if (isLocalNode(node.nodeId)) return node;
+        }
+      }
       return null;
     }
     final local = _localAcpd?.localNode;
-    if (local != null && local.nodeId == nodeId) return local;
+    if (local != null && isLocalNode(nodeId)) return local;
     return _transport.nodeById(nodeId);
   }
 
@@ -364,7 +369,7 @@ extension PdaControllerConnection on PdaController {
     await _transport.disconnect(clearError: true, clearConfig: true);
     _relayHostBridge.resetConnectionState(clearRoleError: true);
     _transport.clearLastHealth();
-    _mirrors.clearRemoteMirrors(localNodeId: kLocalPhoneNodeId);
+    _mirrors.clearRemoteMirrors(localIdentity: localNodeIdentity);
     _settings = _settings.clearPairing();
     _localOnlyMode = false;
     _actionError = null;
@@ -436,13 +441,9 @@ extension PdaControllerConnection on PdaController {
   void _handleTransportStateChanged() {
     if (_disposed) return;
     if (_transport.isConnected) {
-      final selfHubId = _settings.deviceId.trim();
       final currentOnline = <String>{
         for (final node in _transport.allNodes)
-          if (node.online &&
-              !isLocalNode(node.nodeId) &&
-              (selfHubId.isEmpty || node.nodeId != selfHubId))
-            node.nodeId,
+          if (node.online && !isLocalNode(node.nodeId)) node.nodeId,
       };
       for (final nodeId in currentOnline) {
         if (!_knownOnlineRemoteNodeIds.contains(nodeId)) {

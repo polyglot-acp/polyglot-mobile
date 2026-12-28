@@ -161,8 +161,7 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
 
     // Explicit remote target node -> forward via Relay Hub `node.mcp.call`.
     if (allowRemoteRouting &&
-        explicitNodeId.isNotEmpty &&
-        explicitNodeId != kLocalPhoneNodeId) {
+        delegate.localNodeIdentity.isRemote(explicitNodeId)) {
       return _forwardToRemoteNode(
         nodeId: explicitNodeId,
         toolName: toolName,
@@ -179,7 +178,14 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
         _isSessionScopedTool(toolName)) {
       final targetSid = _extractSessionIdArg(args);
       if (targetSid != null && !_hasLocalSession(targetSid)) {
-        final inferredNodeId = _inferRemoteNodeForSession(targetSid);
+        final isLocalTaxonomyFile =
+            _taxonomyHandler != null &&
+            toolName == PdaTaxonomyMcpToolNames.fileSession;
+        final inferredNodeId = _inferRemoteNodeForSession(
+          targetSid,
+          allowSingleOnlineFallback: !isLocalTaxonomyFile,
+          requireOnlineAndConnected: isLocalTaxonomyFile,
+        );
         if (inferredNodeId != null) {
           return _forwardToRemoteNode(
             nodeId: inferredNodeId,
@@ -307,6 +313,7 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
     'polyglot_branch_return',
     'polyglot_branch_peek',
     'polyglot_set_reasoning_effort',
+    'polyglot_taxonomy_file_session',
   }.contains(toolName);
 
   static ({String? sessionId, PdaMcpToolResult? error})
@@ -365,18 +372,29 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
     return delegate.mirrorFor(kLocalPhoneNodeId, sessionId) != null;
   }
 
-  String? _inferRemoteNodeForSession(String sessionId) {
+  String? _inferRemoteNodeForSession(
+    String sessionId, {
+    bool allowSingleOnlineFallback = true,
+    bool requireOnlineAndConnected = false,
+  }) {
+    if (requireOnlineAndConnected && !delegate.isHubConnected) return null;
+    final localIdentity = delegate.localNodeIdentity;
     final onlineRemoteNodes = <HubNodeInfo>[];
     for (final node in delegate.allNodes) {
-      if (node.nodeId == kLocalPhoneNodeId) continue;
+      if (localIdentity.matchesExplicit(node.nodeId)) continue;
       if (node.online) onlineRemoteNodes.add(node);
+      if (requireOnlineAndConnected && !node.online) continue;
       for (final s in node.sessions) {
         if (s.id == sessionId) return node.nodeId;
       }
     }
     // If the session wasn't in the truncated node.inventory preview (e.g. an
     // older desktop session) and exactly one remote node is online, target it.
-    if (onlineRemoteNodes.length == 1 && delegate.isHubConnected) {
+    // Skip this blind fallback for locally handled taxonomy overlays so an
+    // uncached local session is never hijacked to a remote desktop.
+    if (allowSingleOnlineFallback &&
+        onlineRemoteNodes.length == 1 &&
+        delegate.isHubConnected) {
       return onlineRemoteNodes.first.nodeId;
     }
     return null;
@@ -481,17 +499,16 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
     }
 
     // Graceful fallback for headless remote `polyglot-acpd` nodes that do not
-    // host Desktop's `PolyglotLocalApiService`.
-    final errorMsg = (result.body['error'] as String?) ?? '';
-    final errorCode = (result.body['code'] as String?) ?? '';
-    final fallbackEligible =
-        errorCode == 'unknown_tool' ||
-        errorCode == 'local_api_unavailable' ||
-        errorMsg.contains('local_api_unavailable') ||
-        errorMsg.contains('unknown_tool') ||
-        errorMsg.contains('Unknown tool') ||
-        errorMsg.contains('Unknown Polyglot MCP tool') ||
-        errorMsg.contains('Local Polyglot API service is unavailable');
+    // host Desktop's `PolyglotLocalApiService`, keyed strictly on structured
+    // error codes (never English message substrings).
+    final errorCode = (result.body['code'] as String?)?.trim() ?? '';
+    const headlessFallbackErrorCodes = <String>{
+      'unknown_tool',
+      'local_api_unavailable',
+      'unsupported_in_headless_acpd',
+      'unsupported_type',
+    };
+    final fallbackEligible = headlessFallbackErrorCodes.contains(errorCode);
 
     if (fallbackEligible && toolName == 'polyglot_set_reasoning_effort') {
       return _handleReasoningEffort(
@@ -634,9 +651,10 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
   // ---------------------------------------------------------------------------
 
   Map<String, Object?> _describeNodes() {
+    final localIdentity = delegate.localNodeIdentity;
     final nodesList = <Map<String, Object?>>[];
     for (final node in delegate.allNodes) {
-      final isLocal = node.nodeId == kLocalPhoneNodeId;
+      final isLocal = localIdentity.matchesExplicit(node.nodeId);
       nodesList.add(<String, Object?>{
         'nodeId': node.nodeId,
         'name': node.name,
@@ -866,9 +884,10 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
     // Include a concise summary of paired remote nodes' recent sessions so
     // agents invoking `polyglot_list_sessions(limit: 5)` without `nodeId`
     // immediately discover remote desktop sessions too.
+    final localIdentity = delegate.localNodeIdentity;
     final remoteNodesSummary = <Map<String, Object?>>[];
     for (final node in delegate.allNodes) {
-      if (node.nodeId == kLocalPhoneNodeId || !node.online) continue;
+      if (localIdentity.matchesExplicit(node.nodeId) || !node.online) continue;
       remoteNodesSummary.add(<String, Object?>{
         'nodeId': node.nodeId,
         'name': node.name,
@@ -909,8 +928,9 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
         <String, Object?>{...s, 'nodeName': kLocalPhoneNodeName, 'isLocal': true},
     ];
 
+    final localIdentity = delegate.localNodeIdentity;
     for (final node in delegate.allNodes) {
-      if (node.nodeId == kLocalPhoneNodeId) continue;
+      if (localIdentity.matchesExplicit(node.nodeId)) continue;
       for (final s in node.sessions) {
         if (projectId != null &&
             projectId.isNotEmpty &&

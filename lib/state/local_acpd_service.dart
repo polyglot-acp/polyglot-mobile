@@ -794,127 +794,129 @@ final class LocalAcpdService {
 
     for (final rawOp in ops) {
       if (rawOp is! Map) continue;
-      final op = (rawOp['op'] as String?)?.trim() ?? '';
-      if (op == 'queue_replace') {
-        final rawQueue = rawOp['queuedPrompts'];
-        final hasQueued = rawQueue is List && rawQueue.isNotEmpty;
-        if (hasQueued) {
-          _queuedSessionIds.add(sessionId);
-          _cancelIdleTimer(sessionId);
-        } else {
-          _queuedSessionIds.remove(sessionId);
-          _armOneShotIdleDisconnect(sessionId);
-        }
-      } else if (op == 'steer_state_update') {
-        final rawSteer = rawOp['bufferedPrompts'] ?? rawOp['steerBuffer'];
-        final phase = (rawOp['phase'] as String?)?.trim().toLowerCase() ?? '';
-        final hasSteer =
-            (rawSteer is List && rawSteer.isNotEmpty) ||
-            (phase.isNotEmpty && phase != 'idle');
-        if (hasSteer) {
-          _steerSessionIds.add(sessionId);
-          _cancelIdleTimer(sessionId);
-        } else {
-          _steerSessionIds.remove(sessionId);
-          _armOneShotIdleDisconnect(sessionId);
-        }
-      } else if (op == 'side_branches_replace') {
-        if (_hasRunningSideBranches(rawOp['sideBranches'])) {
-          _sideBranchSessionIds.add(sessionId);
-          _cancelIdleTimer(sessionId);
-        } else {
-          _sideBranchSessionIds.remove(sessionId);
-          _armOneShotIdleDisconnect(sessionId);
-        }
-      } else if (op == 'background_tasks_replace') {
-        final rawTasks = rawOp['tasks'] ?? rawOp['backgroundTasks'];
-        if (_hasRunningBackgroundTasks(rawTasks)) {
-          _backgroundTaskSessionIds.add(sessionId);
-          _cancelIdleTimer(sessionId);
-        } else {
-          _backgroundTaskSessionIds.remove(sessionId);
-          _armOneShotIdleDisconnect(sessionId);
-        }
-      } else if (op == 'usage_update') {
-        final rawUsage = rawOp['usage'];
-        if (hasUsageCompactionFlag(rawUsage)) {
-          if (isUsageCompactionInProgress(rawUsage)) {
-            _warmSessionIds.add(sessionId);
-            _compactingSessionIds.add(sessionId);
+      final kind = HubDeltaOpKind.tryParse(rawOp['op'] as String?);
+      if (kind == null) continue;
+      switch (kind) {
+        case HubDeltaOpKind.queueReplace:
+          final rawQueue = rawOp['queuedPrompts'];
+          if (rawQueue is List && rawQueue.isNotEmpty) {
+            _queuedSessionIds.add(sessionId);
             _cancelIdleTimer(sessionId);
           } else {
-            _activeCompactingEntryIdsBySession.remove(sessionId);
-            if (_compactingSessionIds.remove(sessionId)) {
-              _armOneShotIdleDisconnect(sessionId);
-            }
+            _queuedSessionIds.remove(sessionId);
+            _armOneShotIdleDisconnect(sessionId);
           }
-        }
-      } else if (op == 'entry_append' || op == 'entry_update') {
-        final rawEntry = rawOp['entry'];
-        if (rawEntry is Map) {
-          final entryMap = rawEntry.map((k, v) => MapEntry(k.toString(), v));
-          if (entryMap['type'] == 'compaction' &&
-              isMainlineRawTranscriptEntry(entryMap)) {
-            final opEntryId = (rawOp['entryId'] as String?)?.trim() ?? '';
-            final rawEntryId = opEntryId.isNotEmpty
-                ? opEntryId
-                : ((entryMap['id'] as String?)?.trim() ?? '');
-            final trackedId = rawEntryId.isNotEmpty
-                ? rawEntryId
-                : '__anon_compaction__';
-            if (isRawTranscriptEntryActive(entryMap)) {
-              (_activeCompactingEntryIdsBySession[sessionId] ??= <String>{})
-                  .add(trackedId);
+        case HubDeltaOpKind.steerStateUpdate:
+          final rawSteer = rawOp['bufferedPrompts'] ?? rawOp['steerBuffer'];
+          final phase = (rawOp['phase'] as String?)?.trim().toLowerCase() ?? '';
+          if ((rawSteer is List && rawSteer.isNotEmpty) ||
+              (phase.isNotEmpty && phase != 'idle')) {
+            _steerSessionIds.add(sessionId);
+            _cancelIdleTimer(sessionId);
+          } else {
+            _steerSessionIds.remove(sessionId);
+            _armOneShotIdleDisconnect(sessionId);
+          }
+        case HubDeltaOpKind.sideBranchesReplace:
+          if (_hasRunningSideBranches(rawOp['sideBranches'])) {
+            _sideBranchSessionIds.add(sessionId);
+            _cancelIdleTimer(sessionId);
+          } else {
+            _sideBranchSessionIds.remove(sessionId);
+            _armOneShotIdleDisconnect(sessionId);
+          }
+        case HubDeltaOpKind.backgroundTasksReplace:
+          if (_hasRunningBackgroundTasks(
+            rawOp['tasks'] ?? rawOp['backgroundTasks'],
+          )) {
+            _backgroundTaskSessionIds.add(sessionId);
+            _cancelIdleTimer(sessionId);
+          } else {
+            _backgroundTaskSessionIds.remove(sessionId);
+            _armOneShotIdleDisconnect(sessionId);
+          }
+        case HubDeltaOpKind.usageUpdate:
+          final rawUsage = rawOp['usage'];
+          if (hasUsageCompactionFlag(rawUsage)) {
+            if (isUsageCompactionInProgress(rawUsage)) {
               _warmSessionIds.add(sessionId);
               _compactingSessionIds.add(sessionId);
               _cancelIdleTimer(sessionId);
             } else {
-              final tracked = _activeCompactingEntryIdsBySession[sessionId];
-              if (tracked != null) {
-                tracked.remove(trackedId);
-                if (tracked.isEmpty) {
-                  _activeCompactingEntryIdsBySession.remove(sessionId);
-                }
-              }
-              if (_activeCompactingEntryIdsBySession[sessionId]?.isNotEmpty !=
-                  true) {
-                _compactingSessionIds.remove(sessionId);
+              _activeCompactingEntryIdsBySession.remove(sessionId);
+              if (_compactingSessionIds.remove(sessionId)) {
                 _armOneShotIdleDisconnect(sessionId);
               }
             }
           }
-        }
-      } else if (op == 'entry_finalize') {
-        final entryId = (rawOp['entryId'] as String?)?.trim() ?? '';
-        final tracked = _activeCompactingEntryIdsBySession[sessionId];
-        if (tracked != null && entryId.isNotEmpty && tracked.remove(entryId)) {
-          if (tracked.isEmpty) {
+        case HubDeltaOpKind.entryAppend:
+        case HubDeltaOpKind.entryUpdate:
+          final rawEntry = rawOp['entry'];
+          if (rawEntry is Map) {
+            final entryMap = rawEntry.map((k, v) => MapEntry(k.toString(), v));
+            if (entryMap['type'] == 'compaction' &&
+                isMainlineRawTranscriptEntry(entryMap)) {
+              final opEntryId = (rawOp['entryId'] as String?)?.trim() ?? '';
+              final rawEntryId = opEntryId.isNotEmpty
+                  ? opEntryId
+                  : ((entryMap['id'] as String?)?.trim() ?? '');
+              final trackedId = rawEntryId.isNotEmpty
+                  ? rawEntryId
+                  : '__anon_compaction__';
+              if (isRawTranscriptEntryActive(entryMap)) {
+                (_activeCompactingEntryIdsBySession[sessionId] ??= <String>{})
+                    .add(trackedId);
+                _warmSessionIds.add(sessionId);
+                _compactingSessionIds.add(sessionId);
+                _cancelIdleTimer(sessionId);
+              } else {
+                final tracked = _activeCompactingEntryIdsBySession[sessionId];
+                if (tracked != null) {
+                  tracked.remove(trackedId);
+                  if (tracked.isEmpty) {
+                    _activeCompactingEntryIdsBySession.remove(sessionId);
+                  }
+                }
+                if (_activeCompactingEntryIdsBySession[sessionId]?.isNotEmpty !=
+                    true) {
+                  _compactingSessionIds.remove(sessionId);
+                  _armOneShotIdleDisconnect(sessionId);
+                }
+              }
+            }
+          }
+        case HubDeltaOpKind.entryFinalize:
+          final entryId = (rawOp['entryId'] as String?)?.trim() ?? '';
+          final tracked = _activeCompactingEntryIdsBySession[sessionId];
+          if (tracked != null &&
+              entryId.isNotEmpty &&
+              tracked.remove(entryId)) {
+            if (tracked.isEmpty) {
+              _activeCompactingEntryIdsBySession.remove(sessionId);
+              _compactingSessionIds.remove(sessionId);
+              _armOneShotIdleDisconnect(sessionId);
+            }
+          }
+        case HubDeltaOpKind.statusUpdate:
+          final status =
+              (rawOp['status'] as String?)?.trim().toLowerCase() ?? '';
+          final activity =
+              (rawOp['activityState'] as String?)?.trim().toLowerCase() ?? '';
+          if (isTerminalSessionStatus(status)) {
+            _busySessionIds.remove(sessionId);
+            _steerSessionIds.remove(sessionId);
             _activeCompactingEntryIdsBySession.remove(sessionId);
             _compactingSessionIds.remove(sessionId);
             _armOneShotIdleDisconnect(sessionId);
-          }
-        }
-      } else if (op == 'status_update') {
-        final status = (rawOp['status'] as String?)?.trim().toLowerCase() ?? '';
-        final activity =
-            (rawOp['activityState'] as String?)?.trim().toLowerCase() ?? '';
-        if (isTerminalSessionStatus(status)) {
-          _busySessionIds.remove(sessionId);
-          _steerSessionIds.remove(sessionId);
-          _activeCompactingEntryIdsBySession.remove(sessionId);
-          _compactingSessionIds.remove(sessionId);
-          _armOneShotIdleDisconnect(sessionId);
-        } else {
-          final isRunning =
-              isActiveSessionStatus(status) ||
+          } else if (isActiveSessionStatus(status) ||
               activity == 'thinking' ||
               activity == 'working' ||
               activity == 'talking' ||
-              activity == 'connecting';
-          if (isRunning) {
+              activity == 'connecting') {
             _markSessionActive(sessionId);
           }
-        }
+        default:
+          break;
       }
     }
   }

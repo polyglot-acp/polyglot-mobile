@@ -113,6 +113,11 @@ final class PdaRelayHostBridge {
   bool get roleUpgradeRequired => _roleUpgradeRequired;
   String? get registrationError => _registrationError;
 
+  LocalNodeIdentity get localIdentity => LocalNodeIdentity(
+    localEngineNodeId: kLocalPhoneNodeId,
+    pairedDeviceId: getLocalNodeId(),
+  );
+
   /// Clears transient registration / relay tracking on disconnect or teardown.
   void resetConnectionState({bool clearRoleError = false}) {
     _inventoryDebounce?.cancel();
@@ -350,11 +355,12 @@ final class PdaRelayHostBridge {
     final approvalId = (payload['approvalId'] as String?) ?? '';
 
     if (typeStr == HubMessageType.sessionDelta &&
-        _deltaAffectsInventory(payload)) {
+        HubDeltaOpKind.payloadAffectsInventory(payload)) {
       scheduleInventoryPush();
     }
 
-    final localNodeId = getLocalNodeId().trim();
+    final identity = localIdentity;
+    final localNodeId = identity.pairedDeviceId;
     var shouldForward = false;
     if (typeStr == HubMessageType.sessionSnapshot ||
         typeStr == HubMessageType.sessionDelta) {
@@ -378,16 +384,6 @@ final class PdaRelayHostBridge {
         shouldForward = true;
         scheduleInventoryPush();
       }
-    } else if (typeStr == HubMessageType.ack ||
-        typeStr == HubMessageType.error ||
-        typeStr == HubMessageType.sessionMainlineResetResult ||
-        typeStr == HubMessageType.sessionBranchBroadcastResult ||
-        typeStr == HubMessageType.sessionBranchLandResult ||
-        typeStr == HubMessageType.sessionBranchLandBatchResult ||
-        typeStr == HubMessageType.sessionBranchPeekResult) {
-      if (corrId != null && _forwardedCorrelationIds.remove(corrId)) {
-        shouldForward = true;
-      }
     } else if (typeStr == HubMessageType.sessionBranchDisposed) {
       final matchedCorr =
           corrId != null && _forwardedCorrelationIds.remove(corrId);
@@ -400,8 +396,7 @@ final class PdaRelayHostBridge {
       final registered = isRegisteredAsNode();
       final prepared = HubChildCompletionRouting.prepareOutboundPayload(
         payload: payload,
-        localNodeId: localNodeId,
-        localEngineNodeId: kLocalPhoneNodeId,
+        identity: identity,
         isRegisteredAsNode: registered,
       );
       if (prepared == null) {
@@ -427,6 +422,8 @@ final class PdaRelayHostBridge {
         ),
       );
       return;
+    } else if (corrId != null && _forwardedCorrelationIds.remove(corrId)) {
+      shouldForward = true;
     }
 
     if (!shouldForward) return;
@@ -443,12 +440,7 @@ final class PdaRelayHostBridge {
         typeStr == HubMessageType.sessionDelta ||
         typeStr == HubMessageType.approvalRequested ||
         typeStr == HubMessageType.approvalResolved ||
-        typeStr == HubMessageType.sessionBranchDisposed ||
-        typeStr == HubMessageType.sessionMainlineResetResult ||
-        typeStr == HubMessageType.sessionBranchBroadcastResult ||
-        typeStr == HubMessageType.sessionBranchLandResult ||
-        typeStr == HubMessageType.sessionBranchLandBatchResult ||
-        typeStr == HubMessageType.sessionBranchPeekResult) {
+        typeStr == HubMessageType.sessionBranchDisposed) {
       rewrittenPayload['nodeId'] = localNodeId;
     }
     final rawHeader = rewrittenPayload['header'];
@@ -520,8 +512,7 @@ final class PdaRelayHostBridge {
         if (localAcpd == null || !localAcpd.isAvailable) return false;
         final prepared = HubChildCompletionRouting.prepareInboundForLocalEngine(
           payload: env.payload,
-          localNodeId: getLocalNodeId(),
-          localEngineNodeId: kLocalPhoneNodeId,
+          identity: localIdentity,
           ownsLocalParentSession: (sid) =>
               localAcpd.sessionStore.records.containsKey(sid),
         );
@@ -598,38 +589,6 @@ final class PdaRelayHostBridge {
     rawPath: rawPath,
     workspacePath: workspacePath,
   );
-
-  static bool _deltaAffectsInventory(Map<String, Object?> payload) {
-    final ops = payload['ops'];
-    if (ops is! List) return false;
-    for (final raw in ops) {
-      if (raw is! Map) continue;
-      final opName = raw['op'] as String?;
-      if (opName == 'title_update' ||
-          opName == 'status_update' ||
-          opName == 'config_options_replace' ||
-          opName == 'affinities_replace' ||
-          opName == 'queue_replace' ||
-          opName == 'entry_finalize' ||
-          opName == 'mainline_reset' ||
-          opName == 'mainline_undo_reset' ||
-          opName == 'side_branches_replace') {
-        return true;
-      }
-      if (opName == 'entry_append') {
-        final entry = raw['entry'];
-        if (entry is Map) {
-          final entryType = entry['type'] as String?;
-          if (entryType == 'user_prompt' ||
-              entryType == 'provider_handoff' ||
-              entryType == 'local_shell') {
-            return true;
-          }
-        }
-      }
-    }
-    return false;
-  }
 
   static List<Map<String, Object?>> _serializeAgents(HubNodeInfo? node) {
     final agents = node?.agents ?? const <HubRemoteAgent>[];

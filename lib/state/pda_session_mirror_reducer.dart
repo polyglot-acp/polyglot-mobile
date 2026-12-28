@@ -308,7 +308,11 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
     final preParsedBgTasks = <int, List<PdaBackgroundTask>>{};
     for (var i = 0; i < rawOps.length; i++) {
       final rawOp = rawOps[i];
-      if (rawOp is! Map || rawOp['op'] != 'background_tasks_replace') continue;
+      if (rawOp is! Map ||
+          HubDeltaOpKind.tryParse(rawOp['op'] as String?) !=
+              HubDeltaOpKind.backgroundTasksReplace) {
+        continue;
+      }
       final rawTasks = rawOp['tasks'];
       if (rawTasks == null || rawTasks is List) {
         final nextTasks =
@@ -328,8 +332,38 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
       final rawOp = rawOps[opIndex];
       if (rawOp is! Map) continue;
       final op = rawOp.map((k, v) => MapEntry(k.toString(), v));
-      switch (op['op']) {
-        case 'entry_append':
+      final rawOpName = (op['op'] as String?)?.trim();
+      final kind = HubDeltaOpKind.tryParse(
+        rawOpName == 'thought_append'
+            ? HubDeltaOpKind.textAppend.wireName
+            : rawOpName == 'plan_update'
+            ? HubDeltaOpKind.planReplace.wireName
+            : rawOpName,
+      );
+      if (kind == null) {
+        if (rawOpName == 'tool_output_append') {
+          final entryId = op['entryId'] as String?;
+          final toolCallId = op['toolCallId'] as String?;
+          final delta =
+              (op['delta'] as String?) ??
+              (op['terminalOutputDelta'] as String?) ??
+              '';
+          if (delta.isNotEmpty) {
+            final idx = entries.lastIndexWhere(
+              (e) =>
+                  (entryId != null && e.id == entryId) ||
+                  (toolCallId != null && e.toolCallId == toolCallId),
+            );
+            if (idx >= 0) {
+              final cur = entries[idx];
+              entries[idx] = cur.copyWith(output: '${cur.output ?? ''}$delta');
+            }
+          }
+        }
+        continue;
+      }
+      switch (kind) {
+        case HubDeltaOpKind.entryAppend:
           final entryRaw = op['entry'];
           if (entryRaw is Map) {
             final entryMap = entryRaw.map((k, v) => MapEntry(k.toString(), v));
@@ -358,7 +392,7 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
               );
             }
           }
-        case 'text_append' || 'thought_append':
+        case HubDeltaOpKind.textAppend:
           final entryId = op['entryId'] as String?;
           final delta = (op['delta'] as String?) ?? '';
           final isStreaming = op['isStreaming'] as bool?;
@@ -371,27 +405,7 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
               );
             }
           }
-        case 'tool_output_append':
-          final entryId = op['entryId'] as String?;
-          final toolCallId = op['toolCallId'] as String?;
-          final delta =
-              (op['delta'] as String?) ??
-              (op['terminalOutputDelta'] as String?) ??
-              '';
-          if (delta.isNotEmpty) {
-            final idx = entries.lastIndexWhere(
-              (e) =>
-                  (entryId != null && e.id == entryId) ||
-                  (toolCallId != null && e.toolCallId == toolCallId),
-            );
-            if (idx >= 0) {
-              final cur = entries[idx];
-              entries[idx] = cur.copyWith(
-                output: '${cur.output ?? ''}$delta',
-              );
-            }
-          }
-        case 'entry_finalize':
+        case HubDeltaOpKind.entryFinalize:
           final entryId = op['entryId'] as String?;
           if (entryId != null) {
             final idx = entries.indexWhere((e) => e.id == entryId);
@@ -425,7 +439,7 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
               }
             }
           }
-        case 'tool_call_patch':
+        case HubDeltaOpKind.toolCallPatch:
           final entryId = op['entryId'] as String?;
           final toolCallId = op['toolCallId'] as String?;
           final idx = entries.lastIndexWhere(
@@ -436,7 +450,7 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
           if (idx >= 0) {
             entries[idx] = patchToolCallTranscriptEntry(entries[idx], op);
           }
-        case 'config_options_replace':
+        case HubDeltaOpKind.configOptionsReplace:
           final rawOpts = op['configOptions'];
           if (rawOpts is List) {
             configOptions = List<HubRemoteConfigOption>.unmodifiable(
@@ -449,13 +463,13 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
                   ),
             );
           }
-        case 'commands_replace':
+        case HubDeltaOpKind.commandsReplace:
           if (op['commands'] is List) {
             runtimeState = runtimeState.copyWith(
               availableCommands: PdaSessionMirrorStore._parseCommands(op['commands']),
             );
           }
-        case 'entry_update':
+        case HubDeltaOpKind.entryUpdate:
           final entryId = op['entryId'] as String?;
           final entryRaw = op['entry'];
           if (entryRaw is Map) {
@@ -478,31 +492,45 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
               );
             }
           }
-        case 'usage_update':
+        case HubDeltaOpKind.usageUpdate:
           if (hasUsageCompactionFlag(op['usage'])) {
             runtimeState = runtimeState.copyWith(
               compactionInProgress: isUsageCompactionInProgress(op['usage']),
             );
           }
-        case 'title_update':
+        case HubDeltaOpKind.titleUpdate:
+        case HubDeltaOpKind.sessionMetaUpdate:
           final nextTitle = (op['title'] as String?)?.trim();
-          if (nextTitle != null && nextTitle.isNotEmpty) {
+          final nextStatus = kind == HubDeltaOpKind.sessionMetaUpdate
+              ? (op['status'] as String?)?.trim()
+              : null;
+          if ((nextTitle != null && nextTitle.isNotEmpty) ||
+              (nextStatus != null && nextStatus.isNotEmpty)) {
             header =
                 (header ??
                         HubRemoteSession(
                           id: sessionId,
                           nodeId: nodeId,
-                          title: nextTitle,
+                          title: (nextTitle != null && nextTitle.isNotEmpty)
+                              ? nextTitle
+                              : 'Remote Session',
                           agentId: '',
-                          status: 'idle',
+                          status: (nextStatus != null && nextStatus.isNotEmpty)
+                              ? nextStatus
+                              : 'idle',
                         ))
                     .copyWith(
-                      title: nextTitle,
+                      title: (nextTitle != null && nextTitle.isNotEmpty)
+                          ? nextTitle
+                          : null,
+                      status: (nextStatus != null && nextStatus.isNotEmpty)
+                          ? nextStatus
+                          : null,
                       entryCount: entries.length,
                       updatedAt: DateTime.now().toUtc(),
                     );
           }
-        case 'status_update':
+        case HubDeltaOpKind.statusUpdate:
           final nextStatus = op['status'] as String?;
           final nextTitle = (op['title'] as String?)?.trim();
           final nextActivity = (op['activityState'] as String?)?.trim();
@@ -561,7 +589,7 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
               excludedToolCallIds: effectiveBgToolCallIds,
             );
           }
-        case 'queue_replace':
+        case HubDeltaOpKind.queueReplace:
           final nextQueue = PdaSessionMirrorStore._parseQueuedPrompts(op['queuedPrompts']);
           final nextPaused = op['isPaused'] == true;
           final nextReason = (op['pauseReason'] as String?)?.trim();
@@ -571,7 +599,7 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
             queuePauseReason: nextPaused ? nextReason : null,
             clearQueuePauseReason: !nextPaused || nextReason == null,
           );
-        case 'steer_state_update':
+        case HubDeltaOpKind.steerStateUpdate:
           final nextPhase = (op['phase'] as String?)?.trim();
           final nextBuffered = PdaSessionMirrorStore._parseQueuedPrompts(
             op['bufferedPrompts'] ?? op['steerBuffer'],
@@ -582,25 +610,32 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
                 : 'idle',
             steerBufferedPrompts: nextBuffered,
           );
-        case 'plan_replace' || 'plan_update':
+        case HubDeltaOpKind.planReplace:
           final nextPlan = StreamingDeltaCoalescer.parsePlanSteps(
             op['entries'] ?? op['steps'] ?? op['plan'],
           );
           if (nextPlan != null) {
             runtimeState = runtimeState.copyWith(plan: nextPlan);
           }
-        case 'side_branches_replace':
+        case HubDeltaOpKind.sideBranchesReplace:
           final rawBranches = op['sideBranches'];
           if (rawBranches == null || rawBranches is List) {
             runtimeState = runtimeState.copyWith(
               sideBranches: PdaSideBranch.listFromJson(rawBranches),
             );
           }
-        case 'background_tasks_replace':
+        case HubDeltaOpKind.backgroundTasksReplace:
           final reconciled = preParsedBgTasks[opIndex];
           if (reconciled != null) {
             runtimeState = runtimeState.copyWith(backgroundTasks: reconciled);
           }
+        case HubDeltaOpKind.goalUpdate:
+        case HubDeltaOpKind.affinitiesReplace:
+        case HubDeltaOpKind.mainlineReset:
+        case HubDeltaOpKind.mainlineUndoReset:
+        case HubDeltaOpKind.branchHandlesReplace:
+          // Not rendered directly on mobile mirror state.
+          break;
       }
     }
 

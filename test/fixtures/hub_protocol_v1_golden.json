@@ -1,0 +1,1224 @@
+{
+  "schemaVersion": 1,
+  "description": "Language-agnostic golden Polyglot Node/Hub Protocol v1 contract fixtures shared across polyglot-acpd (Rust), polyglot-server (Go), polyglot-client (Dart), and polyglot-web (TypeScript).",
+  "cases": {
+    "prompt_send_web_image_only": {
+      "version": 1,
+      "id": "golden-prompt-img-1",
+      "type": "prompt.send",
+      "timestamp": "2026-12-15T06:00:00Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "sessionId": "sess-golden-1",
+        "prompt": "",
+        "attachments": [
+          {
+            "id": "att-img-1",
+            "kind": "image",
+            "displayName": "screenshot.png",
+            "mimeType": "image/png",
+            "byteSize": 68,
+            "bytesBase64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+          }
+        ],
+        "dispatchMode": "normal",
+        "clientMessageId": "cmid-golden-img-1"
+      }
+    },
+    "prompt_send_text_and_quote": {
+      "version": 1,
+      "id": "golden-prompt-quote-1",
+      "type": "prompt.send",
+      "timestamp": "2026-12-15T06:00:05Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "sessionId": "sess-golden-1",
+        "prompt": "Please explain this line.",
+        "attachments": [
+          {
+            "id": "att-quote-1",
+            "kind": "quote",
+            "displayName": "Quoted reply",
+            "sourceSessionId": "sess-prev-1",
+            "sourceEntryId": "msg-42",
+            "turnIndex": 3,
+            "agentId": "agy",
+            "quotedText": "Schema validation beats codegen."
+          },
+          {
+            "id": "att-file-1",
+            "kind": "file",
+            "displayName": "hub.rs",
+            "path": "/repo/crates/acpd-core/src/hub.rs",
+            "relativePath": "crates/acpd-core/src/hub.rs"
+          }
+        ],
+        "dispatchMode": "enqueue",
+        "clientMessageId": "cmid-golden-quote-1"
+      }
+    },
+    "session_subscribe_from_seq": {
+      "version": 1,
+      "id": "golden-sub-1",
+      "type": "session.subscribe",
+      "timestamp": "2026-12-15T06:00:10Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "sessionId": "sess-golden-1",
+        "fromSeq": 147,
+        "includeThoughts": true
+      }
+    },
+    "session_snapshot_active": {
+      "version": 1,
+      "id": "golden-snap-1",
+      "type": "session.snapshot",
+      "timestamp": "2026-12-15T06:00:15Z",
+      "nodeId": "node-desktop-1",
+      "correlationId": "golden-sub-1",
+      "payload": {
+        "header": {
+          "id": "sess-golden-1",
+          "nodeId": "node-desktop-1",
+          "title": "Golden Contract Session",
+          "workspacePath": "/repo",
+          "hasWorkspace": true,
+          "agentId": "agy",
+          "pinned": false,
+          "status": "running",
+          "activityState": "working",
+          "isActive": true,
+          "isConnected": true,
+          "isColdRestored": false,
+          "entryCount": 4,
+          "queuedPromptCount": 1,
+          "hasPendingPermission": false,
+          "hasPendingQuestion": false
+        },
+        "seq": 12,
+        "entries": [
+          {
+            "id": "ent-u1",
+            "timestamp": "2026-12-15T06:00:00Z",
+            "type": "user_prompt",
+            "text": "Inspect contract tests",
+            "attachments": [
+              {
+                "kind": "image",
+                "displayName": "screenshot.png",
+                "path": "/tmp/clipboard_cache/screenshot.png"
+              }
+            ]
+          },
+          {
+            "id": "ent-th1",
+            "timestamp": "2026-12-15T06:00:01Z",
+            "type": "thought",
+            "text": "Checking schema alignment.",
+            "startedAt": "2026-12-15T06:00:01Z",
+            "completedAt": null,
+            "agentId": "agy",
+            "modelId": "gemini-4-neon"
+          },
+          {
+            "id": "ent-tc1",
+            "timestamp": "2026-12-15T06:00:02Z",
+            "type": "tool_call",
+            "toolCallId": "call-1",
+            "title": "Run cargo test",
+            "kind": "execute",
+            "status": "in_progress",
+            "agentId": "agy"
+          },
+          {
+            "id": "ent-a1",
+            "timestamp": "2026-12-15T06:00:03Z",
+            "type": "assistant_message",
+            "text": "Running checks...",
+            "isStreaming": true,
+            "agentId": "agy",
+            "modelId": "gemini-4-neon"
+          }
+        ],
+        "queuedPrompts": [
+          {
+            "id": "q-1",
+            "text": "Follow-up task",
+            "createdAtMs": 1797314405000
+          }
+        ],
+        "isQueuePaused": true,
+        "queuePauseReason": "manual"
+      }
+    },
+    "session_delta_queue_replace": {
+      "version": 1,
+      "id": "golden-delta-q-1",
+      "type": "session.delta",
+      "timestamp": "2026-12-15T06:00:20Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "sessionId": "sess-golden-1",
+        "seq": 13,
+        "coalesceWindowMs": 16,
+        "ops": [
+          {
+            "op": "queue_replace",
+            "queuedPrompts": [
+              {
+                "id": "q-2",
+                "text": "Second queued prompt",
+                "createdAtMs": 1797314420000
+              }
+            ],
+            "isPaused": true,
+            "pauseReason": "manual"
+          }
+        ]
+      }
+    },
+    "session_delta_settlement": {
+      "version": 1,
+      "id": "golden-delta-settle-1",
+      "type": "session.delta",
+      "timestamp": "2026-12-15T06:00:25Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "sessionId": "sess-golden-1",
+        "seq": 14,
+        "coalesceWindowMs": 16,
+        "ops": [
+          {
+            "op": "entry_finalize",
+            "entryId": "ent-th1",
+            "completedAt": "2026-12-15T06:00:24Z"
+          },
+          {
+            "op": "tool_call_patch",
+            "entryId": "ent-tc1",
+            "toolCallId": "call-1",
+            "status": "completed",
+            "rawOutput": "ok"
+          },
+          {
+            "op": "entry_finalize",
+            "entryId": "ent-a1",
+            "completedAt": "2026-12-15T06:00:25Z"
+          },
+          {
+            "op": "status_update",
+            "status": "idle",
+            "activityState": "idle",
+            "lastStopReason": "end_turn"
+          }
+        ]
+      }
+    },
+    "approval_requested_permission": {
+      "version": 1,
+      "id": "golden-apr-req-1",
+      "type": "approval.requested",
+      "timestamp": "2026-12-15T06:00:30Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "approvalId": "apr-golden-1",
+        "nodeId": "node-desktop-1",
+        "sessionId": "sess-golden-1",
+        "kind": "permission",
+        "receivedAt": "2026-12-15T06:00:30Z",
+        "permission": {
+          "toolCallId": "call-2",
+          "toolCall": {
+            "toolCallId": "call-2",
+            "title": "Run shell command",
+            "kind": "execute"
+          },
+          "options": [
+            {
+              "optionId": "allow-once",
+              "name": "Allow once",
+              "kind": "allow_once"
+            },
+            {
+              "optionId": "reject-once",
+              "name": "Reject",
+              "kind": "reject_once"
+            }
+          ]
+        }
+      }
+    },
+    "approval_decide_allow": {
+      "version": 1,
+      "id": "golden-apr-dec-1",
+      "type": "approval.decide",
+      "timestamp": "2026-12-15T06:00:32Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "approvalId": "apr-golden-1",
+        "sessionId": "sess-golden-1",
+        "decidedByDeviceId": "web-client-1",
+        "outcome": {
+          "kind": "permission_selected",
+          "optionId": "allow-once"
+        }
+      }
+    },
+    "node_inventory_sparse": {
+      "version": 1,
+      "id": "golden-inv-1",
+      "type": "node.inventory",
+      "timestamp": "2026-12-15T06:00:35Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "nodeId": "node-desktop-1",
+        "activeWorkspacePath": "/repo",
+        "activeSessionId": "sess-golden-1",
+        "projects": [],
+        "sessions": [
+          {
+            "id": "sess-golden-1",
+            "nodeId": "node-desktop-1",
+            "title": "Golden Contract Session",
+            "workspacePath": "/repo",
+            "hasWorkspace": true,
+            "agentId": "agy",
+            "pinned": false,
+            "status": "idle",
+            "activityState": "idle",
+            "entryCount": 4
+          }
+        ]
+      }
+    },
+    "engine_lagged": {
+      "version": 1,
+      "id": "golden-lag-1",
+      "type": "engine.lagged",
+      "timestamp": "2026-12-15T06:00:40Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "skipped": 7
+      }
+    },
+    "node_file_transfer_init": {
+      "version": 1,
+      "id": "golden-xfer-init-1",
+      "type": "node.file.transfer.init",
+      "timestamp": "2026-12-15T06:01:00Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "nodeId": "node-desktop-1",
+        "transferId": "xfer_golden_001",
+        "direction": "upload",
+        "sessionId": "sess-golden-1",
+        "workspacePath": "/repo",
+        "filename": "design-spec.pdf",
+        "mimeType": "application/pdf",
+        "byteSize": 11,
+        "sha256": "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9",
+        "targetScope": "staging",
+        "preferredTransport": "relay_chunked"
+      }
+    },
+    "node_file_transfer_chunk": {
+      "version": 1,
+      "id": "golden-xfer-chunk-1",
+      "type": "node.file.transfer.chunk",
+      "timestamp": "2026-12-15T06:01:01Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "nodeId": "node-desktop-1",
+        "transferId": "xfer_golden_001",
+        "offset": 0,
+        "dataBase64": "aGVsbG8gd29ybGQ=",
+        "isLast": true
+      }
+    },
+    "node_file_transfer_commit": {
+      "version": 1,
+      "id": "golden-xfer-commit-1",
+      "type": "node.file.transfer.commit",
+      "timestamp": "2026-12-15T06:01:02Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "nodeId": "node-desktop-1",
+        "transferId": "xfer_golden_001",
+        "sha256": "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"
+      }
+    },
+    "node_file_transfer_abort": {
+      "version": 1,
+      "id": "golden-xfer-abort-1",
+      "type": "node.file.transfer.abort",
+      "timestamp": "2026-12-15T06:01:03Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "nodeId": "node-desktop-1",
+        "transferId": "xfer_golden_001",
+        "reason": "user_removed_attachment"
+      }
+    },
+    "session_mainline_reset": {
+      "version": 1,
+      "id": "golden-reset-1",
+      "type": "session.mainline.reset",
+      "timestamp": "2026-12-16T12:00:00Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "sessionId": "sess-golden-1",
+        "anchorEntryId": "entry-2",
+        "reason": "user_reset"
+      }
+    },
+    "session_mainline_reset_result": {
+      "version": 1,
+      "id": "golden-reset-result-1",
+      "type": "session.mainline.reset.result",
+      "timestamp": "2026-12-16T12:00:01Z",
+      "nodeId": "node-desktop-1",
+      "correlationId": "golden-reset-1",
+      "payload": {
+        "sessionId": "sess-golden-1",
+        "anchorEntryId": "entry-2",
+        "previousEpoch": 0,
+        "mainlineEpoch": 1,
+        "detachedEntryIds": ["entry-3", "entry-branch-1"],
+        "detachedBranchIds": ["br-1"],
+        "invalidatedHandleKeys": ["main:codex:0"]
+      }
+    },
+    "session_mainline_undo_reset": {
+      "version": 1,
+      "id": "golden-undo-reset-1",
+      "type": "session.mainline.undo_reset",
+      "timestamp": "2026-12-16T12:00:02Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "sessionId": "sess-golden-1"
+      }
+    },
+    "session_branch_dispose": {
+      "version": 1,
+      "id": "golden-branch-dispose-1",
+      "type": "session.branch.dispose",
+      "timestamp": "2026-12-16T12:00:03Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "sessionId": "sess-golden-1",
+        "branchId": "br-1",
+        "agentProfileId": "codex",
+        "reason": "landed"
+      }
+    },
+    "session_branch_disposed": {
+      "version": 1,
+      "id": "golden-branch-disposed-1",
+      "type": "session.branch.disposed",
+      "timestamp": "2026-12-16T12:00:04Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "sessionId": "sess-golden-1",
+        "branchId": "br-1",
+        "agentProfileId": "codex",
+        "acpSessionId": "upstream-codex-example0001",
+        "reason": "landed",
+        "closedUpstream": true,
+        "deleteOutcome": "deleted"
+      }
+    },
+    "session_branch_broadcast": {
+      "version": 1,
+      "id": "golden-branch-broadcast-1",
+      "type": "session.branch.broadcast",
+      "timestamp": "2026-12-16T12:01:00Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "sessionId": "sess-golden-1",
+        "prompt": "Compare architecture trade-offs for acme/demo-app",
+        "targets": [
+          { "agentProfileId": "codex" },
+          { "agentProfileId": "agy" },
+          { "agentProfileId": "deepseek" }
+        ],
+        "autoLand": false,
+        "fanoutDepth": 0
+      }
+    },
+    "session_branch_broadcast_result": {
+      "version": 1,
+      "id": "golden-branch-broadcast-result-1",
+      "type": "session.branch.broadcast.result",
+      "timestamp": "2026-12-16T12:01:01Z",
+      "nodeId": "node-desktop-1",
+      "correlationId": "golden-branch-broadcast-1",
+      "payload": {
+        "sessionId": "sess-golden-1",
+        "anchorEntryId": "entry-10",
+        "mainlineEpoch": 1,
+        "branches": [
+          {
+            "branchId": "br-codex-1",
+            "anchorEntryId": "entry-10",
+            "agentProfileId": "codex",
+            "status": "active",
+            "mainlineEpoch": 1,
+            "createdAt": "2026-12-16T12:01:01Z"
+          }
+        ]
+      }
+    },
+    "session_branch_fork": {
+      "version": 1,
+      "id": "golden-branch-fork-1",
+      "type": "session.branch.fork",
+      "timestamp": "2026-12-16T12:01:02Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "sessionId": "sess-golden-1",
+        "anchorEntryId": "entry-10",
+        "agentProfileId": "agy",
+        "prompt": "Review edge cases from this anchor"
+      }
+    },
+    "session_branch_land": {
+      "version": 1,
+      "id": "golden-branch-land-1",
+      "type": "session.branch.land",
+      "timestamp": "2026-12-16T12:01:03Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "sessionId": "sess-golden-1",
+        "branchId": "br-codex-1",
+        "summaryText": "Validated zero-copy path; safe to adopt.",
+        "disposeUpstream": true
+      }
+    },
+    "session_branch_land_result": {
+      "version": 1,
+      "id": "golden-branch-land-result-1",
+      "type": "session.branch.land.result",
+      "timestamp": "2026-12-16T12:01:04Z",
+      "nodeId": "node-desktop-1",
+      "correlationId": "golden-branch-land-1",
+      "payload": {
+        "sessionId": "sess-golden-1",
+        "branchId": "br-codex-1",
+        "summaryEntryId": "entry-11",
+        "directInserted": false,
+        "disposedUpstream": true
+      }
+    },
+    "session_branch_prune": {
+      "version": 1,
+      "id": "golden-branch-prune-1",
+      "type": "session.branch.prune",
+      "timestamp": "2026-12-16T12:01:05Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "sessionId": "sess-golden-1",
+        "branchId": "br-agy-1",
+        "reason": "pruned"
+      }
+    },
+    "session_branch_peek": {
+      "version": 1,
+      "id": "golden-branch-peek-1",
+      "type": "session.branch.peek",
+      "timestamp": "2026-12-16T12:01:06Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "sessionId": "sess-golden-1",
+        "branchId": "br-codex-1",
+        "includeSiblingSummaries": true
+      }
+    },
+    "session_branch_peek_result": {
+      "version": 1,
+      "id": "golden-branch-peek-result-1",
+      "type": "session.branch.peek.result",
+      "timestamp": "2026-12-16T12:01:07Z",
+      "nodeId": "node-desktop-1",
+      "correlationId": "golden-branch-peek-1",
+      "payload": {
+        "sessionId": "sess-golden-1",
+        "mainlineEpoch": 1,
+        "mainlineDelta": [],
+        "siblingSummaries": [
+          {
+            "branchId": "br-codex-1",
+            "agentProfileId": "codex",
+            "status": "landed",
+            "anchorEntryId": "entry-10",
+            "summaryEntryId": "entry-11",
+            "summaryPreview": "Validated zero-copy path; safe to adopt."
+          }
+        ]
+      }
+    },
+    "session_branch_send": {
+      "version": 1,
+      "id": "golden-branch-send-1",
+      "type": "session.branch.send",
+      "timestamp": "2026-12-16T12:02:00Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "sessionId": "sess-golden-1",
+        "branchId": "br-codex-1",
+        "prompt": "Explore backpressure edge case in depth"
+      }
+    },
+    "session_branch_update": {
+      "version": 1,
+      "id": "golden-branch-update-1",
+      "type": "session.branch.update",
+      "timestamp": "2026-12-16T12:02:01Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "sessionId": "sess-golden-1",
+        "branchId": "br-codex-1",
+        "title": "Perf deep dive",
+        "pinned": true,
+        "tags": ["perf", "reviewed"]
+      }
+    },
+    "session_branch_restore": {
+      "version": 1,
+      "id": "golden-branch-restore-1",
+      "type": "session.branch.restore",
+      "timestamp": "2026-12-16T12:02:02Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "sessionId": "sess-golden-1",
+        "branchId": "br-agy-1"
+      }
+    },
+    "session_branch_broadcast_rich": {
+      "version": 1,
+      "id": "golden-branch-broadcast-rich-1",
+      "type": "session.branch.broadcast",
+      "timestamp": "2026-12-16T12:03:00Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "nodeId": "node-desktop-1",
+        "sessionId": "sess-golden-1",
+        "prompt": "Review caching edge cases for acme/demo-app",
+        "targets": [
+          {
+            "agentProfileId": "agy",
+            "title": "Gemini review",
+            "configOverrides": {
+              "model": "gemini-4-neon",
+              "thought_level": "high"
+            }
+          },
+          {
+            "agentProfileId": "deepseek",
+            "title": "DeepSeek review"
+          }
+        ],
+        "autoLand": false,
+        "returnPolicy": "agent_decided",
+        "maxRounds": 2,
+        "fanoutDepth": 0
+      }
+    },
+    "session_branch_land_batch": {
+      "version": 1,
+      "id": "golden-branch-land-batch-1",
+      "type": "session.branch.land_batch",
+      "timestamp": "2026-12-16T12:03:05Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "nodeId": "node-desktop-1",
+        "sessionId": "sess-golden-1",
+        "branchIds": ["br-agy-1", "br-deepseek-1"],
+        "switchAdopted": false,
+        "summaryTexts": {
+          "br-agy-1": "Verified lock-free read path."
+        },
+        "directInsertMaxChars": 2000,
+        "disposeUpstream": true,
+        "landedBy": "user"
+      }
+    },
+    "session_branch_land_batch_result": {
+      "version": 1,
+      "id": "golden-branch-land-batch-result-1",
+      "type": "session.branch.land_batch.result",
+      "timestamp": "2026-12-16T12:03:06Z",
+      "nodeId": "node-desktop-1",
+      "correlationId": "golden-branch-land-batch-1",
+      "payload": {
+        "sessionId": "sess-golden-1",
+        "mainlineEpoch": 1,
+        "items": [
+          {
+            "branchId": "br-agy-1",
+            "summaryEntryId": "land_1",
+            "directInserted": false,
+            "disposedUpstream": true,
+            "disposalDeferred": false,
+            "replacedExisting": false
+          },
+          {
+            "branchId": "br-deepseek-1",
+            "summaryEntryId": "land_2",
+            "directInserted": true,
+            "disposedUpstream": false,
+            "disposalDeferred": true,
+            "replacedExisting": false
+          }
+        ]
+      }
+    },
+    "session_branch_cancel": {
+      "version": 1,
+      "id": "golden-branch-cancel-1",
+      "type": "session.branch.cancel",
+      "timestamp": "2026-12-16T12:03:07Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "nodeId": "node-desktop-1",
+        "sessionId": "sess-golden-1",
+        "branchId": "br-deepseek-1"
+      }
+    },
+    "session_search_branch_scope": {
+      "version": 1,
+      "id": "golden-search-branch-1",
+      "type": "session.search",
+      "timestamp": "2026-12-16T12:03:08Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "query": "caching",
+        "scope": "branch",
+        "branchId": "br-agy-1",
+        "limit": 10
+      }
+    },
+    "session_mainline_reset_include_anchor": {
+      "version": 1,
+      "id": "golden-reset-v2-1",
+      "type": "session.mainline.reset",
+      "timestamp": "2026-12-17T04:00:00Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "nodeId": "node-desktop-1",
+        "sessionId": "sess-golden-1",
+        "anchorEntryId": "entry-u2",
+        "includeAnchor": true,
+        "reason": "rewind_user_turn"
+      }
+    },
+    "session_mainline_reset_result_v2": {
+      "version": 1,
+      "id": "golden-reset-result-v2-1",
+      "type": "session.mainline.reset.result",
+      "timestamp": "2026-12-17T04:00:01Z",
+      "nodeId": "node-desktop-1",
+      "correlationId": "golden-reset-v2-1",
+      "payload": {
+        "sessionId": "sess-golden-1",
+        "anchorEntryId": "entry-u2",
+        "previousEpoch": 1,
+        "mainlineEpoch": 2,
+        "detachedEntryIds": ["entry-u2", "land_1"],
+        "detachedBranchIds": ["br-u2-1"],
+        "unlandedBranchIds": ["br-u1-1"],
+        "invalidatedHandleKeys": ["main:agy:1"],
+        "noOp": false
+      }
+    },
+    "session_mainline_reset_result_noop": {
+      "version": 1,
+      "id": "golden-reset-result-noop-1",
+      "type": "session.mainline.reset.result",
+      "timestamp": "2026-12-17T04:00:02Z",
+      "nodeId": "node-desktop-1",
+      "correlationId": "golden-reset-noop-1",
+      "payload": {
+        "sessionId": "sess-golden-1",
+        "anchorEntryId": "entry-tail",
+        "previousEpoch": 0,
+        "mainlineEpoch": 0,
+        "detachedEntryIds": [],
+        "detachedBranchIds": [],
+        "invalidatedHandleKeys": [],
+        "noOp": true
+      }
+    },
+    "session_branch_land_v2": {
+      "version": 1,
+      "id": "golden-branch-land-v2-1",
+      "type": "session.branch.land",
+      "timestamp": "2026-12-17T04:00:03Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "nodeId": "node-desktop-1",
+        "sessionId": "sess-golden-1",
+        "branchId": "br-agy-1",
+        "disposeUpstream": true,
+        "landedBy": "user",
+        "mergeGroupId": "mg-golden-0001",
+        "skipSummarization": true
+      }
+    },
+    "session_branch_land_result_v2": {
+      "version": 1,
+      "id": "golden-branch-land-result-v2-1",
+      "type": "session.branch.land.result",
+      "timestamp": "2026-12-17T04:00:04Z",
+      "nodeId": "node-desktop-1",
+      "correlationId": "golden-branch-land-v2-1",
+      "payload": {
+        "sessionId": "sess-golden-1",
+        "branchId": "br-agy-1",
+        "summaryEntryId": "land_1",
+        "directInserted": false,
+        "disposedUpstream": true,
+        "disposalDeferred": false,
+        "replacedExisting": false,
+        "mainlineEpoch": 2,
+        "mergeGroupId": "mg-golden-0001",
+        "summarized": true
+      }
+    },
+    "session_branch_land_batch_v2": {
+      "version": 1,
+      "id": "golden-branch-land-batch-v2-1",
+      "type": "session.branch.land_batch",
+      "timestamp": "2026-12-17T04:00:05Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "nodeId": "node-desktop-1",
+        "sessionId": "sess-golden-1",
+        "branchIds": ["br-agy-1", "br-deepseek-1"],
+        "switchAdopted": false,
+        "disposeUpstream": true,
+        "landedBy": "user",
+        "mergeGroupId": "mg-golden-0002",
+        "skipSummarization": false
+      }
+    },
+    "session_branch_land_batch_result_v2": {
+      "version": 1,
+      "id": "golden-branch-land-batch-result-v2-1",
+      "type": "session.branch.land_batch.result",
+      "timestamp": "2026-12-17T04:00:06Z",
+      "nodeId": "node-desktop-1",
+      "correlationId": "golden-branch-land-batch-v2-1",
+      "payload": {
+        "sessionId": "sess-golden-1",
+        "mainlineEpoch": 2,
+        "mergeGroupId": "mg-golden-0002",
+        "items": [
+          {
+            "branchId": "br-agy-1",
+            "summaryEntryId": "land_1",
+            "directInserted": false,
+            "disposedUpstream": true,
+            "disposalDeferred": false,
+            "replacedExisting": false,
+            "summarized": true
+          },
+          {
+            "branchId": "br-deepseek-1",
+            "summaryEntryId": "land_2",
+            "directInserted": true,
+            "disposedUpstream": true,
+            "disposalDeferred": false,
+            "replacedExisting": false,
+            "summarized": false
+          }
+        ]
+      }
+    },
+    "session_delta_v2_convergence_and_reset": {
+      "version": 1,
+      "id": "golden-delta-v2-1",
+      "type": "session.delta",
+      "timestamp": "2026-12-17T04:00:07Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "sessionId": "sess-golden-1",
+        "seq": 22,
+        "coalesceWindowMs": 16,
+        "ops": [
+          {
+            "op": "entry_update",
+            "entryId": "land_1",
+            "entry": {
+              "type": "assistant_message",
+              "id": "land_1",
+              "timestamp": "2026-12-17T04:00:04Z",
+              "text": "Converged perspective from Antigravity.",
+              "isStreaming": false,
+              "agentId": "agy",
+              "modelId": "gemini-4-neon",
+              "modelLabel": "Gemini 4 Neon",
+              "summaryOfBranchId": "br-agy-1",
+              "landedBy": "user",
+              "mergeGroupId": "mg-golden-0002"
+            }
+          },
+          {
+            "op": "side_branches_replace",
+            "sideBranches": [
+              {
+                "branchId": "br-agy-1",
+                "anchorEntryId": "entry-u1",
+                "agentProfileId": "agy",
+                "status": "landed",
+                "mainlineEpoch": 2,
+                "summaryEntryId": "land_1",
+                "mergeGroupId": "mg-golden-0002",
+                "landedBy": "user",
+                "createdAt": "2026-12-17T04:00:00Z"
+              }
+            ]
+          },
+          {
+            "op": "mainline_reset",
+            "anchorEntryId": "entry-u2",
+            "previousEpoch": 2,
+            "mainlineEpoch": 3,
+            "detachedEntryIds": ["entry-u2", "land_1"],
+            "detachedBranchIds": [],
+            "unlandedBranchIds": ["br-agy-1"]
+          }
+        ]
+      }
+    },
+    "session_delta_landed_trace_snapshot": {
+      "version": 1,
+      "id": "golden-delta-landed-trace-1",
+      "type": "session.delta",
+      "timestamp": "2026-12-17T04:01:00Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "sessionId": "sess-golden-1",
+        "seq": 23,
+        "coalesceWindowMs": 16,
+        "ops": [
+          {
+            "op": "entry_append",
+            "entry": {
+              "type": "assistant_message",
+              "id": "land_trace_1",
+              "timestamp": "2026-12-17T04:01:00Z",
+              "text": "",
+              "isStreaming": false,
+              "agentId": "agy",
+              "modelId": "gemini-4-neon",
+              "modelLabel": "Gemini 4 Neon",
+              "summaryOfBranchId": "br-agy-tool-only",
+              "landedBy": "user",
+              "landedTrace": [
+                {
+                  "type": "thought",
+                  "id": "br_th_1",
+                  "timestamp": "2026-12-17T04:00:50Z",
+                  "text": "Inspecting recent session metadata before summarizing.",
+                  "startedAt": "2026-12-17T04:00:50Z",
+                  "completedAt": "2026-12-17T04:00:52Z",
+                  "agentId": "agy",
+                  "modelId": "gemini-4-neon",
+                  "modelLabel": "Gemini 4 Neon"
+                },
+                {
+                  "type": "tool_call",
+                  "id": "br_tc_1",
+                  "timestamp": "2026-12-17T04:00:53Z",
+                  "toolCallId": "call_001",
+                  "title": "MCP Tool polyglot_list_sessions",
+                  "kind": "execute",
+                  "status": "completed",
+                  "agentId": "agy"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "session_compact_manual": {
+      "version": 1,
+      "id": "msg-golden-compact-1",
+      "type": "session.compact",
+      "timestamp": "2026-12-20T05:00:00Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "sessionId": "sess-golden-1",
+        "instructions": "Keep open TODOs and protocol decisions.",
+        "trigger": "manual"
+      }
+    },
+    "session_delta_compaction_and_usage": {
+      "version": 1,
+      "id": "msg-golden-compact-delta-1",
+      "type": "session.delta",
+      "timestamp": "2026-12-20T05:00:05Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "sessionId": "sess-golden-1",
+        "seq": 210,
+        "coalesceWindowMs": 16,
+        "ops": [
+          {
+            "op": "entry_append",
+            "entry": {
+              "type": "compaction",
+              "id": "compact_1",
+              "timestamp": "2026-12-20T05:00:05Z",
+              "status": "completed",
+              "trigger": "manual",
+              "summary": "Retained protocol contract invariants.",
+              "tokensBefore": 180000,
+              "tokensAfter": 24000
+            }
+          },
+          {
+            "op": "usage_update",
+            "usage": {
+              "contextUsed": 24000,
+              "contextSize": 1000000,
+              "effectiveCompactLimit": 250000,
+              "compactionInProgress": false,
+              "contextUsagePendingRefresh": false,
+              "lastTurnTtftMs": 620,
+              "lastTurnGenerationMs": 1800,
+              "lastTurnTps": 92.5,
+              "lastTurnCacheHitRatio": 0.84,
+              "sessionCacheReadTokens": 120000,
+              "sessionPromptTokens": 150000,
+              "sessionCacheHitRatio": 0.8
+            }
+          }
+        ]
+      }
+    },
+    "host_hook_invoke": {
+      "version": 1,
+      "id": "msg-golden-hook-invoke-1",
+      "type": "host.hook.invoke",
+      "timestamp": "2026-12-20T10:40:00Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "invocationId": "hk_golden_001",
+        "event": "before_prompt",
+        "sessionId": "sess-golden-1",
+        "projectId": "proj-golden-1",
+        "workspacePath": "/repo",
+        "agentId": "agy",
+        "branchScope": "mainline",
+        "timeoutMs": 2000,
+        "failurePolicy": "fail_open",
+        "prompt": "Run unit tests",
+        "blocks": [
+          {
+            "type": "text",
+            "text": "Run unit tests"
+          }
+        ]
+      }
+    },
+    "host_hook_result": {
+      "version": 1,
+      "id": "msg-golden-hook-result-1",
+      "type": "host.hook.result",
+      "timestamp": "2026-12-20T10:40:01Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "invocationId": "hk_golden_001",
+        "sessionId": "sess-golden-1",
+        "action": "continue",
+        "prompt": "Run unit tests"
+      }
+    },
+    "session_create_with_mcp_and_hooks": {
+      "version": 1,
+      "id": "msg-golden-create-mcp-hooks-1",
+      "type": "session.create",
+      "timestamp": "2026-12-20T10:41:00Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "projectId": "proj-golden-1",
+        "workspacePath": "/repo",
+        "agentId": "agy",
+        "title": "Demo App Session",
+        "bypassPermissions": true,
+        "mcpServers": [
+          {
+            "name": "polyglot_app",
+            "url": "https://example.com/mcp"
+          }
+        ],
+        "hookSubscriptions": [
+          {
+            "event": "before_prompt",
+            "timeoutMs": 2000,
+            "failurePolicy": "fail_open"
+          }
+        ]
+      }
+    },
+    "orchestration_send_to_session_with_context": {
+      "version": 1,
+      "id": "msg-golden-send-to-session-1",
+      "type": "orchestration.send_to_session",
+      "timestamp": "2026-12-20T10:41:05Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "callerNodeId": "node-desktop-1",
+        "callerSessionId": "sess-golden-1",
+        "workspacePath": "/repo",
+        "agentId": "agy",
+        "title": "Delegated Audit",
+        "bypassPermissions": true,
+        "mcpServers": [
+          {
+            "name": "polyglot_app",
+            "url": "https://example.com/mcp"
+          }
+        ],
+        "hookSubscriptions": [
+          {
+            "event": "before_prompt",
+            "timeoutMs": 1500,
+            "failurePolicy": "fail_closed"
+          }
+        ],
+        "prompt": "Verify workspace status",
+        "waitForTurn": false,
+        "queueIfBusy": true,
+        "notifyParentOnComplete": true
+      }
+    },
+    "session_background_task_cancel": {
+      "version": 1,
+      "id": "msg-golden-bg-task-cancel-1",
+      "type": "session.background_task.cancel",
+      "timestamp": "2026-12-26T01:00:00Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "nodeId": "node-desktop-1",
+        "sessionId": "sess-golden-1",
+        "taskId": "bg-task-timer-1"
+      }
+    },
+    "orchestration_child_completed_default": {
+      "version": 1,
+      "id": "msg-golden-child-completed-default-1",
+      "type": "orchestration.child_completed",
+      "timestamp": "2026-12-26T01:05:00Z",
+      "nodeId": "node-worker-2",
+      "payload": {
+        "parentNodeId": "node-desktop-1",
+        "parentSessionId": "sess-golden-1",
+        "childSessionId": "sess-child-99",
+        "sourceNodeId": "node-worker-2",
+        "sourceSessionId": "sess-child-99",
+        "status": "completed",
+        "summary": "All 14 integration checks passed with zero regressions.",
+        "completedAt": "2026-12-26T01:05:00Z",
+        "notifyParentOnComplete": false
+      }
+    },
+    "orchestration_child_completed_notify": {
+      "version": 1,
+      "id": "msg-golden-child-completed-notify-1",
+      "type": "orchestration.child_completed",
+      "timestamp": "2026-12-26T01:06:00Z",
+      "nodeId": "node-worker-2",
+      "payload": {
+        "parentNodeId": "node-desktop-1",
+        "parentSessionId": "sess-golden-1",
+        "childSessionId": "sess-child-100",
+        "sourceNodeId": "node-worker-2",
+        "sourceSessionId": "sess-child-100",
+        "status": "failed",
+        "summary": "Build failed: missing lockfile entry for acme-utils.",
+        "completedAt": "2026-12-26T01:06:00Z",
+        "notifyParentOnComplete": true
+      }
+    },
+    "session_evicted": {
+      "version": 1,
+      "id": "msg-golden-session-evicted-1",
+      "type": "session.evicted",
+      "timestamp": "2026-12-28T04:30:00Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "sessionId": "sess-golden-1",
+        "reason": "idle_session_eviction"
+      }
+    },
+    "provider_auth_stderr": {
+      "version": 1,
+      "id": "msg-golden-provider-auth-stderr-1",
+      "type": "provider.auth.stderr",
+      "timestamp": "2026-12-28T04:30:01Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "providerId": "codex",
+        "line": "Open https://example.com/device and enter code ABCD-1234"
+      }
+    },
+    "provider_auth_cancel": {
+      "version": 1,
+      "id": "msg-golden-provider-auth-cancel-1",
+      "type": "provider.auth.cancel",
+      "timestamp": "2026-12-28T04:30:02Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "providerId": "codex"
+      }
+    },
+    "provider_query": {
+      "version": 1,
+      "id": "msg-golden-provider-query-1",
+      "type": "provider.query",
+      "timestamp": "2026-12-28T04:30:03Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "providerId": "grok",
+        "workingDirectory": "/repo",
+        "extensionMethods": ["_x.ai/billing"],
+        "optionalExtensionMethods": ["_x.ai/rate_limits"],
+        "promptText": "/status",
+        "envOverrides": {
+          "NO_COLOR": "1"
+        }
+      }
+    },
+    "session_goal_control": {
+      "version": 1,
+      "id": "msg-golden-goal-control-1",
+      "type": "session.goal.control",
+      "timestamp": "2026-12-28T04:30:04Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "sessionId": "sess-golden-1",
+        "action": "set",
+        "objective": "Ship Stage 1 enum SoT cleanup",
+        "tokenBudget": 120000
+      }
+    },
+    "prompt_queue_control": {
+      "version": 1,
+      "id": "msg-golden-queue-control-1",
+      "type": "prompt.queue.control",
+      "timestamp": "2026-12-28T04:30:05Z",
+      "nodeId": "node-desktop-1",
+      "payload": {
+        "sessionId": "sess-golden-1",
+        "action": "update",
+        "itemId": "qitem-1",
+        "text": "Run cargo test --workspace",
+        "workflowModeName": "review",
+        "pauseReason": null
+      }
+    }
+  }
+}

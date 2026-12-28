@@ -37,11 +37,18 @@ final class PdaMcpToolResult {
     : statusCode = HttpStatus.created,
       body = payload;
 
-  factory PdaMcpToolResult.error(int statusCode, String message) =>
-      PdaMcpToolResult(
-        statusCode: statusCode,
-        body: <String, Object?>{'ok': false, 'error': message},
-      );
+  factory PdaMcpToolResult.error(
+    int statusCode,
+    String message, {
+    String? code,
+  }) => PdaMcpToolResult(
+    statusCode: statusCode,
+    body: <String, Object?>{
+      'ok': false,
+      'error': message,
+      if (code != null && code.trim().isNotEmpty) 'code': code.trim(),
+    },
+  );
 
   final int statusCode;
   final Map<String, Object?> body;
@@ -54,6 +61,7 @@ final class PdaMcpToolResult {
 abstract interface class PdaMcpDelegate {
   String get appVersion;
   bool get isHubConnected;
+  LocalNodeIdentity get localNodeIdentity;
   String get localDeviceName;
   String get localWorkspacesDir;
   String get uiMode;

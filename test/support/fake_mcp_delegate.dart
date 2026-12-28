@@ -14,16 +14,23 @@ final class FakeMcpDelegate implements PdaMcpDelegate {
     Map<String, LocalSessionRecord>? localSessionRecords,
     Map<String, RemoteSessionMirror>? mirrors,
     this.isHubConnected = true,
+    LocalNodeIdentity? localNodeIdentity,
   }) : allNodes = allNodes ?? const <HubNodeInfo>[],
        localSessionRecords =
            localSessionRecords ?? <String, LocalSessionRecord>{},
-       _mirrors = mirrors ?? <String, RemoteSessionMirror>{};
+       _mirrors = mirrors ?? <String, RemoteSessionMirror>{},
+       localNodeIdentity =
+           localNodeIdentity ??
+           LocalNodeIdentity(localEngineNodeId: kLocalPhoneNodeId);
 
   @override
   String get appVersion => '0.1.0-test';
 
   @override
   bool isHubConnected;
+
+  @override
+  LocalNodeIdentity localNodeIdentity;
 
   @override
   String localDeviceName = 'Test Phone';

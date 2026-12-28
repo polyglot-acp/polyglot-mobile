@@ -61,12 +61,14 @@ final class _EditableTarget {
   _EditableTarget({
     required this.agentId,
     this.modelId,
+    this.thoughtOptionId,
     this.thoughtLevel,
     this.bypassPermissions = false,
   });
 
   String agentId;
   String? modelId;
+  String? thoughtOptionId;
   String? thoughtLevel;
   bool bypassPermissions;
 }
@@ -106,11 +108,13 @@ final class _BranchFanoutSheetState extends State<_BranchFanoutSheet> {
     if (initial != null && initial.targets.isNotEmpty) {
       _returnPolicy = initial.returnPolicy;
       for (final spec in initial.targets) {
+        final initialThought = _extractInitialThought(spec);
         _targets.add(
           _EditableTarget(
             agentId: spec.agentProfileId,
             modelId: spec.configOverrides['model'],
-            thoughtLevel: spec.configOverrides['thought_level'],
+            thoughtOptionId: initialThought.key,
+            thoughtLevel: initialThought.value,
             bypassPermissions: spec.bypassPermissions,
           ),
         );
@@ -134,10 +138,12 @@ final class _BranchFanoutSheetState extends State<_BranchFanoutSheet> {
       if (fallbackId.isNotEmpty) {
         final models = _modelOptionFor(fallbackId)?.options ?? const [];
         if (models.length >= 2) {
+          final thoughtOptId = _thoughtOptionFor(fallbackId)?.id;
           _targets.add(
             _EditableTarget(
               agentId: fallbackId,
               modelId: models[0].value,
+              thoughtOptionId: thoughtOptId,
               thoughtLevel: _defaultThoughtFor(fallbackId),
               bypassPermissions: widget.defaultBypassPermissions,
             ),
@@ -146,6 +152,7 @@ final class _BranchFanoutSheetState extends State<_BranchFanoutSheet> {
             _EditableTarget(
               agentId: fallbackId,
               modelId: models[1].value,
+              thoughtOptionId: thoughtOptId,
               thoughtLevel: _defaultThoughtFor(fallbackId),
               bypassPermissions: widget.defaultBypassPermissions,
             ),
@@ -169,6 +176,38 @@ final class _BranchFanoutSheetState extends State<_BranchFanoutSheet> {
     return null;
   }
 
+  ({String? key, String? value}) _extractInitialThought(
+    PdaBranchTargetSpec spec,
+  ) {
+    final thoughtOpt = _thoughtOptionFor(spec.agentProfileId);
+    if (thoughtOpt != null) {
+      final exact = spec.configOverrides[thoughtOpt.id];
+      if (exact != null && exact.trim().isNotEmpty) {
+        return (key: thoughtOpt.id, value: exact);
+      }
+    }
+    for (final candidateKey in const <String>[
+      'thought_level',
+      'reasoning_effort',
+    ]) {
+      final direct = spec.configOverrides[candidateKey];
+      if (direct != null && direct.trim().isNotEmpty) {
+        return (key: candidateKey, value: direct);
+      }
+    }
+    for (final entry in spec.configOverrides.entries) {
+      final key = entry.key.toLowerCase();
+      if ((key.contains('thought') ||
+              key.contains('reason') ||
+              key.contains('effort') ||
+              key.contains('think')) &&
+          entry.value.trim().isNotEmpty) {
+        return (key: entry.key, value: entry.value);
+      }
+    }
+    return (key: thoughtOpt?.id, value: null);
+  }
+
   HubRemoteConfigOption? _thoughtOptionFor(String agentId) {
     final opts = widget.controller.cachedConfigOptionsForAgent(
       widget.nodeId,
@@ -176,10 +215,13 @@ final class _BranchFanoutSheetState extends State<_BranchFanoutSheet> {
     );
     for (final opt in opts) {
       final id = opt.id.toLowerCase();
-      if (opt.category == 'thought_level' ||
+      final cat = (opt.category ?? '').toLowerCase();
+      if (cat == 'thought_level' ||
+          cat == 'reasoning_effort' ||
           id.contains('thought') ||
           id.contains('reason') ||
-          id.contains('effort')) {
+          id.contains('effort') ||
+          id.contains('think')) {
         return opt;
       }
     }
@@ -204,6 +246,7 @@ final class _BranchFanoutSheetState extends State<_BranchFanoutSheet> {
     return _EditableTarget(
       agentId: agentId,
       modelId: modelId,
+      thoughtOptionId: _thoughtOptionFor(agentId)?.id,
       thoughtLevel: _defaultThoughtFor(agentId),
       bypassPermissions: widget.defaultBypassPermissions,
     );
@@ -244,7 +287,8 @@ final class _BranchFanoutSheetState extends State<_BranchFanoutSheet> {
       }
       if (t.thoughtLevel != null && t.thoughtLevel!.trim().isNotEmpty) {
         final thoughtOpt = _thoughtOptionFor(t.agentId);
-        overrides[thoughtOpt?.id ?? 'thought_level'] = t.thoughtLevel!.trim();
+        final thoughtKey = thoughtOpt?.id ?? t.thoughtOptionId ?? 'thought_level';
+        overrides[thoughtKey] = t.thoughtLevel!.trim();
       }
       final agentLabel = _agentName(t.agentId);
       final modelName = _choiceName(_modelOptionFor(t.agentId), t.modelId);
@@ -446,6 +490,7 @@ final class _BranchFanoutSheetState extends State<_BranchFanoutSheet> {
                         final fresh = _createDefaultTarget(nextId);
                         target.agentId = fresh.agentId;
                         target.modelId = fresh.modelId;
+                        target.thoughtOptionId = fresh.thoughtOptionId;
                         target.thoughtLevel = fresh.thoughtLevel;
                       });
                     },

@@ -254,15 +254,15 @@ extension MobileKnowledgeServiceSync on MobileKnowledgeService {
   /// 3. First online Desktop node (`kind == 'desktop'`).
   /// 4. First online non-local remote node.
   String? _resolveAuthorityNodeId() {
-    final selfHubId = _localHubDeviceIdProvider().trim();
+    final localIdentity = LocalNodeIdentity(
+      localEngineNodeId: kLocalPhoneNodeId,
+      pairedDeviceId: _localHubDeviceIdProvider(),
+    );
     final onlineRemotes = _nodesProvider()
         .where((node) {
           if (!node.online) return false;
-          final id = node.nodeId.trim();
-          if (id.isEmpty || id == kLocalPhoneNodeId) return false;
           if (node.kind.toLowerCase() == 'local') return false;
-          if (selfHubId.isNotEmpty && id == selfHubId) return false;
-          return true;
+          return localIdentity.isRemote(node.nodeId);
         })
         .toList(growable: false);
     if (onlineRemotes.isEmpty) return null;
@@ -284,18 +284,6 @@ extension MobileKnowledgeServiceSync on MobileKnowledgeService {
     return onlineRemotes.first.nodeId;
   }
 
-  static bool _isPermanentDomainRejection(String? conflictCode) {
-    return switch (conflictCode) {
-      'compaction_stale' ||
-      'grounding_failed' ||
-      'isolation_boundary_crossed' ||
-      'invalid_supersedes_scope' ||
-      'invalid_supersedes_endpoints' ||
-      'invalid_edge' ||
-      'no_effective_ops' ||
-      'invalid_patch' ||
-      'duplicate_patch_id' => true,
-      _ => false,
-    };
-  }
+  static bool _isPermanentDomainRejection(String? conflictCode) =>
+      KnowledgeConflictCode.isPermanentWireCode(conflictCode);
 }

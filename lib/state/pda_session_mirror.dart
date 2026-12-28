@@ -497,18 +497,29 @@ final class PdaSessionMirrorStore {
     }
   }
 
+  static String _nodeIdFromMirrorKey(String key) {
+    final sep = key.indexOf('::');
+    return sep > 0 ? key.substring(0, sep) : '';
+  }
+
   /// Marks tracked remote mirrors for `fromSeq` catch-up after a Hub reconnect.
   ///
-  /// Mirrors belonging to [excludeNodeId] (e.g. `android-local`) are skipped
-  /// because in-process local sessions do not traverse the remote Relay Hub.
-  void beginReconnectResyncAll({String? excludeNodeId}) {
+  /// Mirrors belonging to [excludeIdentity] / [excludeNodeId] (e.g.
+  /// `android-local` and its paired device ID) are skipped because in-process
+  /// local sessions do not traverse the remote Relay Hub.
+  void beginReconnectResyncAll({
+    String? excludeNodeId,
+    LocalNodeIdentity? excludeIdentity,
+  }) {
     final now = _clock();
-    final excludePrefix =
-        (excludeNodeId != null && excludeNodeId.isNotEmpty)
-        ? '$excludeNodeId::'
-        : null;
+    final identity =
+        excludeIdentity ??
+        ((excludeNodeId != null && excludeNodeId.isNotEmpty)
+            ? LocalNodeIdentity(localEngineNodeId: excludeNodeId)
+            : null);
     for (final entry in _trackers.entries) {
-      if (excludePrefix != null && entry.key.startsWith(excludePrefix)) {
+      if (identity != null &&
+          identity.matchesExplicit(_nodeIdFromMirrorKey(entry.key))) {
         continue;
       }
       entry.value.beginReconnectResync();
@@ -516,16 +527,22 @@ final class PdaSessionMirrorStore {
     }
   }
 
-  /// Clears only remote mirrors, preserving [localNodeId] mirrors across
-  /// Relay Hub disconnects/unpair cycles.
-  void clearRemoteMirrors({required String localNodeId}) {
-    final localPrefix = '$localNodeId::';
-    _mirrors.removeWhere((k, _) => !k.startsWith(localPrefix));
-    _runtimeStates.removeWhere((k, _) => !k.startsWith(localPrefix));
-    _trackers.removeWhere((k, _) => !k.startsWith(localPrefix));
-    _resyncRequestedAt.removeWhere((k, _) => !k.startsWith(localPrefix));
-    _entryAttachments.removeWhere((k, _) => !k.startsWith(localPrefix));
-    _coalescer.flushStructural(preserveNodeId: localNodeId);
+  /// Clears only remote mirrors, preserving [localIdentity] / [localNodeId]
+  /// mirrors across Relay Hub disconnects/unpair cycles.
+  void clearRemoteMirrors({
+    String localNodeId = 'android-local',
+    LocalNodeIdentity? localIdentity,
+  }) {
+    final identity =
+        localIdentity ?? LocalNodeIdentity(localEngineNodeId: localNodeId);
+    bool isRemoteKey(String k) =>
+        !identity.matchesExplicit(_nodeIdFromMirrorKey(k));
+    _mirrors.removeWhere((k, _) => isRemoteKey(k));
+    _runtimeStates.removeWhere((k, _) => isRemoteKey(k));
+    _trackers.removeWhere((k, _) => isRemoteKey(k));
+    _resyncRequestedAt.removeWhere((k, _) => isRemoteKey(k));
+    _entryAttachments.removeWhere((k, _) => isRemoteKey(k));
+    _coalescer.flushStructural(preserveNodeId: identity.localEngineNodeId);
   }
 
   /// Returns subscribed `(nodeId, sessionId, fromSeq)` targets for a single
@@ -809,11 +826,13 @@ final class PdaSessionMirrorStore {
   /// appends a bounded completion notice for the parent session stream.
   bool handleChildCompleted(
     HubEnvelope env, {
+    LocalNodeIdentity? localIdentity,
     String? localDeviceNodeId,
     String localNodeId = 'android-local',
     String? Function(String nodeId, String sessionId)? resolveChildTitle,
   }) => _applyChildCompleted(
     env,
+    localIdentity: localIdentity,
     localDeviceNodeId: localDeviceNodeId,
     localNodeId: localNodeId,
     resolveChildTitle: resolveChildTitle,

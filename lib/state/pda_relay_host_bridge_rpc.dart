@@ -28,13 +28,7 @@ extension _PdaRelayHostBridgeRpc on PdaRelayHostBridge {
           (env.payload['parentSessionId'] as String?)?.trim();
       final rawParentNodeId = (env.payload['parentNodeId'] as String?)?.trim();
       final effectiveParentNodeId =
-          (rawParentNodeId != null &&
-              rawParentNodeId.isNotEmpty &&
-              !HubChildCompletionRouting.isLocalNodeRef(
-                rawParentNodeId,
-                localNodeId: getLocalNodeId(),
-                localEngineNodeId: kLocalPhoneNodeId,
-              ))
+          (rawParentNodeId != null && localIdentity.isRemote(rawParentNodeId))
           ? rawParentNodeId
           : null;
       final explicitNotify = env.payload['notifyParentOnComplete'] is bool
@@ -637,13 +631,7 @@ extension _PdaRelayHostBridgeRpc on PdaRelayHostBridge {
     final callerSessionId = (env.payload['callerSessionId'] as String?)?.trim();
     final rawCallerNodeId = (env.payload['callerNodeId'] as String?)?.trim();
     final effectiveCallerNodeId =
-        (rawCallerNodeId != null &&
-            rawCallerNodeId.isNotEmpty &&
-            !HubChildCompletionRouting.isLocalNodeRef(
-              rawCallerNodeId,
-              localNodeId: getLocalNodeId(),
-              localEngineNodeId: kLocalPhoneNodeId,
-            ))
+        (rawCallerNodeId != null && localIdentity.isRemote(rawCallerNodeId))
         ? rawCallerNodeId
         : null;
 

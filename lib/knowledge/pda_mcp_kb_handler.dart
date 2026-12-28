@@ -389,22 +389,7 @@ final class PdaMcpKbHandler {
       );
 
   static int _statusCodeForConflict(String? conflictCode) =>
-      switch (conflictCode) {
-        'isolation_boundary_crossed' ||
-        'cloud_embedding_isolated_forbidden' ||
-        'card_pinned' ||
-        'edge_protected' ||
-        'patch_protected' => HttpStatus.forbidden,
-        'card_not_found' ||
-        'edge_not_found' ||
-        'undo_snapshot_missing' => HttpStatus.notFound,
-        'compaction_stale' ||
-        'grounding_failed' ||
-        'invalid_supersedes_scope' ||
-        'invalid_supersedes_endpoints' ||
-        'undo_requires_primary_authority' => HttpStatus.conflict,
-        _ => HttpStatus.badRequest,
-      };
+      KnowledgeConflictCode.httpStatusForWireCode(conflictCode);
 }
 
 final class _KbArgError implements Exception {

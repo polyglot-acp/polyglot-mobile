@@ -883,7 +883,7 @@ extension PdaControllerPrompts on PdaController {
     }
 
     for (final mirror in _mirrors.mirrors.values) {
-      if (mirror.nodeId != kLocalPhoneNodeId) continue;
+      if (!isLocalNode(mirror.nodeId)) continue;
       final agentId = mirror.header?.agentId.trim() ?? '';
       if (agentId.isEmpty) continue;
       final agentName = agentNames[agentId] ?? agentId;

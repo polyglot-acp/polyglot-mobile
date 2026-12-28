@@ -15,6 +15,9 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
   bool get isHubConnected => _controller.isConnected;
 
   @override
+  LocalNodeIdentity get localNodeIdentity => _controller.localNodeIdentity;
+
+  @override
   String get localDeviceName => _controller.settings.deviceName;
 
   @override
@@ -244,10 +247,7 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
         'Not connected to Relay Hub.',
       );
     }
-    final pairedDeviceId = _controller._settings.deviceId.trim();
-    final effectiveCallerNodeId = pairedDeviceId.isNotEmpty
-        ? pairedDeviceId
-        : kLocalPhoneNodeId;
+    final effectiveCallerNodeId = _controller.localNodeIdentity.effectiveNodeId;
     final nextChain = <String>[
       ...delegationChain,
       if (!delegationChain.contains(effectiveCallerNodeId))

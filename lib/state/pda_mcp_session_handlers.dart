@@ -11,7 +11,7 @@ extension _PdaMcpSessionHandlers on PdaMcpServer {
   };
 
   String _resolveNodeName(String nodeId) {
-    if (nodeId == kLocalPhoneNodeId) {
+    if (delegate.localNodeIdentity.matchesExplicit(nodeId)) {
       final clean = delegate.localDeviceName.trim();
       return clean.isNotEmpty ? clean : kLocalPhoneNodeName;
     }
@@ -595,7 +595,7 @@ extension _PdaMcpSessionHandlers on PdaMcpServer {
     ];
 
     final remoteNodes = delegate.allNodes
-        .where((n) => n.nodeId != kLocalPhoneNodeId && n.online)
+        .where((n) => delegate.localNodeIdentity.isRemote(n.nodeId) && n.online)
         .toList(growable: false);
 
     if (remoteNodes.isNotEmpty && delegate.isHubConnected) {

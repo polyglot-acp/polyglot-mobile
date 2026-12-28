@@ -67,7 +67,13 @@ HubNodeInfo? projectLocalSessionEnvelope({
   required String localNodeId,
 }) {
   final payload = envelope.payload;
-  final sessionId = (payload['sessionId'] as String?)?.trim() ?? '';
+  var sessionId = (payload['sessionId'] as String?)?.trim() ?? '';
+  if (sessionId.isEmpty) {
+    final rawHeader = payload['header'];
+    if (rawHeader is Map) {
+      sessionId = (rawHeader['id'] as String?)?.trim() ?? '';
+    }
+  }
   if (sessionId.isEmpty) return null;
 
   final effectiveStoreEntryCount =
@@ -322,11 +328,13 @@ HubNodeInfo? _projectDelta({
   for (final rawOp in rawOps) {
     if (rawOp is! Map) continue;
     final op = rawOp.map((k, v) => MapEntry(k.toString(), v));
-    switch (op['op']) {
-      case 'title_update':
+    final kind = HubDeltaOpKind.tryParse(op['op'] as String?);
+    if (kind == null) continue;
+    switch (kind) {
+      case HubDeltaOpKind.titleUpdate:
         final t = _nonEmpty(op['title'] as String?);
         if (t != null && lockedTitle == null) nextTitle = t;
-      case 'status_update':
+      case HubDeltaOpKind.statusUpdate:
         final st = _nonEmpty(op['status'] as String?);
         if (st != null) {
           nextStatus = st;
@@ -344,20 +352,17 @@ HubNodeInfo? _projectDelta({
             nextStatus = 'error';
           }
         }
-      case 'entry_append':
+      case HubDeltaOpKind.entryAppend:
         appendedCount += 1;
-      case 'config_update':
-      case 'config_options_update':
-      case 'config_options':
-      case 'model_update':
+      case HubDeltaOpKind.configOptionsReplace:
         final directId = _nonEmpty(op['currentModelId'] as String?);
         final directLabel = _nonEmpty(op['currentModelLabel'] as String?);
         final fromOpts = _extractModelFromConfigOptions(op['configOptions']);
         nextModelId = directId ?? fromOpts.id ?? nextModelId;
         nextModelLabel = directLabel ?? fromOpts.label ?? nextModelLabel;
-      case 'side_branches_replace':
+      case HubDeltaOpKind.sideBranchesReplace:
         nextActiveBranchCount = _countActiveSideBranches(op['sideBranches']);
-      case 'header_update':
+      case HubDeltaOpKind.sessionMetaUpdate:
         final rawHeader = op['header'] is Map ? op['header']! as Map : op;
         final h = rawHeader.map((k, v) => MapEntry(k.toString(), v));
         if (lockedTitle == null) {
@@ -374,8 +379,22 @@ HubNodeInfo? _projectDelta({
         if (h['activeBranchCount'] is num) {
           nextActiveBranchCount = (h['activeBranchCount']! as num).toInt();
         }
-      default:
-        // Ignore pure token streaming (`text_append`) and non-inventory ops.
+      case HubDeltaOpKind.textAppend:
+      case HubDeltaOpKind.entryFinalize:
+      case HubDeltaOpKind.toolCallPatch:
+      case HubDeltaOpKind.planReplace:
+      case HubDeltaOpKind.goalUpdate:
+      case HubDeltaOpKind.usageUpdate:
+      case HubDeltaOpKind.commandsReplace:
+      case HubDeltaOpKind.entryUpdate:
+      case HubDeltaOpKind.queueReplace:
+      case HubDeltaOpKind.affinitiesReplace:
+      case HubDeltaOpKind.steerStateUpdate:
+      case HubDeltaOpKind.backgroundTasksReplace:
+      case HubDeltaOpKind.mainlineReset:
+      case HubDeltaOpKind.mainlineUndoReset:
+      case HubDeltaOpKind.branchHandlesReplace:
+        // Pure streaming or non-inventory-header ops.
         break;
     }
   }

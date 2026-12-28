@@ -58,14 +58,10 @@ extension _PdaSessionMirrorBackground on PdaSessionMirrorStore {
   String _resolveChildCompletedTargetNodeId(
     HubEnvelope env,
     PdaChildCompletionNotice notice, {
-    required String? localDeviceNodeId,
-    required String localNodeId,
+    required LocalNodeIdentity identity,
   }) {
-    final cleanLocalDevice = localDeviceNodeId?.trim() ?? '';
     String normalize(String raw) =>
-        (cleanLocalDevice.isNotEmpty && raw == cleanLocalDevice)
-        ? localNodeId
-        : raw;
+        identity.matchesExplicit(raw) ? identity.localEngineNodeId : raw;
 
     final rawParent = notice.parentNodeId?.trim() ?? '';
     if (rawParent.isNotEmpty) return normalize(rawParent);
@@ -100,17 +96,22 @@ extension _PdaSessionMirrorBackground on PdaSessionMirrorStore {
 
   bool _applyChildCompleted(
     HubEnvelope env, {
+    LocalNodeIdentity? localIdentity,
     String? localDeviceNodeId,
     String localNodeId = 'android-local',
     String? Function(String nodeId, String sessionId)? resolveChildTitle,
   }) {
     final parsed = PdaChildCompletionNotice.tryFromJson(env.payload);
     if (parsed == null) return false;
-    final cleanLocalDevice = localDeviceNodeId?.trim() ?? '';
+    final identity =
+        localIdentity ??
+        LocalNodeIdentity(
+          localEngineNodeId: localNodeId,
+          pairedDeviceId: localDeviceNodeId ?? '',
+        );
     final normalizedSourceNodeId =
-        (cleanLocalDevice.isNotEmpty &&
-            parsed.sourceNodeId == cleanLocalDevice)
-        ? localNodeId
+        identity.matchesExplicit(parsed.sourceNodeId)
+        ? identity.localEngineNodeId
         : parsed.sourceNodeId;
     final normalizedNotice = normalizedSourceNodeId == parsed.sourceNodeId
         ? parsed
@@ -119,8 +120,7 @@ extension _PdaSessionMirrorBackground on PdaSessionMirrorStore {
     final targetNodeId = _resolveChildCompletedTargetNodeId(
       env,
       normalizedNotice,
-      localDeviceNodeId: localDeviceNodeId,
-      localNodeId: localNodeId,
+      identity: identity,
     );
     final key = PdaSessionMirrorStore.mirrorKey(
       targetNodeId,

@@ -275,7 +275,7 @@ final class PdaController extends ChangeNotifier {
         _knowledgeService.handleHubDisconnected();
         if (!preserveMirrors) {
           _cancelRemoteWatchdogs();
-          _mirrors.clearRemoteMirrors(localNodeId: kLocalPhoneNodeId);
+          _mirrors.clearRemoteMirrors(localIdentity: localNodeIdentity);
         }
       },
       onUnexpectedDisconnect: () {
@@ -286,7 +286,7 @@ final class PdaController extends ChangeNotifier {
         _cancelRemoteWatchdogs();
         _relayHostBridge.resetConnectionState();
         _knowledgeService.handleHubDisconnected();
-        _mirrors.beginReconnectResyncAll(excludeNodeId: kLocalPhoneNodeId);
+        _mirrors.beginReconnectResyncAll(excludeIdentity: localNodeIdentity);
       },
       onAfterConnectedRefresh: ({
         required isAutoReconnect,
@@ -476,9 +476,16 @@ final class PdaController extends ChangeNotifier {
   bool get healthCheckInFlight => _healthCheckInFlight;
   String? get actionError => _actionError;
 
-  /// Returns true when [nodeId] refers to the embedded on-device `acpd-ffi`
-  /// engine (`This Phone (Local)`).
-  bool isLocalNode(String nodeId) => nodeId.trim() == kLocalPhoneNodeId;
+  /// Unified local node identity covering both the embedded engine ID
+  /// (`android-local`) and the paired Relay Hub `deviceId` (when paired).
+  LocalNodeIdentity get localNodeIdentity => LocalNodeIdentity(
+    localEngineNodeId: kLocalPhoneNodeId,
+    pairedDeviceId: _settings.deviceId,
+  );
+
+  /// Returns true when [nodeId] explicitly refers to this local device (either
+  /// `android-local` or its paired Relay Hub `deviceId`).
+  bool isLocalNode(String nodeId) => localNodeIdentity.matchesExplicit(nodeId);
 
   /// Returns true when the embedded on-device engine is loaded or injected and
   /// ready to operate offline in Local Mode without a Relay Hub.
@@ -554,9 +561,9 @@ final class PdaController extends ChangeNotifier {
     final override = _nodesOverride;
     if (override != null) return _orderLocalFirst(override);
     final local = _localAcpd?.localNode;
-    final selfHubId = local != null ? _settings.deviceId.trim() : '';
-    final remote = selfHubId.isNotEmpty
-        ? _transport.remoteNodes(localNodeId: selfHubId)
+    final identity = localNodeIdentity;
+    final remote = local != null && identity.isPaired
+        ? _transport.remoteNodes(localNodeId: identity.pairedDeviceId)
         : _transport.allNodes;
     if (local == null) return remote;
     return <HubNodeInfo>[local, ...remote];
@@ -602,11 +609,9 @@ final class PdaController extends ChangeNotifier {
       }
       return;
     }
-    final selfHubId = _settings.deviceId.trim();
     if (!isChildCompleted &&
         _localAcpd != null &&
-        selfHubId.isNotEmpty &&
-        env.nodeId == selfHubId) {
+        localNodeIdentity.matchesExplicit(env.nodeId)) {
       return;
     }
     _handleEnvelope(env);
@@ -640,7 +645,7 @@ final class PdaController extends ChangeNotifier {
           }
         }
       case HubMessageType.nodeInventory:
-        if (env.nodeId == kLocalPhoneNodeId) {
+        if (localNodeIdentity.matchesExplicit(env.nodeId)) {
           final sessions =
               _localAcpd?.localNode?.sessions ?? const <HubRemoteSession>[];
           _mirrors.syncHeadersFromInventory(kLocalPhoneNodeId, sessions);
@@ -672,8 +677,7 @@ final class PdaController extends ChangeNotifier {
       case HubMessageType.orchestrationChildCompleted:
         _mirrors.handleChildCompleted(
           env,
-          localDeviceNodeId: _settings.deviceId.trim(),
-          localNodeId: kLocalPhoneNodeId,
+          localIdentity: localNodeIdentity,
           resolveChildTitle: _resolveSessionTitleForNotice,
         );
       default:
@@ -689,8 +693,10 @@ final class PdaController extends ChangeNotifier {
     final scope = isLocalNode(nodeId) ? 'local' : 'sync';
     for (final rawOp in ops) {
       if (rawOp is! Map) continue;
-      final op = (rawOp['op'] as String?)?.trim();
-      if (op != 'status_update') continue;
+      if (HubDeltaOpKind.tryParse(rawOp['op'] as String?) !=
+          HubDeltaOpKind.statusUpdate) {
+        continue;
+      }
       final status = (rawOp['status'] as String?)?.trim().toLowerCase() ?? '';
       if (status != 'error') continue;
       final detail = (rawOp['detail'] as String?)?.trim() ?? '';
@@ -710,46 +716,54 @@ final class PdaController extends ChangeNotifier {
     if (ops is! List || ops.isEmpty) return false;
     for (final rawOp in ops) {
       if (rawOp is! Map) continue;
-      final op = (rawOp['op'] as String?)?.trim();
-      if (op == 'entry_finalize') return true;
-      if (op == 'status_update') {
-        final status = (rawOp['status'] as String?)?.trim().toLowerCase() ?? '';
-        final activity =
-            (rawOp['activityState'] as String?)?.trim().toLowerCase() ?? '';
-        if (status == 'idle' ||
-            status == 'done' ||
-            status == 'completed' ||
-            activity == 'idle' ||
-            activity == 'done') {
+      final kind = HubDeltaOpKind.tryParse(rawOp['op'] as String?);
+      if (kind == null) continue;
+      switch (kind) {
+        case HubDeltaOpKind.entryFinalize:
           return true;
-        }
-      } else if (op == 'tool_call_patch') {
-        final status = (rawOp['status'] as String?)?.trim().toLowerCase() ?? '';
-        if (status == 'completed' ||
-            status == 'failed' ||
-            status == 'done' ||
-            status == 'succeeded') {
-          return true;
-        }
-      } else if (op == 'entry_update' || op == 'entry_append') {
-        final entry = rawOp['entry'];
-        if (entry is Map) {
-          final type = (entry['type'] as String?)?.trim();
-          if ((type == 'local_shell' || type == 'shell_command') &&
-              entry['isRunning'] == false) {
+        case HubDeltaOpKind.statusUpdate:
+          final status =
+              (rawOp['status'] as String?)?.trim().toLowerCase() ?? '';
+          final activity =
+              (rawOp['activityState'] as String?)?.trim().toLowerCase() ?? '';
+          if (status == 'idle' ||
+              status == 'done' ||
+              status == 'completed' ||
+              activity == 'idle' ||
+              activity == 'done') {
             return true;
           }
-          if (type == 'tool_call') {
-            final status =
-                (entry['status'] as String?)?.trim().toLowerCase() ?? '';
-            if (status == 'completed' ||
-                status == 'failed' ||
-                status == 'done' ||
-                status == 'succeeded') {
+        case HubDeltaOpKind.toolCallPatch:
+          final status =
+              (rawOp['status'] as String?)?.trim().toLowerCase() ?? '';
+          if (status == 'completed' ||
+              status == 'failed' ||
+              status == 'done' ||
+              status == 'succeeded') {
+            return true;
+          }
+        case HubDeltaOpKind.entryUpdate:
+        case HubDeltaOpKind.entryAppend:
+          final entry = rawOp['entry'];
+          if (entry is Map) {
+            final type = (entry['type'] as String?)?.trim();
+            if ((type == 'local_shell' || type == 'shell_command') &&
+                entry['isRunning'] == false) {
               return true;
             }
+            if (type == 'tool_call') {
+              final status =
+                  (entry['status'] as String?)?.trim().toLowerCase() ?? '';
+              if (status == 'completed' ||
+                  status == 'failed' ||
+                  status == 'done' ||
+                  status == 'succeeded') {
+                return true;
+              }
+            }
           }
-        }
+        default:
+          break;
       }
     }
     return false;
@@ -757,9 +771,11 @@ final class PdaController extends ChangeNotifier {
 
   void _cancelRemoteWatchdogs() {
     if (_cancelWatchdogs.isEmpty) return;
-    final localPrefix = '$kLocalPhoneNodeId::';
+    final identity = localNodeIdentity;
     for (final key in _cancelWatchdogs.keys.toList(growable: false)) {
-      if (!key.startsWith(localPrefix)) {
+      final sep = key.indexOf('::');
+      final nId = sep > 0 ? key.substring(0, sep) : '';
+      if (!identity.matchesExplicit(nId)) {
         _cancelWatchdogs.remove(key)?.cancel();
       }
     }

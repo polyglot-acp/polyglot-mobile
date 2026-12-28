@@ -320,6 +320,7 @@ void main() {
           PdaMcpToolResult.error(
             HttpStatus.badGateway,
             'Local Polyglot API service is unavailable on this node.',
+            code: 'local_api_unavailable',
           );
       delegate.remoteEntriesFallbackHandler = (nodeId, sessionId, limit) async =>
           RemoteSessionEntriesPage(
@@ -990,6 +991,7 @@ void main() {
             PdaMcpToolResult.error(
               HttpStatus.badGateway,
               'Local Polyglot API service is unavailable on this node.',
+              code: 'local_api_unavailable',
             );
         final headlessModernResp = await _postJson(
           url,

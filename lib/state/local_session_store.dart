@@ -539,6 +539,8 @@ final class LocalSessionStore {
     'assistant',
     'assistant_message',
     'agent_message',
+    'thought',
+    'agent_thought',
   };
 
   void _ingestDelta(Map<String, Object?> payload) {
@@ -570,8 +572,41 @@ final class LocalSessionStore {
     for (final rawOp in rawOps) {
       if (rawOp is! Map) continue;
       final op = rawOp.map((k, v) => MapEntry(k.toString(), v));
-      switch (op['op']) {
-        case 'entry_append':
+      final rawOpName = (op['op'] as String?)?.trim();
+      final kind = HubDeltaOpKind.tryParse(
+        rawOpName == 'thought_append'
+            ? HubDeltaOpKind.textAppend.wireName
+            : rawOpName == 'plan_update'
+            ? HubDeltaOpKind.planReplace.wireName
+            : rawOpName,
+      );
+      if (kind == null) {
+        if (rawOpName == 'tool_output_append') {
+          final delta =
+              (op['delta'] as String?) ?? (op['terminalOutputDelta'] as String?) ?? '';
+          final toolCallId = op['toolCallId'] as String?;
+          if (delta.isNotEmpty) {
+            var idx = _findEntryIndex(sessionId, rec, op['entryId'] as String?);
+            if (idx < 0 && toolCallId != null && toolCallId.isNotEmpty) {
+              idx = rec.entries.lastIndexWhere((e) => e['toolCallId'] == toolCallId);
+            }
+            if (idx >= 0) {
+              final cur = rec.entries[idx];
+              final field = (op['field'] as String?)?.trim();
+              final targetField = (field != null && field.isNotEmpty) ? field : 'rawOutput';
+              cur[targetField] = '${cur[targetField] is String ? cur[targetField]! as String : ''}$delta';
+              if (cur['type'] == 'tool_call' && targetField != 'output') {
+                cur['output'] = '${cur['output'] is String ? cur['output']! as String : ''}$delta';
+              }
+              changed = true;
+              bumpUpdatedAt = true;
+            }
+          }
+        }
+        continue;
+      }
+      switch (kind) {
+        case HubDeltaOpKind.entryAppend:
           final rawEntry = op['entry'];
           if (rawEntry is Map) {
             final entry = _copyStringMap(rawEntry);
@@ -597,7 +632,7 @@ final class LocalSessionStore {
               flushImmediately = true;
             }
           }
-        case 'text_append' || 'thought_append':
+        case HubDeltaOpKind.textAppend:
           final entryId = op['entryId'] as String?;
           final delta = (op['delta'] as String?) ?? '';
           final field = (op['field'] as String?)?.trim();
@@ -615,41 +650,7 @@ final class LocalSessionStore {
             changed = true;
             bumpUpdatedAt = true;
           }
-        case 'tool_output_append':
-          final entryId = op['entryId'] as String?;
-          final toolCallId = op['toolCallId'] as String?;
-          final delta =
-              (op['delta'] as String?) ??
-              (op['terminalOutputDelta'] as String?) ??
-              '';
-          if (delta.isNotEmpty) {
-            var idx = _findEntryIndex(sessionId, rec, entryId);
-            if (idx < 0 && toolCallId != null && toolCallId.isNotEmpty) {
-              idx = rec.entries.lastIndexWhere(
-                (e) => e['toolCallId'] == toolCallId,
-              );
-            }
-            if (idx >= 0) {
-              final cur = rec.entries[idx];
-              final field = (op['field'] as String?)?.trim();
-              final targetField = (field != null && field.isNotEmpty)
-                  ? field
-                  : 'rawOutput';
-              final prev = cur[targetField] is String
-                  ? cur[targetField]! as String
-                  : '';
-              cur[targetField] = '$prev$delta';
-              if (cur['type'] == 'tool_call' && targetField != 'output') {
-                final prevOutput = cur['output'] is String
-                    ? cur['output']! as String
-                    : '';
-                cur['output'] = '$prevOutput$delta';
-              }
-              changed = true;
-              bumpUpdatedAt = true;
-            }
-          }
-        case 'entry_finalize':
+        case HubDeltaOpKind.entryFinalize:
           final entryId = op['entryId'] as String?;
           final idx = _findEntryIndex(sessionId, rec, entryId);
           if (idx >= 0) {
@@ -688,7 +689,7 @@ final class LocalSessionStore {
             bumpUpdatedAt = true;
             flushImmediately = true;
           }
-        case 'tool_call_patch':
+        case HubDeltaOpKind.toolCallPatch:
           final entryId = op['entryId'] as String?;
           final toolCallId = op['toolCallId'] as String?;
           final idx = rec.entries.lastIndexWhere(
@@ -745,7 +746,7 @@ final class LocalSessionStore {
               flushImmediately = true;
             }
           }
-        case 'entry_update':
+        case HubDeltaOpKind.entryUpdate:
           final entryId = op['entryId'] as String?;
           final rawEntry = op['entry'];
           if (rawEntry is Map) {
@@ -765,7 +766,7 @@ final class LocalSessionStore {
             bumpUpdatedAt = true;
             flushImmediately = true;
           }
-        case 'plan_replace' || 'plan_update':
+        case HubDeltaOpKind.planReplace:
           final parsedPlan = StreamingDeltaCoalescer.parsePlanSteps(
             op['entries'] ?? op['steps'] ?? op['plan'],
           );
@@ -774,12 +775,12 @@ final class LocalSessionStore {
             changed = true;
             bumpUpdatedAt = true;
           }
-        case 'usage_update':
+        case HubDeltaOpKind.usageUpdate:
           if (op['usage'] is Map) {
             rec.usage = _copyStringMap(op['usage']);
             changed = true;
           }
-        case 'config_options_replace':
+        case HubDeltaOpKind.configOptionsReplace:
           if (op['configOptions'] is List) {
             rec.configOptions = _copyMapList(op['configOptions']);
             for (final opt in rec.configOptions) {
@@ -797,12 +798,12 @@ final class LocalSessionStore {
             changed = true;
             flushImmediately = true;
           }
-        case 'commands_replace':
+        case HubDeltaOpKind.commandsReplace:
           if (op['commands'] is List) {
             rec.availableCommands = _copyMapList(op['commands']);
             changed = true;
           }
-        case 'title_update':
+        case HubDeltaOpKind.titleUpdate:
           final nextTitle = (op['title'] as String?)?.trim();
           if (nextTitle != null &&
               nextTitle.isNotEmpty &&
@@ -811,7 +812,21 @@ final class LocalSessionStore {
             changed = true;
             flushImmediately = true;
           }
-        case 'status_update':
+        case HubDeltaOpKind.sessionMetaUpdate:
+          final nextTitle = (op['title'] as String?)?.trim();
+          if (nextTitle != null &&
+              nextTitle.isNotEmpty &&
+              rec.authoritativeCustomTitle == null) {
+            rec.title = nextTitle;
+            changed = true;
+            flushImmediately = true;
+          }
+          if (op['pinned'] is bool && rec.pinned != op['pinned']) {
+            rec.pinned = op['pinned']! as bool;
+            changed = true;
+            flushImmediately = true;
+          }
+        case HubDeltaOpKind.statusUpdate:
           final nextStatus = op['status'] as String?;
           final nextTitle = (op['title'] as String?)?.trim();
           if (nextTitle != null &&
@@ -838,7 +853,7 @@ final class LocalSessionStore {
               flushImmediately = true;
             }
           }
-        case 'queue_replace':
+        case HubDeltaOpKind.queueReplace:
           rec.queuedPrompts = _copyMapList(op['queuedPrompts']);
           rec.isQueuePaused = op['isPaused'] == true;
           final reason = (op['pauseReason'] as String?)?.trim();
@@ -848,13 +863,13 @@ final class LocalSessionStore {
               : null;
           changed = true;
           flushImmediately = true;
-        case 'affinities_replace':
+        case HubDeltaOpKind.affinitiesReplace:
           if (op['providerAffinities'] is Map) {
             rec.providerAffinities = _copyStringMap(op['providerAffinities']);
             changed = true;
             flushImmediately = true;
           }
-        case 'side_branches_replace':
+        case HubDeltaOpKind.sideBranchesReplace:
           final rawBranches = op['sideBranches'];
           if (rawBranches == null || rawBranches is List) {
             rec.sideBranches = _copyMapList(rawBranches);
@@ -862,6 +877,13 @@ final class LocalSessionStore {
             bumpUpdatedAt = true;
             flushImmediately = true;
           }
+        case HubDeltaOpKind.steerStateUpdate ||
+            HubDeltaOpKind.backgroundTasksReplace ||
+            HubDeltaOpKind.goalUpdate ||
+            HubDeltaOpKind.mainlineReset ||
+            HubDeltaOpKind.mainlineUndoReset ||
+            HubDeltaOpKind.branchHandlesReplace:
+          break;
       }
     }
 
