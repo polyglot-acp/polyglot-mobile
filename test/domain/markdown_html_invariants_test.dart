@@ -89,6 +89,131 @@ void main() {
       expect(isShimmerSpanAttributes(const <String, String>{'data-shimmer': 'none'}), isFalse);
     });
 
+    test('parseShimmerColors, parseShimmerSpeed, resolveShimmerColors & resolveShimmerDuration enforce gradient/velocity contract', () {
+      // Default gilded shimmer stays 100% backwards-compatible.
+      final defaultCfg = parseShimmerConfig(const <String, String>{
+        'data-effect': 'shimmer',
+      });
+      expect(defaultCfg.customColors, isNull);
+      expect(defaultCfg.speed, 1.0);
+      expect(RichInlineShimmerText.resolveShimmerDuration(defaultCfg.speed), const Duration(milliseconds: 5500));
+
+      final defaultNightStops = RichInlineShimmerText.resolveShimmerColors(
+        RoomStyle.editorialNight,
+        isDark: true,
+      );
+      expect(defaultNightStops, hasLength(3));
+      expect(defaultNightStops.first, equals(defaultNightStops.last));
+      expect(
+        RichInlineShimmerText.resolveShimmerColors(
+          RoomStyle.editorialNight,
+          isDark: true,
+          customColors: null,
+        ),
+        equals(defaultNightStops),
+      );
+
+      // 2, 3, and 4 valid 6-digit hex colors (case-insensitive, trimmed).
+      final two = parseShimmerColors(' #a8c3bc , #E8B4A0 ');
+      expect(two, const <Color>[Color(0xFFA8C3BC), Color(0xFFE8B4A0)]);
+      final twoLoop = RichInlineShimmerText.resolveShimmerColors(
+        RoomStyle.editorialNight,
+        isDark: true,
+        customColors: two,
+      );
+      expect(twoLoop, const <Color>[
+        Color(0xFFA8C3BC),
+        Color(0xFFE8B4A0),
+        Color(0xFFA8C3BC),
+      ]);
+
+      final three = parseShimmerColors('#FF6B6B,#ffd93d,#6BCB77');
+      expect(three, const <Color>[
+        Color(0xFFFF6B6B),
+        Color(0xFFFFD93D),
+        Color(0xFF6BCB77),
+      ]);
+      final threeLoop = RichInlineShimmerText.resolveShimmerColors(
+        RoomStyle.editorialNight,
+        isDark: true,
+        customColors: three,
+      );
+      expect(threeLoop, const <Color>[
+        Color(0xFFFF6B6B),
+        Color(0xFFFFD93D),
+        Color(0xFF6BCB77),
+        Color(0xFFFF6B6B),
+      ]);
+
+      final four = parseShimmerColors('#6366F1, #EC4899, #F59E0B, #10B981');
+      expect(four, hasLength(4));
+      final fourLoop = RichInlineShimmerText.resolveShimmerColors(
+        RoomStyle.editorialNight,
+        isDark: true,
+        customColors: four,
+      );
+      expect(fourLoop, hasLength(5));
+      expect(fourLoop.first, equals(fourLoop.last));
+
+      // Already-closed loop does not append a redundant duplicate stop.
+      final closedLoop = RichInlineShimmerText.resolveShimmerColors(
+        RoomStyle.editorialNight,
+        isDark: true,
+        customColors: const <Color>[
+          Color(0xFF6366F1),
+          Color(0xFFEC4899),
+          Color(0xFF6366F1),
+        ],
+      );
+      expect(closedLoop, hasLength(3));
+      expect(closedLoop.first, equals(closedLoop.last));
+
+      // Malformed / fewer than 2 / more than 4 colors gracefully fall back.
+      expect(parseShimmerColors(null), isNull);
+      expect(parseShimmerColors(''), isNull);
+      expect(parseShimmerColors('   '), isNull);
+      expect(parseShimmerColors('#6366F1'), isNull);
+      expect(parseShimmerColors('#abc,#def'), isNull);
+      expect(parseShimmerColors('#11223344,#55667788'), isNull);
+      expect(parseShimmerColors('red,blue'), isNull);
+      expect(parseShimmerColors('#6366F1,bad,#EC4899'), isNull);
+      expect(parseShimmerColors('#6366F1,'), isNull);
+      expect(parseShimmerColors('#111111,#222222,#333333,#444444,#555555'), isNull);
+      expect(parseShimmerColors('#6366F1,url(https://evil.example)'), isNull);
+      expect(
+        RichInlineShimmerText.resolveShimmerColors(
+          RoomStyle.editorialNight,
+          isDark: true,
+          customColors: const <Color>[Color(0xFF6366F1)],
+        ),
+        equals(defaultNightStops),
+      );
+
+      // Speed parsing & [0.3, 2.0] clamping + invalid/non-finite fallback to 1.0.
+      expect(parseShimmerSpeed(null), 1.0);
+      expect(parseShimmerSpeed(''), 1.0);
+      expect(parseShimmerSpeed('  0.5  '), 0.5);
+      expect(parseShimmerSpeed('1.2'), 1.2);
+      expect(parseShimmerSpeed('0.3'), 0.3);
+      expect(parseShimmerSpeed('2.0'), 2.0);
+      expect(parseShimmerSpeed('0.05'), 0.3);
+      expect(parseShimmerSpeed('5.0'), 2.0);
+      expect(parseShimmerSpeed('0'), 1.0);
+      expect(parseShimmerSpeed('-1.5'), 1.0);
+      expect(parseShimmerSpeed('NaN'), 1.0);
+      expect(parseShimmerSpeed('Infinity'), 1.0);
+      expect(parseShimmerSpeed('-Infinity'), 1.0);
+      expect(parseShimmerSpeed('fast'), 1.0);
+      expect(parseShimmerSpeed('1.5x'), 1.0);
+
+      expect(RichInlineShimmerText.resolveShimmerDuration(0.5), const Duration(milliseconds: 11000));
+      expect(RichInlineShimmerText.resolveShimmerDuration(2.0), const Duration(milliseconds: 2750));
+      expect(RichInlineShimmerText.resolveShimmerDuration(0.1), Duration(milliseconds: (5500 / 0.3).round()));
+      expect(RichInlineShimmerText.resolveShimmerDuration(9.0), const Duration(milliseconds: 2750));
+      expect(RichInlineShimmerText.resolveShimmerDuration(double.nan), const Duration(milliseconds: 5500));
+      expect(RichInlineShimmerText.resolveShimmerDuration(-2.0), const Duration(milliseconds: 5500));
+    });
+
     test('ChiselTipHighlightPainter geometry is deterministic and bounded', () {
       const rect = Rect.fromLTWH(0, 0, 120, 22);
       final g1 = ChiselTipHighlightPainter.buildLineStrokeGeometry(
@@ -248,6 +373,160 @@ Normal **bold** with [safe](https://example.com).
         await tester.pumpAndSettle();
         expect(find.byKey(const ValueKey<String>('rich-inline-shimmer-static')), findsOneWidget);
         expect(find.byKey(const ValueKey<String>('rich-inline-shimmer-active')), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'RichInlineShimmerText supports custom gradients, clamped velocity, viewport-aware pausing & clean dispose',
+      (tester) async {
+        const markdown =
+            '<span data-effect="shimmer">gilded</span> '
+            '<span data-effect="shimmer" data-colors="#6366F1, #ec4899, #F59E0B" data-speed="1.5">prism</span> '
+            '<span data-effect="shimmer" data-colors="#112233" data-speed="8.0">clamped</span> '
+            '<span data-effect="shimmer" data-colors="not-hex" data-speed="NaN">fallback</span>';
+
+        await tester.pumpWidget(
+          wrapDomainTestApp(
+            const Scaffold(
+              body: RichInlineMarkdown(
+                data: markdown,
+                isRoomMode: true,
+                roomStyle: RoomStyle.editorialNight,
+              ),
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 120));
+        expect(tester.takeException(), isNull);
+
+        final widgets = tester
+            .widgetList<RichInlineShimmerText>(find.byType(RichInlineShimmerText))
+            .toList(growable: false);
+        expect(widgets, hasLength(4));
+
+        // 1) Default gilded
+        expect(widgets[0].customColors, isNull);
+        expect(widgets[0].speed, 1.0);
+
+        // 2) Custom 3-color gradient + 1.5x speed
+        expect(widgets[1].customColors, const <Color>[
+          Color(0xFF6366F1),
+          Color(0xFFEC4899),
+          Color(0xFFF59E0B),
+        ]);
+        expect(widgets[1].speed, 1.5);
+
+        // 3) Single color falls back to gilded; speed 8.0 clamps to 2.0
+        expect(widgets[2].customColors, isNull);
+        expect(widgets[2].speed, 2.0);
+
+        // 4) Malformed color & NaN speed fall back cleanly
+        expect(widgets[3].customColors, isNull);
+        expect(widgets[3].speed, 1.0);
+
+        // RepaintBoundary isolates each active shimmer span.
+        expect(
+          find.ancestor(
+            of: find.byKey(const ValueKey<String>('rich-inline-shimmer-active')).first,
+            matching: find.byType(RepaintBoundary),
+          ),
+          findsWidgets,
+        );
+
+        // Viewport-aware pausing: off-screen shimmer inside ScrollView stops
+        // ticking until scrolled into view, then pauses again when scrolled out.
+        final scrollController = ScrollController();
+        addTearDown(scrollController.dispose);
+        await tester.pumpWidget(
+          wrapDomainTestApp(
+            Scaffold(
+              body: SizedBox(
+                height: 300,
+                child: SingleChildScrollView(
+                  controller: scrollController,
+                  child: const Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      SizedBox(height: 1200),
+                      RichInlineMarkdown(
+                        data:
+                            '<span data-effect="shimmer" data-colors="#6366F1,#EC4899" data-speed="0.5">below fold</span>',
+                        isRoomMode: true,
+                        roomStyle: RoomStyle.editorialNight,
+                      ),
+                      SizedBox(height: 600),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        // Pump one frame to let the post-frame viewport check settle.
+        await tester.pump();
+        final shimmerFinder = find.byType(RichInlineShimmerText);
+        final shimmerState = tester.state<RichInlineShimmerTextState>(shimmerFinder);
+        expect(shimmerState.durationForTesting, const Duration(milliseconds: 11000));
+        expect(shimmerState.isAnimatingForTesting, isFalse);
+
+        // Scroll into view -> resumes smoothly.
+        scrollController.jumpTo(1100);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(shimmerState.isAnimatingForTesting, isTrue);
+
+        // Scroll back off-screen -> pauses cleanly.
+        scrollController.jumpTo(0);
+        await tester.pump();
+        expect(shimmerState.isAnimatingForTesting, isFalse);
+
+        // Dynamic speed update + clean unmount/dispose stability.
+        await tester.pumpWidget(
+          wrapDomainTestApp(
+            const Scaffold(
+              body: RichInlineShimmerText(
+                spans: <InlineSpan>[TextSpan(text: 'velocity shift')],
+                baseStyle: TextStyle(fontSize: 14),
+                roomStyle: RoomStyle.editorialNight,
+                isDark: true,
+                customColors: <Color>[Color(0xFF6366F1), Color(0xFF10B981)],
+                speed: 2.0,
+              ),
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 50));
+        final directState = tester.state<RichInlineShimmerTextState>(
+          find.byType(RichInlineShimmerText),
+        );
+        expect(directState.durationForTesting, const Duration(milliseconds: 2750));
+        expect(directState.isAnimatingForTesting, isTrue);
+
+        await tester.pumpWidget(
+          wrapDomainTestApp(
+            const Scaffold(
+              body: RichInlineShimmerText(
+                spans: <InlineSpan>[TextSpan(text: 'velocity shift')],
+                baseStyle: TextStyle(fontSize: 14),
+                roomStyle: RoomStyle.editorialNight,
+                isDark: true,
+                customColors: <Color>[Color(0xFF6366F1), Color(0xFF10B981)],
+                speed: 0.4,
+              ),
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(
+          directState.durationForTesting,
+          Duration(milliseconds: (5500 / 0.4).round()),
+        );
+        expect(directState.isAnimatingForTesting, isTrue);
+
+        // Unmount cleans up listeners & ticker with zero exceptions.
+        await tester.pumpWidget(wrapDomainTestApp(const Scaffold(body: SizedBox.shrink())));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
       },
     );
   });
