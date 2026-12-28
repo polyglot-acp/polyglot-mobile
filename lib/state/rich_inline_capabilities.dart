@@ -40,6 +40,33 @@ abstract final class RichInlineCapabilities {
   /// Alternate shimmer attribute accepted for backward compatibility.
   static const String shimmerLegacyAttribute = 'data-shimmer';
 
+  /// Optional attribute specifying 2 to 4 comma-separated 6-digit hex gradient
+  /// stops on a shimmer `<span>`.
+  static const String shimmerColorsAttribute = 'data-colors';
+
+  /// Optional attribute specifying a velocity multiplier on a shimmer `<span>`.
+  static const String shimmerSpeedAttribute = 'data-speed';
+
+  /// Minimum number of valid 6-digit hex stops accepted in
+  /// [shimmerColorsAttribute].
+  static const int minShimmerColors = 2;
+
+  /// Maximum number of valid 6-digit hex stops accepted in
+  /// [shimmerColorsAttribute].
+  static const int maxShimmerColors = 4;
+
+  /// Minimum allowed shimmer speed multiplier.
+  static const double minShimmerSpeed = 0.3;
+
+  /// Default shimmer speed multiplier (matches the 5.5s baseline period).
+  static const double defaultShimmerSpeed = 1.0;
+
+  /// Maximum allowed shimmer speed multiplier.
+  static const double maxShimmerSpeed = 2.0;
+
+  /// Baseline shimmer sweep period in milliseconds at [defaultShimmerSpeed].
+  static const int defaultShimmerPeriodMs = 5500;
+
   /// Compact, vendor-neutral 1-line capability summary injected via the
   /// ADR 0008 bootstrap hook and advertised in MCP `initialize.instructions`.
   static String get compactSummary =>
@@ -50,5 +77,7 @@ abstract final class RichInlineCapabilities {
       'opacity:$minOpacity-$maxOpacity;'
       'font-size:$minFontSizeScale-${maxFontSizeScale}em;'
       'letter-spacing:$minLetterSpacingPx-${maxLetterSpacingPx}px">, '
-      '<span $shimmerEffectAttribute="$shimmerEffectValue">.';
+      '<span $shimmerEffectAttribute="$shimmerEffectValue">'
+      ' (optional $shimmerColorsAttribute="#HEX1,#HEX2[,#HEX3,#HEX4]" '
+      '$shimmerSpeedAttribute="$minShimmerSpeed-$maxShimmerSpeed").';
 }

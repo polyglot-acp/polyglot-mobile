@@ -1,6 +1,8 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/gestures.dart' show TapGestureRecognizer;
+import 'package:flutter/rendering.dart' show RenderAbstractViewport;
 import 'package:gpt_markdown/gpt_markdown.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
@@ -9,6 +11,7 @@ import '../../state/rich_inline_capabilities.dart';
 import 'responsive_markdown_table.dart';
 import 'room_style.dart';
 
+part 'rich_inline_chisel_mark.dart';
 part 'rich_inline_style_shimmer.dart';
 
 final Map<Object, GptMarkdownThemeData> _roomMarkdownThemeCache =
@@ -572,6 +575,7 @@ final class _RichInlineMarkdownState extends State<RichInlineMarkdown> {
                     ),
                   )
                   .toList(growable: false);
+        final shimmerConfig = parseShimmerConfig(element.attributes);
         return WidgetSpan(
           alignment: PlaceholderAlignment.baseline,
           baseline: TextBaseline.alphabetic,
@@ -581,6 +585,8 @@ final class _RichInlineMarkdownState extends State<RichInlineMarkdown> {
               baseStyle: shimmerStyle,
               roomStyle: roomStyle,
               isDark: isDark,
+              customColors: shimmerConfig.customColors,
+              speed: shimmerConfig.speed,
             ),
           ),
         );

@@ -678,6 +678,32 @@ void main() {
           }),
           isTrue,
         );
+        expect(
+          RichInlineCapabilities.compactSummary,
+          contains(RichInlineCapabilities.shimmerColorsAttribute),
+        );
+        expect(
+          RichInlineCapabilities.compactSummary,
+          contains(RichInlineCapabilities.shimmerSpeedAttribute),
+        );
+        expect(
+          RichInlineCapabilities.compactSummary,
+          contains(
+            '${RichInlineCapabilities.minShimmerSpeed}-'
+            '${RichInlineCapabilities.maxShimmerSpeed}',
+          ),
+        );
+        final shimmerCfg = parseShimmerConfig(<String, String>{
+          RichInlineCapabilities.shimmerEffectAttribute:
+              RichInlineCapabilities.shimmerEffectValue,
+          RichInlineCapabilities.shimmerColorsAttribute: '#6366F1,#EC4899',
+          RichInlineCapabilities.shimmerSpeedAttribute: '9.0',
+        });
+        expect(shimmerCfg.customColors, const <Color>[
+          Color(0xFF6366F1),
+          Color(0xFFEC4899),
+        ]);
+        expect(shimmerCfg.speed, RichInlineCapabilities.maxShimmerSpeed);
       },
     );
 
@@ -702,7 +728,8 @@ void main() {
                       '<mark style="background-color:#D97706">Key point</mark> '
                       '<small>aside</small> '
                       '<span style="color:#6366F1;opacity:0.75;font-size:1.1em;letter-spacing:1px">accent</span> '
-                      '<span data-effect="shimmer">sparkle</span>',
+                      '<span data-effect="shimmer">sparkle</span> '
+                      '<span data-effect="shimmer" data-colors="#6366F1,#EC4899,#F59E0B" data-speed="1.2">aurora</span>',
                   isRoomMode: true,
                   selectable: false,
                 ),
@@ -713,7 +740,7 @@ void main() {
         await tester.pump();
         expect(tester.takeException(), isNull);
         expect(find.byType(RichInlineChiselMark), findsOneWidget);
-        expect(find.byType(RichInlineShimmerText), findsOneWidget);
+        expect(find.byType(RichInlineShimmerText), findsNWidgets(2));
       },
     );
   });
