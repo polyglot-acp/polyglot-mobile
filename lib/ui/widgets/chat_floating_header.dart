@@ -32,6 +32,7 @@ final class ChatFloatingHeader extends StatelessWidget {
     this.badgeText,
     this.settingsPreviewSummary,
     this.onPreviewChanged,
+    this.externalTugPulseEpoch = 0,
   });
 
   final PolyglotSurfaceTheme surface;
@@ -46,6 +47,7 @@ final class ChatFloatingHeader extends StatelessWidget {
   final String? badgeText;
   final String? settingsPreviewSummary;
   final ValueChanged<SkyArcLivePreview>? onPreviewChanged;
+  final int externalTugPulseEpoch;
 
   @override
   Widget build(BuildContext context) {
@@ -63,6 +65,7 @@ final class ChatFloatingHeader extends StatelessWidget {
       badgeText: badgeText,
       settingsPreviewSummary: settingsPreviewSummary,
       onPreviewChanged: onPreviewChanged,
+      externalTugPulseEpoch: externalTugPulseEpoch,
     );
   }
 }

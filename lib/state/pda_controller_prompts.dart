@@ -672,6 +672,11 @@ extension PdaControllerPrompts on PdaController {
     final next = _settings.withUiMode(clean);
     if (identical(next, _settings)) return;
     _settings = next;
+    _uiModeTransitionCue.value = PdaUiModeTransitionCue(
+      epoch: ++_uiModeCueEpoch,
+      targetMode: clean,
+      triggeredByMcp: !isManual,
+    );
     _notifySettingsChanged();
     await _settingsStore.save(_settings);
   }

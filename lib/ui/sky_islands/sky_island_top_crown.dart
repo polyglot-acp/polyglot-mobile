@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
+import '../widgets/liquid_spring_physics.dart';
 import '../widgets/polyglot_surface_theme.dart';
 import 'sky_island_arc_dial.dart';
 import 'sky_island_tokens.dart';
@@ -39,6 +42,7 @@ final class SkyIslandTopCrown extends StatefulWidget {
     this.badgeText,
     this.settingsPreviewSummary,
     this.onPreviewChanged,
+    this.externalTugPulseEpoch = 0,
     this.dialKey = const ValueKey<String>('sky-top-arc-dial'),
   });
 
@@ -54,14 +58,54 @@ final class SkyIslandTopCrown extends StatefulWidget {
   final String? badgeText;
   final String? settingsPreviewSummary;
   final ValueChanged<SkyArcLivePreview>? onPreviewChanged;
+
+  /// Optional monotonic pulse counter triggering a brief downward spring dip
+  /// and volume-preserving squash-and-stretch on the top crown (e.g., when a
+  /// top-anchored curtain actor pulls the mode cord). Idle at rest.
+  final int externalTugPulseEpoch;
   final Key dialKey;
 
   @override
   State<SkyIslandTopCrown> createState() => _SkyIslandTopCrownState();
 }
 
-final class _SkyIslandTopCrownState extends State<SkyIslandTopCrown> {
+final class _SkyIslandTopCrownState extends State<SkyIslandTopCrown>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _tugPulseController;
   bool _arcActive = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _tugPulseController = AnimationController.unbounded(
+      vsync: this,
+      value: 0.0,
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant SkyIslandTopCrown oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.externalTugPulseEpoch != oldWidget.externalTugPulseEpoch &&
+        !MediaQuery.disableAnimationsOf(context)) {
+      _tugPulseController.stop();
+      _tugPulseController.value = 0.0;
+      final sim = LiquidSpringPhysics.createReboundSimulation(
+        start: 0.0,
+        end: 0.0,
+        velocity: 5.8,
+        spring: SkyIslandTokens.springTautDetent,
+        tolerance: SkyIslandTokens.unitTolerance,
+      );
+      unawaited(_tugPulseController.animateWith(sim));
+    }
+  }
+
+  @override
+  void dispose() {
+    _tugPulseController.dispose();
+    super.dispose();
+  }
 
   Widget _buildTrailingStatusSlot({required bool disableAnimations}) {
     if (!widget.statusPulsing && !widget.statusAttention) {
@@ -152,21 +196,50 @@ final class _SkyIslandTopCrownState extends State<SkyIslandTopCrown> {
                   ),
                 ),
               ),
-              SkyIslandTopArcDial(
-                key: widget.dialKey,
-                isStudioMode: !widget.isRoomMode,
-                isSettingsOpen: widget.isSettingsOpen,
-                hasTrailingStatus: hasTrailingStatus,
-                title: widget.title,
-                badgeText: widget.badgeText,
-                settingsPreviewSummary: widget.settingsPreviewSummary,
-                onModeChanged: widget.onModeChanged,
-                onOpenSettings: widget.onOpenSettings,
-                onPreviewChanged: (preview) {
-                  if (mounted && _arcActive != preview.active) {
-                    setState(() => _arcActive = preview.active);
+              AnimatedBuilder(
+                animation: _tugPulseController,
+                child: SkyIslandTopArcDial(
+                  key: widget.dialKey,
+                  isStudioMode: !widget.isRoomMode,
+                  isSettingsOpen: widget.isSettingsOpen,
+                  hasTrailingStatus: hasTrailingStatus,
+                  title: widget.title,
+                  badgeText: widget.badgeText,
+                  settingsPreviewSummary: widget.settingsPreviewSummary,
+                  onModeChanged: widget.onModeChanged,
+                  onOpenSettings: widget.onOpenSettings,
+                  onPreviewChanged: (preview) {
+                    if (mounted && _arcActive != preview.active) {
+                      setState(() => _arcActive = preview.active);
+                    }
+                    widget.onPreviewChanged?.call(preview);
+                  },
+                ),
+                builder: (context, child) {
+                  final pulse = disableAnimations
+                      ? 0.0
+                      : _tugPulseController.value;
+                  if (pulse.abs() <= 0.002) {
+                    return child!;
                   }
-                  widget.onPreviewChanged?.call(preview);
+                  final dipDy = (pulse * 14.0).clamp(-3.0, 7.5);
+                  final squash = LiquidSpringPhysics.squashAndStretch(
+                    pulse.abs().clamp(0.0, 1.0),
+                    compressFactor: 0.06,
+                    expandFactor: 0.04,
+                  );
+                  return Transform.translate(
+                    offset: Offset(0.0, dipDy),
+                    child: Transform(
+                      alignment: Alignment.topCenter,
+                      transform: Matrix4.diagonal3Values(
+                        squash.scaleX,
+                        squash.scaleY,
+                        1.0,
+                      ),
+                      child: child,
+                    ),
+                  );
                 },
               ),
             ],

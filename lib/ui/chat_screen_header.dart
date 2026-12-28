@@ -68,8 +68,19 @@ extension _ChatScreenHeader on _ChatScreenState {
     required Color statusColor,
     required String? fallbackSpeakerLabel,
     required List<HubRemoteApprovalRequest> pendingApprovals,
+    required bool showCompletionPopover,
     required SkyIslandsStageController? workspaceStage,
-  }) => <Widget>[
+  }) {
+    _syncMascotHostFromBuild(
+      context,
+      isRoomMode: isRoomMode,
+      resolvedStatus: resolvedStatus,
+      overlaysAllowed: overlaysAllowed,
+      pendingApprovals: pendingApprovals,
+      showCompletionPopover: showCompletionPopover,
+      workspaceStage: workspaceStage,
+    );
+    return <Widget>[
     // Transient jump return breadcrumb & undoable KB feedback pill beneath
     // ChatFloatingHeader (strictly 0 dp when idle so scrolled chat text is
     // never obscured).
@@ -84,6 +95,7 @@ extension _ChatScreenHeader on _ChatScreenState {
           title: title,
         ),
       ),
+    ..._buildMascotTopCurtainLayers(context),
     Positioned(
       left: 0,
       right: 0,
@@ -108,6 +120,7 @@ extension _ChatScreenHeader on _ChatScreenState {
                 resolvedStatus.isSyncing ||
                 resolvedStatus.phase == PdaRunPhase.needsApproval,
             statusAttention: resolvedStatus.isAttention,
+            externalTugPulseEpoch: _mascotHost.crownTugPulseEpoch.value,
             onModeChanged: (mode) => unawaited(
               widget.controller.setUiMode(
                 mode == SkyIslandMode.room ? 'room' : 'studio',
@@ -137,4 +150,5 @@ extension _ChatScreenHeader on _ChatScreenState {
       ),
     ),
   ];
+  }
 }

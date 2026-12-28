@@ -106,6 +106,7 @@ final class SkyIslandSoloComposer extends StatefulWidget {
     this.singularitySlot,
     this.topAccessorySlots = const <Widget>[],
     this.onHeightChanged,
+    this.islandOffsetNotifier,
   });
 
   final PolyglotSurfaceTheme surface;
@@ -151,6 +152,11 @@ final class SkyIslandSoloComposer extends StatefulWidget {
   final Widget? singularitySlot;
   final List<Widget> topAccessorySlots;
   final ValueChanged<double>? onHeightChanged;
+
+  /// Optional external notifier kept in 1:1 sync with the lone island's live
+  /// drag and spring-rebound translation so docked stage overlays ride smoothly
+  /// with the glass island without inflating dock layout height.
+  final ValueNotifier<Offset>? islandOffsetNotifier;
 
   @override
   State<SkyIslandSoloComposer> createState() => SkyIslandSoloComposerState();
@@ -239,10 +245,25 @@ final class SkyIslandSoloComposerState extends State<SkyIslandSoloComposer>
     }
   }
 
+  void _syncIslandOffset() {
+    final notifier = widget.islandOffsetNotifier;
+    if (notifier == null) return;
+    final pose = _poseNotifier.value;
+    final reboundT = _reboundController.value.clamp(0.0, 1.0);
+    final next = pose.isDragging
+        ? Offset(pose.translateX, pose.translateY)
+        : _reboundFrom * reboundT;
+    if (notifier.value != next) {
+      notifier.value = next;
+    }
+  }
+
   @override
   void initState() {
     super.initState();
-    _reboundController = AnimationController.unbounded(vsync: this, value: 0.0);
+    _reboundController = AnimationController.unbounded(vsync: this, value: 0.0)
+      ..addListener(_syncIslandOffset);
+    _poseNotifier.addListener(_syncIslandOffset);
     _hasTextDraft = widget.textController.text.trim().isNotEmpty;
     widget.textController.addListener(_onTextChanged);
   }
@@ -311,6 +332,8 @@ final class SkyIslandSoloComposerState extends State<SkyIslandSoloComposer>
     _voiceHoldTimer?.cancel();
     _steerSecondHapticTimer?.cancel();
     widget.textController.removeListener(_onTextChanged);
+    _poseNotifier.removeListener(_syncIslandOffset);
+    _reboundController.removeListener(_syncIslandOffset);
     _textScrollController.dispose();
     _poseNotifier.dispose();
     _attachOpenNotifier.dispose();

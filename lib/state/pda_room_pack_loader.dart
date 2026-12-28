@@ -6,6 +6,8 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import 'pda_mascot_models.dart';
+
 /// Validated decorative vector stroke parsed from a local `room_pack.json`
 /// overlay. Pure data model with zero Flutter UI imports (ADR 0012).
 @immutable
@@ -58,6 +60,7 @@ final class PdaRoomPackData {
     this.strings = const <String, String>{},
     this.ambientWhisper,
     this.footerStrokes = const <PdaRoomStrokeData>[],
+    this.mascot,
   });
 
   static const int _maxStrokes = 16;
@@ -96,6 +99,7 @@ final class PdaRoomPackData {
   final Map<String, String> strings;
   final String? ambientWhisper;
   final List<PdaRoomStrokeData> footerStrokes;
+  final PdaMascotPackConfig? mascot;
 
   bool get isEmpty =>
       colors.isEmpty &&
@@ -107,7 +111,8 @@ final class PdaRoomPackData {
       transitionMs == null &&
       strings.isEmpty &&
       (ambientWhisper == null || ambientWhisper!.isEmpty) &&
-      footerStrokes.isEmpty;
+      footerStrokes.isEmpty &&
+      (mascot == null || !mascot!.isActive);
 
   /// Parses an ARGB color hex string (`#RGB`, `#ARGB`, `#RRGGBB`, `#AARRGGBB`)
   /// into a 32-bit integer, or returns `null` if invalid.
@@ -338,6 +343,27 @@ final class PdaRoomPackData {
   /// Fail-safe JSON parser for `room_pack.json`. Returns `null` on malformed
   /// JSON or non-object roots; unknown keys and invalid fields are ignored.
   static PdaRoomPackData? tryParseJsonString(String raw) {
+    final decoded = _decodeJsonMap(raw);
+    if (decoded == null) return null;
+    return _fromDecodedMap(decoded, mascot: null);
+  }
+
+  /// Async fail-safe JSON parser that also resolves optional sandboxed
+  /// `"mascot"` clip assets relative to [packRootDir].
+  static Future<PdaRoomPackData?> tryParseJsonStringAsync(
+    String raw, {
+    required String packRootDir,
+  }) async {
+    final decoded = _decodeJsonMap(raw);
+    if (decoded == null) return null;
+    final mascot = await PdaMascotPackConfig.tryResolveFromJson(
+      decoded['mascot'],
+      packRootDir: packRootDir,
+    );
+    return _fromDecodedMap(decoded, mascot: mascot);
+  }
+
+  static Map<Object?, Object?>? _decodeJsonMap(String raw) {
     final Object? decoded;
     try {
       decoded = jsonDecode(raw);
@@ -345,6 +371,13 @@ final class PdaRoomPackData {
       return null;
     }
     if (decoded is! Map<Object?, Object?>) return null;
+    return decoded;
+  }
+
+  static PdaRoomPackData? _fromDecodedMap(
+    Map<Object?, Object?> decoded, {
+    required PdaMascotPackConfig? mascot,
+  }) {
 
     // Support both flat top-level color keys and nested `"colors": {...}`.
     final colors = <String, int>{
@@ -408,6 +441,7 @@ final class PdaRoomPackData {
       strings: Map<String, String>.unmodifiable(strings),
       ambientWhisper: ambientWhisper,
       footerStrokes: footerStrokes,
+      mascot: mascot,
     );
     return pack.isEmpty ? null : pack;
   }
@@ -425,7 +459,8 @@ final class PdaRoomPackData {
         transitionMs == other.transitionMs &&
         mapEquals(strings, other.strings) &&
         ambientWhisper == other.ambientWhisper &&
-        listEquals(footerStrokes, other.footerStrokes);
+        listEquals(footerStrokes, other.footerStrokes) &&
+        mascot == other.mascot;
   }
 
   @override
@@ -446,6 +481,7 @@ final class PdaRoomPackData {
     ),
     ambientWhisper,
     Object.hashAll(footerStrokes),
+    mascot,
   );
 }
 
@@ -618,7 +654,10 @@ final class PdaRoomPackLoader {
           return current;
         }
         try {
-          nextPack = PdaRoomPackData.tryParseJsonString(utf8.decode(bytes));
+          nextPack = await PdaRoomPackData.tryParseJsonStringAsync(
+            utf8.decode(bytes),
+            packRootDir: p.dirname(activeResolvedPath),
+          );
         } on FormatException {
           nextPack = null;
         }

@@ -187,6 +187,7 @@ extension _ChatScreenComposer on _ChatScreenState {
           attachmentStripSlot: attachmentStripSlot,
           topAccessorySlots: accessories,
           singularitySlot: singularitySlot,
+          islandOffsetNotifier: _mascotHost.composerIslandOffset,
           onHeightChanged: (height) {
             if (!mounted || (height - _dockHeight).abs() <= 1.0) return;
             _updateState(() => _dockHeight = height);
