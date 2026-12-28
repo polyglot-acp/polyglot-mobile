@@ -397,12 +397,26 @@ final class PdaRelayHostBridge {
         shouldForward = true;
       }
     } else if (typeStr == HubMessageType.orchestrationChildCompleted) {
+      final registered = isRegisteredAsNode();
       final prepared = HubChildCompletionRouting.prepareOutboundPayload(
         payload: payload,
         localNodeId: localNodeId,
-        isRegisteredAsNode: isRegisteredAsNode(),
+        localEngineNodeId: kLocalPhoneNodeId,
+        isRegisteredAsNode: registered,
       );
-      if (prepared == null) return;
+      if (prepared == null) {
+        PdaDiagnosticsLog.instance.warn(
+          'relay',
+          'Dropped outbound orchestration.child_completed '
+          '(isRegisteredAsNode=$registered, '
+          'sourceNodeId=${payload['sourceNodeId']}, '
+          'localNodeId=$localNodeId, '
+          'localEngineNodeId=$kLocalPhoneNodeId, '
+          'parentNodeId=${payload['parentNodeId']}, '
+          'childSessionId=${payload['childSessionId']})',
+        );
+        return;
+      }
       sendEnvelope(
         HubEnvelope(
           type: typeStr,

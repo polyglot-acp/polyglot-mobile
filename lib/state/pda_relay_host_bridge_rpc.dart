@@ -33,6 +33,7 @@ extension _PdaRelayHostBridgeRpc on PdaRelayHostBridge {
               !HubChildCompletionRouting.isLocalNodeRef(
                 rawParentNodeId,
                 localNodeId: getLocalNodeId(),
+                localEngineNodeId: kLocalPhoneNodeId,
               ))
           ? rawParentNodeId
           : null;
@@ -641,6 +642,7 @@ extension _PdaRelayHostBridgeRpc on PdaRelayHostBridge {
             !HubChildCompletionRouting.isLocalNodeRef(
               rawCallerNodeId,
               localNodeId: getLocalNodeId(),
+              localEngineNodeId: kLocalPhoneNodeId,
             ))
         ? rawCallerNodeId
         : null;

@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_mobile/state/local_acpd_service.dart';
 import 'package:polyglot_mobile/state/pda_controller.dart';
+import 'package:polyglot_mobile/state/pda_diagnostics_log.dart';
 import 'package:polyglot_mobile/state/pda_session_mirror.dart';
 import 'package:polyglot_mobile/state/pda_settings_store.dart';
 import 'package:polyglot_mobile/state/pda_voice_secret_store.dart';
@@ -250,7 +251,10 @@ void main() {
       );
       addTearDown(bridge.dispose);
 
-      // Local-origin forwards once with rewritten device nodeId; remote-origin never bounces back.
+      // Local-origin forwards once with rewritten device nodeId; empty sourceNodeId
+      // falls back to paired deviceId; remote-origin & unmatched aliases never bounce
+      // back and emit an explicit warn diagnostic log.
+      PdaDiagnosticsLog.instance.clear();
       bridge.handleLocalEngineEnvelope(
         _childCompletedEnvelope(
           nodeId: kLocalPhoneNodeId,
@@ -262,6 +266,21 @@ void main() {
       );
       expect(outbound, hasLength(1));
       expect(outbound.single.payload['sourceNodeId'], 'phone-dual-001');
+      expect(outbound.single.payload['parentNodeId'], 'phone-dual-001');
+
+      outbound.clear();
+      bridge.handleLocalEngineEnvelope(
+        _childCompletedEnvelope(
+          nodeId: kLocalPhoneNodeId,
+          parentNodeId: 'node-desktop-1',
+          parentSessionId: 'sess-fleet-1',
+          childSessionId: 'c-empty-src',
+          sourceNodeId: '',
+        ),
+      );
+      expect(outbound, hasLength(1));
+      expect(outbound.single.payload['sourceNodeId'], 'phone-dual-001');
+      expect(outbound.single.payload['parentNodeId'], 'node-desktop-1');
 
       outbound.clear();
       bridge.handleLocalEngineEnvelope(
@@ -276,6 +295,40 @@ void main() {
         ),
       );
       expect(outbound, isEmpty);
+      final echoWarn = PdaDiagnosticsLog.instance.entries.lastWhere(
+        (e) =>
+            e.level == PdaLogLevel.warn &&
+            e.category == 'relay' &&
+            e.message.contains('childSessionId=c-remote'),
+      );
+      expect(echoWarn.message, contains('sourceNodeId=node-desktop-1'));
+      expect(echoWarn.message, contains('localNodeId=phone-dual-001'));
+      expect(echoWarn.message, contains('localEngineNodeId=$kLocalPhoneNodeId'));
+      expect(echoWarn.message, contains('parentNodeId=phone-dual-001'));
+
+      // Unmatched legacy alias is rejected and logged rather than silently guessed.
+      bridge.handleLocalEngineEnvelope(
+        _childCompletedEnvelope(
+          nodeId: kLocalPhoneNodeId,
+          parentNodeId: 'node-desktop-1',
+          parentSessionId: 'sess-fleet-1',
+          childSessionId: 'c-legacy-alias',
+          sourceNodeId: 'acpd-local',
+          summary: 'legacy alias',
+          completedAt: '2026-12-26T08:06:30Z',
+        ),
+      );
+      expect(outbound, isEmpty);
+      expect(
+        PdaDiagnosticsLog.instance.entries.any(
+          (e) =>
+              e.level == PdaLogLevel.warn &&
+              e.category == 'relay' &&
+              e.message.contains('sourceNodeId=acpd-local') &&
+              e.message.contains('childSessionId=c-legacy-alias'),
+        ),
+        isTrue,
+      );
 
       // Inbound Hub self-echo is rejected; genuinely remote notice is forwarded to local engine.
       harness.sent.clear();
