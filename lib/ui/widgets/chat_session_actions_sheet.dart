@@ -93,6 +93,22 @@ String formatTranscriptAsMarkdown({
             ..writeln(entry.stdout.trim())
             ..writeln('```');
         }
+      case 'child_completion':
+        final label = (entry.title != null && entry.title!.trim().isNotEmpty)
+            ? entry.title!.trim()
+            : entry.id;
+        final status = (entry.status ?? 'completed').trim();
+        final detail = (entry.error != null && entry.error!.trim().isNotEmpty)
+            ? entry.error!.trim()
+            : entry.text.trim();
+        buf
+          ..writeln()
+          ..writeln('### Child session $status: $label');
+        if (detail.isNotEmpty) {
+          buf
+            ..writeln()
+            ..writeln(detail);
+        }
       default:
         break;
     }

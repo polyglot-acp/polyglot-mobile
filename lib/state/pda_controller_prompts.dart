@@ -291,6 +291,21 @@ extension PdaControllerPrompts on PdaController {
     String entryId,
   ) => _mirrors.attachmentsForEntry(nodeId, sessionId, entryId);
 
+  /// Returns the persisted structured `child_completion` record associated with
+  /// transcript entry [entryId] inside `(nodeId, sessionId)`, if any.
+  PdaChildCompletionEntry? entryChildCompletion(
+    String nodeId,
+    String sessionId,
+    String entryId,
+  ) => _mirrors.childCompletionForEntry(nodeId, sessionId, entryId);
+
+  /// Returns an immutable map of persisted `child_completion` records keyed by
+  /// transcript entry ID for `(nodeId, sessionId)`.
+  Map<String, PdaChildCompletionEntry> entryChildCompletions(
+    String nodeId,
+    String sessionId,
+  ) => _mirrors.childCompletionEntriesFor(nodeId, sessionId);
+
   /// Dispatches a user prompt, `/compact`, or inline `!` / `!!` shell
   /// command to `(nodeId, sessionId)`.
   Future<void> sendMessage({

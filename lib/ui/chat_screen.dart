@@ -529,12 +529,15 @@ final class _ChatScreenState extends State<ChatScreen>
         final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 80;
         final overlaysAllowed = !keyboardOpen && pendingApprovals.isEmpty;
         final timelineTopClearance = topClearance;
+        final persistedChildCompletions = widget.controller
+            .entryChildCompletions(widget.nodeId, widget.sessionId);
         final timelineSnapshotKey = _TimelineSnapshotKey(
           mirrorExists: mirror != null,
           allEntries: allEntries,
           pendingApprovals: pendingApprovals,
           sideBranches: sideBranches,
           childCompletions: runtimeState.childCompletions,
+          persistedChildCompletions: persistedChildCompletions,
           isRoomMode: isRoomMode,
           showChainOfThought: showChainOfThought,
           roomStyle: roomStyle,
@@ -563,6 +566,7 @@ final class _ChatScreenState extends State<ChatScreen>
             sideBranches: sideBranches,
             groupedBranches: groupedBranches,
             childCompletions: runtimeState.childCompletions,
+            persistedChildCompletions: persistedChildCompletions,
             pendingApprovalToolCallIds: pendingApprovalToolCallIds,
             pendingApprovalNames: pendingApprovalNames,
             isRoomMode: isRoomMode,

@@ -7,11 +7,13 @@ import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../../state/pda_attachments.dart';
 import '../../state/pda_controller.dart';
+import '../../state/pda_session_mirror.dart';
 import '../../state/pda_voice_models.dart';
 import '../../state/quoted_prompt_parser.dart';
 import '../chat_timeline_stability.dart';
 import 'aerospace_controls.dart';
 import 'assistant_markdown_blocks.dart';
+import 'child_completion_portal_chip.dart';
 import 'polyglot_session_portal.dart';
 import 'quoted_context_pill.dart';
 import 'remote_media_image.dart';
@@ -276,6 +278,7 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
       'thought' || 'agent_thought' => _buildThoughtCard(context, entry),
       'tool_call' => _buildToolCard(context, entry),
       'local_shell' || 'shell_command' => _buildShellCard(context, entry),
+      'child_completion' => _buildChildCompletionCard(context, entry),
       'system' ||
       'compaction' ||
       'provider_handoff' ||

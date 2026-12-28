@@ -6,6 +6,7 @@ import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../../state/local_acpd_service.dart';
 import '../../state/pda_controller.dart';
+import '../../state/pda_session_mirror.dart';
 import '../chat_screen.dart';
 import '../knowledge/knowledge_jump_breadcrumb.dart';
 
@@ -193,6 +194,29 @@ String resolveMobileReturnOriginTitle(
 /// outside a [ChatScreen] subtree.
 PdaController? resolveHostChatController(BuildContext context) =>
     context.findAncestorWidgetOfExactType<ChatScreen>()?.controller;
+
+/// Resolves the enclosing [ChatScreen] host context and any persisted
+/// [PdaChildCompletionEntry] sidecar metadata for [entryId].
+({
+  PdaController controller,
+  String nodeId,
+  String sessionId,
+  PdaChildCompletionEntry? entry,
+})?
+resolveHostChatChildCompletion(BuildContext context, String entryId) {
+  final chat = context.findAncestorWidgetOfExactType<ChatScreen>();
+  if (chat == null) return null;
+  return (
+    controller: chat.controller,
+    nodeId: chat.nodeId,
+    sessionId: chat.sessionId,
+    entry: chat.controller.entryChildCompletion(
+      chat.nodeId,
+      chat.sessionId,
+      entryId,
+    ),
+  );
+}
 
 /// Adapts a mobile [HubRemoteTranscriptEntry] into a shared
 /// [PolyglotToolPresentation] from `polyglot_ui_kit` (`TD-004a` / `TD-004b`),

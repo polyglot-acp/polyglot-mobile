@@ -245,7 +245,9 @@ final class _SkyQueueRailIslandState extends State<SkyQueueRailIsland> {
             Padding(
               padding: const EdgeInsets.only(top: 2),
               child: Text(
-                'Drag down to composer to edit · drag sideways to remove',
+                queued.every((q) => q.isChildCompletionNotification)
+                    ? 'Waiting for current turn · drag sideways to remove'
+                    : 'Drag down to composer to edit · drag sideways to remove',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: SkyIslandTokens.monoStyle(
@@ -475,7 +477,8 @@ final class _SkyQueuedItemPillState extends State<_SkyQueuedItemPill> {
     if (_axis == _QueuePillDragAxis.none) {
       if (delta.distance < 8.0) return;
       if (delta.dy > delta.dx.abs() && delta.dy > 0) {
-        if (widget.shouldYieldVerticalScroll()) {
+        if (widget.item.isChildCompletionNotification ||
+            widget.shouldYieldVerticalScroll()) {
           _axis = _QueuePillDragAxis.rejected;
           return;
         }
@@ -537,19 +540,29 @@ final class _SkyQueuedItemPillState extends State<_SkyQueuedItemPill> {
   @override
   Widget build(BuildContext context) {
     final palette = SkyIslandPalette.of(context);
-    final compactText = widget.item.text.replaceAll(RegExp(r'\s+'), ' ').trim();
+    final isChildNotification = widget.item.isChildCompletionNotification;
+    final compactText = isChildNotification
+        ? 'Child completed · ${widget.item.childNotificationLabel}'
+        : widget.item.text.replaceAll(RegExp(r'\s+'), ' ').trim();
     final borderColor = _armedTearOff
         ? palette.dangerAccent
         : _armedSwap
             ? palette.studioAccent
-            : palette.hairline;
+            : isChildNotification
+                ? palette.confirmAccent.withValues(alpha: 0.42)
+                : palette.hairline;
 
     return Semantics(
-      label: 'Queued item ${widget.index}: $compactText',
-      hint: 'Drag down into composer to edit, or drag sideways to remove',
+      label: isChildNotification
+          ? 'Queued child notification ${widget.index}: $compactText'
+          : 'Queued item ${widget.index}: $compactText',
+      hint: isChildNotification
+          ? 'Drag sideways to remove'
+          : 'Drag down into composer to edit, or drag sideways to remove',
       customSemanticsActions: <CustomSemanticsAction, VoidCallback>{
-        const CustomSemanticsAction(label: 'Edit in composer'):
-            widget.onAtomicSwap,
+        if (!isChildNotification)
+          const CustomSemanticsAction(label: 'Edit in composer'):
+              widget.onAtomicSwap,
         const CustomSemanticsAction(label: 'Remove from queue'):
             widget.onRemove,
       },
@@ -576,14 +589,23 @@ final class _SkyQueuedItemPillState extends State<_SkyQueuedItemPill> {
             ),
             child: Row(
               children: [
-                Text(
-                  '#${widget.index}',
-                  style: SkyIslandTokens.monoStyle(
-                    _armedSwap ? palette.studioAccent : palette.inkMuted,
-                    size: SkyIslandTokens.textCaption,
-                    weight: FontWeight.w600,
+                if (isChildNotification)
+                  Icon(
+                    Icons.subdirectory_arrow_right_rounded,
+                    size: 14,
+                    color: _armedTearOff
+                        ? palette.dangerAccent
+                        : palette.confirmAccent,
+                  )
+                else
+                  Text(
+                    '#${widget.index}',
+                    style: SkyIslandTokens.monoStyle(
+                      _armedSwap ? palette.studioAccent : palette.inkMuted,
+                      size: SkyIslandTokens.textCaption,
+                      weight: FontWeight.w600,
+                    ),
                   ),
-                ),
                 const SizedBox(width: 7),
                 Expanded(
                   child: Text(
@@ -599,7 +621,9 @@ final class _SkyQueuedItemPillState extends State<_SkyQueuedItemPill> {
                           ? palette.dangerAccent
                           : _armedSwap
                               ? palette.studioAccent
-                              : palette.inkPrimary,
+                              : isChildNotification
+                                  ? palette.inkSecondary
+                                  : palette.inkPrimary,
                       size: 12,
                     ),
                   ),

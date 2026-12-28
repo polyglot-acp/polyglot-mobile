@@ -192,6 +192,7 @@ void main() {
         const nonActive = <String>{
           'user_prompt',
           'user',
+          'child_completion',
           'provider_handoff',
           'system',
           'error',

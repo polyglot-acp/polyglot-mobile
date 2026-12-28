@@ -286,6 +286,49 @@ extension _ChatScreenRoomPeek on _ChatScreenState {
                     timelineItems[timelineItems.length - 1 - reverseIndex];
                 final child = switch (item) {
                   _EntryTimelineItem(:final row) => () {
+                    if (isChildCompletionTranscriptEntryType(row.entry.type)) {
+                      final persisted = widget.controller.entryChildCompletion(
+                        widget.nodeId,
+                        widget.sessionId,
+                        row.entry.id,
+                      );
+                      final notice =
+                          persisted?.toNotice(
+                            parentSessionId: widget.sessionId,
+                            parentNodeId: widget.nodeId,
+                          ) ??
+                          PdaChildCompletionNotice(
+                            parentNodeId: widget.nodeId,
+                            parentSessionId: widget.sessionId,
+                            childSessionId: '',
+                            childTitle:
+                                (row.entry.title?.trim().isNotEmpty ?? false)
+                                ? row.entry.title!.trim()
+                                : row.entry.id,
+                            sourceNodeId: '',
+                            sourceSessionId: '',
+                            status:
+                                PdaChildCompletionNotice.validStatuses.contains(
+                                  (row.entry.status ?? '').trim().toLowerCase(),
+                                )
+                                ? row.entry.status!.trim().toLowerCase()
+                                : 'completed',
+                            summary: row.entry.text.trim(),
+                            error: row.entry.error?.trim(),
+                            completedAt: row.entry.timestamp.toUtc(),
+                            notifyParentOnComplete: true,
+                            entryId: row.entry.id,
+                          );
+                      return ChildCompletionPortalChip(
+                        key: ValueKey<String>(
+                          'child-completion-entry-${row.entry.id}',
+                        ),
+                        notice: notice,
+                        controller: widget.controller,
+                        currentNodeId: widget.nodeId,
+                        currentSessionId: widget.sessionId,
+                      );
+                    }
                     final entryAttachments = widget.controller.entryAttachments(
                       widget.nodeId,
                       widget.sessionId,
@@ -405,6 +448,9 @@ extension _ChatScreenRoomPeek on _ChatScreenState {
                     ),
                   _ChildCompletionTimelineItem(:final notice) =>
                     ChildCompletionPortalChip(
+                      key: ValueKey<String>(
+                        'child-completion-live-${notice.dedupKey}',
+                      ),
                       notice: notice,
                       controller: widget.controller,
                       currentNodeId: widget.nodeId,

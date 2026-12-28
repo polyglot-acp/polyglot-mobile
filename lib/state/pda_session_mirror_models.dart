@@ -10,20 +10,49 @@ final class PdaQueuedPrompt {
     required this.text,
     this.senderDeviceName,
     this.createdAt,
+    this.sourceSessionId,
+    this.sourceSessionTitle,
+    this.isChildCompletionNotification = false,
   });
 
   final String id;
   final String text;
   final String? senderDeviceName;
   final DateTime? createdAt;
+  final String? sourceSessionId;
+  final String? sourceSessionTitle;
+  final bool isChildCompletionNotification;
+
+  /// Human-readable label for a queued internal child-completion notification
+  /// without exposing raw synthetic `[Child session ...]` prompt text.
+  String get childNotificationLabel {
+    final cleanTitle = sourceSessionTitle?.trim() ?? '';
+    if (cleanTitle.isNotEmpty) return cleanTitle;
+    final cleanId = sourceSessionId?.trim() ?? '';
+    if (cleanId.isNotEmpty) return cleanId;
+    return 'Child session';
+  }
 
   factory PdaQueuedPrompt.fromJson(Map<String, Object?> json) {
     final createdRaw = json['createdAt'];
+    final rawSourceSessionId = json['sourceSessionId'];
+    final rawSourceSessionTitle = json['sourceSessionTitle'];
+    final sourceSessionId = rawSourceSessionId is String
+        ? rawSourceSessionId.trim()
+        : '';
+    final sourceSessionTitle = rawSourceSessionTitle is String
+        ? rawSourceSessionTitle.trim()
+        : '';
     return PdaQueuedPrompt(
       id: (json['id'] as String?) ?? '',
       text: (json['text'] as String?) ?? '',
       senderDeviceName: json['senderDeviceName'] as String?,
       createdAt: createdRaw is String ? DateTime.tryParse(createdRaw) : null,
+      sourceSessionId: sourceSessionId.isNotEmpty ? sourceSessionId : null,
+      sourceSessionTitle:
+          sourceSessionTitle.isNotEmpty ? sourceSessionTitle : null,
+      isChildCompletionNotification:
+          json['isChildCompletionNotification'] == true,
     );
   }
 }
@@ -115,6 +144,8 @@ final class PdaChildCompletionNotice {
     required this.notifyParentOnComplete,
     this.parentNodeId,
     this.childTitle,
+    this.error,
+    this.entryId,
   });
 
   static const Set<String> validStatuses = <String>{
@@ -133,6 +164,8 @@ final class PdaChildCompletionNotice {
   final DateTime completedAt;
   final bool notifyParentOnComplete;
   final String? childTitle;
+  final String? error;
+  final String? entryId;
 
   String get dedupKey =>
       '$parentSessionId::$sourceNodeId::$childSessionId::'
@@ -144,22 +177,36 @@ final class PdaChildCompletionNotice {
     _ => 'completed',
   };
 
-  bool get isInternalSelfLoop =>
-      childSessionId == parentSessionId || sourceSessionId == parentSessionId;
+  bool get isInternalSelfLoop {
+    final parent = parentSessionId.trim();
+    if (parent.isEmpty) return false;
+    return childSessionId == parent || sourceSessionId == parent;
+  }
 
   String get displayTitle {
     final cleanTitle = childTitle?.trim() ?? '';
     if (cleanTitle.isNotEmpty) return cleanTitle;
-    final cleanSummary = summary
-        .replaceAll(RegExp(r'\s+'), ' ')
-        .trim();
-    if (cleanSummary.isNotEmpty) return cleanSummary;
-    return childSessionId;
+    final cleanChildId = childSessionId.trim();
+    if (cleanChildId.isNotEmpty) return cleanChildId;
+    final cleanEntryId = entryId?.trim() ?? '';
+    if (cleanEntryId.isNotEmpty) return cleanEntryId;
+    return 'Child session';
   }
+
+  String get detailText {
+    final cleanError = error?.trim() ?? '';
+    if (cleanError.isNotEmpty) return cleanError;
+    return summary.trim();
+  }
+
+  bool get isErrorDetail =>
+      (error?.trim().isNotEmpty ?? false) || status == 'failed';
 
   PdaChildCompletionNotice copyWith({
     String? sourceNodeId,
     String? childTitle,
+    String? error,
+    String? entryId,
   }) => PdaChildCompletionNotice(
     parentNodeId: parentNodeId,
     parentSessionId: parentSessionId,
@@ -171,6 +218,8 @@ final class PdaChildCompletionNotice {
     completedAt: completedAt,
     notifyParentOnComplete: notifyParentOnComplete,
     childTitle: childTitle ?? this.childTitle,
+    error: error ?? this.error,
+    entryId: entryId ?? this.entryId,
   );
 
   static PdaChildCompletionNotice? tryFromJson(
@@ -213,6 +262,12 @@ final class PdaChildCompletionNotice {
     final rawParentNodeId = rawParentNodeIdField is String
         ? rawParentNodeIdField.trim()
         : null;
+    final rawWireTitle = json['childTitle'];
+    final wireTitle = rawWireTitle is String ? rawWireTitle.trim() : '';
+    final fallbackTitle = childTitle?.trim() ?? '';
+    final resolvedTitle = wireTitle.isNotEmpty
+        ? wireTitle
+        : (fallbackTitle.isNotEmpty ? fallbackTitle : null);
     return PdaChildCompletionNotice(
       parentNodeId:
           (rawParentNodeId != null && rawParentNodeId.isNotEmpty)
@@ -226,7 +281,135 @@ final class PdaChildCompletionNotice {
       summary: rawSummary.trim(),
       completedAt: completedAt,
       notifyParentOnComplete: rawNotify,
-      childTitle: childTitle?.trim(),
+      childTitle: resolvedTitle,
+    );
+  }
+}
+
+/// First-class structured child-session completion record persisted in a
+/// parent transcript (`TranscriptEntry::ChildCompletion` in
+/// `hub-protocol-v1.schema.json`).
+final class PdaChildCompletionEntry {
+  const PdaChildCompletionEntry({
+    required this.id,
+    required this.timestamp,
+    required this.childSessionId,
+    required this.sourceNodeId,
+    required this.status,
+    this.childTitle,
+    this.summary,
+    this.error,
+    this.branchId,
+    this.detached = false,
+    this.detachedAtEpoch,
+  });
+
+  static const Duration dedupTimestampTolerance = Duration(seconds: 60);
+
+  final String id;
+  final DateTime timestamp;
+  final String childSessionId;
+  final String? childTitle;
+  final String sourceNodeId;
+  final String status;
+  final String? summary;
+  final String? error;
+  final String? branchId;
+  final bool detached;
+  final int? detachedAtEpoch;
+
+  bool matchesChildAndStatus(PdaChildCompletionNotice notice) {
+    final sameChild =
+        childSessionId == notice.childSessionId ||
+        childSessionId == notice.sourceSessionId;
+    return sameChild && status == notice.status;
+  }
+
+  Duration timestampDeltaFrom(PdaChildCompletionNotice notice) =>
+      timestamp.toUtc().difference(notice.completedAt.toUtc()).abs();
+
+  bool matchesNotice(PdaChildCompletionNotice notice) =>
+      matchesChildAndStatus(notice) &&
+      timestampDeltaFrom(notice) <= dedupTimestampTolerance;
+
+  String get normalizedDetailText {
+    final cleanError = error?.trim() ?? '';
+    if (cleanError.isNotEmpty) return cleanError;
+    return summary?.trim() ?? '';
+  }
+
+  bool matchesDetailText(PdaChildCompletionNotice notice) {
+    final persistedDetail = normalizedDetailText;
+    final noticeDetail = notice.detailText;
+    return persistedDetail.isNotEmpty &&
+        noticeDetail.isNotEmpty &&
+        persistedDetail == noticeDetail;
+  }
+
+  PdaChildCompletionNotice toNotice({
+    required String parentSessionId,
+    String? parentNodeId,
+  }) => PdaChildCompletionNotice(
+    parentNodeId: parentNodeId,
+    parentSessionId: parentSessionId,
+    childSessionId: childSessionId,
+    childTitle: childTitle,
+    sourceNodeId: sourceNodeId,
+    sourceSessionId: childSessionId,
+    status: status,
+    summary: summary ?? '',
+    error: error,
+    completedAt: timestamp.toUtc(),
+    notifyParentOnComplete: true,
+    entryId: id,
+  );
+
+  static PdaChildCompletionEntry? tryFromJson(Map<String, Object?> json) {
+    if (json['type'] != 'child_completion') return null;
+    final rawId = json['id'];
+    final rawTimestamp = json['timestamp'];
+    final rawChildSessionId = json['childSessionId'];
+    final rawSourceNodeId = json['sourceNodeId'];
+    final rawStatus = json['status'];
+    if (rawId is! String ||
+        rawTimestamp is! String ||
+        rawChildSessionId is! String ||
+        rawSourceNodeId is! String ||
+        rawStatus is! String) {
+      return null;
+    }
+    final id = rawId.trim();
+    final childSessionId = rawChildSessionId.trim();
+    final sourceNodeId = rawSourceNodeId.trim();
+    final status = rawStatus.trim().toLowerCase();
+    if (id.isEmpty ||
+        childSessionId.isEmpty ||
+        sourceNodeId.isEmpty ||
+        !PdaChildCompletionNotice.validStatuses.contains(status)) {
+      return null;
+    }
+    final timestamp = DateTime.tryParse(rawTimestamp)?.toUtc();
+    if (timestamp == null) return null;
+
+    String? cleanOptional(Object? raw) {
+      if (raw is! String) return null;
+      final trimmed = raw.trim();
+      return trimmed.isNotEmpty ? trimmed : null;
+    }
+
+    final rawDetachedAt = json['detachedAtEpoch'];
+    return PdaChildCompletionEntry(
+      id: id,
+      timestamp: timestamp,
+      childSessionId: childSessionId,
+      childTitle: cleanOptional(json['childTitle']),
+      sourceNodeId: sourceNodeId,
+      status: status,
+      summary: cleanOptional(json['summary']),
+      error: cleanOptional(json['error']),
+      branchId: cleanOptional(json['branchId']),
+      detached: json['detached'] == true,
+      detachedAtEpoch: rawDetachedAt is num ? rawDetachedAt.toInt() : null,
     );
   }
 }

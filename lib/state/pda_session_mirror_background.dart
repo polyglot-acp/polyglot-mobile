@@ -133,10 +133,13 @@ extension _PdaSessionMirrorBackground on PdaSessionMirrorStore {
       return false;
     }
 
-    var resolvedTitle = resolveChildTitle?.call(
-      normalizedSourceNodeId,
-      normalizedNotice.childSessionId,
-    );
+    var resolvedTitle = normalizedNotice.childTitle?.trim();
+    if (resolvedTitle == null || resolvedTitle.isEmpty) {
+      resolvedTitle = resolveChildTitle?.call(
+        normalizedSourceNodeId,
+        normalizedNotice.childSessionId,
+      );
+    }
     if (resolvedTitle == null || resolvedTitle.trim().isEmpty) {
       for (final task in prevRt.backgroundTasks) {
         if (taskMatchesCompletion(task, normalizedNotice) &&

@@ -713,7 +713,9 @@ extension _ChatScreenActions on _ChatScreenState {
   /// 4. Populate the composer with [item.text] while preserving any unconsumed
   ///    quote (e.g., on `!cmd` / `/compact`) and any concurrent user edits.
   Future<void> _handleQueueAtomicSwap(PdaQueuedPrompt item) async {
-    if (_queueSwapInFlight || _sending) return;
+    if (_queueSwapInFlight || _sending || item.isChildCompletionNotification) {
+      return;
+    }
     if (_pendingAttachments.isNotEmpty || _stagedVoiceClip != null) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(

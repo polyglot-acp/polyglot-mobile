@@ -22,6 +22,7 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
 
     final rawEntries = env.payload['entries'];
     final entries = <HubRemoteTranscriptEntry>[];
+    final snapshotChildCompletions = <String, PdaChildCompletionEntry>{};
     if (rawEntries is List) {
       for (final raw in rawEntries) {
         if (raw is! Map) continue;
@@ -29,8 +30,15 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
         final parsed = parseNormalizedTranscriptEntry(map);
         entries.add(parsed);
         _recordEntryAttachments(key, parsed.id, map['attachments']);
+        if (map['type'] == 'child_completion' && parsed.id.isNotEmpty) {
+          final cc = PdaChildCompletionEntry.tryFromJson(map);
+          if (cc != null) {
+            snapshotChildCompletions[parsed.id] = cc;
+          }
+        }
       }
     }
+    _replaceEntryChildCompletions(key, snapshotChildCompletions);
 
     final providerChanged =
         header != null &&
@@ -369,6 +377,7 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
             final entryMap = entryRaw.map((k, v) => MapEntry(k.toString(), v));
             final parsed = parseNormalizedTranscriptEntry(entryMap);
             _recordEntryAttachments(key, parsed.id, entryMap['attachments']);
+            _recordEntryChildCompletion(key, parsed.id, entryMap);
             final existingIdx = entries.indexWhere((e) => e.id == parsed.id);
             if (existingIdx >= 0) {
               entries[existingIdx] = parsed;
@@ -477,6 +486,7 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
             final parsed = parseNormalizedTranscriptEntry(entryMap);
             final targetId = entryId ?? parsed.id;
             _recordEntryAttachments(key, targetId, entryMap['attachments']);
+            _recordEntryChildCompletion(key, targetId, entryMap);
             final idx = entries.indexWhere((e) => e.id == targetId);
             if (idx >= 0) {
               entries[idx] = parsed;
@@ -820,7 +830,9 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
     };
     for (final raw in page.rawEntries) {
       final id = (raw['id'] as String?) ?? '';
+      if (id.isEmpty || existingIds.contains(id)) continue;
       _recordEntryAttachments(key, id, raw['attachments']);
+      _recordEntryChildCompletion(key, id, raw);
     }
     final normalizedPageEntries =
         page.rawEntries.length == page.entries.length &&

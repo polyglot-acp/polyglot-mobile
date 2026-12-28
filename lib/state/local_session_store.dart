@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 import 'package:polyglot_core/polyglot_core.dart';
 
@@ -628,7 +629,8 @@ final class LocalSessionStore {
             changed = true;
             bumpUpdatedAt = true;
             if (entry['type'] == 'user_prompt' ||
-                entry['type'] == 'local_shell') {
+                entry['type'] == 'local_shell' ||
+                entry['type'] == 'child_completion') {
               flushImmediately = true;
             }
           }
@@ -943,6 +945,12 @@ final class LocalSessionStore {
 
   /// Backward-compatible alias for [flush].
   Future<void> flushAll() => flush();
+
+  /// Returns `true` when [sessionId] still has an unflushed debounced write
+  /// waiting in memory rather than already handed off to the async write queue.
+  @visibleForTesting
+  bool hasPendingDebouncedFlush(String sessionId) =>
+      _flushTimers.containsKey(sessionId) || _dirtyIds.contains(sessionId);
 
   void _markDirtyAndFlush(String sessionId, {required bool immediate}) {
     if (_disposed || _sessionsDir.isEmpty) return;

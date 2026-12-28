@@ -157,6 +157,7 @@ void main() {
           'session_delta_v2_convergence_and_reset',
           'session_delta_landed_trace_snapshot',
           'session_delta_compaction_and_usage',
+          'session_delta_child_completion',
         ]) {
           final rawDelta = _goldenCase(fixture, deltaName);
           // Re-sequence independent golden delta vectors monotonically so
@@ -188,13 +189,22 @@ void main() {
           );
         }
 
-        // Verify concrete reducer outcomes from all 5 golden deltas.
+        // Verify concrete reducer outcomes from all 6 golden deltas.
         final settledMirror = mirrorStore.mirrorFor(
           'node-desktop-1',
           'sess-golden-1',
         )!;
-        expect(settledMirror.lastSeq, 17);
+        expect(settledMirror.lastSeq, 18);
         expect(settledMirror.entries.any((e) => e.isStreaming), isFalse);
+        final settledRt = mirrorStore.runtimeStateFor(
+          'node-desktop-1',
+          'sess-golden-1',
+        );
+        expect(settledRt.queuedPrompts.length, 2);
+        expect(settledRt.queuedPrompts[1].id, 'q-3');
+        expect(settledRt.queuedPrompts[1].sourceSessionId, 'child-golden-1');
+        expect(settledRt.queuedPrompts[1].sourceSessionTitle, 'Benchmark Worker');
+        expect(settledRt.queuedPrompts[1].isChildCompletionNotification, isTrue);
         expect(
           mirrorStore
               .sideBranchesFor('node-desktop-1', 'sess-golden-1')
@@ -209,12 +219,54 @@ void main() {
           settledMirror.entries.any((e) => e.id == 'compact_1'),
           isTrue,
         );
-        expect(
-          mirrorStore
-              .runtimeStateFor('node-desktop-1', 'sess-golden-1')
-              .compactionInProgress,
-          isFalse,
+        expect(settledRt.compactionInProgress, isFalse);
+
+        // Verify persisted `child_completion` entries from `session_delta_child_completion`.
+        final cc1 = mirrorStore.childCompletionForEntry(
+          'node-desktop-1',
+          'sess-golden-1',
+          'child_completion_1',
         );
+        expect(cc1, isNotNull);
+        expect(cc1!.childSessionId, 'sess-child-99');
+        expect(cc1.childTitle, 'Integration Audit Worker');
+        expect(cc1.sourceNodeId, 'node-worker-2');
+        expect(cc1.status, 'completed');
+        expect(
+          cc1.summary,
+          'All 14 integration checks passed with zero regressions.',
+        );
+        expect(cc1.error, isNull);
+
+        final cc2 = mirrorStore.childCompletionForEntry(
+          'node-desktop-1',
+          'sess-golden-1',
+          'child_completion_2',
+        );
+        expect(cc2, isNotNull);
+        expect(cc2!.childSessionId, 'sess-child-100');
+        expect(cc2.childTitle, 'Acme Utils CI Audit');
+        expect(cc2.sourceNodeId, 'node-worker-2');
+        expect(cc2.status, 'failed');
+        expect(cc2.summary, isNull);
+        expect(
+          cc2.error,
+          'Build failed: missing lockfile entry for acme-utils.',
+        );
+
+        // Verify golden `orchestration_child_completed_notify` carries wire `childTitle`.
+        final orchEnv = _goldenCase(
+          fixture,
+          'orchestration_child_completed_notify',
+        );
+        expect(mirrorStore.handleChildCompleted(orchEnv), isTrue);
+        final orchNotice = mirrorStore
+            .runtimeStateFor('node-desktop-1', 'sess-golden-1')
+            .childCompletions
+            .single;
+        expect(orchNotice.childSessionId, 'sess-child-100');
+        expect(orchNotice.childTitle, 'Acme Utils CI Audit');
+        expect(orchNotice.status, 'failed');
 
         final finalStoreRec = store.records['sess-golden-1']!;
         expect(
@@ -226,10 +278,55 @@ void main() {
           isTrue,
         );
         expect(
+          finalStoreRec.entries.any(
+            (e) =>
+                e['id'] == 'child_completion_1' &&
+                e['type'] == 'child_completion' &&
+                e['childTitle'] == 'Integration Audit Worker',
+          ),
+          isTrue,
+        );
+        expect(
+          finalStoreRec.entries.any(
+            (e) =>
+                e['id'] == 'child_completion_2' &&
+                e['type'] == 'child_completion' &&
+                e['error'] ==
+                    'Build failed: missing lockfile entry for acme-utils.',
+          ),
+          isTrue,
+        );
+        expect(
           finalStoreRec.entries.any((e) => e['isStreaming'] == true),
           isFalse,
         );
         await store.flush();
+
+        // Cold restart verification: reload from disk and verify lossless hydrate payload.
+        final reloadedStore = LocalSessionStore(
+          sessionsDir: tmp.path,
+          flushDebounce: Duration.zero,
+        );
+        addTearDown(reloadedStore.dispose);
+        final reloaded = reloadedStore.loadAll();
+        final reloadedRec = reloaded.singleWhere(
+          (r) => r.sessionId == 'sess-golden-1',
+        );
+        final hydrateEntries =
+            (reloadedRec.toHydratePayload()['entries']! as List)
+                .cast<Map<String, Object?>>();
+        final hydratedCc2 = hydrateEntries.singleWhere(
+          (e) => e['id'] == 'child_completion_2',
+        );
+        expect(hydratedCc2['type'], 'child_completion');
+        expect(hydratedCc2['childSessionId'], 'sess-child-100');
+        expect(hydratedCc2['childTitle'], 'Acme Utils CI Audit');
+        expect(hydratedCc2['sourceNodeId'], 'node-worker-2');
+        expect(hydratedCc2['status'], 'failed');
+        expect(
+          hydratedCc2['error'],
+          'Build failed: missing lockfile entry for acme-utils.',
+        );
       },
     );
 

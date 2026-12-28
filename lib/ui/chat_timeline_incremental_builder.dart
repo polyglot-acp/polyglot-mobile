@@ -158,6 +158,7 @@ final class _SettledPrefixCache {
     required this.pendingApprovalNames,
     required this.sideBranchesRef,
     required this.childCompletionsRef,
+    required this.persistedChildCompletionsRef,
     required this.sortedCompletions,
     required this.rawMainlinePrefix,
     required this.mainlinePrefix,
@@ -180,6 +181,7 @@ final class _SettledPrefixCache {
   final Set<String> pendingApprovalNames;
   final List<PdaSideBranch> sideBranchesRef;
   final List<PdaChildCompletionNotice> childCompletionsRef;
+  final Map<String, PdaChildCompletionEntry> persistedChildCompletionsRef;
   final List<PdaChildCompletionNotice> sortedCompletions;
   final List<HubRemoteTranscriptEntry> rawMainlinePrefix;
   final List<HubRemoteTranscriptEntry> mainlinePrefix;
@@ -229,7 +231,7 @@ final class IncrementalTimelineBuilder {
   }
 
   static bool _isMainlineEntry(HubRemoteTranscriptEntry entry) =>
-      entry.branchId == null || entry.branchId!.trim().isEmpty;
+      isMainlineTranscriptEntry(entry);
 
   static bool _isEntryActiveOrStreaming(HubRemoteTranscriptEntry entry) {
     if (entry.isStreaming || entry.isRunning) return true;
@@ -266,6 +268,7 @@ final class IncrementalTimelineBuilder {
     required List<HubRemoteTranscriptEntry> allEntries,
     required List<PdaSideBranch> sideBranches,
     required List<PdaChildCompletionNotice> childCompletions,
+    required Map<String, PdaChildCompletionEntry> persistedChildCompletions,
     required Set<String> pendingApprovalToolCallIds,
     required Set<String> pendingApprovalNames,
     required bool isRoomMode,
@@ -285,6 +288,14 @@ final class IncrementalTimelineBuilder {
     }
     if (!identical(cache.childCompletionsRef, childCompletions) &&
         !(cache.childCompletionsRef.isEmpty && childCompletions.isEmpty)) {
+      return false;
+    }
+    if (!identical(
+          cache.persistedChildCompletionsRef,
+          persistedChildCompletions,
+        ) &&
+        !(cache.persistedChildCompletionsRef.isEmpty &&
+            persistedChildCompletions.isEmpty)) {
       return false;
     }
     if (!_setEquals(
@@ -310,6 +321,115 @@ final class IncrementalTimelineBuilder {
     return true;
   }
 
+  /// Filters live in-memory [childCompletions] against persisted mainline
+  /// `type: "child_completion"` entries in [allEntries] using 1-to-1 matching
+  /// (exact timestamp first, then closest match within tolerance) so upgraded
+  /// daemons never double-render a completion chip while legacy daemons keep
+  /// their in-memory fallback chip.
+  @visibleForTesting
+  static List<PdaChildCompletionNotice> filterUnpersistedChildCompletions({
+    required List<HubRemoteTranscriptEntry> allEntries,
+    required List<PdaChildCompletionNotice> childCompletions,
+    required Map<String, PdaChildCompletionEntry> persistedChildCompletions,
+  }) {
+    if (childCompletions.isEmpty) {
+      return const <PdaChildCompletionNotice>[];
+    }
+    if (persistedChildCompletions.isEmpty) {
+      return childCompletions;
+    }
+    final persistedMainline = <PdaChildCompletionEntry>[];
+    for (final entry in allEntries) {
+      if (entry.type != 'child_completion') continue;
+      if (!_isMainlineEntry(entry) || entry.detached) continue;
+      final record = persistedChildCompletions[entry.id];
+      if (record != null) {
+        persistedMainline.add(record);
+      }
+    }
+    if (persistedMainline.isEmpty) {
+      return childCompletions;
+    }
+
+    final consumedPersisted = List<bool>.filled(
+      persistedMainline.length,
+      false,
+    );
+    final matchedNotices = List<bool>.filled(childCompletions.length, false);
+
+    // Pass 1: exact timestamp + childSessionId + status match (1-to-1).
+    for (var ni = 0; ni < childCompletions.length; ni++) {
+      final notice = childCompletions[ni];
+      for (var pi = 0; pi < persistedMainline.length; pi++) {
+        if (consumedPersisted[pi]) continue;
+        final persisted = persistedMainline[pi];
+        if (persisted.matchesChildAndStatus(notice) &&
+            persisted.timestampDeltaFrom(notice) == Duration.zero) {
+          consumedPersisted[pi] = true;
+          matchedNotices[ni] = true;
+          break;
+        }
+      }
+    }
+
+    // Pass 2: closest timestamp within tolerance + childSessionId + status (1-to-1).
+    for (var ni = 0; ni < childCompletions.length; ni++) {
+      if (matchedNotices[ni]) continue;
+      final notice = childCompletions[ni];
+      var bestPi = -1;
+      Duration? bestDelta;
+      for (var pi = 0; pi < persistedMainline.length; pi++) {
+        if (consumedPersisted[pi]) continue;
+        final persisted = persistedMainline[pi];
+        if (!persisted.matchesNotice(notice)) continue;
+        final delta = persisted.timestampDeltaFrom(notice);
+        if (bestDelta == null || delta < bestDelta) {
+          bestDelta = delta;
+          bestPi = pi;
+        }
+      }
+      if (bestPi >= 0) {
+        consumedPersisted[bestPi] = true;
+        matchedNotices[ni] = true;
+      }
+    }
+
+    // Pass 3: exact normalized detail-text correlation for remaining unmatched
+    // pairs of the same child + status, handling cross-node clock skew or
+    // busy-parent queue delays exceeding `dedupTimestampTolerance`.
+    for (var ni = 0; ni < childCompletions.length; ni++) {
+      if (matchedNotices[ni]) continue;
+      final notice = childCompletions[ni];
+      var bestPi = -1;
+      Duration? bestDelta;
+      for (var pi = 0; pi < persistedMainline.length; pi++) {
+        if (consumedPersisted[pi]) continue;
+        final persisted = persistedMainline[pi];
+        if (!persisted.matchesChildAndStatus(notice) ||
+            !persisted.matchesDetailText(notice)) {
+          continue;
+        }
+        final delta = persisted.timestampDeltaFrom(notice);
+        if (bestDelta == null || delta < bestDelta) {
+          bestDelta = delta;
+          bestPi = pi;
+        }
+      }
+      if (bestPi >= 0) {
+        consumedPersisted[bestPi] = true;
+        matchedNotices[ni] = true;
+      }
+    }
+
+    final remaining = <PdaChildCompletionNotice>[];
+    for (var ni = 0; ni < childCompletions.length; ni++) {
+      if (!matchedNotices[ni]) {
+        remaining.add(childCompletions[ni]);
+      }
+    }
+    return remaining;
+  }
+
   /// Builds the timeline items for [allEntries], reusing the cached settled
   /// prefix whenever valid so streaming tail deltas run in O(tail).
   IncrementalTimelineBuildResult build({
@@ -318,6 +438,8 @@ final class IncrementalTimelineBuilder {
     required Map<String, List<PdaSideBranch>> groupedBranches,
     List<PdaChildCompletionNotice> childCompletions =
         const <PdaChildCompletionNotice>[],
+    Map<String, PdaChildCompletionEntry> persistedChildCompletions =
+        const <String, PdaChildCompletionEntry>{},
     Set<String> pendingApprovalToolCallIds = const <String>{},
     Set<String> pendingApprovalNames = const <String>{},
     required bool isRoomMode,
@@ -330,6 +452,7 @@ final class IncrementalTimelineBuilder {
           allEntries: allEntries,
           sideBranches: sideBranches,
           childCompletions: childCompletions,
+          persistedChildCompletions: persistedChildCompletions,
           pendingApprovalToolCallIds: pendingApprovalToolCallIds,
           pendingApprovalNames: pendingApprovalNames,
           isRoomMode: isRoomMode,
@@ -351,6 +474,7 @@ final class IncrementalTimelineBuilder {
       sideBranches: sideBranches,
       groupedBranches: groupedBranches,
       childCompletions: childCompletions,
+      persistedChildCompletions: persistedChildCompletions,
       pendingApprovalToolCallIds: pendingApprovalToolCallIds,
       pendingApprovalNames: pendingApprovalNames,
       isRoomMode: isRoomMode,
@@ -637,14 +761,20 @@ final class IncrementalTimelineBuilder {
     required List<PdaSideBranch> sideBranches,
     required Map<String, List<PdaSideBranch>> groupedBranches,
     required List<PdaChildCompletionNotice> childCompletions,
+    required Map<String, PdaChildCompletionEntry> persistedChildCompletions,
     required Set<String> pendingApprovalToolCallIds,
     required Set<String> pendingApprovalNames,
     required bool isRoomMode,
     required bool showChainOfThought,
   }) {
-    final sortedCompletions = childCompletions.length <= 1
-        ? childCompletions
-        : (List<PdaChildCompletionNotice>.of(childCompletions)
+    final fallbackCompletions = filterUnpersistedChildCompletions(
+      allEntries: allEntries,
+      childCompletions: childCompletions,
+      persistedChildCompletions: persistedChildCompletions,
+    );
+    final sortedCompletions = fallbackCompletions.length <= 1
+        ? fallbackCompletions
+        : (List<PdaChildCompletionNotice>.of(fallbackCompletions)
             ..sort((a, b) => a.completedAt.compareTo(b.completedAt)));
 
     final full = _processTimelineRange(
@@ -694,6 +824,7 @@ final class IncrementalTimelineBuilder {
         pendingApprovalNames: Set<String>.unmodifiable(pendingApprovalNames),
         sideBranchesRef: sideBranches,
         childCompletionsRef: childCompletions,
+        persistedChildCompletionsRef: persistedChildCompletions,
         sortedCompletions: sortedCompletions,
         rawMainlinePrefix: List<HubRemoteTranscriptEntry>.unmodifiable(
           full.rawMainline.sublist(0, full.bestRawMainlineLen),

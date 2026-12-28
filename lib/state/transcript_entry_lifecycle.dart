@@ -22,6 +22,7 @@ const Set<String> kKnownTranscriptEntryTypes = <String>{
   'local_shell',
   'shell_command',
   'compaction',
+  'child_completion',
   'provider_handoff',
   'system',
   'error',
@@ -98,6 +99,10 @@ bool isMainlineRawTranscriptEntry(Map<String, Object?> raw) =>
 /// Returns `true` for local shell execution entries.
 bool isShellTranscriptEntryType(String type) =>
     type == 'local_shell' || type == 'shell_command';
+
+/// Returns `true` for persisted structured child-session completion entries.
+bool isChildCompletionTranscriptEntryType(String type) =>
+    type == 'child_completion';
 
 /// Returns `true` for standalone entry types that can legitimately remain
 /// active while the session header itself is `idle` (manual `/compact` and

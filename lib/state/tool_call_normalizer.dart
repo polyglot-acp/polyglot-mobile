@@ -118,16 +118,40 @@ void normalizeRawToolCallEntryInPlace(
 }
 
 /// Parses a raw wire/snapshot entry map into [HubRemoteTranscriptEntry],
-/// normalizing `tool_call` `command` and `output` fields before deserializing.
+/// normalizing `tool_call` `command`/`output` and `child_completion`
+/// `title`/`text` summary fields before deserializing.
 HubRemoteTranscriptEntry parseNormalizedTranscriptEntry(
   Map<String, Object?> raw,
 ) {
-  if (raw['type'] != 'tool_call') {
-    return HubRemoteTranscriptEntry.fromJson(raw);
+  final type = raw['type'];
+  if (type == 'tool_call') {
+    final normalized = Map<String, Object?>.of(raw);
+    normalizeRawToolCallEntryInPlace(normalized);
+    return HubRemoteTranscriptEntry.fromJson(normalized);
   }
-  final normalized = Map<String, Object?>.of(raw);
-  normalizeRawToolCallEntryInPlace(normalized);
-  return HubRemoteTranscriptEntry.fromJson(normalized);
+  if (type == 'child_completion') {
+    final normalized = Map<String, Object?>.of(raw);
+    final rawTitle = normalized['title'];
+    if (rawTitle is! String || rawTitle.trim().isEmpty) {
+      final childTitle = (normalized['childTitle'] as String?)?.trim() ?? '';
+      final childSessionId =
+          (normalized['childSessionId'] as String?)?.trim() ?? '';
+      if (childTitle.isNotEmpty) {
+        normalized['title'] = childTitle;
+      } else if (childSessionId.isNotEmpty) {
+        normalized['title'] = childSessionId;
+      }
+    }
+    final rawText = normalized['text'];
+    if (rawText is! String || rawText.trim().isEmpty) {
+      final summary = (normalized['summary'] as String?)?.trim() ?? '';
+      if (summary.isNotEmpty) {
+        normalized['text'] = summary;
+      }
+    }
+    return HubRemoteTranscriptEntry.fromJson(normalized);
+  }
+  return HubRemoteTranscriptEntry.fromJson(raw);
 }
 
 /// Applies an incremental `tool_call_patch` op onto an existing

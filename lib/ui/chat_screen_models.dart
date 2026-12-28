@@ -66,6 +66,7 @@ final class _TimelineSnapshotKey {
     required this.pendingApprovals,
     required this.sideBranches,
     required this.childCompletions,
+    required this.persistedChildCompletions,
     required this.isRoomMode,
     required this.showChainOfThought,
     required this.roomStyle,
@@ -90,6 +91,7 @@ final class _TimelineSnapshotKey {
   final List<HubRemoteApprovalRequest> pendingApprovals;
   final List<PdaSideBranch> sideBranches;
   final List<PdaChildCompletionNotice> childCompletions;
+  final Map<String, PdaChildCompletionEntry> persistedChildCompletions;
   final bool isRoomMode;
   final bool showChainOfThought;
   final RoomStyle roomStyle;
@@ -117,6 +119,7 @@ final class _TimelineSnapshotKey {
         identical(pendingApprovals, other.pendingApprovals) &&
         identical(sideBranches, other.sideBranches) &&
         identical(childCompletions, other.childCompletions) &&
+        identical(persistedChildCompletions, other.persistedChildCompletions) &&
         isRoomMode == other.isRoomMode &&
         showChainOfThought == other.showChainOfThought &&
         roomStyle == other.roomStyle &&
@@ -158,6 +161,7 @@ final class _TimelineSnapshotKey {
     branchActionInFlight,
     topClearance,
     Object.hash(
+      identityHashCode(persistedChildCompletions),
       bottomClearance,
       identityHashCode(workspaceStage),
       voiceStoreEpoch,

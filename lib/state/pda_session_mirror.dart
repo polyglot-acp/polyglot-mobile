@@ -69,6 +69,8 @@ final class PdaSessionMirrorStore {
   final Map<String, DateTime> _resyncRequestedAt = <String, DateTime>{};
   final Map<String, Map<String, List<PdaEntryAttachmentSummary>>>
   _entryAttachments = <String, Map<String, List<PdaEntryAttachmentSummary>>>{};
+  final Map<String, Map<String, PdaChildCompletionEntry>>
+  _entryChildCompletions = <String, Map<String, PdaChildCompletionEntry>>{};
 
   static String mirrorKey(String nodeId, String sessionId) =>
       '$nodeId::$sessionId';
@@ -82,6 +84,65 @@ final class PdaSessionMirrorStore {
   ) =>
       _entryAttachments[mirrorKey(nodeId, sessionId)]?[entryId] ??
       const <PdaEntryAttachmentSummary>[];
+
+  /// Returns the persisted structured `child_completion` record associated with
+  /// transcript entry [entryId] inside `(nodeId, sessionId)`, if any.
+  PdaChildCompletionEntry? childCompletionForEntry(
+    String nodeId,
+    String sessionId,
+    String entryId,
+  ) => _entryChildCompletions[mirrorKey(nodeId, sessionId)]?[entryId];
+
+  /// Returns an immutable map of persisted `child_completion` records keyed by
+  /// transcript entry ID for `(nodeId, sessionId)`.
+  ///
+  /// The returned map reference only changes when a `child_completion` entry is
+  /// added, updated, or replaced so timeline memoization can compare via
+  /// `identical()`.
+  Map<String, PdaChildCompletionEntry> childCompletionEntriesFor(
+    String nodeId,
+    String sessionId,
+  ) =>
+      _entryChildCompletions[mirrorKey(nodeId, sessionId)] ??
+      const <String, PdaChildCompletionEntry>{};
+
+  void _replaceEntryChildCompletions(
+    String key,
+    Map<String, PdaChildCompletionEntry> next,
+  ) {
+    if (next.isEmpty) {
+      _entryChildCompletions.remove(key);
+    } else {
+      _entryChildCompletions[key] =
+          Map<String, PdaChildCompletionEntry>.unmodifiable(next);
+    }
+  }
+
+  void _recordEntryChildCompletion(
+    String key,
+    String entryId,
+    Map<String, Object?> rawEntry,
+  ) {
+    if (entryId.isEmpty) return;
+    final parsed = rawEntry['type'] == 'child_completion'
+        ? PdaChildCompletionEntry.tryFromJson(rawEntry)
+        : null;
+    final existing = _entryChildCompletions[key];
+    if (parsed == null) {
+      if (existing != null && existing.containsKey(entryId)) {
+        final copy = Map<String, PdaChildCompletionEntry>.of(existing)
+          ..remove(entryId);
+        _replaceEntryChildCompletions(key, copy);
+      }
+      return;
+    }
+    final copy = existing == null
+        ? <String, PdaChildCompletionEntry>{}
+        : Map<String, PdaChildCompletionEntry>.of(existing);
+    copy[entryId] = parsed;
+    _entryChildCompletions[key] =
+        Map<String, PdaChildCompletionEntry>.unmodifiable(copy);
+  }
 
   void _recordEntryAttachments(
     String key,
@@ -542,6 +603,7 @@ final class PdaSessionMirrorStore {
     _trackers.removeWhere((k, _) => isRemoteKey(k));
     _resyncRequestedAt.removeWhere((k, _) => isRemoteKey(k));
     _entryAttachments.removeWhere((k, _) => isRemoteKey(k));
+    _entryChildCompletions.removeWhere((k, _) => isRemoteKey(k));
     _coalescer.flushStructural(preserveNodeId: identity.localEngineNodeId);
   }
 
@@ -591,6 +653,7 @@ final class PdaSessionMirrorStore {
     _trackers.clear();
     _resyncRequestedAt.clear();
     _entryAttachments.clear();
+    _entryChildCompletions.clear();
     _coalescer.flushStructural();
   }
 
@@ -612,6 +675,7 @@ final class PdaSessionMirrorStore {
     _trackers.remove(key);
     _resyncRequestedAt.remove(key);
     _entryAttachments.removeWhere((k, _) => k.startsWith('$key::'));
+    _entryChildCompletions.remove(key);
     if (removed) {
       _coalescer.flushStructural(nodeId: nodeId, sessionId: sessionId);
     }

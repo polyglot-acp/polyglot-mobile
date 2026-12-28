@@ -12,6 +12,7 @@ const String kWireUserPrompt = 'user_prompt';
 const String kWireThought = 'thought';
 const String kWireToolCall = 'tool_call';
 const String kWireCompaction = 'compaction';
+const String kWireChildCompletion = 'child_completion';
 const String kWireLocalShell = 'local_shell';
 const String kWireLegacyAgentMessage = 'agent_message';
 
@@ -121,6 +122,33 @@ Map<String, Object?> wireCompactionEntry({
   'timestamp': timestamp,
   'branchId': ?branchId,
   if (detached) 'detached': true,
+};
+
+Map<String, Object?> wireChildCompletionEntry({
+  required String id,
+  required String childSessionId,
+  required String sourceNodeId,
+  String? childTitle,
+  String status = 'completed',
+  String? summary,
+  String? error,
+  String timestamp = '2026-12-28T09:30:00Z',
+  String? branchId,
+  bool detached = false,
+  int? detachedAtEpoch,
+}) => <String, Object?>{
+  'id': id,
+  'type': kWireChildCompletion,
+  'timestamp': timestamp,
+  'childSessionId': childSessionId,
+  'childTitle': ?childTitle,
+  'sourceNodeId': sourceNodeId,
+  'status': status,
+  'summary': ?summary,
+  'error': ?error,
+  'branchId': ?branchId,
+  if (detached) 'detached': true,
+  'detachedAtEpoch': ?detachedAtEpoch,
 };
 
 HubEnvelope wireSnapshotEnvelope({

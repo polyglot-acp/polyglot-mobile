@@ -128,6 +128,57 @@ extension _TranscriptEntryCardBlocks on _TranscriptEntryCardState {
     );
   }
 
+  Widget _buildChildCompletionCard(
+    BuildContext context,
+    HubRemoteTranscriptEntry entry,
+  ) {
+    final host = resolveHostChatChildCompletion(context, entry.id);
+    final persisted = host?.entry;
+    if (persisted != null && host != null) {
+      return ChildCompletionPortalChip(
+        key: ValueKey<String>('child-completion-entry-${entry.id}'),
+        notice: persisted.toNotice(
+          parentSessionId: host.sessionId,
+          parentNodeId: host.nodeId,
+        ),
+        controller: host.controller,
+        currentNodeId: host.nodeId,
+        currentSessionId: host.sessionId,
+        onOpenPortal: widget.onOpenSessionPortal,
+      );
+    }
+
+    final normalizedStatus = (entry.status ?? 'completed').trim().toLowerCase();
+    final status =
+        PdaChildCompletionNotice.validStatuses.contains(normalizedStatus)
+        ? normalizedStatus
+        : 'completed';
+    final childTitle = entry.title?.trim();
+    final notice = PdaChildCompletionNotice(
+      parentSessionId: host?.sessionId ?? '',
+      parentNodeId: host?.nodeId,
+      childSessionId: '',
+      childTitle: (childTitle != null && childTitle.isNotEmpty)
+          ? childTitle
+          : entry.id,
+      sourceNodeId: '',
+      sourceSessionId: '',
+      status: status,
+      summary: entry.text.trim(),
+      error: entry.error?.trim(),
+      completedAt: entry.timestamp.toUtc(),
+      notifyParentOnComplete: true,
+      entryId: entry.id,
+    );
+    return ChildCompletionPortalChip(
+      key: ValueKey<String>('child-completion-entry-${entry.id}'),
+      notice: notice,
+      controller: host?.controller,
+      currentNodeId: host?.nodeId ?? '',
+      currentSessionId: host?.sessionId ?? '',
+    );
+  }
+
   Widget _buildSystemBanner(
     BuildContext context,
     HubRemoteTranscriptEntry entry,
