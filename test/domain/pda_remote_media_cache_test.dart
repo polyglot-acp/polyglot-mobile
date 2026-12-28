@@ -54,6 +54,7 @@ void main() {
         required path,
         workspacePath,
         maxWidth,
+        ifNoneMatch,
       }) {
         fetchCalls++;
         return gate.future;
@@ -120,6 +121,7 @@ void main() {
         required path,
         workspacePath,
         maxWidth,
+        ifNoneMatch,
       }) async {
         currentActive++;
         if (currentActive > peakActive) peakActive = currentActive;
@@ -187,6 +189,7 @@ void main() {
         required path,
         workspacePath,
         maxWidth,
+        ifNoneMatch,
       }) async {
         fetchCalls++;
         return HubRemoteFileBytesResult(
@@ -212,6 +215,7 @@ void main() {
         required path,
         workspacePath,
         maxWidth,
+        ifNoneMatch,
       }) async {
         fetchCalls++;
         throw StateError('Should not fetch on disk cache hit');
@@ -238,6 +242,7 @@ void main() {
         required path,
         workspacePath,
         maxWidth,
+        ifNoneMatch,
       }) async {
         capturedMaxWidth = maxWidth;
         return HubRemoteFileBytesResult(
@@ -267,6 +272,7 @@ void main() {
         required path,
         workspacePath,
         maxWidth,
+        ifNoneMatch,
       }) async {
         attempts++;
         if (attempts == 1) {
@@ -308,9 +314,11 @@ void main() {
         required path,
         workspacePath,
         maxWidth,
+        ifNoneMatch,
       }) async => HubRemoteFileBytesResult(
         bytes: _kPngBytes,
         mimeType: 'image/png',
+        etag: '"etag-$path"',
       ),
     );
 
@@ -330,5 +338,134 @@ void main() {
     expect(remaining.length, 2);
     expect(remaining, isNot(contains(m1.file.path)));
     expect(remaining, contains(m3.file.path));
+    // Verify evicted entry's .etag sidecar was also deleted cleanly.
+    final m1Etag = File(
+      '${m1.file.path.substring(0, m1.file.path.length - 4)}.etag',
+    );
+    expect(m1Etag.existsSync(), isFalse);
   });
+
+  test(
+    'revalidate sends stored ETag, keeps cached bytes on 304, and replaces bytes on 200 overwrite',
+    () async {
+      final pngV1 = Uint8List.fromList(<int>[..._kPngBytes]);
+      final pngV2 = Uint8List.fromList(<int>[..._kPngBytes, 0x00, 0x01, 0x02]);
+      var currentEtag = '"67-1000-w720"';
+      var currentBytes = pngV1;
+      final seenIfNoneMatch = <String?>[];
+
+      Future<HubRemoteFileBytesResult> fakeFetcher({
+        required String nodeId,
+        required String path,
+        String? workspacePath,
+        int? maxWidth,
+        String? ifNoneMatch,
+      }) async {
+        seenIfNoneMatch.add(ifNoneMatch);
+        if (ifNoneMatch != null && ifNoneMatch == currentEtag) {
+          return HubRemoteFileBytesResult(
+            bytes: Uint8List(0),
+            mimeType: 'image/png',
+            etag: currentEtag,
+            notModified: true,
+          );
+        }
+        return HubRemoteFileBytesResult(
+          bytes: currentBytes,
+          mimeType: 'image/png',
+          etag: currentEtag,
+        );
+      }
+
+      // 1) Initial session caches v1 + its ETag on disk.
+      final session1 = PdaRemoteMediaCache(
+        cacheDirProvider: () async => tempDir,
+        fetcher: fakeFetcher,
+      );
+      final initial = await session1.fetch(
+        nodeId: 'desktop-1',
+        path: 'chibi/happy.png',
+        maxWidth: 720,
+      );
+      expect(initial.etag, '"67-1000-w720"');
+      expect(initial.file.readAsBytesSync(), pngV1);
+      expect(
+        session1.needsRevalidation(
+          nodeId: 'desktop-1',
+          path: 'chibi/happy.png',
+          maxWidth: 720,
+        ),
+        isFalse,
+      );
+
+      // 2) Fresh session hits disk immediately with zero network wait, then
+      // revalidates with stored ETag -> 304 keeps cached bytes verbatim.
+      final session2 = PdaRemoteMediaCache(
+        cacheDirProvider: () async => tempDir,
+        fetcher: fakeFetcher,
+      );
+      expect(
+        await session2.hasCachedFile(
+          nodeId: 'desktop-1',
+          path: 'chibi/happy.png',
+          maxWidth: 720,
+        ),
+        isTrue,
+      );
+      final diskHit = await session2.fetch(
+        nodeId: 'desktop-1',
+        path: 'chibi/happy.png',
+        maxWidth: 720,
+      );
+      expect(diskHit.etag, '"67-1000-w720"');
+      expect(diskHit.file.readAsBytesSync(), pngV1);
+      expect(
+        session2.needsRevalidation(
+          nodeId: 'desktop-1',
+          path: 'chibi/happy.png',
+          maxWidth: 720,
+        ),
+        isTrue,
+      );
+
+      final notModifiedUpdate = await session2.revalidate(
+        nodeId: 'desktop-1',
+        path: 'chibi/happy.png',
+        maxWidth: 720,
+      );
+      expect(notModifiedUpdate, isNull);
+      expect(seenIfNoneMatch.last, '"67-1000-w720"');
+      expect(diskHit.file.readAsBytesSync(), pngV1);
+      expect(
+        session2.needsRevalidation(
+          nodeId: 'desktop-1',
+          path: 'chibi/happy.png',
+          maxWidth: 720,
+        ),
+        isFalse,
+      );
+
+      // 3) Remote file is overwritten in-place (new bytes + new ETag).
+      currentEtag = '"70-2000-w720"';
+      currentBytes = pngV2;
+      final refreshed = await session2.revalidate(
+        nodeId: 'desktop-1',
+        path: 'chibi/happy.png',
+        maxWidth: 720,
+      );
+      expect(refreshed, isNotNull);
+      expect(seenIfNoneMatch.last, '"67-1000-w720"');
+      expect(refreshed!.etag, '"70-2000-w720"');
+      expect(refreshed.file.readAsBytesSync(), pngV2);
+
+      // 4) Subsequent revalidate sends the new ETag and short-circuits 304.
+      final postRefresh304 = await session2.revalidate(
+        nodeId: 'desktop-1',
+        path: 'chibi/happy.png',
+        maxWidth: 720,
+      );
+      expect(postRefresh304, isNull);
+      expect(seenIfNoneMatch.last, '"70-2000-w720"');
+    },
+  );
 }

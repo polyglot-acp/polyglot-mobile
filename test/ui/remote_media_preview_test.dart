@@ -95,6 +95,7 @@ void main() {
           required path,
           workspacePath,
           maxWidth,
+          ifNoneMatch,
         }) async {
           calls.add((
             nodeId: nodeId,
@@ -215,7 +216,9 @@ void main() {
       addTearDown(tester.view.reset);
 
       var fetchCount = 0;
+      var notModifiedCount = 0;
       int? lastMaxWidth = 999;
+      String? lastIfNoneMatch;
       final cache = PdaRemoteMediaCache(
         cacheDirProvider: () async => tempDir,
         fetcher: ({
@@ -223,12 +226,24 @@ void main() {
           required path,
           workspacePath,
           maxWidth,
+          ifNoneMatch,
         }) async {
           fetchCount++;
           lastMaxWidth = maxWidth;
+          lastIfNoneMatch = ifNoneMatch;
+          if (ifNoneMatch == '"gif-v1"') {
+            notModifiedCount++;
+            return HubRemoteFileBytesResult(
+              bytes: Uint8List(0),
+              mimeType: 'image/gif',
+              etag: '"gif-v1"',
+              notModified: true,
+            );
+          }
           return HubRemoteFileBytesResult(
             bytes: _kGifBytes,
             mimeType: 'image/gif',
+            etag: '"gif-v1"',
           );
         },
       );
@@ -284,12 +299,17 @@ void main() {
       );
       await _pumpUntil(
         tester,
-        () => find.byType(InlineImageLightbox).evaluate().isNotEmpty,
+        () =>
+            find.byType(InlineImageLightbox).evaluate().isNotEmpty &&
+            notModifiedCount == 1,
       );
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.byType(InlineImageLightbox), findsOneWidget);
-      // Already original GIF bytes — lightbox must not fire a redundant fetch.
-      expect(fetchCount, 1);
+      // Lightbox performs a lightweight conditional If-None-Match check (304)
+      // without re-streaming unchanged GIF bytes.
+      expect(lastIfNoneMatch, '"gif-v1"');
+      expect(notModifiedCount, 1);
+      expect(fetchCount, 2);
       expect(tester.takeException(), isNull);
     },
   );
@@ -309,6 +329,7 @@ void main() {
           required path,
           workspacePath,
           maxWidth,
+          ifNoneMatch,
         }) async {
           requestedWidths.add(maxWidth);
           return HubRemoteFileBytesResult(
@@ -390,6 +411,7 @@ void main() {
           required path,
           workspacePath,
           maxWidth,
+          ifNoneMatch,
         }) async {
           attempt++;
           if (attempt == 1) {
@@ -467,6 +489,100 @@ void main() {
           const ValueKey<String>(
             'inline-remote-image-C:/Users/chen/offline.png',
           ),
+        ),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'disk cache renders immediately and stale-while-revalidate swaps overwritten GIF on 200',
+    (tester) async {
+      tester.view.physicalSize = const Size(360, 792);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final gifV2 = Uint8List.fromList(<int>[..._kGifBytes]);
+      // Pre-populate disk cache as if loaded in a previous session.
+      final seedCache = PdaRemoteMediaCache(
+        cacheDirProvider: () async => tempDir,
+        fetcher: ({
+          required nodeId,
+          required path,
+          workspacePath,
+          maxWidth,
+          ifNoneMatch,
+        }) async => HubRemoteFileBytesResult(
+          bytes: _kGifBytes,
+          mimeType: 'image/gif',
+          etag: '"chibi-v1"',
+        ),
+      );
+      await tester.runAsync(
+        () => seedCache.fetch(
+          nodeId: 'desktop-win',
+          path: 'chibi/mood.gif',
+          workspacePath: 'C:/Users/chen/project',
+        ),
+      );
+
+      final seenIfNoneMatch = <String?>[];
+      final liveCache = PdaRemoteMediaCache(
+        cacheDirProvider: () async => tempDir,
+        fetcher: ({
+          required nodeId,
+          required path,
+          workspacePath,
+          maxWidth,
+          ifNoneMatch,
+        }) async {
+          seenIfNoneMatch.add(ifNoneMatch);
+          return HubRemoteFileBytesResult(
+            bytes: gifV2,
+            mimeType: 'image/gif',
+            etag: '"chibi-v2"',
+          );
+        },
+      );
+
+      final entry = HubRemoteTranscriptEntry(
+        id: 'e-swr-1',
+        type: 'assistant_message',
+        timestamp: DateTime.utc(2026, 12, 28, 0, 4),
+        text: '![Chibi](chibi/mood.gif)',
+      );
+
+      await tester.pumpWidget(
+        _wrap360(
+          child: TranscriptEntryCard(
+            entry: entry,
+            remoteMediaContext: PdaRemoteMediaContext(
+              nodeId: 'desktop-win',
+              workspacePath: 'C:/Users/chen/project',
+              cache: liveCache,
+            ),
+          ),
+        ),
+      );
+
+      await _pumpUntil(
+        tester,
+        () =>
+            find
+                .byKey(
+                  const ValueKey<String>(
+                    'inline-remote-img-pixels-chibi/mood.gif-1',
+                  ),
+                )
+                .evaluate()
+                .isNotEmpty,
+      );
+
+      expect(seenIfNoneMatch, <String?>['"chibi-v1"']);
+      expect(
+        find.byKey(
+          const ValueKey<String>('inline-remote-img-pixels-chibi/mood.gif-1'),
         ),
         findsOneWidget,
       );

@@ -88,6 +88,7 @@ final class _InlineRemoteImageCardState extends State<InlineRemoteImageCard> {
   bool _loading = true;
   bool _decodeFailed = false;
   int _loadEpoch = 0;
+  int _imageRevision = 0;
 
   @override
   void initState() {
@@ -114,7 +115,8 @@ final class _InlineRemoteImageCardState extends State<InlineRemoteImageCard> {
       });
     }
     try {
-      final media = await widget.remoteContext.cache.fetch(
+      final cache = widget.remoteContext.cache;
+      final media = await cache.fetch(
         nodeId: widget.remoteContext.nodeId,
         path: widget.remotePath,
         workspacePath: widget.remoteContext.workspacePath,
@@ -126,6 +128,14 @@ final class _InlineRemoteImageCardState extends State<InlineRemoteImageCard> {
         _loading = false;
         _error = null;
       });
+      if (cache.needsRevalidation(
+        nodeId: widget.remoteContext.nodeId,
+        path: widget.remotePath,
+        workspacePath: widget.remoteContext.workspacePath,
+        maxWidth: kRemoteMediaThumbMaxWidth,
+      )) {
+        unawaited(_revalidateInBackground(epoch));
+      }
     } catch (err) {
       if (!mounted || epoch != _loadEpoch) return;
       setState(() {
@@ -136,13 +146,61 @@ final class _InlineRemoteImageCardState extends State<InlineRemoteImageCard> {
     }
   }
 
+  Future<void> _revalidateInBackground(int epoch) async {
+    try {
+      final updated = await widget.remoteContext.cache.revalidate(
+        nodeId: widget.remoteContext.nodeId,
+        path: widget.remotePath,
+        workspacePath: widget.remoteContext.workspacePath,
+        maxWidth: kRemoteMediaThumbMaxWidth,
+      );
+      if (updated == null || !mounted || epoch != _loadEpoch) return;
+      await _evictImageProvider(
+        updated.file,
+        cacheWidth: updated.isAnimatedGif ? null : kRemoteMediaThumbMaxWidth,
+      );
+      if (!mounted || epoch != _loadEpoch) return;
+      setState(() {
+        _media = updated;
+        _decodeFailed = false;
+        _imageRevision++;
+      });
+    } catch (_) {
+      // Background stale-while-revalidate failure keeps the cached bytes visible.
+    }
+  }
+
   Future<File> _loadFullResolution() async {
-    final full = await widget.remoteContext.cache.fetch(
+    final cache = widget.remoteContext.cache;
+    final hadFullOnDisk = await cache.hasCachedFile(
       nodeId: widget.remoteContext.nodeId,
       path: widget.remotePath,
       workspacePath: widget.remoteContext.workspacePath,
       maxWidth: null,
     );
+    final full = await cache.fetch(
+      nodeId: widget.remoteContext.nodeId,
+      path: widget.remotePath,
+      workspacePath: widget.remoteContext.workspacePath,
+      maxWidth: null,
+    );
+    if (!hadFullOnDisk) {
+      return full.file;
+    }
+    try {
+      final updated = await cache.revalidate(
+        nodeId: widget.remoteContext.nodeId,
+        path: widget.remotePath,
+        workspacePath: widget.remoteContext.workspacePath,
+        maxWidth: null,
+      );
+      if (updated != null) {
+        await _evictImageProvider(updated.file);
+        return updated.file;
+      }
+    } catch (_) {
+      // Fall back cleanly to the cached full-resolution file if offline.
+    }
     return full.file;
   }
 
@@ -241,9 +299,7 @@ final class _InlineRemoteImageCardState extends State<InlineRemoteImageCard> {
                   context,
                   file: media.file,
                   alt: trimmedAlt,
-                  fullResLoader: media.isAnimatedGif
-                      ? null
-                      : _loadFullResolution,
+                  fullResLoader: _loadFullResolution,
                 );
               },
               child: Container(
@@ -259,6 +315,9 @@ final class _InlineRemoteImageCardState extends State<InlineRemoteImageCard> {
                 clipBehavior: Clip.antiAlias,
                 child: Image.file(
                   media.file,
+                  key: ValueKey<String>(
+                    'inline-remote-img-pixels-${widget.remotePath}-$_imageRevision',
+                  ),
                   cacheWidth: media.isAnimatedGif
                       ? null
                       : kRemoteMediaThumbMaxWidth,
@@ -409,6 +468,7 @@ final class _RemoteAttachmentImageBadgeState
   bool _loading = true;
   bool _failed = false;
   int _loadEpoch = 0;
+  int _imageRevision = 0;
 
   @override
   void initState() {
@@ -434,7 +494,8 @@ final class _RemoteAttachmentImageBadgeState
       });
     }
     try {
-      final media = await widget.remoteContext.cache.fetch(
+      final cache = widget.remoteContext.cache;
+      final media = await cache.fetch(
         nodeId: widget.remoteContext.nodeId,
         path: widget.remotePath,
         workspacePath: widget.remoteContext.workspacePath,
@@ -446,6 +507,14 @@ final class _RemoteAttachmentImageBadgeState
         _loading = false;
         _failed = false;
       });
+      if (cache.needsRevalidation(
+        nodeId: widget.remoteContext.nodeId,
+        path: widget.remotePath,
+        workspacePath: widget.remoteContext.workspacePath,
+        maxWidth: kRemoteMediaThumbMaxWidth,
+      )) {
+        unawaited(_revalidateInBackground(epoch));
+      }
     } catch (_) {
       if (!mounted || epoch != _loadEpoch) return;
       setState(() {
@@ -456,13 +525,61 @@ final class _RemoteAttachmentImageBadgeState
     }
   }
 
+  Future<void> _revalidateInBackground(int epoch) async {
+    try {
+      final updated = await widget.remoteContext.cache.revalidate(
+        nodeId: widget.remoteContext.nodeId,
+        path: widget.remotePath,
+        workspacePath: widget.remoteContext.workspacePath,
+        maxWidth: kRemoteMediaThumbMaxWidth,
+      );
+      if (updated == null || !mounted || epoch != _loadEpoch) return;
+      await _evictImageProvider(
+        updated.file,
+        cacheWidth: updated.isAnimatedGif ? null : 160,
+      );
+      if (!mounted || epoch != _loadEpoch) return;
+      setState(() {
+        _media = updated;
+        _failed = false;
+        _imageRevision++;
+      });
+    } catch (_) {
+      // Background stale-while-revalidate failure keeps cached thumbnail visible.
+    }
+  }
+
   Future<File> _loadFullResolution() async {
-    final full = await widget.remoteContext.cache.fetch(
+    final cache = widget.remoteContext.cache;
+    final hadFullOnDisk = await cache.hasCachedFile(
       nodeId: widget.remoteContext.nodeId,
       path: widget.remotePath,
       workspacePath: widget.remoteContext.workspacePath,
       maxWidth: null,
     );
+    final full = await cache.fetch(
+      nodeId: widget.remoteContext.nodeId,
+      path: widget.remotePath,
+      workspacePath: widget.remoteContext.workspacePath,
+      maxWidth: null,
+    );
+    if (!hadFullOnDisk) {
+      return full.file;
+    }
+    try {
+      final updated = await cache.revalidate(
+        nodeId: widget.remoteContext.nodeId,
+        path: widget.remotePath,
+        workspacePath: widget.remoteContext.workspacePath,
+        maxWidth: null,
+      );
+      if (updated != null) {
+        await _evictImageProvider(updated.file);
+        return updated.file;
+      }
+    } catch (_) {
+      // Keep cached full-resolution file when offline.
+    }
     return full.file;
   }
 
@@ -484,7 +601,7 @@ final class _RemoteAttachmentImageBadgeState
             context,
             file: media.file,
             alt: widget.attachment.displayName,
-            fullResLoader: media.isAnimatedGif ? null : _loadFullResolution,
+            fullResLoader: _loadFullResolution,
           );
         } else if (_failed) {
           unawaited(_load());
@@ -508,6 +625,9 @@ final class _RemoteAttachmentImageBadgeState
                 borderRadius: BorderRadius.circular(5),
                 child: Image.file(
                   media.file,
+                  key: ValueKey<String>(
+                    'remote-att-img-pixels-${widget.remotePath}-$_imageRevision',
+                  ),
                   width: 28,
                   height: 28,
                   cacheWidth: media.isAnimatedGif ? null : 160,
@@ -587,4 +707,12 @@ final class _RemoteAttachmentImageBadgeState
 String _basenameOfRemotePath(String rawPath) {
   final normalized = rawPath.replaceAll('\\', '/');
   return p.posix.basename(normalized);
+}
+
+Future<void> _evictImageProvider(File file, {int? cacheWidth}) async {
+  final fileProvider = FileImage(file);
+  await fileProvider.evict();
+  if (cacheWidth != null) {
+    await ResizeImage(fileProvider, width: cacheWidth).evict();
+  }
 }

@@ -502,11 +502,15 @@ final class PdaController extends ChangeNotifier {
 
   /// Streams raw binary file bytes from a remote Relay Hub node over HTTP
   /// (`GET /v1/nodes/{nodeId}/files/raw`).
+  ///
+  /// Forwards optional [ifNoneMatch] so the target node can short-circuit with
+  /// HTTP 304 Not Modified when the remote file has not changed.
   Future<HubRemoteFileBytesResult> fetchRemoteFileBytes({
     required String nodeId,
     required String path,
     String? workspacePath,
     int? maxWidth,
+    String? ifNoneMatch,
   }) {
     final override = remoteFileBytesFetcherOverride;
     if (override != null) {
@@ -515,6 +519,7 @@ final class PdaController extends ChangeNotifier {
         path: path,
         workspacePath: workspacePath,
         maxWidth: maxWidth,
+        ifNoneMatch: ifNoneMatch,
       );
     }
     return _transport.fetchRemoteFileBytes(
@@ -522,6 +527,7 @@ final class PdaController extends ChangeNotifier {
       path: path,
       workspacePath: workspacePath,
       maxWidth: maxWidth,
+      ifNoneMatch: ifNoneMatch,
     );
   }
 

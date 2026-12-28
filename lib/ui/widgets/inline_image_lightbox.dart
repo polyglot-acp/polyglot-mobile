@@ -385,6 +385,7 @@ final class InlineImageLightbox extends StatefulWidget {
 
 final class _InlineImageLightboxState extends State<InlineImageLightbox> {
   late File _activeFile;
+  int _imageRevision = 0;
   bool _loadingFullRes = false;
 
   @override
@@ -405,6 +406,7 @@ final class _InlineImageLightboxState extends State<InlineImageLightbox> {
       if (!mounted) return;
       setState(() {
         _activeFile = fullFile;
+        _imageRevision++;
         _loadingFullRes = false;
       });
     } catch (_) {
@@ -432,6 +434,9 @@ final class _InlineImageLightboxState extends State<InlineImageLightbox> {
                   child: Center(
                     child: Image.file(
                       _activeFile,
+                      key: ValueKey<String>(
+                        'lightbox-image-${_activeFile.path}-$_imageRevision',
+                      ),
                       fit: BoxFit.contain,
                       gaplessPlayback: true,
                       errorBuilder: (_, _, _) => const Icon(

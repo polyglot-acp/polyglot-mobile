@@ -17,6 +17,7 @@ typedef RemoteFileBytesFetcher =
       required String path,
       String? workspacePath,
       int? maxWidth,
+      String? ifNoneMatch,
     });
 
 /// Cached remote media payload stored on local disk.
@@ -83,6 +84,9 @@ final class PdaRemoteMediaCache {
 
   final Map<String, Future<PdaCachedRemoteMedia>> _inFlight =
       <String, Future<PdaCachedRemoteMedia>>{};
+  final Map<String, Future<PdaCachedRemoteMedia?>> _revalidating =
+      <String, Future<PdaCachedRemoteMedia?>>{};
+  final Set<String> _validatedKeysThisSession = <String>{};
   final Queue<Completer<void>> _waiters = Queue<Completer<void>>();
   int _activeFetches = 0;
   int _tmpSeq = 0;
@@ -96,6 +100,48 @@ final class PdaRemoteMediaCache {
   /// Number of distinct deduplicated fetch futures currently in flight.
   @visibleForTesting
   int get inFlightCount => _inFlight.length;
+
+  /// Returns true when the cached entry for this request has not yet been
+  /// validated against the remote node during this app session.
+  bool needsRevalidation({
+    required String nodeId,
+    required String path,
+    String? workspacePath,
+    int? maxWidth,
+  }) {
+    final cleanNodeId = nodeId.trim();
+    final cleanPath = path.trim();
+    if (cleanNodeId.isEmpty || cleanPath.isEmpty) return false;
+    final key = cacheKeyFor(
+      nodeId: cleanNodeId,
+      path: cleanPath,
+      workspacePath: workspacePath?.trim(),
+      maxWidth: maxWidth,
+    );
+    return !_validatedKeysThisSession.contains(key);
+  }
+
+  /// Reports whether a non-empty cached media file already exists on disk for
+  /// this remote request.
+  Future<bool> hasCachedFile({
+    required String nodeId,
+    required String path,
+    String? workspacePath,
+    int? maxWidth,
+  }) async {
+    final cleanNodeId = nodeId.trim();
+    final cleanPath = path.trim();
+    if (cleanNodeId.isEmpty || cleanPath.isEmpty) return false;
+    final key = cacheKeyFor(
+      nodeId: cleanNodeId,
+      path: cleanPath,
+      workspacePath: workspacePath?.trim(),
+      maxWidth: maxWidth,
+    );
+    final cacheDir = await _ensureCacheDir();
+    final cacheFile = File(p.join(cacheDir.path, '$key.bin'));
+    return cacheFile.existsSync() && cacheFile.statSync().size > 0;
+  }
 
   /// Computes the deterministic SHA-256 cache key for a remote file request.
   String cacheKeyFor({
@@ -175,9 +221,10 @@ final class PdaRemoteMediaCache {
     try {
       final cacheDir = await _ensureCacheDir();
       final cacheFile = File(p.join(cacheDir.path, '$key.bin'));
+      final etagFile = File(p.join(cacheDir.path, '$key.etag'));
 
       // Fast path: disk cache hit returns immediately without taking a network
-      // semaphore slot.
+      // semaphore slot (stale-while-revalidate happens asynchronously).
       if (cacheFile.existsSync()) {
         final stat = cacheFile.statSync();
         if (stat.size > 0) {
@@ -189,6 +236,7 @@ final class PdaRemoteMediaCache {
             mimeType: sniffedMime,
             byteSize: stat.size,
             isAnimatedGif: isGifMimeOrBytes(sniffedMime, header, path: path),
+            etag: _readStoredEtag(etagFile),
           );
         }
       }
@@ -207,6 +255,7 @@ final class PdaRemoteMediaCache {
               mimeType: sniffedMime,
               byteSize: stat.size,
               isAnimatedGif: isGifMimeOrBytes(sniffedMime, header, path: path),
+              etag: _readStoredEtag(etagFile),
             );
           }
         }
@@ -224,19 +273,9 @@ final class PdaRemoteMediaCache {
           );
         }
 
-        final tmpFile = File(
-          p.join(cacheDir.path, '$key.bin.tmp.${++_tmpSeq}'),
-        );
-        await tmpFile.writeAsBytes(bytes, flush: true);
-        try {
-          await tmpFile.rename(cacheFile.path);
-        } on FileSystemException {
-          // Windows rename fails if the target already exists; replace cleanly.
-          if (cacheFile.existsSync()) {
-            await cacheFile.delete();
-          }
-          await tmpFile.rename(cacheFile.path);
-        }
+        await _writeAtomicBytes(cacheDir, key, cacheFile, bytes);
+        _writeStoredEtag(etagFile, result.etag);
+        _validatedKeysThisSession.add(key);
 
         await _evictIfNeeded(cacheDir);
 
@@ -257,6 +296,168 @@ final class PdaRemoteMediaCache {
       }
     } finally {
       onDone();
+    }
+  }
+
+  /// Revalidates a cached remote media entry against the target node using
+  /// HTTP `If-None-Match`.
+  ///
+  /// Returns `null` when the remote node responds `304 Not Modified` (leaving
+  /// the cached disk bytes untouched), or returns the refreshed
+  /// [PdaCachedRemoteMedia] when the remote file changed and streamed `200`.
+  Future<PdaCachedRemoteMedia?> revalidate({
+    required String nodeId,
+    required String path,
+    String? workspacePath,
+    int? maxWidth,
+  }) {
+    final cleanNodeId = nodeId.trim();
+    final cleanPath = path.trim();
+    final cleanWorkspace = workspacePath?.trim();
+    if (cleanNodeId.isEmpty || cleanPath.isEmpty) {
+      return Future<PdaCachedRemoteMedia?>.value(null);
+    }
+
+    final effectiveWidth = _effectiveMaxWidth(cleanPath, maxWidth);
+    final key = cacheKeyFor(
+      nodeId: cleanNodeId,
+      path: cleanPath,
+      workspacePath: cleanWorkspace,
+      maxWidth: effectiveWidth,
+    );
+
+    final existing = _revalidating[key];
+    if (existing != null) {
+      return existing;
+    }
+
+    late final Future<PdaCachedRemoteMedia?> future;
+    future = _runRevalidate(
+      key: key,
+      nodeId: cleanNodeId,
+      path: cleanPath,
+      workspacePath: (cleanWorkspace != null && cleanWorkspace.isNotEmpty)
+          ? cleanWorkspace
+          : null,
+      maxWidth: effectiveWidth,
+      onDone: () {
+        if (identical(_revalidating[key], future)) {
+          _revalidating.remove(key);
+        }
+      },
+    );
+    _revalidating[key] = future;
+    return future;
+  }
+
+  Future<PdaCachedRemoteMedia?> _runRevalidate({
+    required String key,
+    required String nodeId,
+    required String path,
+    required String? workspacePath,
+    required int? maxWidth,
+    required void Function() onDone,
+  }) async {
+    try {
+      final cacheDir = await _ensureCacheDir();
+      final cacheFile = File(p.join(cacheDir.path, '$key.bin'));
+      final etagFile = File(p.join(cacheDir.path, '$key.etag'));
+      final storedEtag = _readStoredEtag(etagFile);
+
+      await _acquireSlot();
+      try {
+        final result = await fetcher(
+          nodeId: nodeId,
+          path: path,
+          workspacePath: workspacePath,
+          maxWidth: maxWidth,
+          ifNoneMatch: storedEtag,
+        );
+
+        if (result.notModified) {
+          if (cacheFile.existsSync()) {
+            _touchBestEffort(cacheFile);
+          }
+          if (result.etag != null && result.etag!.trim().isNotEmpty) {
+            _writeStoredEtag(etagFile, result.etag);
+          }
+          _validatedKeysThisSession.add(key);
+          return null;
+        }
+
+        final bytes = result.bytes;
+        if (bytes.isEmpty) {
+          throw const FormatException(
+            'Remote file stream returned empty body.',
+          );
+        }
+
+        await _writeAtomicBytes(cacheDir, key, cacheFile, bytes);
+        _writeStoredEtag(etagFile, result.etag);
+        _validatedKeysThisSession.add(key);
+        await _evictIfNeeded(cacheDir);
+
+        final normalizedMime = _resolveMimeType(
+          declaredMime: result.mimeType,
+          bytes: bytes,
+          path: path,
+        );
+        return PdaCachedRemoteMedia(
+          file: cacheFile,
+          mimeType: normalizedMime,
+          byteSize: bytes.length,
+          isAnimatedGif: isGifMimeOrBytes(normalizedMime, bytes, path: path),
+          etag: result.etag,
+        );
+      } finally {
+        _releaseSlot();
+      }
+    } finally {
+      onDone();
+    }
+  }
+
+  Future<void> _writeAtomicBytes(
+    Directory cacheDir,
+    String key,
+    File cacheFile,
+    List<int> bytes,
+  ) async {
+    final tmpFile = File(p.join(cacheDir.path, '$key.bin.tmp.${++_tmpSeq}'));
+    await tmpFile.writeAsBytes(bytes, flush: true);
+    try {
+      await tmpFile.rename(cacheFile.path);
+    } on FileSystemException {
+      // Windows rename fails if the target already exists; replace cleanly.
+      if (cacheFile.existsSync()) {
+        await cacheFile.delete();
+      }
+      await tmpFile.rename(cacheFile.path);
+    }
+  }
+
+  static String? _readStoredEtag(File etagFile) {
+    try {
+      if (!etagFile.existsSync()) return null;
+      final raw = etagFile.readAsStringSync().trim();
+      return raw.isNotEmpty ? raw : null;
+    } on FileSystemException {
+      return null;
+    }
+  }
+
+  static void _writeStoredEtag(File etagFile, String? etag) {
+    final clean = etag?.trim() ?? '';
+    try {
+      if (clean.isEmpty) {
+        if (etagFile.existsSync()) {
+          etagFile.deleteSync();
+        }
+        return;
+      }
+      etagFile.writeAsStringSync(clean, flush: true);
+    } on FileSystemException {
+      // Best-effort sidecar write; disk bytes remain valid even without ETag.
     }
   }
 
@@ -333,6 +534,12 @@ final class PdaRemoteMediaCache {
         }
         try {
           entry.file.deleteSync();
+          final sidecar = File(
+            '${entry.file.path.substring(0, entry.file.path.length - 4)}.etag',
+          );
+          if (sidecar.existsSync()) {
+            sidecar.deleteSync();
+          }
           totalBytes -= entry.size;
           remainingCount--;
         } on FileSystemException {
@@ -444,5 +651,27 @@ final class PdaRemoteMediaCache {
     if (mimeType.toLowerCase() == 'image/gif') return true;
     if (sniffImageMimeType(bytes) == 'image/gif') return true;
     return path != null && _hasGifSuffix(path);
+  }
+
+  /// Checks whether an HTTP `If-None-Match` header matches [currentEtag] using
+  /// weak comparison (RFC 9110 §13.1.2).
+  static bool etagMatchesIfNoneMatch(String ifNoneMatch, String currentEtag) {
+    final trimmed = ifNoneMatch.trim();
+    if (trimmed.isEmpty) return false;
+    if (trimmed == '*') return true;
+    final normalizedCurrent = _stripWeakPrefix(currentEtag.trim());
+    for (final candidate in trimmed.split(',')) {
+      if (_stripWeakPrefix(candidate.trim()) == normalizedCurrent) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static String _stripWeakPrefix(String tag) {
+    if (tag.startsWith('W/') || tag.startsWith('w/')) {
+      return tag.substring(2).trim();
+    }
+    return tag;
   }
 }

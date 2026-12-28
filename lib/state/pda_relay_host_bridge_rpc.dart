@@ -458,9 +458,15 @@ extension _PdaRelayHostBridgeRpc on PdaRelayHostBridge {
     final streamId = (env.payload['streamId'] as String?)?.trim() ?? '';
     final rawPath = (env.payload['path'] as String?)?.trim() ?? '';
     final workspacePath = (env.payload['workspacePath'] as String?)?.trim();
+    final ifNoneMatch = (env.payload['ifNoneMatch'] as String?)?.trim();
     if (streamId.isEmpty) return;
 
-    void reportStreamError(String code, String message, int statusCode) {
+    void reportStreamError(
+      String code,
+      String message,
+      int statusCode, {
+      String? etag,
+    }) {
       sendEnvelope(
         HubEnvelope(
           type: HubMessageType.nodeFileStreamError,
@@ -470,6 +476,7 @@ extension _PdaRelayHostBridgeRpc on PdaRelayHostBridge {
             'code': code,
             'message': message,
             'statusCode': statusCode,
+            if (etag != null && etag.isNotEmpty) 'etag': etag,
           },
         ),
       );
@@ -528,6 +535,19 @@ extension _PdaRelayHostBridgeRpc on PdaRelayHostBridge {
         return;
       }
 
+      final etag = '"${stat.size}-${stat.modified.millisecondsSinceEpoch}"';
+      if (ifNoneMatch != null &&
+          ifNoneMatch.isNotEmpty &&
+          PdaRemoteMediaCache.etagMatchesIfNoneMatch(ifNoneMatch, etag)) {
+        reportStreamError(
+          'not_modified',
+          'Not Modified',
+          HttpStatus.notModified,
+          etag: etag,
+        );
+        return;
+      }
+
       RandomAccessFile? raf;
       var headerBytes = const <int>[];
       try {
@@ -540,7 +560,6 @@ extension _PdaRelayHostBridgeRpc on PdaRelayHostBridge {
         headerBytes,
         fallbackPath: resolved,
       );
-      final etag = '"${stat.size}-${stat.modified.millisecondsSinceEpoch}"';
       await uploader(
         nodeId: nodeId,
         streamId: streamId,
