@@ -148,7 +148,8 @@ extension LocalAcpdProviders on LocalAcpdService {
               ? _diagnostics.workspacesDir.trim()
               : null);
 
-    if (testEnvelopeSender == null &&
+    final allowCliAuth = testEnvelopeSender == null || _hasCustomProcessStarter;
+    if (allowCliAuth &&
         cleanId == 'agy' &&
         (cleanMethod == 'oauth-personal' || cleanMethod == 'oauth')) {
       final savedCfg = _savedProviders
@@ -169,6 +170,24 @@ extension LocalAcpdProviders on LocalAcpdService {
       }
     }
 
+    if (allowCliAuth &&
+        cleanId == 'claude' &&
+        (cleanMethod == 'oauth' || cleanMethod == 'claude-login')) {
+      final savedCfg = _savedProviders
+          .where((cfg) => cfg.id == cleanId)
+          .firstOrNull;
+      final claudeBin = runtimeDir.isNotEmpty
+          ? p.join(runtimeDir, 'bin', 'claude')
+          : '';
+      if (claudeBin.isNotEmpty && File(claudeBin).existsSync()) {
+        return _authenticateClaudeViaCliLogin(
+          claudeBin: claudeBin,
+          savedEnv: savedCfg?.env ?? const <String, String>{},
+          cwd: cwd,
+        );
+      }
+    }
+
     final env = HubEnvelope(
       type: LocalHubMessageType.providerAuth,
       nodeId: kLocalPhoneNodeId,
@@ -183,6 +202,36 @@ extension LocalAcpdProviders on LocalAcpdService {
     return _sendCorrelated(env, timeout: const Duration(minutes: 5));
   }
 
+  static const Duration _openUrlDedupeWindow = Duration(seconds: 30);
+  static final RegExp _ansiEscapePattern = RegExp(
+    r'\x1B(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\))',
+  );
+  static final RegExp _claudeOAuthUrlPattern = RegExp(
+    r'https://claude\.ai/[^\s<>")]+',
+  );
+
+  bool _emitOpenUrl(String rawUrl) {
+    final url = rawUrl.trim();
+    if (url.isEmpty || _openUrlController.isClosed) return false;
+    final now = DateTime.now();
+    _recentOpenUrls.removeWhere(
+      (_, seenAt) => now.difference(seenAt) > _openUrlDedupeWindow,
+    );
+    if (_activeAuthProcesses.isNotEmpty &&
+        _activeAuthEmittedUrls.contains(url)) {
+      return false;
+    }
+    if (_recentOpenUrls.containsKey(url)) {
+      return false;
+    }
+    _recentOpenUrls[url] = now;
+    if (_activeAuthProcesses.isNotEmpty) {
+      _activeAuthEmittedUrls.add(url);
+    }
+    _openUrlController.add(url);
+    return true;
+  }
+
   Future<Map<String, Object?>> _authenticateAgyViaCliLogin({
     required String agyBin,
     required Map<String, String> savedEnv,
@@ -190,8 +239,10 @@ extension LocalAcpdProviders on LocalAcpdService {
   }) async {
     final prior = _activeAuthProcesses.remove('agy');
     prior?.kill();
+    _activeAuthEmittedUrls.clear();
+    _recentOpenUrls.clear();
 
-    final proc = await Process.start(
+    final proc = await _processStarter(
       agyBin,
       const <String>['login', '--no-browser'],
       workingDirectory: cwd,
@@ -211,8 +262,8 @@ extension LocalAcpdProviders on LocalAcpdService {
       }
       final match = oauthUrlPattern.firstMatch(trimmed);
       final url = match?.group(0);
-      if (url != null && !_openUrlController.isClosed) {
-        _openUrlController.add(url);
+      if (url != null) {
+        _emitOpenUrl(url);
       }
     }
 
@@ -229,7 +280,7 @@ extension LocalAcpdProviders on LocalAcpdService {
 
     try {
       final exitCode = await proc.exitCode.timeout(
-        const Duration(minutes: 5),
+        authTimeout,
         onTimeout: () {
           proc.kill();
           throw const HubRelayException(
@@ -259,6 +310,122 @@ extension LocalAcpdProviders on LocalAcpdService {
       if (identical(_activeAuthProcesses['agy'], proc)) {
         _activeAuthProcesses.remove('agy');
       }
+      _activeAuthEmittedUrls.clear();
+    }
+  }
+
+  Future<Map<String, Object?>> _authenticateClaudeViaCliLogin({
+    required String claudeBin,
+    required Map<String, String> savedEnv,
+    required String? cwd,
+  }) async {
+    final prior = _activeAuthProcesses.remove('claude');
+    prior?.kill();
+    _activeAuthEmittedUrls.clear();
+    _recentOpenUrls.clear();
+
+    final authEnv = envOverlay(userEnv: savedEnv);
+    if ((authEnv['ANTHROPIC_API_KEY'] ?? '').trim().isEmpty) {
+      authEnv.remove('ANTHROPIC_API_KEY');
+    }
+    authEnv['POLYGLOT_PROOT_PTY'] = '1';
+
+    final proc = await _processStarter(
+      claudeBin,
+      const <String>['auth', 'login'],
+      workingDirectory: cwd,
+      environment: authEnv,
+    );
+    _activeAuthProcesses['claude'] = proc;
+
+    final recentLines = <String>[];
+    void recordLine(String rawLine) {
+      final cleaned = rawLine
+          .replaceAll(_ansiEscapePattern, '')
+          .replaceAll('\r', '')
+          .trimRight();
+      if (cleaned.isEmpty) return;
+      recentLines.add(cleaned);
+      if (recentLines.length > 16) recentLines.removeAt(0);
+      if (!_authStderrController.isClosed) {
+        _authStderrController.add((providerId: 'claude', line: cleaned));
+      }
+      for (final match in _claudeOAuthUrlPattern.allMatches(cleaned)) {
+        final url = match.group(0);
+        if (url != null) {
+          _emitOpenUrl(url);
+        }
+      }
+    }
+
+    final stdoutDone = Completer<void>();
+    final stderrDone = Completer<void>();
+    final stdoutSub = proc.stdout
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .transform(const LineSplitter())
+        .listen(
+          recordLine,
+          onError: (_) {
+            if (!stdoutDone.isCompleted) stdoutDone.complete();
+          },
+          onDone: () {
+            if (!stdoutDone.isCompleted) stdoutDone.complete();
+          },
+        );
+    final stderrSub = proc.stderr
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .transform(const LineSplitter())
+        .listen(
+          recordLine,
+          onError: (_) {
+            if (!stderrDone.isCompleted) stderrDone.complete();
+          },
+          onDone: () {
+            if (!stderrDone.isCompleted) stderrDone.complete();
+          },
+        );
+
+    try {
+      final exitCode = await proc.exitCode.timeout(
+        authTimeout,
+        onTimeout: () {
+          proc.kill();
+          throw const HubRelayException(
+            'Claude sign-in timed out after 5 minutes.',
+            code: 'auth_timeout',
+          );
+        },
+      );
+      await Future.wait(<Future<void>>[
+        stdoutDone.future.timeout(
+          const Duration(seconds: 2),
+          onTimeout: () {},
+        ),
+        stderrDone.future.timeout(
+          const Duration(seconds: 2),
+          onTimeout: () {},
+        ),
+      ]);
+      if (exitCode != 0) {
+        final detail = recentLines.isNotEmpty
+            ? recentLines.last
+            : 'exit code $exitCode';
+        throw HubRelayException(
+          'Claude sign-in failed: $detail',
+          code: 'auth_failed',
+        );
+      }
+      unawaited(
+        probeProvider('claude').catchError((_) => const <String, Object?>{}),
+      );
+      return const <String, Object?>{'ok': true, 'method': 'claude_cli_login'};
+    } finally {
+      if (identical(_activeAuthProcesses['claude'], proc)) {
+        _activeAuthProcesses.remove('claude');
+      }
+      _activeAuthEmittedUrls.clear();
+      unawaited(stdoutSub.cancel());
+      unawaited(stderrSub.cancel());
     }
   }
 
@@ -570,7 +737,13 @@ extension LocalAcpdProviders on LocalAcpdService {
       final escapedIpc = ipcDir.path.replaceAll("'", "'\\''");
       final xdgScript =
           '#!/system/bin/sh\n'
-          "IPC_DIR='$escapedIpc'\n"
+          'if [ -d "/opt/polyglot-runtime/.ipc" ]; then\n'
+          "  IPC_DIR='/opt/polyglot-runtime/.ipc'\n"
+          'else\n'
+          "  IPC_DIR='$escapedIpc'\n"
+          'fi\n'
+          "MV_BIN='/system/bin/mv'\n"
+          'if [ ! -x "\$MV_BIN" ]; then MV_BIN=mv; fi\n'
           'URL=""\n'
           'for arg in "\$@"; do\n'
           '  case "\$arg" in\n'
@@ -582,7 +755,7 @@ extension LocalAcpdProviders on LocalAcpdService {
           '  printf \'%s\\n\' "\$URL" >&2\n'
           '  TMP="\$IPC_DIR/.tmp.\$\$"\n'
           '  OUT="\$IPC_DIR/open_url_\$\$.txt"\n'
-          '  printf \'%s\\n\' "\$URL" > "\$TMP" && /system/bin/mv "\$TMP" "\$OUT"\n'
+          '  printf \'%s\\n\' "\$URL" > "\$TMP" && "\$MV_BIN" "\$TMP" "\$OUT"\n'
           'fi\n'
           'exit 0\n';
       xdgFile.writeAsStringSync(xdgScript, flush: true);
@@ -659,11 +832,46 @@ extension LocalAcpdProviders on LocalAcpdService {
         bashFile.writeAsStringSync(bashScript, flush: true);
       }
 
+      final refreshedProotShims = <String>[];
+      final container = _linuxContainerStatus;
+      if (container.isReady) {
+        LocalLinuxContainer.ensureRootfsSystemShLink(container.rootfsDir);
+        final wsDir = _diagnostics.workspacesDir.trim();
+        for (final entity in binDir.listSync(followLinks: false)) {
+          if (entity is! File) continue;
+          final base = p.basename(entity.path);
+          if (base == 'xdg-open' || base == 'bash') continue;
+          try {
+            if (entity.lengthSync() > 16384) continue;
+            final existing = entity.readAsStringSync();
+            final meta = LocalLinuxContainer.parseAgentProotShimMetadata(
+              existing,
+            );
+            if (meta == null) continue;
+            final updated = LocalLinuxContainer.buildAgentProotShim(
+              status: container,
+              runtimeDir: rtDir,
+              workspacesDir: wsDir,
+              agentId: meta.agentId,
+              targetRelativePath: meta.targetRelativePath,
+              claudeCodeExecutableRelPath: meta.claudeCodeExecutableRelPath,
+            );
+            if (updated != existing) {
+              entity.writeAsStringSync(updated, flush: true);
+              refreshedProotShims.add(entity.path);
+            }
+          } catch (_) {
+            // Skip binary/non-UTF-8 files cleanly.
+          }
+        }
+      }
+
       if (testEnvelopeSender == null && !kIsWeb && Platform.isAndroid) {
         await _processRunner('/system/bin/chmod', <String>[
           '0755',
           xdgFile.path,
           if (writeBashShim) bashFile.path,
+          ...refreshedProotShims,
         ]);
       }
     } catch (err) {
@@ -724,9 +932,7 @@ extension LocalAcpdProviders on LocalAcpdService {
           (parsed.scheme != 'http' && parsed.scheme != 'https')) {
         continue;
       }
-      if (!_openUrlController.isClosed) {
-        _openUrlController.add(firstLine);
-      }
+      _emitOpenUrl(firstLine);
     }
   }
 

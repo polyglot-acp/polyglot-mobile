@@ -239,6 +239,15 @@ typedef LocalProcessRunner =
       Map<String, String>? environment,
     });
 
+/// Signature for spawning a streaming local child process (injectable for unit tests).
+typedef LocalProcessStarter =
+    Future<Process> Function(
+      String executable,
+      List<String> arguments, {
+      String? workingDirectory,
+      Map<String, String>? environment,
+    });
+
 /// Resolves built-in ACP `mcpServers` descriptors for a local session
 /// (invoked freshly on `session.create`, `session.hydrate`, and `prompt.send`).
 typedef LocalMcpServersProvider =

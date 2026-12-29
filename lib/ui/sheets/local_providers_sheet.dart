@@ -472,6 +472,7 @@ final class _LocalProvidersSheetState extends State<LocalProvidersSheet> {
     final progress = installer.progress;
     final runtimeStatus = ctrl.localRuntimeStatus;
     final runtimeReady = runtimeStatus.hasNode && runtimeStatus.hasNpm;
+    final linuxContainerReady = ctrl.localLinuxContainerStatus.isReady;
     final savedById = <String, LocalProviderConfig>{
       for (final cfg in ctrl.localSavedProviders) cfg.id: cfg,
     };
@@ -689,6 +690,7 @@ final class _LocalProvidersSheetState extends State<LocalProvidersSheet> {
                     saved: savedById[id],
                     catalog: catalogById[id],
                     runtimeReady: runtimeReady,
+                    linuxContainerReady: linuxContainerReady,
                     installBusy: progress.active,
                     isProbing: _probingProviderId == id,
                     isAuthing: _authingProviderId == id,

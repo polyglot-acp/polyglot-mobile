@@ -48,11 +48,15 @@ final class LocalAcpdService {
     @visibleForTesting HubNodeInfo? initialLocalNode,
     @visibleForTesting LocalRuntimeDiagnostics? initialDiagnostics,
     @visibleForTesting LocalProcessRunner? processRunner,
+    @visibleForTesting LocalProcessStarter? processStarter,
+    @visibleForTesting this.authTimeout = const Duration(minutes: 5),
   }) : _supportDirProvider =
            supportDirProvider ?? getApplicationSupportDirectory,
        _nativeLibDirProvider =
            nativeLibDirProvider ?? _defaultNativeLibDirProvider,
        _processRunner = processRunner ?? _defaultProcessRunner,
+       _processStarter = processStarter ?? Process.start,
+       _hasCustomProcessStarter = processStarter != null,
        _linuxContainer =
            linuxContainer ??
            LocalLinuxContainer(
@@ -182,10 +186,16 @@ final class LocalAcpdService {
   @visibleForTesting
   final void Function(HubEnvelope envelope)? testEnvelopeSender;
   final LocalProcessRunner _processRunner;
+  final LocalProcessStarter _processStarter;
+  final bool _hasCustomProcessStarter;
+  @visibleForTesting
+  final Duration authTimeout;
 
   final Map<String, Completer<Map<String, Object?>>> _pendingRpcs =
       <String, Completer<Map<String, Object?>>>{};
   final Map<String, Process> _activeAuthProcesses = <String, Process>{};
+  final Map<String, DateTime> _recentOpenUrls = <String, DateTime>{};
+  final Set<String> _activeAuthEmittedUrls = <String>{};
   final StreamController<HubEnvelope> _envelopeController =
       StreamController<HubEnvelope>.broadcast();
   final StreamController<void> _changeController =

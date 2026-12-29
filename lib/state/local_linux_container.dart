@@ -463,6 +463,211 @@ final class LocalLinuxContainer {
       Directory(p.join(runtimeDir, 'tmp')).createSync(recursive: true);
       Directory(p.join(runtimeDir, 'home')).createSync(recursive: true);
     }
+    ensureRootfsSystemShLink(rootfsDir);
+  }
+
+  static const String prootAgentShimMarker = '# polyglot-proot-agent-shim';
+  static final RegExp _safeAgentIdPattern = RegExp(r'^[A-Za-z0-9._-]+$');
+  static final RegExp _safeRelPathPattern = RegExp(
+    r'^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$',
+  );
+
+  static String _escapeShellDoubleQuoted(String value) => value
+      .replaceAll('"', r'\"')
+      .replaceAll(r'$', r'\$')
+      .replaceAll('`', r'\`');
+
+  /// Builds an LF-normalized `#!/system/bin/sh` PRoot wrapper shim for an
+  /// ARM64 Linux binary installed under `<runtimeDir>/agents/<agentId>/`.
+  ///
+  /// Strips Android Bionic linker/OpenSSL/TLS variables, invokes `/usr/bin/env -i`
+  /// inside the Ubuntu 24.04 container with explicit clean pass-through, and
+  /// forwards optional API/proxy variables strictly when non-empty (so an empty
+  /// `ANTHROPIC_API_KEY` never interferes with Claude Pro OAuth).
+  static String buildAgentProotShim({
+    required LocalLinuxContainerStatus status,
+    required String runtimeDir,
+    required String workspacesDir,
+    required String agentId,
+    required String targetRelativePath,
+    String? claudeCodeExecutableRelPath,
+  }) {
+    final cleanAgentId = agentId.trim();
+    final cleanTargetRel = targetRelativePath.trim();
+    final cleanClaudeRel = claudeCodeExecutableRelPath?.trim() ?? '';
+    if (!_safeAgentIdPattern.hasMatch(cleanAgentId)) {
+      throw ArgumentError.value(agentId, 'agentId', 'Unsupported agent ID.');
+    }
+    if (!_safeRelPathPattern.hasMatch(cleanTargetRel) ||
+        cleanTargetRel.split('/').contains('..')) {
+      throw ArgumentError.value(
+        targetRelativePath,
+        'targetRelativePath',
+        'Unsupported target binary relative path.',
+      );
+    }
+    if (cleanClaudeRel.isNotEmpty &&
+        (!_safeRelPathPattern.hasMatch(cleanClaudeRel) ||
+            cleanClaudeRel.split('/').contains('..'))) {
+      throw ArgumentError.value(
+        claudeCodeExecutableRelPath,
+        'claudeCodeExecutableRelPath',
+        'Unsupported companion binary relative path.',
+      );
+    }
+
+    final prootEsc = _escapeShellDoubleQuoted(status.prootPath);
+    final rootfsEsc = _escapeShellDoubleQuoted(status.rootfsDir);
+    final loaderEsc = _escapeShellDoubleQuoted(status.loaderPath);
+    final wsEsc = _escapeShellDoubleQuoted(workspacesDir);
+    final rtEsc = _escapeShellDoubleQuoted(runtimeDir);
+    final guestAgentDir = '/opt/polyglot-runtime/agents/$cleanAgentId';
+    final guestTarget = '$guestAgentDir/$cleanTargetRel';
+
+    final envLines = <String>[
+      '    HOME=/root \\',
+      '    USER=root \\',
+      '    TERM=xterm-256color \\',
+      '    DEBIAN_FRONTEND=noninteractive \\',
+      '    TZ="\${TZ:-America/New_York}" \\',
+      '    LANG="\${LANG:-en_US.UTF-8}" \\',
+      '    PATH="$guestAgentDir:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/polyglot-runtime/bin" \\',
+      '    BROWSER=/opt/polyglot-runtime/bin/xdg-open \\',
+      '    POLYGLOT_OPEN_URL_FILE=/opt/polyglot-runtime/.ipc/open_url.txt \\',
+      if (cleanClaudeRel.isNotEmpty)
+        '    CLAUDE_CODE_EXECUTABLE="$guestAgentDir/$cleanClaudeRel" \\',
+      '    \${ANTHROPIC_API_KEY:+"ANTHROPIC_API_KEY=\$ANTHROPIC_API_KEY"} \\',
+      '    \${ANTHROPIC_BASE_URL:+"ANTHROPIC_BASE_URL=\$ANTHROPIC_BASE_URL"} \\',
+      '    \${HTTP_PROXY:+"HTTP_PROXY=\$HTTP_PROXY"} \\',
+      '    \${HTTPS_PROXY:+"HTTPS_PROXY=\$HTTPS_PROXY"} \\',
+      '    \${ALL_PROXY:+"ALL_PROXY=\$ALL_PROXY"} \\',
+      '    \${NO_PROXY:+"NO_PROXY=\$NO_PROXY"} \\',
+    ];
+
+    const innerPtyScript =
+        'if /usr/bin/script -q -e -c true /dev/null >/dev/null 2>&1; then '
+        'sq="\'"; cmd=""; '
+        'for a in "\$@"; do '
+        'q=""; r="\$a"; '
+        'while :; do case "\$r" in '
+        '*"\$sq"*) q="\$q\${r%%"\$sq"*}\$sq\\\\\$sq\$sq"; r="\${r#*"\$sq"}" ;; '
+        '*) q="\$q\$r"; break ;; '
+        'esac; done; '
+        'cmd="\$cmd \$sq\$q\$sq"; '
+        'done; '
+        'exec /usr/bin/script -q -e -f -c "exec\$cmd" /dev/null; '
+        'else exec "\$@"; fi';
+    final ptyHelper = innerPtyScript.replaceAll("'", r"'\''");
+
+    final lines = <String>[
+      '#!/system/bin/sh',
+      prootAgentShimMarker,
+      '# agent-id: $cleanAgentId',
+      '# target-rel: $cleanTargetRel',
+      if (cleanClaudeRel.isNotEmpty) '# claude-code-rel: $cleanClaudeRel',
+      'PROOT="$prootEsc"',
+      'ROOTFS="$rootfsEsc"',
+      'LOADER="$loaderEsc"',
+      'WS="$wsEsc"',
+      'RT="$rtEsc"',
+      'if [ ! -x "\$PROOT" ] || [ ! -e "\$ROOTFS/bin/bash" ]; then',
+      '  echo "Polyglot Linux container is not ready (missing PRoot or Ubuntu rootfs)." >&2',
+      '  exit 127',
+      'fi',
+      'unset LD_LIBRARY_PATH OPENSSL_CONF OPENSSL_MODULES SSL_CERT_FILE NODE_EXTRA_CA_CERTS',
+      'export PROOT_TMP_DIR="\$RT/tmp"',
+      'if [ -n "\$LOADER" ]; then export PROOT_LOADER="\$LOADER"; fi',
+      'if [ -f "\$RT/.proot_no_seccomp" ]; then export PROOT_NO_SECCOMP=1; fi',
+      '/system/bin/mkdir -p "\$RT/home" "\$RT/tmp" 2>/dev/null || true',
+      'CWD="\$(pwd 2>/dev/null || echo /workspace)"',
+      'case "\$CWD" in',
+      '  "\$WS"|"\$WS"/*) WORK="\$CWD" ;;',
+      '  *) WORK="/workspace" ;;',
+      'esac',
+      'if [ "\${POLYGLOT_PROOT_PTY:-0}" = "1" ] && [ -x "\$ROOTFS/usr/bin/script" ] && [ -r /dev/ptmx ] && [ -w /dev/ptmx ]; then',
+      '  exec "\$PROOT" -0 --link2symlink -r "\$ROOTFS" \\',
+      '    -b /dev -b /proc -b /sys \\',
+      '    -b "\$WS:/workspace" -b "\$WS:\$WS" -b "\$RT:/opt/polyglot-runtime" \\',
+      '    -b "\$RT/home:/root" \\',
+      '    -w "\$WORK" \\',
+      '    /usr/bin/env -i \\',
+      ...envLines.map((l) => '  $l'),
+      "      /bin/sh -c '$ptyHelper' _ \"$guestTarget\" \"\$@\"",
+      'fi',
+      'exec "\$PROOT" -0 --link2symlink -r "\$ROOTFS" \\',
+      '  -b /dev -b /proc -b /sys \\',
+      '  -b "\$WS:/workspace" -b "\$WS:\$WS" -b "\$RT:/opt/polyglot-runtime" \\',
+      '  -b "\$RT/home:/root" \\',
+      '  -w "\$WORK" \\',
+      '  /usr/bin/env -i \\',
+      ...envLines,
+      '    "$guestTarget" "\$@"',
+    ];
+    return '${lines.join('\n')}\n';
+  }
+
+  /// Parses metadata comments from an existing [prootAgentShimMarker] shim so
+  /// `_ensureSandboxShims` can refresh embedded PRoot/rootfs paths across APK
+  /// upgrades without reinstalling the agent archive.
+  static ({
+    String agentId,
+    String targetRelativePath,
+    String? claudeCodeExecutableRelPath,
+  })?
+  parseAgentProotShimMetadata(String scriptContent) {
+    if (!scriptContent.contains(prootAgentShimMarker)) return null;
+    String? agentId;
+    String? targetRel;
+    String? claudeRel;
+    for (final rawLine in scriptContent.split('\n').take(12)) {
+      final line = rawLine.trim();
+      if (line.startsWith('# agent-id:')) {
+        agentId = line.substring('# agent-id:'.length).trim();
+      } else if (line.startsWith('# target-rel:')) {
+        targetRel = line.substring('# target-rel:'.length).trim();
+      } else if (line.startsWith('# claude-code-rel:')) {
+        claudeRel = line.substring('# claude-code-rel:'.length).trim();
+      }
+    }
+    if (agentId == null ||
+        targetRel == null ||
+        !_safeAgentIdPattern.hasMatch(agentId) ||
+        !_safeRelPathPattern.hasMatch(targetRel) ||
+        targetRel.split('/').contains('..')) {
+      return null;
+    }
+    if (claudeRel != null &&
+        claudeRel.isNotEmpty &&
+        (!_safeRelPathPattern.hasMatch(claudeRel) ||
+            claudeRel.split('/').contains('..'))) {
+      return null;
+    }
+    return (
+      agentId: agentId,
+      targetRelativePath: targetRel,
+      claudeCodeExecutableRelPath:
+          (claudeRel != null && claudeRel.isNotEmpty) ? claudeRel : null,
+    );
+  }
+
+  /// Ensures `/system/bin/sh -> /bin/sh` exists inside [rootfsDir] so
+  /// `#!/system/bin/sh` sandbox shims mounted under `/opt/polyglot-runtime/bin`
+  /// (such as `xdg-open` for `$BROWSER`) execute cleanly inside PRoot Ubuntu.
+  static void ensureRootfsSystemShLink(String rootfsDir) {
+    if (rootfsDir.trim().isEmpty || kIsWeb || Platform.isWindows) return;
+    try {
+      final systemBin = Directory(p.join(rootfsDir, 'system', 'bin'));
+      if (!systemBin.existsSync()) {
+        systemBin.createSync(recursive: true);
+      }
+      final linkPath = p.join(systemBin.path, 'sh');
+      if (FileSystemEntity.typeSync(linkPath, followLinks: false) ==
+          FileSystemEntityType.notFound) {
+        Link(linkPath).createSync('/bin/sh');
+      }
+    } catch (_) {
+      // Best-effort bridge; ignore on platforms disallowing symlinks.
+    }
   }
 
   /// Runs a quick PRoot self-test (`/bin/bash -c "uname -m && cat /etc/os-release"`)

@@ -7,6 +7,9 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import 'local_acpd_service.dart';
+import 'local_linux_container.dart';
+
+part 'local_runtime_installer_proot.dart';
 
 /// Default GitHub Releases archive URL for the relocatable Android ARM64
 /// Bionic sandbox runtime (Node.js + npm + BusyBox + OpenSSL + CA certs).
@@ -24,11 +27,21 @@ const String kNpmMirrorCnRegistry = 'https://registry.npmmirror.com';
 const String kAntigravityAndroidManifestUrl =
     'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/android_arm64.json';
 
+/// Official GitHub Release standalone Linux ARM64 archive for Claude Agent ACP
+/// (bundles both `claude-agent-acp` and its companion `claude` binary).
+const String kClaudeAgentAcpLinuxArm64Url =
+    'https://github.com/agentclientprotocol/claude-agent-acp/releases/latest/download/claude-agent-acp-linux-arm64.tar.gz';
+
 /// Distribution channel used by a [LocalAgentCatalogItem].
 enum LocalAgentInstallKind {
   /// First-party native Android ARM64 Bionic binary distributed via a JSON
   /// manifest (`version`, `url`, `sha512`) pointing to a `.tar.gz` archive.
   nativeManifestTarGz,
+
+  /// Standalone Linux ARM64 `.tar.gz` archive extracted under
+  /// `files/runtime/agents/<id>/` and invoked through embedded PRoot Ubuntu
+  /// 24.04 wrapper shims under `files/runtime/bin/`.
+  prootLinuxTarGz,
 
   /// Node.js ACP CLI installed globally into `files/runtime/npm-global/` via
   /// `npm install -g` with a generated `#!/system/bin/sh` wrapper shim.
@@ -46,12 +59,15 @@ final class LocalAgentCatalogItem {
     required this.installKind,
     this.npmPackage = '',
     this.manifestUrl = '',
+    this.archiveUrl = '',
     this.archiveMemberName = '',
     required this.binName,
+    this.companionBinNames = const <String>[],
     this.args = const <String>[],
     required this.apiKeyEnv,
     this.defaultAuthMethodId = 'oauth',
     this.requiresNodeRuntime = true,
+    this.defaultEnv = const <String, String>{},
     required this.description,
   });
 
@@ -61,19 +77,29 @@ final class LocalAgentCatalogItem {
   final LocalAgentInstallKind installKind;
   final String npmPackage;
   final String manifestUrl;
+  final String archiveUrl;
   final String archiveMemberName;
   final String binName;
+  final List<String> companionBinNames;
   final List<String> args;
   final String apiKeyEnv;
   final String defaultAuthMethodId;
   final bool requiresNodeRuntime;
+  final Map<String, String> defaultEnv;
   final String description;
 
+  /// True when this agent runs inside the embedded PRoot Ubuntu 24.04 container.
+  bool get requiresLinuxContainer =>
+      installKind == LocalAgentInstallKind.prootLinuxTarGz;
+
   /// Short subtitle rendered below the agent name in the catalog UI.
-  String get sourceLabel =>
-      installKind == LocalAgentInstallKind.nativeManifestTarGz
-      ? 'Native Android ARM64 · No Node required'
-      : npmPackage;
+  String get sourceLabel => switch (installKind) {
+    LocalAgentInstallKind.nativeManifestTarGz =>
+      'Native Android ARM64 · No Node required',
+    LocalAgentInstallKind.prootLinuxTarGz =>
+      'PRoot Ubuntu ARM64 · No Node required',
+    LocalAgentInstallKind.npmPackage => npmPackage,
+  };
 }
 
 /// Curated catalog of verified ACP agents supported natively on Android ARM64.
@@ -113,14 +139,20 @@ const List<LocalAgentCatalogItem> kLocalAgentCatalog = <LocalAgentCatalogItem>[
     id: 'claude',
     name: 'Claude Agent ACP',
     providerKind: 'custom',
-    installKind: LocalAgentInstallKind.npmPackage,
-    npmPackage: '@agentclientprotocol/claude-agent-acp',
+    installKind: LocalAgentInstallKind.prootLinuxTarGz,
+    archiveUrl: kClaudeAgentAcpLinuxArm64Url,
     binName: 'claude-agent-acp',
+    companionBinNames: <String>['claude'],
     args: <String>[],
     apiKeyEnv: 'ANTHROPIC_API_KEY',
-    defaultAuthMethodId: 'oauth',
-    requiresNodeRuntime: true,
-    description: 'Anthropic Claude ACP adapter (Node ACP)',
+    defaultAuthMethodId: 'claude-login',
+    requiresNodeRuntime: false,
+    defaultEnv: <String, String>{
+      'TZ': 'America/New_York',
+      'LANG': 'en_US.UTF-8',
+    },
+    description:
+        'Anthropic Claude ACP adapter (PRoot Ubuntu ARM64 · Claude Pro OAuth or API key)',
   ),
 ];
 
@@ -407,6 +439,10 @@ final class LocalRuntimeInstaller extends ChangeNotifier {
       await _installNativeManifestAgent(item, apiKey: apiKey);
       return;
     }
+    if (item.installKind == LocalAgentInstallKind.prootLinuxTarGz) {
+      await _installProotLinuxAgent(item, apiKey: apiKey);
+      return;
+    }
     _ensureIdle();
     final service = _requireService();
     final rtDir = service.runtimeDir.trim();
@@ -486,11 +522,11 @@ final class LocalRuntimeInstaller extends ChangeNotifier {
       final existing = service.savedProviders
           .where((cfg) => cfg.id == item.id)
           .firstOrNull;
-      final mergedEnv = <String, String>{...?existing?.env};
-      final trimmedKey = apiKey?.trim() ?? '';
-      if (trimmedKey.isNotEmpty) {
-        mergedEnv[item.apiKeyEnv] = trimmedKey;
-      }
+      final mergedEnv = mergeCatalogProviderEnv(
+        item: item,
+        existingEnv: existing?.env,
+        apiKey: apiKey,
+      );
 
       _setTaskLabel('Registering ${item.name} provider');
       await service.upsertProvider(
@@ -692,11 +728,11 @@ final class LocalRuntimeInstaller extends ChangeNotifier {
       final existing = service.savedProviders
           .where((cfg) => cfg.id == item.id)
           .firstOrNull;
-      final mergedEnv = <String, String>{...?existing?.env};
-      final trimmedKey = apiKey?.trim() ?? '';
-      if (trimmedKey.isNotEmpty) {
-        mergedEnv[item.apiKeyEnv] = trimmedKey;
-      }
+      final mergedEnv = mergeCatalogProviderEnv(
+        item: item,
+        existingEnv: existing?.env,
+        apiKey: apiKey,
+      );
 
       _setTaskLabel('Registering ${item.name} provider');
       await service.upsertProvider(

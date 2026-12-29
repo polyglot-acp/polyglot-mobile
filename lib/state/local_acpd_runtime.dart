@@ -26,11 +26,21 @@ extension LocalAcpdRuntime on LocalAcpdService {
   /// Re-inspects bundled `libproot.so`, `libproot_loader.so`, Ubuntu rootfs,
   /// and installed developer tools (`git`, `gh`, `python3`, `node`).
   LocalLinuxContainerStatus refreshLinuxContainerStatus() {
+    final prev = _linuxContainerStatus;
     _linuxContainerStatus = LocalLinuxContainerStatus.inspect(
       rootfsDir: _rootfsDir,
       nativeLibDir: _nativeLibDir,
       runtimeDir: _diagnostics.runtimeDir,
     );
+    final next = _linuxContainerStatus;
+    final pathsChanged =
+        prev.isReady != next.isReady ||
+        prev.prootPath != next.prootPath ||
+        prev.loaderPath != next.loaderPath ||
+        prev.rootfsDir != next.rootfsDir;
+    if (pathsChanged && _diagnostics.runtimeDir.trim().isNotEmpty) {
+      unawaited(_ensureSandboxShims(_diagnostics.runtimeDir));
+    }
     _notify();
     return _linuxContainerStatus;
   }

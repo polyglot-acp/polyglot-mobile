@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -6,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_mobile/state/local_acpd_service.dart';
+import 'package:polyglot_mobile/state/local_linux_container.dart';
 import 'package:polyglot_mobile/state/pda_controller.dart';
 import 'package:polyglot_mobile/state/pda_settings_store.dart';
 import 'package:polyglot_mobile/ui/nodes_sessions_screen.dart';
@@ -670,4 +672,389 @@ void main() {
 
     controller.dispose();
   });
+
+  group('Claude CLI OAuth bridge & PRoot shim sync', () {
+    test(
+      'authenticateProvider routes claude oauth/claude-login via bin/claude auth login, extracts & dedupes URLs against IPC, submits stdin, and triggers probeProvider on success',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync('polyglot_claude_auth_');
+        addTearDown(() => tmp.deleteSync(recursive: true));
+
+        final spawned = <({
+          String exe,
+          List<String> args,
+          Map<String, String>? env,
+          _FakeAuthProcess proc,
+        })>[];
+        final sent = <HubEnvelope>[];
+        final events = StreamController<Map<String, Object?>>.broadcast();
+        addTearDown(events.close);
+
+        final service = LocalAcpdService(
+          supportDirProvider: () async => tmp,
+          nativeLibDirProvider: () async => '',
+          testEnvelopeSender: (env) {
+            sent.add(env);
+            events.add(<String, Object?>{
+              'version': 1,
+              'id': 'ack_${env.id}',
+              'type': HubMessageType.ack,
+              'timestamp': DateTime.now().toUtc().toIso8601String(),
+              'nodeId': kLocalPhoneNodeId,
+              'correlationId': env.id,
+              'payload': const <String, Object?>{'ok': true},
+            });
+          },
+          testEngineEvents: events.stream,
+          processStarter: (exe, args, {workingDirectory, environment}) async {
+            final proc = _FakeAuthProcess();
+            spawned.add((exe: exe, args: args, env: environment, proc: proc));
+            return proc;
+          },
+        );
+        addTearDown(service.dispose);
+        await service.init();
+
+        final claudeBin = File(p.join(service.runtimeDir, 'bin', 'claude'))
+          ..createSync(recursive: true)
+          ..writeAsStringSync('#!/system/bin/sh\n');
+        await service.upsertProvider(
+          id: 'claude',
+          name: 'Claude Agent ACP',
+          command: 'claude-agent-acp',
+          env: const <String, String>{
+            'TZ': 'America/New_York',
+            'ANTHROPIC_API_KEY': '',
+          },
+        );
+
+        final stderrLines = <({String providerId, String line})>[];
+        final openedUrls = <String>[];
+        final stderrSub = service.authStderrLines.listen(stderrLines.add);
+        final urlSub = service.openUrlRequests.listen(openedUrls.add);
+        addTearDown(stderrSub.cancel);
+        addTearDown(urlSub.cancel);
+
+        const oauthUrl =
+            'https://claude.ai/oauth/authorize?code=true&state=example0001';
+        final authFuture = service.authenticateProvider(
+          providerId: 'claude',
+          methodId: 'claude-login',
+        );
+        await flushEventQueue();
+
+        expect(spawned, hasLength(1));
+        expect(spawned.single.exe, claudeBin.path);
+        expect(spawned.single.args, const <String>['auth', 'login']);
+        expect(spawned.single.env?['POLYGLOT_PROOT_PTY'], '1');
+        expect(spawned.single.env?.containsKey('ANTHROPIC_API_KEY'), isFalse);
+
+        // Emit ANSI-colored URL twice on stdout + once via IPC watcher -> deduped to 1 openUrl event.
+        final proc = spawned.single.proc;
+        proc.emitStdout('\x1B[36mOpen $oauthUrl\x1B[0m\n');
+        proc.emitStderr('Fallback link: $oauthUrl\n');
+        await flushEventQueue();
+
+        final ipcDir = Directory(p.join(service.runtimeDir, '.ipc'))
+          ..createSync(recursive: true);
+        File(
+          p.join(ipcDir.path, 'open_url_777.txt'),
+        ).writeAsStringSync('$oauthUrl\n');
+        service.drainOpenUrlDirForTesting(ipcDir.path);
+        await flushEventQueue();
+
+        expect(openedUrls, <String>[oauthUrl]);
+        expect(
+          stderrLines.any(
+            (e) =>
+                e.providerId == 'claude' &&
+                e.line == 'Open $oauthUrl' &&
+                !e.line.contains('\x1B'),
+          ),
+          isTrue,
+        );
+
+        // Verify stdin submission works for code/callback fallback.
+        final submitted = await service.submitProviderAuthInput(
+          'claude',
+          'auth-code-999',
+        );
+        expect(submitted, isTrue);
+        expect(proc.stdinLines, contains('auth-code-999'));
+
+        // Finish login with exit 0 -> triggers probeProvider('claude').
+        proc.completeExit(0);
+        final res = await authFuture;
+        await flushEventQueue();
+
+        expect(res['ok'], isTrue);
+        expect(res['method'], 'claude_cli_login');
+        expect(
+          sent.any(
+            (e) =>
+                e.type == LocalHubMessageType.providerProbe &&
+                e.payload['providerId'] == 'claude',
+          ),
+          isTrue,
+        );
+
+        // Verify 'oauth' alias also works and deduplicates when IPC fires BEFORE stdout.
+        openedUrls.clear();
+        const oauthUrl2 =
+            'https://claude.ai/oauth/authorize?code=true&state=example0002';
+        final authFuture2 = service.authenticateProvider(
+          providerId: 'claude',
+          methodId: 'oauth',
+        );
+        await flushEventQueue();
+        expect(spawned, hasLength(2));
+
+        File(
+          p.join(ipcDir.path, 'open_url_778.txt'),
+        ).writeAsStringSync('$oauthUrl2\n');
+        service.drainOpenUrlDirForTesting(ipcDir.path);
+        spawned.last.proc.emitStdout('Visit $oauthUrl2\n');
+        await flushEventQueue();
+        expect(openedUrls, <String>[oauthUrl2]);
+
+        spawned.last.proc.completeExit(0);
+        final res2 = await authFuture2;
+        expect(res2['method'], 'claude_cli_login');
+      },
+    );
+
+    test(
+      'authenticateProvider claude cleans up prior process, handles non-zero error, cancellation, and timeout',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync('polyglot_claude_err_');
+        addTearDown(() => tmp.deleteSync(recursive: true));
+
+        final procs = <_FakeAuthProcess>[];
+        final events = StreamController<Map<String, Object?>>.broadcast();
+        addTearDown(events.close);
+
+        final service = LocalAcpdService(
+          supportDirProvider: () async => tmp,
+          nativeLibDirProvider: () async => '',
+          testEnvelopeSender: (env) {
+            events.add(<String, Object?>{
+              'version': 1,
+              'id': 'ack_${env.id}',
+              'type': HubMessageType.ack,
+              'timestamp': DateTime.now().toUtc().toIso8601String(),
+              'nodeId': kLocalPhoneNodeId,
+              'correlationId': env.id,
+              'payload': const <String, Object?>{'ok': true},
+            });
+          },
+          testEngineEvents: events.stream,
+          authTimeout: const Duration(milliseconds: 40),
+          processStarter: (exe, args, {workingDirectory, environment}) async {
+            final proc = _FakeAuthProcess();
+            procs.add(proc);
+            return proc;
+          },
+        );
+        addTearDown(service.dispose);
+        await service.init();
+
+        File(p.join(service.runtimeDir, 'bin', 'claude'))
+          ..createSync(recursive: true)
+          ..writeAsStringSync('#!/system/bin/sh\n');
+
+        // 1. Non-zero exit throws auth_failed with last stderr line.
+        final errFuture = service.authenticateProvider(
+          providerId: 'claude',
+          methodId: 'claude-login',
+        );
+        await flushEventQueue();
+        procs.last.emitStderr('OAuth token exchange rejected\n');
+        procs.last.completeExit(1);
+        await expectLater(
+          errFuture,
+          throwsA(
+            isA<HubRelayException>()
+                .having((e) => e.code, 'code', 'auth_failed')
+                .having(
+                  (e) => e.message,
+                  'message',
+                  contains('OAuth token exchange rejected'),
+                ),
+          ),
+        );
+
+        // 2. Starting a new auth replaces & kills the prior in-flight process, and cancel kills the active one.
+        final firstAuth = service.authenticateProvider(
+          providerId: 'claude',
+          methodId: 'claude-login',
+        );
+        await flushEventQueue();
+        final firstProc = procs.last;
+
+        final secondAuth = service.authenticateProvider(
+          providerId: 'claude',
+          methodId: 'claude-login',
+        );
+        await flushEventQueue();
+        expect(firstProc.killed, isTrue);
+        firstProc.completeExit(-15);
+        await expectLater(firstAuth, throwsA(isA<HubRelayException>()));
+
+        final secondProc = procs.last;
+        await service.cancelProviderAuth('claude');
+        expect(secondProc.killed, isTrue);
+        secondProc.completeExit(-15);
+        await expectLater(secondAuth, throwsA(isA<HubRelayException>()));
+
+        // 3. Timeout kills the hanging process and throws auth_timeout.
+        final timeoutFuture = service.authenticateProvider(
+          providerId: 'claude',
+          methodId: 'claude-login',
+        );
+        await expectLater(
+          timeoutFuture,
+          throwsA(
+            isA<HubRelayException>().having(
+              (e) => e.code,
+              'code',
+              'auth_timeout',
+            ),
+          ),
+        );
+        expect(procs.last.killed, isTrue);
+      },
+    );
+
+    test(
+      'LocalAcpdService refreshes PRoot agent shims when nativeLibDir / Linux container paths change',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync('polyglot_shim_sync_');
+        addTearDown(() => tmp.deleteSync(recursive: true));
+
+        final newNativeDir = Directory(p.join(tmp.path, 'native_v2'))
+          ..createSync(recursive: true);
+        File(p.join(newNativeDir.path, 'libproot.so')).writeAsStringSync('ELF');
+        File(
+          p.join(newNativeDir.path, 'libproot_loader.so'),
+        ).writeAsStringSync('ELF');
+        final rootfsDir = Directory(p.join(tmp.path, 'rootfs'))
+          ..createSync(recursive: true);
+        File(p.join(rootfsDir.path, 'bin', 'bash'))
+          ..createSync(recursive: true)
+          ..writeAsStringSync('ELF');
+        File(p.join(rootfsDir.path, 'usr', 'bin', 'apt-get'))
+          ..createSync(recursive: true)
+          ..writeAsStringSync('ELF');
+
+        final rtDir = p.join(tmp.path, 'runtime');
+        final staleShim = LocalLinuxContainer.buildAgentProotShim(
+          status: LocalLinuxContainerStatus(
+            prootPath: '/old/apk/libproot.so',
+            loaderPath: '/old/apk/libproot_loader.so',
+            rootfsDir: rootfsDir.path,
+            hasProot: true,
+            hasLoader: true,
+            hasRootfs: true,
+          ),
+          runtimeDir: rtDir,
+          workspacesDir: p.join(tmp.path, 'workspaces'),
+          agentId: 'claude',
+          targetRelativePath: 'claude-agent-acp',
+          claudeCodeExecutableRelPath: 'claude',
+        );
+        final shimFile = File(p.join(rtDir, 'bin', 'claude-agent-acp'))
+          ..createSync(recursive: true)
+          ..writeAsStringSync(staleShim);
+
+        final service = LocalAcpdService(
+          supportDirProvider: () async => tmp,
+          nativeLibDirProvider: () async => newNativeDir.path,
+          testEnvelopeSender: (_) {},
+        );
+        addTearDown(service.dispose);
+        await service.init();
+
+        final updatedShim = shimFile.readAsStringSync();
+        expect(updatedShim, isNot(contains('/old/apk/libproot.so')));
+        expect(
+          updatedShim,
+          contains(p.join(newNativeDir.path, 'libproot.so')),
+        );
+        expect(
+          updatedShim,
+          contains(p.join(newNativeDir.path, 'libproot_loader.so')),
+        );
+      },
+    );
+  });
+}
+
+final class _FakeAuthProcess implements Process {
+  final StreamController<List<int>> _stdoutController =
+      StreamController<List<int>>();
+  final StreamController<List<int>> _stderrController =
+      StreamController<List<int>>();
+  final StreamController<List<int>> _stdinController =
+      StreamController<List<int>>();
+  final Completer<int> _exitCodeCompleter = Completer<int>();
+  final List<String> stdinLines = <String>[];
+  late final IOSink _stdinSink = IOSink(_stdinController.sink);
+  bool killed = false;
+
+  _FakeAuthProcess() {
+    _stdinController.stream
+        .transform(utf8.decoder)
+        .transform(const LineSplitter())
+        .listen(stdinLines.add);
+  }
+
+  void emitStdout(String text) {
+    if (!_stdoutController.isClosed) {
+      _stdoutController.add(utf8.encode(text));
+    }
+  }
+
+  void emitStderr(String text) {
+    if (!_stderrController.isClosed) {
+      _stderrController.add(utf8.encode(text));
+    }
+  }
+
+  void _closeStreams() {
+    if (!_stdoutController.isClosed) unawaited(_stdoutController.close());
+    if (!_stderrController.isClosed) unawaited(_stderrController.close());
+    if (!_stdinController.isClosed) {
+      unawaited(_stdinSink.close().catchError((_) {}));
+      unawaited(_stdinController.close());
+    }
+  }
+
+  void completeExit(int code) {
+    _closeStreams();
+    if (!_exitCodeCompleter.isCompleted) {
+      _exitCodeCompleter.complete(code);
+    }
+  }
+
+  @override
+  Future<int> get exitCode => _exitCodeCompleter.future;
+
+  @override
+  bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
+    killed = true;
+    _closeStreams();
+    return true;
+  }
+
+  @override
+  int get pid => 4242;
+
+  @override
+  Stream<List<int>> get stderr => _stderrController.stream;
+
+  @override
+  IOSink get stdin => _stdinSink;
+
+  @override
+  Stream<List<int>> get stdout => _stdoutController.stream;
 }
