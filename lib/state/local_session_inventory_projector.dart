@@ -4,6 +4,18 @@ import 'package:polyglot_core/polyglot_core.dart';
 
 import 'local_session_record.dart';
 
+/// Returns `true` when [session] should be counted in a node's
+/// `runningSessionCount` (matching `HubClientTransport` semantics).
+bool isSessionCountedAsRunning(HubRemoteSession session) =>
+    session.status == 'running' ||
+    session.status == 'connecting' ||
+    session.status == 'needsPermission' ||
+    session.status == 'needs_permission';
+
+/// Counts sessions in [sessions] that qualify for `runningSessionCount`.
+int countRunningHubSessions(Iterable<HubRemoteSession> sessions) =>
+    sessions.where(isSessionCountedAsRunning).length;
+
 /// Returns a copy of [session] with [updatedAt] replaced by the store's
 /// authoritative timestamp.
 HubRemoteSession withAuthoritativeUpdatedAt(
@@ -97,7 +109,7 @@ HubNodeInfo reconcileLocalNodeInventory(
     connectedAt: incoming.connectedAt ?? previous?.connectedAt,
     lastSeenAt: incoming.lastSeenAt ?? previous?.lastSeenAt,
     activeSessionCount: reconciled.length,
-    runningSessionCount: _countRunningSessions(reconciled),
+    runningSessionCount: countRunningHubSessions(reconciled),
     pendingApprovalCount: _totalPendingApprovals(
       reconciled,
       pendingApprovalsBySession,
@@ -271,7 +283,7 @@ HubNodeInfo? _projectSnapshot({
     return currentNode.copyWith(
       sessions: List<HubRemoteSession>.unmodifiable(sessions),
       activeSessionCount: sessions.length,
-      runningSessionCount: _countRunningSessions(sessions),
+      runningSessionCount: countRunningHubSessions(sessions),
       pendingApprovalCount: _totalPendingApprovals(
         sessions,
         pendingApprovalsBySession,
@@ -340,7 +352,7 @@ HubNodeInfo? _projectSnapshot({
   );
   sessions[idx] = updated;
 
-  final nextRunningCount = _countRunningSessions(sessions);
+  final nextRunningCount = countRunningHubSessions(sessions);
   final nextPendingCount = _totalPendingApprovals(
     sessions,
     pendingApprovalsBySession,
@@ -507,7 +519,7 @@ HubNodeInfo? _projectDelta({
   return currentNode.copyWith(
     sessions: List<HubRemoteSession>.unmodifiable(sessions),
     activeSessionCount: sessions.length,
-    runningSessionCount: _countRunningSessions(sessions),
+    runningSessionCount: countRunningHubSessions(sessions),
     pendingApprovalCount: _totalPendingApprovals(
       sessions,
       pendingApprovalsBySession,
@@ -618,16 +630,6 @@ bool _hasApprovalKind(
     (k) => isQuestion ? k == 'question' : k != 'question',
   );
 }
-
-int _countRunningSessions(List<HubRemoteSession> sessions) => sessions
-    .where(
-      (s) =>
-          s.status == 'running' ||
-          s.status == 'connecting' ||
-          s.status == 'needsPermission' ||
-          s.status == 'needs_permission',
-    )
-    .length;
 
 int _totalPendingApprovals(
   List<HubRemoteSession> sessions,

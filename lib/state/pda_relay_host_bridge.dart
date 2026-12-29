@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 
 import 'local_acpd_service.dart';
+import 'local_session_inventory_projector.dart';
 import 'pda_diagnostics_log.dart';
 import 'pda_mcp_server.dart';
 import 'pda_remote_media_cache.dart';
@@ -264,15 +265,7 @@ final class PdaRelayHostBridge {
   Map<String, Object?> buildHeartbeatPayload(String nodeId) {
     final sessions =
         getLocalAcpd()?.localNode?.sessions ?? const <HubRemoteSession>[];
-    final runningCount = sessions
-        .where(
-          (s) =>
-              s.status == 'running' ||
-              s.status == 'connecting' ||
-              s.status == 'needsPermission' ||
-              s.status == 'needs_permission',
-        )
-        .length;
+    final runningCount = countRunningHubSessions(sessions);
     return <String, Object?>{
       'nodeId': nodeId,
       'status': 'online',
