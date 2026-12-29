@@ -576,7 +576,11 @@ void main() {
           ],
         );
 
-        final reconciled = reconcileLocalNodeInventory(incoming, storeRecords);
+        final reconciled = reconcileLocalNodeInventory(
+          incoming,
+          storeRecords,
+          hasAgentsField: false,
+        );
         expect(
           reconciled.sessions.map((s) => s.id).toList(),
           <String>[newestId, targetId],
