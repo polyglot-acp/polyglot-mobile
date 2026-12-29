@@ -153,24 +153,13 @@ final class HomeSessionItem {
   );
 }
 
-/// Returns advertised providers on [node] ordered with installed providers
-/// first while preserving relative order.
-List<HubRemoteAgent> orderedHomeNodeAgents(HubNodeInfo node) {
+/// Returns only installed providers (`agent.installed == true`) on [node],
+/// preserving advertised order.
+List<HubRemoteAgent> installedHomeNodeAgents(HubNodeInfo node) {
   if (node.agents.isEmpty) return const <HubRemoteAgent>[];
-  final installed = <HubRemoteAgent>[];
-  final others = <HubRemoteAgent>[];
-  for (final agent in node.agents) {
-    if (agent.installed) {
-      installed.add(agent);
-    } else {
-      others.add(agent);
-    }
-  }
-  if (installed.isEmpty || others.isEmpty) return node.agents;
-  return List<HubRemoteAgent>.unmodifiable(<HubRemoteAgent>[
-    ...installed,
-    ...others,
-  ]);
+  return List<HubRemoteAgent>.unmodifiable(
+    node.agents.where((a) => a.installed),
+  );
 }
 
 /// Compact display label for [agent] (trimmed display name, falling back to
@@ -306,6 +295,7 @@ final class HomeOmnibarTarget {
       HubRemoteProject? project,
       String? selectedAgentId,
     }) {
+      final installedAgents = installedHomeNodeAgents(node);
       final agent = resolveHomeNodeAgent(
         node,
         selectedAgentId: selectedAgentId,
@@ -324,7 +314,7 @@ final class HomeOmnibarTarget {
         workspacePath: project?.rootPath,
         agentId: agent?.id,
         agentName: agent == null ? null : shortHomeAgentLabel(agent),
-        showAgentInPlaceholder: node.agents.length > 1,
+        showAgentInPlaceholder: installedAgents.length >= 2,
       );
     }
 

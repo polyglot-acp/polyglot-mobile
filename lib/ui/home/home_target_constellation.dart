@@ -18,8 +18,9 @@ import 'home_session_models.dart';
 ///
 /// Layout:
 /// - Compact online **Node selector** row (Phone / Desktop nodes).
-/// - Compact horizontal **Provider capsule** row when the selected node exposes
-///   multiple execution engines (omitted on single-provider nodes).
+/// - Compact horizontal **Provider capsule** row when the selected node has
+///   `>= 2` installed execution engines (omitted when 0 or 1 provider is
+///   installed).
 /// - Progressive **`2×2` Project fission grid** (`General` + projects for the
 ///   selected node + `MORE (+N)` / `LESS` progressive expansion when `> 4`
 ///   targets exist).
@@ -32,6 +33,7 @@ final class HomeTargetConstellation extends StatefulWidget {
     required this.onSelectTarget,
     required this.onClose,
     this.preferredAgentByNode = const <String, String>{},
+    this.onSelectProvider,
     this.onManageProjects,
   });
 
@@ -41,6 +43,7 @@ final class HomeTargetConstellation extends StatefulWidget {
   final ValueChanged<HomeOmnibarTarget> onSelectTarget;
   final VoidCallback onClose;
   final Map<String, String> preferredAgentByNode;
+  final void Function(String nodeId, String agentId)? onSelectProvider;
   final VoidCallback? onManageProjects;
 
   @override
@@ -207,7 +210,7 @@ final class _HomeTargetConstellationState
     final node = _selectedNode;
     if (node == null) return const SizedBox.shrink();
 
-    final agents = orderedHomeNodeAgents(node);
+    final installedAgents = installedHomeNodeAgents(node);
     final activeAgent = _resolveAgentForNode(node);
 
     final optionLabels = <String>[_kGeneralOption];
@@ -311,12 +314,12 @@ final class _HomeTargetConstellationState
                   ],
                 ],
               ),
-              if (agents.length > 1) ...[
+              if (installedAgents.length >= 2) ...[
                 const SizedBox(height: SkyIslandTokens.spaceXs),
                 _buildProviderCapsuleRow(
                   palette: palette,
                   node: node,
-                  agents: agents,
+                  agents: installedAgents,
                   activeAgentId: activeAgent?.id,
                 ),
               ],
@@ -407,7 +410,6 @@ final class _HomeTargetConstellationState
     required List<HubRemoteAgent> agents,
     required String? activeAgentId,
   }) {
-    final hasInstalled = agents.any((a) => a.installed);
     return SingleChildScrollView(
       key: ValueKey<String>('home-target-provider-row-${node.nodeId}'),
       scrollDirection: Axis.horizontal,
@@ -421,7 +423,7 @@ final class _HomeTargetConstellationState
               node: node,
               agent: agents[i],
               selected: agents[i].id == activeAgentId,
-              selectable: node.online && (agents[i].installed || !hasInstalled),
+              selectable: node.online,
             ),
           ],
         ],
@@ -454,6 +456,7 @@ final class _HomeTargetConstellationState
                 setState(() {
                   _localAgentByNode[node.nodeId] = agent.id;
                 });
+                widget.onSelectProvider?.call(node.nodeId, agent.id);
                 final preserveProject =
                     widget.currentTarget != null &&
                     widget.currentTarget!.nodeId == node.nodeId;
@@ -473,7 +476,8 @@ final class _HomeTargetConstellationState
                         : null,
                     agentId: agent.id,
                     agentName: label,
-                    showAgentInPlaceholder: node.agents.length > 1,
+                    showAgentInPlaceholder:
+                        installedHomeNodeAgents(node).length >= 2,
                   ),
                 );
               },
@@ -614,7 +618,17 @@ final class _HomeTargetConstellationState
             return;
           }
           unawaited(HapticFeedback.mediumImpact());
-          final activeAgent = _resolveAgentForNode(node);
+          final installedAgents = installedHomeNodeAgents(node);
+          final explicitAgentId = _localAgentByNode[node.nodeId];
+          HubRemoteAgent? explicitAgent;
+          if (explicitAgentId != null) {
+            for (final candidate in installedAgents) {
+              if (candidate.id == explicitAgentId) {
+                explicitAgent = candidate;
+                break;
+              }
+            }
+          }
           widget.onSelectTarget(
             HomeOmnibarTarget(
               nodeId: node.nodeId,
@@ -627,11 +641,11 @@ final class _HomeTargetConstellationState
                         ? project.displayName.trim()
                         : project.rootPath),
               workspacePath: project?.rootPath,
-              agentId: activeAgent?.id,
-              agentName: activeAgent == null
+              agentId: explicitAgent?.id,
+              agentName: explicitAgent == null
                   ? null
-                  : shortHomeAgentLabel(activeAgent),
-              showAgentInPlaceholder: node.agents.length > 1,
+                  : shortHomeAgentLabel(explicitAgent),
+              showAgentInPlaceholder: installedAgents.length >= 2,
             ),
           );
           widget.onClose();

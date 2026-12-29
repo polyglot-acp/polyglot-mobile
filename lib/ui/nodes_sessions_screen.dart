@@ -727,6 +727,7 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen>
                         _targetConstellationOpenNotifier.value = open;
                       },
                       onSelectTarget: _handleSelectTarget,
+                      onSelectProvider: _handleSelectProvider,
                       onManageProjects: () {
                         _workspaceStage?.closeDeck();
                         _settingsOpenNotifier.value = false;
@@ -875,7 +876,6 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen>
                     if (!open) return const SizedBox.shrink();
                     return HomeProjectsOverlay(
                       controller: _controller,
-                      currentTarget: activeTarget,
                       onClose: () => _projectsOpenNotifier.value = false,
                       onSelectTarget: _handleSelectTarget,
                     );

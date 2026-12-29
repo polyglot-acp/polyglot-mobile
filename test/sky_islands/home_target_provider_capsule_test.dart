@@ -574,28 +574,32 @@ void main() {
             lessThanOrEqualTo(kNarrowPhoneViewport.height),
           );
 
-          // Tapping an uninstalled provider pill is ignored (keeps installed default).
-          await tester.scrollUntilVisible(
+          // Uninstalled providers (e.g. gemini-cli) are filtered out completely
+          // instead of rendering grey disabled pills.
+          expect(
             find.byKey(
               const ValueKey<String>(
                 'home-target-provider-$kLocalPhoneNodeId-gemini-cli',
               ),
             ),
-            120.0,
-            scrollable: find.descendant(
-              of: providerRowFinder,
-              matching: find.byType(Scrollable),
-            ),
+            findsNothing,
           );
-          await tester.pumpAndSettle();
-          await tester.tap(
+          expect(
             find.byKey(
               const ValueKey<String>(
-                'home-target-provider-$kLocalPhoneNodeId-gemini-cli',
+                'home-target-provider-$kLocalPhoneNodeId-agy',
               ),
             ),
+            findsOneWidget,
           );
-          await tester.pumpAndSettle();
+          expect(
+            find.byKey(
+              const ValueKey<String>(
+                'home-target-provider-$kLocalPhoneNodeId-claude',
+              ),
+            ),
+            findsOneWidget,
+          );
           expect(
             rig.controller.preferredAgentForNode(kLocalPhoneNodeId),
             isNull,
@@ -606,5 +610,229 @@ void main() {
         },
       );
     }
+
+    testWidgets(
+      'project selection during fallback preserves saved provider preference and restores it once reinstalled',
+      (tester) async {
+        useNarrowPhoneViewport(tester);
+        const projects = <HubRemoteProject>[
+          HubRemoteProject(id: 'p-alpha', rootPath: '/w/alpha', displayName: 'Alpha'),
+          HubRemoteProject(id: 'p-beta', rootPath: '/w/beta', displayName: 'Beta'),
+        ];
+        final rig = await _createHomeRig(
+          initialPreferredAgentByNode: const <String, String>{
+            kLocalPhoneNodeId: 'claude',
+          },
+          localAgents: const <HubRemoteAgent>[
+            HubRemoteAgent(id: 'agy', name: 'AGY', installed: true),
+            HubRemoteAgent(id: 'claude', name: 'Claude', installed: false),
+          ],
+          localProjects: projects,
+        );
+        addTearDown(() => _disposeRig(rig));
+
+        await tester.pumpWidget(_wrapHomeApp(controller: rig.controller));
+        await tester.pumpAndSettle();
+
+        final omnibarFinder = find.byKey(
+          const ValueKey<String>('home-omnibar-island'),
+        );
+        final textFieldFinder = find.byKey(
+          const ValueKey<String>('home-omnibar-text-field'),
+        );
+
+        // Only 1 installed agent -> falls back to AGY, no agent label bloat.
+        expect(
+          tester.widget<TextField>(textFieldFinder).decoration?.hintText,
+          'Phone · Ask…',
+        );
+
+        // Pick Alpha from Target Constellation -> must NOT overwrite saved 'claude'.
+        await tester.drag(omnibarFinder, const Offset(0, -95));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(
+            const ValueKey<String>(
+              'home-target-project-$kLocalPhoneNodeId-p-alpha',
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(rig.controller.preferredAgentForNode(kLocalPhoneNodeId), 'claude');
+        expect(
+          rig.settingsStore.current.preferredAgentForNode(kLocalPhoneNodeId),
+          'claude',
+        );
+
+        // Also pick Beta from HomeProjectsOverlay -> still must NOT overwrite saved 'claude'.
+        await tester.drag(omnibarFinder, const Offset(0, -95));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('home-target-manage-projects-btn')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Beta'));
+        await tester.pumpAndSettle();
+        expect(rig.controller.preferredAgentForNode(kLocalPhoneNodeId), 'claude');
+        expect(
+          rig.settingsStore.current.preferredAgentForNode(kLocalPhoneNodeId),
+          'claude',
+        );
+
+        // Once Claude becomes installed again, live target AND HomeOmnibarTarget.resolve
+        // both restore Claude automatically while keeping project Beta.
+        const reinstalledNode = HubNodeInfo(
+          nodeId: kLocalPhoneNodeId,
+          name: kLocalPhoneNodeName,
+          kind: 'local',
+          platform: 'android',
+          arch: 'aarch64',
+          online: true,
+          agents: <HubRemoteAgent>[
+            HubRemoteAgent(id: 'agy', name: 'AGY', installed: true),
+            HubRemoteAgent(id: 'claude', name: 'Claude', installed: true),
+          ],
+          projects: projects,
+        );
+        rig.controller.setNodesForTesting(const <HubNodeInfo>[reinstalledNode]);
+        await tester.pumpAndSettle();
+
+        expect(
+          tester.widget<TextField>(textFieldFinder).decoration?.hintText,
+          'Phone · Beta · Claude',
+        );
+        final resolved = HomeOmnibarTarget.resolve(
+          nodes: const <HubNodeInfo>[reinstalledNode],
+          preferredAgentByNode: rig.controller.settings.preferredAgentByNode,
+        );
+        expect(resolved!.agentId, 'claude');
+        expect(resolved.showAgentInPlaceholder, isTrue);
+      },
+    );
+
+    testWidgets(
+      'selecting a project when user has no saved preference keeps preferredAgentForNode null',
+      (tester) async {
+        useNarrowPhoneViewport(tester);
+        final rig = await _createHomeRig(
+          localAgents: const <HubRemoteAgent>[
+            HubRemoteAgent(id: 'agy', name: 'AGY', installed: true),
+            HubRemoteAgent(id: 'claude', name: 'Claude', installed: true),
+          ],
+          localProjects: const <HubRemoteProject>[
+            HubRemoteProject(id: 'p-alpha', rootPath: '/w/alpha', displayName: 'Alpha'),
+            HubRemoteProject(id: 'p-beta', rootPath: '/w/beta', displayName: 'Beta'),
+          ],
+        );
+        addTearDown(() => _disposeRig(rig));
+
+        await tester.pumpWidget(_wrapHomeApp(controller: rig.controller));
+        await tester.pumpAndSettle();
+
+        final omnibarFinder = find.byKey(
+          const ValueKey<String>('home-omnibar-island'),
+        );
+
+        // Pick Alpha in Target Constellation without tapping any Provider pill.
+        await tester.drag(omnibarFinder, const Offset(0, -95));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(
+            const ValueKey<String>(
+              'home-target-project-$kLocalPhoneNodeId-p-alpha',
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(rig.controller.preferredAgentForNode(kLocalPhoneNodeId), isNull);
+        expect(
+          rig.settingsStore.current.preferredAgentForNode(kLocalPhoneNodeId),
+          isNull,
+        );
+
+        // Pick Beta in HomeProjectsOverlay without tapping any Provider pill.
+        await tester.drag(omnibarFinder, const Offset(0, -95));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('home-target-manage-projects-btn')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Beta'));
+        await tester.pumpAndSettle();
+        expect(rig.controller.preferredAgentForNode(kLocalPhoneNodeId), isNull);
+        expect(
+          rig.settingsStore.current.preferredAgentForNode(kLocalPhoneNodeId),
+          isNull,
+        );
+      },
+    );
+
+    testWidgets(
+      'single installed provider plus multiple uninstalled catalog entries omits Provider capsule row and hides agent in placeholder',
+      (tester) async {
+        useNarrowPhoneViewport(tester);
+        const mixedCatalogNode = HubNodeInfo(
+          nodeId: kLocalPhoneNodeId,
+          name: kLocalPhoneNodeName,
+          kind: 'local',
+          platform: 'android',
+          arch: 'aarch64',
+          online: true,
+          agents: <HubRemoteAgent>[
+            HubRemoteAgent(id: 'agy', name: 'AGY', installed: true),
+            HubRemoteAgent(id: 'claude', name: 'Claude', installed: false),
+            HubRemoteAgent(id: 'codex', name: 'Codex', installed: false),
+            HubRemoteAgent(id: 'gemini-cli', name: 'Gemini CLI', installed: false),
+          ],
+          projects: <HubRemoteProject>[
+            HubRemoteProject(id: 'p-alpha', rootPath: '/w/alpha', displayName: 'Alpha'),
+          ],
+        );
+
+        final resolved = HomeOmnibarTarget.resolve(
+          nodes: const <HubNodeInfo>[mixedCatalogNode],
+        );
+        expect(resolved, isNotNull);
+        expect(resolved!.agentId, 'agy');
+        expect(resolved.showAgentInPlaceholder, isFalse);
+        expect(resolved.placeholderText, 'Phone · Ask…');
+
+        final rig = await _createHomeRig(
+          localAgents: mixedCatalogNode.agents,
+          localProjects: mixedCatalogNode.projects,
+        );
+        addTearDown(() => _disposeRig(rig));
+
+        await tester.pumpWidget(_wrapHomeApp(controller: rig.controller));
+        await tester.pumpAndSettle();
+
+        final omnibarFinder = find.byKey(
+          const ValueKey<String>('home-omnibar-island'),
+        );
+        final textFieldFinder = find.byKey(
+          const ValueKey<String>('home-omnibar-text-field'),
+        );
+        expect(
+          tester.widget<TextField>(textFieldFinder).decoration?.hintText,
+          'Phone · Ask…',
+        );
+
+        await tester.drag(omnibarFinder, const Offset(0, -95));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('home-target-constellation')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(
+            const ValueKey<String>(
+              'home-target-provider-row-$kLocalPhoneNodeId',
+            ),
+          ),
+          findsNothing,
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 }
