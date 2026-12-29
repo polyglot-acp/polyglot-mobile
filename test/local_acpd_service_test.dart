@@ -848,7 +848,7 @@ void main() {
             });
           },
           testEngineEvents: events.stream,
-          authTimeout: const Duration(milliseconds: 40),
+          authTimeout: const Duration(milliseconds: 120),
           processStarter: (exe, args, {workingDirectory, environment}) async {
             final proc = _FakeAuthProcess();
             procs.add(proc);
@@ -883,7 +883,13 @@ void main() {
           ),
         );
 
-        // 2. Starting a new auth replaces & kills the prior in-flight process, and cancel kills the active one.
+        final previousGrace = LocalAcpdAuth.prootSigkillGrace;
+        LocalAcpdAuth.prootSigkillGrace = const Duration(milliseconds: 25);
+        addTearDown(() => LocalAcpdAuth.prootSigkillGrace = previousGrace);
+
+        // 2. Starting a new auth replaces & kills the prior in-flight PRoot process
+        // with SIGQUIT, and cancel kills the active one with SIGQUIT (+ SIGKILL
+        // fallback if PRoot ignores SIGQUIT).
         final firstAuth = service.authenticateProvider(
           providerId: 'claude',
           methodId: 'claude-login',
@@ -897,16 +903,23 @@ void main() {
         );
         await flushEventQueue();
         expect(firstProc.killed, isTrue);
-        firstProc.completeExit(-15);
+        expect(firstProc.killSignals, contains(ProcessSignal.sigquit));
+        firstProc.completeExit(-3);
         await expectLater(firstAuth, throwsA(isA<HubRelayException>()));
 
         final secondProc = procs.last;
         await service.cancelProviderAuth('claude');
-        expect(secondProc.killed, isTrue);
-        secondProc.completeExit(-15);
+        expect(secondProc.killSignals, <ProcessSignal>[ProcessSignal.sigquit]);
+        // Simulate PRoot ignoring SIGQUIT -> fallback SIGKILL must fire after grace.
+        await Future<void>.delayed(const Duration(milliseconds: 45));
+        expect(
+          secondProc.killSignals,
+          <ProcessSignal>[ProcessSignal.sigquit, ProcessSignal.sigkill],
+        );
+        secondProc.completeExit(-9);
         await expectLater(secondAuth, throwsA(isA<HubRelayException>()));
 
-        // 3. Timeout kills the hanging process and throws auth_timeout.
+        // 3. Timeout kills the hanging PRoot process with SIGQUIT and throws auth_timeout.
         final timeoutFuture = service.authenticateProvider(
           providerId: 'claude',
           methodId: 'claude-login',
@@ -921,7 +934,88 @@ void main() {
             ),
           ),
         );
-        expect(procs.last.killed, isTrue);
+        expect(procs.last.killSignals, contains(ProcessSignal.sigquit));
+        procs.last.completeExit(-3);
+      },
+    );
+
+    test(
+      'rapid concurrent claude sign-in cancels stale process via generation guard without orphaning',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync('polyglot_claude_race_');
+        addTearDown(() => tmp.deleteSync(recursive: true));
+
+        final events = StreamController<Map<String, Object?>>.broadcast();
+        addTearDown(events.close);
+
+        final starterCompleters = <Completer<_FakeAuthProcess>>[
+          Completer<_FakeAuthProcess>(),
+          Completer<_FakeAuthProcess>(),
+        ];
+        var startIndex = 0;
+
+        final service = LocalAcpdService(
+          supportDirProvider: () async => tmp,
+          nativeLibDirProvider: () async => '',
+          testEnvelopeSender: (env) {
+            events.add(<String, Object?>{
+              'version': 1,
+              'id': 'ack_${env.id}',
+              'type': HubMessageType.ack,
+              'timestamp': DateTime.now().toUtc().toIso8601String(),
+              'nodeId': kLocalPhoneNodeId,
+              'correlationId': env.id,
+              'payload': const <String, Object?>{'ok': true},
+            });
+          },
+          testEngineEvents: events.stream,
+          processStarter: (exe, args, {workingDirectory, environment}) =>
+              starterCompleters[startIndex++].future,
+        );
+        addTearDown(service.dispose);
+        await service.init();
+
+        File(p.join(service.runtimeDir, 'bin', 'claude'))
+          ..createSync(recursive: true)
+          ..writeAsStringSync('#!/system/bin/sh\n');
+
+        // Trigger two overlapping sign-in clicks before Process.start resolves.
+        final firstAuth = service.authenticateProvider(
+          providerId: 'claude',
+          methodId: 'claude-login',
+        );
+        final secondAuth = service.authenticateProvider(
+          providerId: 'claude',
+          methodId: 'claude-login',
+        );
+        await flushEventQueue();
+        expect(startIndex, 2);
+
+        // Stale first process resolves after the second request bumped generation.
+        final staleProc = _FakeAuthProcess();
+        final freshProc = _FakeAuthProcess();
+        starterCompleters[0].complete(staleProc);
+        starterCompleters[1].complete(freshProc);
+
+        await expectLater(
+          firstAuth,
+          throwsA(
+            isA<HubRelayException>().having(
+              (e) => e.code,
+              'code',
+              'auth_cancelled',
+            ),
+          ),
+        );
+        expect(staleProc.killSignals, contains(ProcessSignal.sigquit));
+        staleProc.completeExit(-3);
+
+        // Newer attempt remains active and completes cleanly.
+        expect(freshProc.killed, isFalse);
+        freshProc.completeExit(0);
+        final res = await secondAuth;
+        expect(res['ok'], isTrue);
+        expect(res['method'], 'claude_cli_login');
       },
     );
 
@@ -998,6 +1092,7 @@ final class _FakeAuthProcess implements Process {
       StreamController<List<int>>();
   final Completer<int> _exitCodeCompleter = Completer<int>();
   final List<String> stdinLines = <String>[];
+  final List<ProcessSignal> killSignals = <ProcessSignal>[];
   late final IOSink _stdinSink = IOSink(_stdinController.sink);
   bool killed = false;
 
@@ -1042,7 +1137,10 @@ final class _FakeAuthProcess implements Process {
   @override
   bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
     killed = true;
-    _closeStreams();
+    killSignals.add(signal);
+    if (signal == ProcessSignal.sigkill) {
+      _closeStreams();
+    }
     return true;
   }
 

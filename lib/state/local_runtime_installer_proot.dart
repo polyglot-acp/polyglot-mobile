@@ -335,7 +335,7 @@ Future<List<String>> validateTarGzArchiveSafety(String archivePath) async {
         } else if (typeFlag == 0x4B) {
           nextLongLink = _trimTrailingNulls(utf8.decode(data, allowMalformed: true));
         } else {
-          nextPax = _parsePaxRecords(utf8.decode(data, allowMalformed: true));
+          nextPax = parsePaxRecords(data);
         }
         continue;
       }
@@ -525,21 +525,45 @@ String _trimTrailingNulls(String value) {
   return value.substring(0, end);
 }
 
-Map<String, String> _parsePaxRecords(String content) {
+/// Parses POSIX PAX extended header records by UTF-8 byte length so multi-byte
+/// non-ASCII filenames never misalign subsequent record offsets.
+@visibleForTesting
+Map<String, String> parsePaxRecords(List<int> data) {
+  final bytes = data is Uint8List ? data : Uint8List.fromList(data);
   final out = <String, String>{};
   var idx = 0;
-  while (idx < content.length) {
-    final space = content.indexOf(' ', idx);
-    if (space < 0) break;
-    final len = int.tryParse(content.substring(idx, space));
-    if (len == null || len <= 0 || idx + len > content.length) break;
-    final record = content.substring(space + 1, idx + len);
-    final trimmed = record.endsWith('\n')
-        ? record.substring(0, record.length - 1)
-        : record;
-    final eq = trimmed.indexOf('=');
-    if (eq > 0) {
-      out[trimmed.substring(0, eq)] = trimmed.substring(eq + 1);
+  while (idx < bytes.length) {
+    var space = idx;
+    while (space < bytes.length && bytes[space] != 0x20) {
+      space++;
+    }
+    if (space >= bytes.length) break;
+    final lenStr = ascii.decode(
+      bytes.sublist(idx, space),
+      allowInvalid: true,
+    );
+    final len = int.tryParse(lenStr);
+    if (len == null || len <= (space - idx + 1) || idx + len > bytes.length) {
+      break;
+    }
+    var end = idx + len;
+    if (end > space + 1 && bytes[end - 1] == 0x0A) {
+      end--;
+    }
+    var eq = space + 1;
+    while (eq < end && bytes[eq] != 0x3D) {
+      eq++;
+    }
+    if (eq > space + 1 && eq < end) {
+      final key = utf8.decode(
+        bytes.sublist(space + 1, eq),
+        allowMalformed: true,
+      );
+      final value = utf8.decode(
+        bytes.sublist(eq + 1, end),
+        allowMalformed: true,
+      );
+      out[key] = value;
     }
     idx += len;
   }

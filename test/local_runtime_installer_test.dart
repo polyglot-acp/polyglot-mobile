@@ -1252,5 +1252,100 @@ void main() {
         expect(savedClaude.env.containsKey('ANTHROPIC_API_KEY'), isFalse);
       },
     );
+
+    test(
+      'parses PAX extended headers by UTF-8 byte length so multi-byte filenames keep subsequent records aligned',
+      () async {
+        List<int> buildPaxRecord(String key, String value) {
+          final bodyBytes = utf8.encode(' $key=$value\n');
+          var totalLen = bodyBytes.length + 1;
+          while (true) {
+            final lenDigits = totalLen.toString().length;
+            final candidate = lenDigits + bodyBytes.length;
+            if (candidate == totalLen) break;
+            totalLen = candidate;
+          }
+          return <int>[...ascii.encode('$totalLen'), ...bodyBytes];
+        }
+
+        // Direct unit check on parsePaxRecords with 3-byte CJK + 4-byte emoji.
+        const utf8Path = '资料/中文目录/🧪/claude';
+        final paxPayload = <int>[
+          ...buildPaxRecord('path', utf8Path),
+          ...buildPaxRecord('linkpath', '../safe/target'),
+          ...buildPaxRecord('size', '42'),
+        ];
+        final parsed = parsePaxRecords(paxPayload);
+        expect(parsed['path'], utf8Path);
+        expect(parsed['linkpath'], '../safe/target');
+        expect(parsed['size'], '42');
+
+        final tmp = Directory.systemTemp.createTempSync('polyglot_pax_utf8_');
+        addTearDown(() => tmp.deleteSync(recursive: true));
+
+        // Safe archive: PAX header with multi-byte UTF-8 filename + subsequent record.
+        final safeArchive = p.join(tmp.path, 'pax_utf8_safe.tar.gz');
+        File(safeArchive).writeAsBytesSync(
+          buildSyntheticTarGz(<({
+            String name,
+            List<int> data,
+            String typeFlag,
+            String linkName,
+          })>[
+            (
+              name: 'PaxHeaders/claude',
+              data: <int>[
+                ...buildPaxRecord('path', '中文/目录/claude-agent-acp'),
+                ...buildPaxRecord('size', '4'),
+              ],
+              typeFlag: 'x',
+              linkName: '',
+            ),
+            (
+              name: 'placeholder',
+              data: const <int>[0x7f, 0x45, 0x4c, 0x46],
+              typeFlag: '0',
+              linkName: '',
+            ),
+          ]),
+          flush: true,
+        );
+        final validated = await validateTarGzArchiveSafety(safeArchive);
+        expect(validated, contains('中文/目录/claude-agent-acp'));
+
+        // Malicious archive: escaping linkpath right after a multi-byte UTF-8 path
+        // must still be decoded cleanly and rejected instead of skipped due to offset drift.
+        final evilArchive = p.join(tmp.path, 'pax_utf8_evil.tar.gz');
+        File(evilArchive).writeAsBytesSync(
+          buildSyntheticTarGz(<({
+            String name,
+            List<int> data,
+            String typeFlag,
+            String linkName,
+          })>[
+            (
+              name: 'PaxHeaders/link',
+              data: <int>[
+                ...buildPaxRecord('path', '中文/目录/claude'),
+                ...buildPaxRecord('linkpath', '../../../etc/passwd'),
+              ],
+              typeFlag: 'x',
+              linkName: '',
+            ),
+            (
+              name: 'placeholder_link',
+              data: const <int>[],
+              typeFlag: '2',
+              linkName: 'safe',
+            ),
+          ]),
+          flush: true,
+        );
+        await expectLater(
+          validateTarGzArchiveSafety(evilArchive),
+          throwsA(isA<FormatException>()),
+        );
+      },
+    );
   });
 }
