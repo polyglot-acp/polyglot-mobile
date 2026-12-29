@@ -81,6 +81,7 @@ final class HomeOmnibar extends StatefulWidget {
     this.stagedVoiceClip,
     this.onToggleStagedVoicePlay,
     this.onRemoveStagedVoiceClip,
+    this.preferredAgentByNode = const <String, String>{},
     this.activeWorld = HomeWorld.sessions,
     this.availableTags = const <TagEntry>[],
     this.tagAliases = const <TagAlias>[],
@@ -128,6 +129,7 @@ final class HomeOmnibar extends StatefulWidget {
   final PdaStagedVoiceClip? stagedVoiceClip;
   final VoidCallback? onToggleStagedVoicePlay;
   final VoidCallback? onRemoveStagedVoiceClip;
+  final Map<String, String> preferredAgentByNode;
   final HomeWorld activeWorld;
   final List<TagEntry> availableTags;
   final List<TagAlias> tagAliases;
@@ -467,6 +469,7 @@ final class HomeOmnibarState extends State<HomeOmnibar>
                         HomeTargetConstellation(
                           nodes: widget.nodes,
                           currentTarget: widget.target,
+                          preferredAgentByNode: widget.preferredAgentByNode,
                           accentColor: modeAccent,
                           onSelectTarget: widget.onSelectTarget,
                           onClose: () =>

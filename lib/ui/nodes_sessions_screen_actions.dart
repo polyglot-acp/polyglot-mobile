@@ -20,7 +20,31 @@ extension _NodesSessionsScreenActions on _NodesSessionsScreenState {
         nodes: nodes,
         selected: _selectedTarget,
         preferredNodeFilter: _selectedDeviceFilter,
+        preferredAgentByNode: _controller.settings.preferredAgentByNode,
       );
+
+  void _handleSelectTarget(HomeOmnibarTarget target) {
+    final previous = _selectedTarget;
+    var next = target;
+    if ((next.agentId == null || next.agentId!.trim().isEmpty) &&
+        previous != null &&
+        previous.nodeId == next.nodeId &&
+        previous.agentId != null &&
+        previous.agentId!.trim().isNotEmpty) {
+      next = next.copyWith(
+        agentId: previous.agentId,
+        agentName: previous.agentName,
+        showAgentInPlaceholder: previous.showAgentInPlaceholder,
+      );
+    }
+    _updateState(() => _selectedTarget = next);
+    final cleanAgentId = next.agentId?.trim();
+    if (cleanAgentId != null && cleanAgentId.isNotEmpty) {
+      unawaited(
+        _controller.setPreferredAgentForNode(next.nodeId, cleanAgentId),
+      );
+    }
+  }
 
   void _openSession(
     BuildContext context,
@@ -233,9 +257,18 @@ extension _NodesSessionsScreenActions on _NodesSessionsScreenState {
     _updateState(() => _sending = true);
     try {
       final agents = _controller.agentsForNode(target.nodeId);
+      final preferredAgent = _controller.preferredAgentForNode(target.nodeId);
+      final effectivePreferred =
+          preferredAgent != null && agents.any((a) => a.id == preferredAgent)
+          ? preferredAgent
+          : null;
+      final resolvedAgentId =
+          target.agentId ??
+          effectivePreferred ??
+          (agents.isNotEmpty ? agents.first.id : null);
       final created = await _controller.createRemoteSession(
         nodeId: target.nodeId,
-        agentId: agents.isNotEmpty ? agents.first.id : null,
+        agentId: resolvedAgentId,
         projectId: target.projectId,
         workspacePath: target.workspacePath,
       );

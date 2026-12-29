@@ -25,11 +25,13 @@ final class HomeProjectsOverlay extends StatefulWidget {
     super.key,
     required this.controller,
     required this.onClose,
+    this.currentTarget,
     this.onSelectTarget,
   });
 
   final PdaController controller;
   final VoidCallback onClose;
+  final HomeOmnibarTarget? currentTarget;
   final ValueChanged<HomeOmnibarTarget>? onSelectTarget;
 
   @override
@@ -583,6 +585,15 @@ final class _HomeProjectsOverlayState extends State<HomeProjectsOverlay> {
               onTap: widget.onSelectTarget == null || !node.online
                   ? null
                   : () {
+                      final activeAgent = resolveHomeNodeAgent(
+                        node,
+                        selectedAgentId:
+                            widget.currentTarget?.nodeId == node.nodeId
+                            ? widget.currentTarget?.agentId
+                            : null,
+                        preferredAgentId: widget.controller
+                            .preferredAgentForNode(node.nodeId),
+                      );
                       widget.onSelectTarget!(
                         HomeOmnibarTarget(
                           nodeId: node.nodeId,
@@ -591,6 +602,11 @@ final class _HomeProjectsOverlayState extends State<HomeProjectsOverlay> {
                           projectId: project.id,
                           projectName: title,
                           workspacePath: project.rootPath,
+                          agentId: activeAgent?.id,
+                          agentName: activeAgent == null
+                              ? null
+                              : shortHomeAgentLabel(activeAgent),
+                          showAgentInPlaceholder: node.agents.length > 1,
                         ),
                       );
                       widget.onClose();

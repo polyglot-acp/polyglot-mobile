@@ -153,8 +153,67 @@ final class HomeSessionItem {
   );
 }
 
-/// Anchored `(Node · Project)` or `General` creation target for the Home
-/// Omnibar island.
+/// Returns advertised providers on [node] ordered with installed providers
+/// first while preserving relative order.
+List<HubRemoteAgent> orderedHomeNodeAgents(HubNodeInfo node) {
+  if (node.agents.isEmpty) return const <HubRemoteAgent>[];
+  final installed = <HubRemoteAgent>[];
+  final others = <HubRemoteAgent>[];
+  for (final agent in node.agents) {
+    if (agent.installed) {
+      installed.add(agent);
+    } else {
+      others.add(agent);
+    }
+  }
+  if (installed.isEmpty || others.isEmpty) return node.agents;
+  return List<HubRemoteAgent>.unmodifiable(<HubRemoteAgent>[
+    ...installed,
+    ...others,
+  ]);
+}
+
+/// Compact display label for [agent] (trimmed display name, falling back to
+/// its canonical engine ID).
+String shortHomeAgentLabel(HubRemoteAgent agent) {
+  final name = agent.name.trim();
+  return name.isNotEmpty ? name : agent.id.trim();
+}
+
+/// Resolves the effective execution provider on [node] in precedence order:
+/// [selectedAgentId] -> [preferredAgentId] -> first installed agent -> first
+/// advertised agent.
+///
+/// When at least one agent on [node] is installed, uninstalled agents are
+/// skipped so stale persisted defaults gracefully fall back to an available
+/// installed provider.
+HubRemoteAgent? resolveHomeNodeAgent(
+  HubNodeInfo node, {
+  String? selectedAgentId,
+  String? preferredAgentId,
+}) {
+  if (node.agents.isEmpty) return null;
+  final installed = node.agents
+      .where((a) => a.installed)
+      .toList(growable: false);
+  final pool = installed.isNotEmpty ? installed : node.agents;
+
+  HubRemoteAgent? findById(String? rawId) {
+    final clean = rawId?.trim();
+    if (clean == null || clean.isEmpty) return null;
+    for (final agent in pool) {
+      if (agent.id == clean) return agent;
+    }
+    return null;
+  }
+
+  return findById(selectedAgentId) ??
+      findById(preferredAgentId) ??
+      pool.first;
+}
+
+/// Anchored `(Node · Project)` or `General` creation target (plus execution
+/// engine) for the Home Omnibar island.
 final class HomeOmnibarTarget {
   const HomeOmnibarTarget({
     required this.nodeId,
@@ -163,6 +222,9 @@ final class HomeOmnibarTarget {
     this.projectId,
     this.projectName,
     this.workspacePath,
+    this.agentId,
+    this.agentName,
+    this.showAgentInPlaceholder = true,
   });
 
   final String nodeId;
@@ -171,16 +233,56 @@ final class HomeOmnibarTarget {
   final String? projectId;
   final String? projectName;
   final String? workspacePath;
+  final String? agentId;
+  final String? agentName;
+  final bool showAgentInPlaceholder;
 
   bool get isGeneral =>
       (projectId == null || projectId!.trim().isEmpty) &&
       (workspacePath == null || workspacePath!.trim().isEmpty);
 
+  HomeOmnibarTarget copyWith({
+    String? nodeId,
+    String? nodeName,
+    bool? isLocal,
+    String? projectId,
+    String? projectName,
+    String? workspacePath,
+    String? agentId,
+    String? agentName,
+    bool? showAgentInPlaceholder,
+  }) => HomeOmnibarTarget(
+    nodeId: nodeId ?? this.nodeId,
+    nodeName: nodeName ?? this.nodeName,
+    isLocal: isLocal ?? this.isLocal,
+    projectId: projectId ?? this.projectId,
+    projectName: projectName ?? this.projectName,
+    workspacePath: workspacePath ?? this.workspacePath,
+    agentId: agentId ?? this.agentId,
+    agentName: agentName ?? this.agentName,
+    showAgentInPlaceholder:
+        showAgentInPlaceholder ?? this.showAgentInPlaceholder,
+  );
+
   /// Subtle placeholder rendered inside the Home Omnibar when idle.
+  ///
+  /// Compactly surfaces [agentName] when [showAgentInPlaceholder] is `true`
+  /// without bloating narrow `360px` viewports:
+  /// - General target: `Phone · Claude · Ask…`
+  /// - Project target: `Phone · Project · Claude`
   String get placeholderText {
     final proj = projectName?.trim();
-    if (proj != null && proj.isNotEmpty) {
+    final hasProject = proj != null && proj.isNotEmpty;
+    final rawAgent = showAgentInPlaceholder ? agentName?.trim() : null;
+    final hasAgent = rawAgent != null && rawAgent.isNotEmpty;
+    if (hasProject && hasAgent) {
+      return '$nodeName · $proj · $rawAgent';
+    }
+    if (hasProject) {
       return '$nodeName · $proj · Ask…';
+    }
+    if (hasAgent) {
+      return '$nodeName · $rawAgent · Ask…';
     }
     return '$nodeName · Ask…';
   }
@@ -189,34 +291,59 @@ final class HomeOmnibarTarget {
   /// when still available and online, then [preferredNodeFilter], then the
   /// local on-device node (if agents are configured), then the first online
   /// node with agents, then the first online node.
+  ///
+  /// Resolves the execution provider on the chosen node via
+  /// [resolveHomeNodeAgent] (`selected.agentId` -> `preferredAgentByNode[nodeId]`
+  /// -> first installed agent -> first advertised agent).
   static HomeOmnibarTarget? resolve({
     required List<HubNodeInfo> nodes,
     HomeOmnibarTarget? selected,
     String preferredNodeFilter = kHomeDeviceFilterAll,
+    Map<String, String> preferredAgentByNode = const <String, String>{},
   }) {
+    HomeOmnibarTarget buildTarget(
+      HubNodeInfo node, {
+      HubRemoteProject? project,
+      String? selectedAgentId,
+    }) {
+      final agent = resolveHomeNodeAgent(
+        node,
+        selectedAgentId: selectedAgentId,
+        preferredAgentId: preferredAgentByNode[node.nodeId],
+      );
+      return HomeOmnibarTarget(
+        nodeId: node.nodeId,
+        nodeName: shortHomeNodeLabel(node),
+        isLocal: isHomeLocalNode(node),
+        projectId: project?.id,
+        projectName: project == null
+            ? null
+            : (project.displayName.trim().isNotEmpty
+                  ? project.displayName.trim()
+                  : project.rootPath),
+        workspacePath: project?.rootPath,
+        agentId: agent?.id,
+        agentName: agent == null ? null : shortHomeAgentLabel(agent),
+        showAgentInPlaceholder: node.agents.length > 1,
+      );
+    }
+
     if (selected != null) {
       for (final node in nodes) {
         if (node.nodeId == selected.nodeId && node.online) {
+          HubRemoteProject? matchedProject;
           if (selected.projectId != null && selected.projectId!.isNotEmpty) {
             for (final project in node.projects) {
               if (project.id == selected.projectId) {
-                return HomeOmnibarTarget(
-                  nodeId: node.nodeId,
-                  nodeName: shortHomeNodeLabel(node),
-                  isLocal: isHomeLocalNode(node),
-                  projectId: project.id,
-                  projectName: project.displayName.trim().isNotEmpty
-                      ? project.displayName.trim()
-                      : project.rootPath,
-                  workspacePath: project.rootPath,
-                );
+                matchedProject = project;
+                break;
               }
             }
           }
-          return HomeOmnibarTarget(
-            nodeId: node.nodeId,
-            nodeName: shortHomeNodeLabel(node),
-            isLocal: isHomeLocalNode(node),
+          return buildTarget(
+            node,
+            project: matchedProject,
+            selectedAgentId: selected.agentId,
           );
         }
       }
@@ -256,10 +383,6 @@ final class HomeOmnibarTarget {
       }
     }
     if (chosen == null) return null;
-    return HomeOmnibarTarget(
-      nodeId: chosen.nodeId,
-      nodeName: shortHomeNodeLabel(chosen),
-      isLocal: isHomeLocalNode(chosen),
-    );
+    return buildTarget(chosen);
   }
 }

@@ -202,6 +202,24 @@ extension PdaControllerSessions on PdaController {
     ]);
   }
 
+  /// Returns the persisted default execution provider ID for [nodeId], or
+  /// `null` when unset.
+  String? preferredAgentForNode(String nodeId) =>
+      _settings.preferredAgentForNode(nodeId);
+
+  /// Persists [agentId] as the default execution provider for [nodeId] (or
+  /// clears it when [agentId] is `null`/blank).
+  Future<void> setPreferredAgentForNode(
+    String nodeId,
+    String? agentId,
+  ) async {
+    final next = _settings.withPreferredAgentForNode(nodeId, agentId);
+    if (identical(next, _settings)) return;
+    _settings = next;
+    _notifySettingsChanged();
+    await _settingsStore.save(_settings);
+  }
+
   /// Returns cached ACP `configOptions` (models, reasoning levels, modes) for
   /// [agentId] on [nodeId] so newly created cold sessions render controls
   /// immediately before the first prompt spawns an ACP child process.
