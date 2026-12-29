@@ -657,6 +657,8 @@ extension LocalAcpdRuntime on LocalAcpdService {
 
       if (env.type == HubMessageType.nodeInventory) {
         final payload = env.payload;
+        final hasAgentsField =
+            payload.containsKey('agents') && payload['agents'] is List;
         final updated = HubNodeInfo.fromJson(<String, Object?>{
           ...payload,
           'nodeId': kLocalPhoneNodeId,
@@ -666,10 +668,18 @@ extension LocalAcpdRuntime on LocalAcpdService {
               ? _diagnostics.platform
               : 'android',
           'arch': _diagnostics.arch.isNotEmpty ? _diagnostics.arch : 'aarch64',
+          if (_diagnostics.appVersion.isNotEmpty)
+            'appVersion': _diagnostics.appVersion,
           'online': true,
           'status': 'online',
         });
-        _localNode = reconcileLocalNodeInventory(updated, _sessionStore.records);
+        _localNode = reconcileLocalNodeInventory(
+          updated,
+          _sessionStore.records,
+          previous: _localNode,
+          hasAgentsField: hasAgentsField,
+          pendingApprovalsBySession: _pendingApprovalsBySession,
+        );
         _notify();
       } else if (_localNode != null &&
           (env.type == HubMessageType.sessionSnapshot ||

@@ -92,11 +92,24 @@ extension LocalAcpdProviders on LocalAcpdService {
       payload: <String, Object?>{'providerId': cleanId},
     );
     await _sendCorrelated(env);
+    var prunedLocalAgent = false;
+    final currentNode = _localNode;
+    if (currentNode != null &&
+        currentNode.agents.any((a) => a.id == cleanId)) {
+      _localNode = currentNode.copyWith(
+        agents: List<HubRemoteAgent>.unmodifiable(
+          currentNode.agents.where((a) => a.id != cleanId),
+        ),
+      );
+      prunedLocalAgent = true;
+    }
     if (persist) {
       _savedProviders = List<LocalProviderConfig>.unmodifiable(
         _savedProviders.where((p) => p.id != cleanId),
       );
       await _persistSavedProviders();
+      _notify();
+    } else if (prunedLocalAgent) {
       _notify();
     }
   }

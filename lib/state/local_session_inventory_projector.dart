@@ -4,6 +4,18 @@ import 'package:polyglot_core/polyglot_core.dart';
 
 import 'local_session_record.dart';
 
+/// Returns `true` when [session] should be counted in a node's
+/// `runningSessionCount` (matching `HubClientTransport` semantics).
+bool isSessionCountedAsRunning(HubRemoteSession session) =>
+    session.status == 'running' ||
+    session.status == 'connecting' ||
+    session.status == 'needsPermission' ||
+    session.status == 'needs_permission';
+
+/// Counts sessions in [sessions] that qualify for `runningSessionCount`.
+int countRunningHubSessions(Iterable<HubRemoteSession> sessions) =>
+    sessions.where(isSessionCountedAsRunning).length;
+
 /// Returns a copy of [session] with [updatedAt] replaced by the store's
 /// authoritative timestamp.
 HubRemoteSession withAuthoritativeUpdatedAt(
@@ -29,24 +41,82 @@ HubRemoteSession reconcileLocalSessionHeader(
 }
 
 /// Reconciles an incoming `node.inventory` snapshot against persisted
-/// [LocalSessionRecord] ownership (`updatedAt`, `pinned`, `customTitle`) and
-/// returns sessions sorted newest-first with a deterministic ID tie-breaker.
+/// [LocalSessionRecord] ownership (`updatedAt`, `pinned`, `customTitle`),
+/// preserves previously advertised metadata and `agents` when omitted by
+/// incremental `acpd-core` broadcasts (`hasAgentsField == false`), and
+/// recomputes `runningSessionCount` and `pendingApprovalCount`.
+///
+/// Sessions are returned sorted newest-first with a deterministic ID
+/// tie-breaker.
 HubNodeInfo reconcileLocalNodeInventory(
   HubNodeInfo incoming,
-  Map<String, LocalSessionRecord> records,
-) {
-  final reconciled = incoming.sessions
-      .map((s) => reconcileLocalSessionHeader(s, records[s.id]))
-      .toList();
+  Map<String, LocalSessionRecord> records, {
+  HubNodeInfo? previous,
+  required bool hasAgentsField,
+  Map<String, Map<String, String>> pendingApprovalsBySession =
+      const <String, Map<String, String>>{},
+}) {
+  final reconciled = incoming.sessions.map((raw) {
+    final base = reconcileLocalSessionHeader(raw, records[raw.id]);
+    final tracked = pendingApprovalsBySession[base.id];
+    if (tracked == null || tracked.isEmpty) return base;
+    final hasPerm =
+        base.hasPendingPermission ||
+        _hasApprovalKind(tracked, isQuestion: false);
+    final hasQuest =
+        base.hasPendingQuestion || _hasApprovalKind(tracked, isQuestion: true);
+    if (hasPerm == base.hasPendingPermission &&
+        hasQuest == base.hasPendingQuestion) {
+      return base;
+    }
+    return _rebuildSession(
+      base,
+      hasPendingPermission: hasPerm,
+      hasPendingQuestion: hasQuest,
+    );
+  }).toList();
   DateTime ts(HubRemoteSession s) =>
       s.updatedAt?.toUtc() ?? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
   reconciled.sort((a, b) {
     final cmp = ts(b).compareTo(ts(a));
     return cmp != 0 ? cmp : a.id.compareTo(b.id);
   });
-  return incoming.copyWith(
-    sessions: List<HubRemoteSession>.unmodifiable(reconciled),
+  final preservedAgents = hasAgentsField
+      ? incoming.agents
+      : (previous?.agents ?? incoming.agents);
+  return HubNodeInfo(
+    nodeId: incoming.nodeId.isNotEmpty
+        ? incoming.nodeId
+        : (previous?.nodeId ?? ''),
+    deviceId: incoming.deviceId.isNotEmpty
+        ? incoming.deviceId
+        : (previous?.deviceId ?? ''),
+    name: incoming.name.isNotEmpty ? incoming.name : (previous?.name ?? ''),
+    kind: incoming.kind.isNotEmpty
+        ? incoming.kind
+        : (previous?.kind ?? 'local'),
+    platform: incoming.platform.isNotEmpty
+        ? incoming.platform
+        : (previous?.platform ?? ''),
+    arch: incoming.arch.isNotEmpty ? incoming.arch : (previous?.arch ?? ''),
+    appVersion: incoming.appVersion.isNotEmpty
+        ? incoming.appVersion
+        : (previous?.appVersion ?? ''),
+    online: incoming.online,
+    status: incoming.status.isNotEmpty
+        ? incoming.status
+        : (previous?.status ?? 'online'),
+    connectedAt: incoming.connectedAt ?? previous?.connectedAt,
+    lastSeenAt: incoming.lastSeenAt ?? previous?.lastSeenAt,
     activeSessionCount: reconciled.length,
+    runningSessionCount: countRunningHubSessions(reconciled),
+    pendingApprovalCount: _totalPendingApprovals(
+      reconciled,
+      pendingApprovalsBySession,
+    ),
+    agents: List<HubRemoteAgent>.unmodifiable(preservedAgents),
+    projects: incoming.projects,
+    sessions: List<HubRemoteSession>.unmodifiable(reconciled),
   );
 }
 
@@ -213,6 +283,7 @@ HubNodeInfo? _projectSnapshot({
     return currentNode.copyWith(
       sessions: List<HubRemoteSession>.unmodifiable(sessions),
       activeSessionCount: sessions.length,
+      runningSessionCount: countRunningHubSessions(sessions),
       pendingApprovalCount: _totalPendingApprovals(
         sessions,
         pendingApprovalsBySession,
@@ -281,12 +352,14 @@ HubNodeInfo? _projectSnapshot({
   );
   sessions[idx] = updated;
 
+  final nextRunningCount = countRunningHubSessions(sessions);
   final nextPendingCount = _totalPendingApprovals(
     sessions,
     pendingApprovalsBySession,
   );
   if (!metadataChanged &&
       nextUpdatedAt == existing.updatedAt &&
+      nextRunningCount == currentNode.runningSessionCount &&
       nextPendingCount == currentNode.pendingApprovalCount) {
     return null;
   }
@@ -294,6 +367,7 @@ HubNodeInfo? _projectSnapshot({
   return currentNode.copyWith(
     sessions: List<HubRemoteSession>.unmodifiable(sessions),
     activeSessionCount: sessions.length,
+    runningSessionCount: nextRunningCount,
     pendingApprovalCount: nextPendingCount,
   );
 }
@@ -445,6 +519,7 @@ HubNodeInfo? _projectDelta({
   return currentNode.copyWith(
     sessions: List<HubRemoteSession>.unmodifiable(sessions),
     activeSessionCount: sessions.length,
+    runningSessionCount: countRunningHubSessions(sessions),
     pendingApprovalCount: _totalPendingApprovals(
       sessions,
       pendingApprovalsBySession,
