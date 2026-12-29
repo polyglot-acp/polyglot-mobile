@@ -91,7 +91,7 @@ Future<void> showCatalogApiKeyDialog(
   keyController.dispose();
   if (saved == null) return;
 
-  final mergedEnv = <String, String>{...?existing?.env};
+  final mergedEnv = <String, String>{...item.defaultEnv, ...?existing?.env};
   if (saved.isEmpty) {
     mergedEnv.remove(item.apiKeyEnv);
   } else {
@@ -242,7 +242,10 @@ final class _LocalSandboxRuntimeCardState
               ),
               InkWell(
                 borderRadius: BorderRadius.circular(6),
-                onTap: () => widget.controller.refreshLocalRuntimeStatus(),
+                onTap: () {
+                  widget.controller.refreshLocalRuntimeStatus();
+                  widget.controller.refreshLocalLinuxContainerStatus();
+                },
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 6,
@@ -449,8 +452,14 @@ final class LocalAgentCatalogSection extends StatelessWidget {
     final progress = controller.localRuntimeInstaller.progress;
     final runtimeStatus = controller.localRuntimeStatus;
     final runtimeReady = runtimeStatus.hasNode && runtimeStatus.hasNpm;
-    final hasNativeAvailable = availableItems.any((i) => !i.requiresNodeRuntime);
+    final linuxContainerReady = controller.localLinuxContainerStatus.isReady;
+    final hasNativeAvailable = availableItems.any(
+      (i) => i.installKind == LocalAgentInstallKind.nativeManifestTarGz,
+    );
     final hasNodeAvailable = availableItems.any((i) => i.requiresNodeRuntime);
+    final hasProotAvailable = availableItems.any(
+      (i) => i.requiresLinuxContainer,
+    );
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -500,12 +509,20 @@ final class LocalAgentCatalogSection extends StatelessWidget {
             style: PolyglotTypography.uiLabel(c.textMuted, size: 11.5),
           ),
         ],
+        if (!linuxContainerReady && hasProotAvailable) ...[
+          const SizedBox(height: 6),
+          Text(
+            'PRoot Ubuntu agents require Linux Container (Ubuntu 24.04) — install it in Linux Terminal first.',
+            style: PolyglotTypography.uiLabel(c.textMuted, size: 11.5),
+          ),
+        ],
         const SizedBox(height: 8),
         for (final item in availableItems) ...[
           _buildCatalogCard(
             c,
             item: item,
             runtimeReady: runtimeReady,
+            linuxContainerReady: linuxContainerReady,
             busy: progress.active,
           ),
           const SizedBox(height: 8),
@@ -518,6 +535,7 @@ final class LocalAgentCatalogSection extends StatelessWidget {
     PolyglotColors c, {
     required LocalAgentCatalogItem item,
     required bool runtimeReady,
+    required bool linuxContainerReady,
     required bool busy,
   }) {
     final savedCfg = controller.localSavedProviders
@@ -525,6 +543,10 @@ final class LocalAgentCatalogSection extends StatelessWidget {
         .firstOrNull;
     final hasApiKey =
         (savedCfg?.env[item.apiKeyEnv]?.trim().isNotEmpty ?? false);
+    final missingNode = item.requiresNodeRuntime && !runtimeReady;
+    final missingLinuxContainer =
+        item.requiresLinuxContainer && !linuxContainerReady;
+    final installDisabled = missingNode || missingLinuxContainer || busy;
 
     return Container(
       padding: const EdgeInsets.all(11),
@@ -578,6 +600,14 @@ final class LocalAgentCatalogSection extends StatelessWidget {
             item.description,
             style: PolyglotTypography.uiLabel(c.textSecondary, size: 11.5),
           ),
+          if (missingLinuxContainer) ...[
+            const SizedBox(height: 6),
+            Text(
+              key: ValueKey<String>('prereq-linux-container-${item.id}'),
+              'Linux Container required — install Ubuntu 24.04 in Linux Terminal first.',
+              style: PolyglotTypography.uiLabel(c.textMuted, size: 11),
+            ),
+          ],
           const SizedBox(height: 9),
           Wrap(
             spacing: 8,
@@ -585,7 +615,7 @@ final class LocalAgentCatalogSection extends StatelessWidget {
             children: [
               FilledButton.icon(
                 key: ValueKey<String>('install-agent-${item.id}'),
-                onPressed: ((item.requiresNodeRuntime && !runtimeReady) || busy)
+                onPressed: installDisabled
                     ? null
                     : () => unawaited(onInstallAgent(item)),
                 style: FilledButton.styleFrom(

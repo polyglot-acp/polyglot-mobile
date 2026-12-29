@@ -15,6 +15,7 @@ final class LocalInstalledAgentCard extends StatelessWidget {
     required this.saved,
     required this.catalog,
     required this.runtimeReady,
+    this.linuxContainerReady = false,
     required this.installBusy,
     required this.isProbing,
     required this.isAuthing,
@@ -31,6 +32,7 @@ final class LocalInstalledAgentCard extends StatelessWidget {
   final LocalProviderConfig? saved;
   final LocalAgentCatalogItem? catalog;
   final bool runtimeReady;
+  final bool linuxContainerReady;
   final bool installBusy;
   final bool isProbing;
   final bool isAuthing;
@@ -55,7 +57,8 @@ final class LocalInstalledAgentCard extends StatelessWidget {
         catalog != null &&
         onReinstall != null &&
         !installBusy &&
-        (!catalog!.requiresNodeRuntime || runtimeReady);
+        (!catalog!.requiresNodeRuntime || runtimeReady) &&
+        (!catalog!.requiresLinuxContainer || linuxContainerReady);
 
     final authLabel = switch (authStatus) {
       'signed_in' => 'Signed in',

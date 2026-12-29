@@ -148,7 +148,8 @@ extension LocalAcpdProviders on LocalAcpdService {
               ? _diagnostics.workspacesDir.trim()
               : null);
 
-    if (testEnvelopeSender == null &&
+    final allowCliAuth = testEnvelopeSender == null || _hasCustomProcessStarter;
+    if (allowCliAuth &&
         cleanId == 'agy' &&
         (cleanMethod == 'oauth-personal' || cleanMethod == 'oauth')) {
       final savedCfg = _savedProviders
@@ -169,6 +170,24 @@ extension LocalAcpdProviders on LocalAcpdService {
       }
     }
 
+    if (allowCliAuth &&
+        cleanId == 'claude' &&
+        (cleanMethod == 'oauth' || cleanMethod == 'claude-login')) {
+      final savedCfg = _savedProviders
+          .where((cfg) => cfg.id == cleanId)
+          .firstOrNull;
+      final claudeBin = runtimeDir.isNotEmpty
+          ? p.join(runtimeDir, 'bin', 'claude')
+          : '';
+      if (claudeBin.isNotEmpty && File(claudeBin).existsSync()) {
+        return _authenticateClaudeViaCliLogin(
+          claudeBin: claudeBin,
+          savedEnv: savedCfg?.env ?? const <String, String>{},
+          cwd: cwd,
+        );
+      }
+    }
+
     final env = HubEnvelope(
       type: LocalHubMessageType.providerAuth,
       nodeId: kLocalPhoneNodeId,
@@ -181,120 +200,6 @@ extension LocalAcpdProviders on LocalAcpdService {
       },
     );
     return _sendCorrelated(env, timeout: const Duration(minutes: 5));
-  }
-
-  Future<Map<String, Object?>> _authenticateAgyViaCliLogin({
-    required String agyBin,
-    required Map<String, String> savedEnv,
-    required String? cwd,
-  }) async {
-    final prior = _activeAuthProcesses.remove('agy');
-    prior?.kill();
-
-    final proc = await Process.start(
-      agyBin,
-      const <String>['login', '--no-browser'],
-      workingDirectory: cwd,
-      environment: envOverlay(userEnv: savedEnv),
-    );
-    _activeAuthProcesses['agy'] = proc;
-
-    final recentLines = <String>[];
-    final oauthUrlPattern = RegExp(r'https://accounts\.google\.com/[^\s<>")]+');
-    void recordLine(String line) {
-      final trimmed = line.trimRight();
-      if (trimmed.isEmpty) return;
-      recentLines.add(trimmed);
-      if (recentLines.length > 12) recentLines.removeAt(0);
-      if (!_authStderrController.isClosed) {
-        _authStderrController.add((providerId: 'agy', line: trimmed));
-      }
-      final match = oauthUrlPattern.firstMatch(trimmed);
-      final url = match?.group(0);
-      if (url != null && !_openUrlController.isClosed) {
-        _openUrlController.add(url);
-      }
-    }
-
-    final stdoutDone = proc.stdout
-        .transform(utf8.decoder)
-        .transform(const LineSplitter())
-        .listen(recordLine)
-        .asFuture<void>();
-    final stderrDone = proc.stderr
-        .transform(utf8.decoder)
-        .transform(const LineSplitter())
-        .listen(recordLine)
-        .asFuture<void>();
-
-    try {
-      final exitCode = await proc.exitCode.timeout(
-        const Duration(minutes: 5),
-        onTimeout: () {
-          proc.kill();
-          throw const HubRelayException(
-            'Antigravity sign-in timed out after 5 minutes.',
-            code: 'auth_timeout',
-          );
-        },
-      );
-      await Future.wait(<Future<void>>[
-        stdoutDone.catchError((_) {}),
-        stderrDone.catchError((_) {}),
-      ]);
-      if (exitCode != 0) {
-        final detail = recentLines.isNotEmpty
-            ? recentLines.last
-            : 'exit code $exitCode';
-        throw HubRelayException(
-          'Antigravity sign-in failed: $detail',
-          code: 'auth_failed',
-        );
-      }
-      unawaited(
-        probeProvider('agy').catchError((_) => const <String, Object?>{}),
-      );
-      return const <String, Object?>{'ok': true, 'method': 'agy_cli_login'};
-    } finally {
-      if (identical(_activeAuthProcesses['agy'], proc)) {
-        _activeAuthProcesses.remove('agy');
-      }
-    }
-  }
-
-  /// Sends an authorization code or callback URL to the stdin of an in-flight
-  /// CLI login process (such as `agy login --no-browser`).
-  Future<bool> submitProviderAuthInput(String providerId, String input) async {
-    final cleanId = providerId.trim();
-    final trimmed = input.trim();
-    final proc = _activeAuthProcesses[cleanId];
-    if (proc == null || trimmed.isEmpty) return false;
-    try {
-      proc.stdin.writeln(trimmed);
-      await proc.stdin.flush();
-      return true;
-    } catch (err) {
-      debugPrint(
-        '[LocalAcpdService] Failed writing auth input to "$cleanId": $err',
-      );
-      return false;
-    }
-  }
-
-  /// Aborts an in-flight `provider.auth` flow for [providerId].
-  Future<void> cancelProviderAuth(String providerId) async {
-    final cleanId = providerId.trim();
-    final activeProc = _activeAuthProcesses.remove(cleanId);
-    if (activeProc != null) {
-      activeProc.kill();
-      return;
-    }
-    final env = HubEnvelope(
-      type: LocalHubMessageType.providerAuthCancel,
-      nodeId: kLocalPhoneNodeId,
-      payload: <String, Object?>{'providerId': cleanId},
-    );
-    await _sendCorrelated(env, timeout: const Duration(seconds: 10));
   }
 
   /// Registers a local workspace folder as a Project on `AcpdEngine`.
@@ -570,7 +475,13 @@ extension LocalAcpdProviders on LocalAcpdService {
       final escapedIpc = ipcDir.path.replaceAll("'", "'\\''");
       final xdgScript =
           '#!/system/bin/sh\n'
-          "IPC_DIR='$escapedIpc'\n"
+          'if [ -d "/opt/polyglot-runtime/.ipc" ]; then\n'
+          "  IPC_DIR='/opt/polyglot-runtime/.ipc'\n"
+          'else\n'
+          "  IPC_DIR='$escapedIpc'\n"
+          'fi\n'
+          "MV_BIN='/system/bin/mv'\n"
+          'if [ ! -x "\$MV_BIN" ]; then MV_BIN=mv; fi\n'
           'URL=""\n'
           'for arg in "\$@"; do\n'
           '  case "\$arg" in\n'
@@ -582,7 +493,7 @@ extension LocalAcpdProviders on LocalAcpdService {
           '  printf \'%s\\n\' "\$URL" >&2\n'
           '  TMP="\$IPC_DIR/.tmp.\$\$"\n'
           '  OUT="\$IPC_DIR/open_url_\$\$.txt"\n'
-          '  printf \'%s\\n\' "\$URL" > "\$TMP" && /system/bin/mv "\$TMP" "\$OUT"\n'
+          '  printf \'%s\\n\' "\$URL" > "\$TMP" && "\$MV_BIN" "\$TMP" "\$OUT"\n'
           'fi\n'
           'exit 0\n';
       xdgFile.writeAsStringSync(xdgScript, flush: true);
@@ -665,75 +576,50 @@ extension LocalAcpdProviders on LocalAcpdService {
         bashFile.writeAsStringSync(bashScript, flush: true);
       }
 
+      final refreshedProotShims = <String>[];
+      final container = _linuxContainerStatus;
+      if (container.isReady) {
+        LocalLinuxContainer.ensureRootfsSystemShLink(container.rootfsDir);
+        final wsDir = _diagnostics.workspacesDir.trim();
+        for (final entity in binDir.listSync(followLinks: false)) {
+          if (entity is! File) continue;
+          final base = p.basename(entity.path);
+          if (base == 'xdg-open' || base == 'bash') continue;
+          try {
+            if (entity.lengthSync() > 16384) continue;
+            final existing = entity.readAsStringSync();
+            final meta = LocalLinuxContainer.parseAgentProotShimMetadata(
+              existing,
+            );
+            if (meta == null) continue;
+            final updated = LocalLinuxContainer.buildAgentProotShim(
+              status: container,
+              runtimeDir: rtDir,
+              workspacesDir: wsDir,
+              agentId: meta.agentId,
+              targetRelativePath: meta.targetRelativePath,
+              claudeCodeExecutableRelPath: meta.claudeCodeExecutableRelPath,
+            );
+            if (updated != existing) {
+              entity.writeAsStringSync(updated, flush: true);
+              refreshedProotShims.add(entity.path);
+            }
+          } catch (_) {
+            // Skip binary/non-UTF-8 files cleanly.
+          }
+        }
+      }
+
       if (testEnvelopeSender == null && !kIsWeb && Platform.isAndroid) {
         await _processRunner('/system/bin/chmod', <String>[
           '0755',
           xdgFile.path,
           if (writeBashShim) bashFile.path,
+          ...refreshedProotShims,
         ]);
       }
     } catch (err) {
       debugPrint('[LocalAcpdService] Failed creating sandbox shims: $err');
     }
   }
-
-  void _startOpenUrlWatcher(String rtDir) {
-    unawaited(_ipcWatchSub?.cancel());
-    _ipcWatchSub = null;
-    if (_disposed || rtDir.trim().isEmpty) return;
-    final ipcDir = Directory(p.join(rtDir, '.ipc'));
-    try {
-      if (!ipcDir.existsSync()) ipcDir.createSync(recursive: true);
-      _drainOpenUrlDir(ipcDir.path);
-      _ipcWatchSub = ipcDir
-          .watch(events: FileSystemEvent.all)
-          .listen(
-            (_) => _drainOpenUrlDir(ipcDir.path),
-            onError: (Object err) {
-              debugPrint('[LocalAcpdService] open_url watcher error: $err');
-            },
-          );
-    } catch (err) {
-      debugPrint('[LocalAcpdService] Failed starting open_url watcher: $err');
-    }
-  }
-
-  @visibleForTesting
-  void drainOpenUrlDirForTesting(String ipcDirPath) =>
-      _drainOpenUrlDir(ipcDirPath);
-
-  void _drainOpenUrlDir(String ipcDirPath) {
-    if (_disposed) return;
-    final dir = Directory(ipcDirPath);
-    if (!dir.existsSync()) return;
-    List<FileSystemEntity> entries;
-    try {
-      entries = dir.listSync(followLinks: false);
-    } catch (_) {
-      return;
-    }
-    for (final entity in entries) {
-      if (entity is! File) continue;
-      final name = p.basename(entity.path);
-      if (!name.startsWith('open_url_') || !name.endsWith('.txt')) continue;
-      String raw = '';
-      try {
-        raw = entity.readAsStringSync().trim();
-        entity.deleteSync();
-      } catch (_) {
-        continue;
-      }
-      if (raw.isEmpty) continue;
-      final firstLine = raw.split('\n').first.trim();
-      final parsed = Uri.tryParse(firstLine);
-      if (parsed == null ||
-          (parsed.scheme != 'http' && parsed.scheme != 'https')) {
-        continue;
-      }
-      if (!_openUrlController.isClosed) {
-        _openUrlController.add(firstLine);
-      }
-    }
-  }
-
 }

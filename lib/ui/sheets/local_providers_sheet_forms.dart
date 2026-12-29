@@ -77,7 +77,7 @@ extension _LocalProvidersSheetForms on _LocalProvidersSheetState {
               ],
             ),
           ],
-          if (activeId == 'agy') ...[
+          if (activeId == 'agy' || activeId == 'claude') ...[
             const SizedBox(height: 8),
             Row(
               children: [
@@ -107,7 +107,8 @@ extension _LocalProvidersSheetForms on _LocalProvidersSheetState {
                         borderSide: BorderSide(color: c.borderSubtle),
                       ),
                     ),
-                    onSubmitted: (_) => unawaited(_handleSubmitAuthCode('agy')),
+                    onSubmitted: (_) =>
+                        unawaited(_handleSubmitAuthCode(activeId!)),
                   ),
                 ),
                 const SizedBox(width: 6),
@@ -115,7 +116,8 @@ extension _LocalProvidersSheetForms on _LocalProvidersSheetState {
                   label: 'Paste & Submit',
                   icon: Icons.content_paste_go_rounded,
                   accent: true,
-                  onTap: () => unawaited(_handlePasteAndSubmitAuthCode('agy')),
+                  onTap: () =>
+                      unawaited(_handlePasteAndSubmitAuthCode(activeId!)),
                 ),
               ],
             ),
