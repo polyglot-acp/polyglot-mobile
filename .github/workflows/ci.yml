@@ -49,6 +49,11 @@ jobs:
             echo "Pure Dart/UI/test changes -> skipping Android debug APK build."
           fi
 
+      - name: Check pinned polyglot-client package refs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/check_pinned_client_refs.py --check-upstream
+
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
