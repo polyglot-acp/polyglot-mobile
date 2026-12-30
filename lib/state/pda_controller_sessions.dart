@@ -30,6 +30,41 @@ extension PdaControllerSessions on PdaController {
     );
   }
 
+  /// Single remote `session.subscribe` exit shared by manual and automatic paths.
+  ///
+  /// Manual subscribes refill the session's auto-resubscribe budget; automatic
+  /// subscribes spend 1 unit from the shared per-session budget and are skipped
+  /// once exhausted until the user manually subscribes or the session makes
+  /// confirmed progress (`session.snapshot`, `session.delta`, `ack up_to_date`).
+  bool _sendRemoteSubscribe(
+    String nodeId,
+    String sessionId, {
+    required HubSubscribeTrigger trigger,
+    int? fromSeq,
+    String? autoReason,
+  }) {
+    final ref = _remoteSessionRef(nodeId, sessionId);
+    if (ref == null || !_transport.isConnected) return false;
+    if (trigger == HubSubscribeTrigger.manual) {
+      _autoResubscribe.refill(ref, clearNodePause: true);
+    } else if (!_autoResubscribe.trySpend(ref)) {
+      _diagnosticsLog.warn(
+        'sync',
+        'Auto-resubscribe budget exhausted for ${ref.nodeId}/${ref.sessionId}'
+            '${autoReason != null ? ' ($autoReason)' : ''}; '
+            'waiting for manual resync or live session progress',
+      );
+      return false;
+    }
+    _transport.subscribeRemoteSession(
+      ref.nodeId,
+      ref.sessionId,
+      trigger: trigger,
+      fromSeq: fromSeq,
+    );
+    return true;
+  }
+
   /// Forces a fresh `session.snapshot` (reconnecting first if offline on a
   /// remote node).
   Future<void> forceResyncSession(String nodeId, String sessionId) async {
