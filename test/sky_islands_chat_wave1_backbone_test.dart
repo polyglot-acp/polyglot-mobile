@@ -607,6 +607,7 @@ void main() {
           controller.subscribeSession(
             _Wave1LoopbackHub.nodeId,
             _Wave1LoopbackHub.sessionId,
+            trigger: HubSubscribeTrigger.manual,
           );
           await Future<void>.delayed(const Duration(milliseconds: 80));
         });

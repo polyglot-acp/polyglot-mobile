@@ -265,7 +265,11 @@ void main() {
           title: 'Local Track Session',
         );
         final localSid = localSession.id;
-        controller.subscribeSession(kLocalPhoneNodeId, localSid);
+        controller.subscribeSession(
+          kLocalPhoneNodeId,
+          localSid,
+          trigger: HubSubscribeTrigger.manual,
+        );
         localHarness.emitDelta(
           sessionId: localSid,
           seq: 2,
@@ -311,6 +315,7 @@ void main() {
         controller.subscribeSession(
           _LoopbackHubServer.remoteNodeId,
           _LoopbackHubServer.remoteSessionId,
+          trigger: HubSubscribeTrigger.manual,
         );
         await waitForListenable(
           controller,
@@ -363,18 +368,33 @@ void main() {
 
         // 4. Cancel + bounded watchdog recovery on unresponsive Relay track (local track unaffected!).
         hub.dropPromptCancel = true;
+        final preWatchdogSubscribes = hub.received
+            .where((e) => e.type == HubMessageType.sessionSubscribe)
+            .length;
         controller.cancelTurn(
           _LoopbackHubServer.remoteNodeId,
           _LoopbackHubServer.remoteSessionId,
         );
+        await hub.waitForEnvelopeCount(
+          HubMessageType.sessionSubscribe,
+          preWatchdogSubscribes + 1,
+        );
         await waitForListenable(
           controller,
-          () => !controller
-              .resolveRunStatus(
-                _LoopbackHubServer.remoteNodeId,
-                _LoopbackHubServer.remoteSessionId,
-              )
-              .isActive,
+          () {
+            final mirror = controller.mirrorFor(
+              _LoopbackHubServer.remoteNodeId,
+              _LoopbackHubServer.remoteSessionId,
+            );
+            return !controller
+                    .resolveRunStatus(
+                      _LoopbackHubServer.remoteNodeId,
+                      _LoopbackHubServer.remoteSessionId,
+                    )
+                    .isActive &&
+                mirror != null &&
+                !mirror.entries.any((e) => e.id == 'ra-stream');
+          },
           reason: 'bounded cancel watchdog did not settle unresponsive remote session',
         );
         expect(

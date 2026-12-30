@@ -32,7 +32,11 @@ extension _NodesSessionsScreenActions on _NodesSessionsScreenState {
     final mirror = _controller.mirrorFor(nodeId, sessionId);
     final hasCachedEntries = mirror != null && mirror.entries.isNotEmpty;
     if (!hasCachedEntries) {
-      _controller.subscribeSession(nodeId, sessionId);
+      _controller.subscribeSession(
+        nodeId,
+        sessionId,
+        trigger: HubSubscribeTrigger.manual,
+      );
     }
     Widget buildChat(BuildContext _) => ChatScreen(
       controller: _controller,
@@ -46,7 +50,11 @@ extension _NodesSessionsScreenActions on _NodesSessionsScreenState {
             builder: buildChat,
             onPushCompleted: () {
               if (mounted) {
-                _controller.subscribeSession(nodeId, sessionId);
+                _controller.subscribeSession(
+                  nodeId,
+                  sessionId,
+                  trigger: HubSubscribeTrigger.manual,
+                );
               }
             },
           )

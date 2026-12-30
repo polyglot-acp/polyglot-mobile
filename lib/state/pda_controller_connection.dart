@@ -430,10 +430,12 @@ extension PdaControllerConnection on PdaController {
     }
     for (final target in targets) {
       if (isLocalNode(target.nodeId)) continue;
-      _transport.subscribeRemoteSession(
+      _sendRemoteSubscribe(
         target.nodeId,
         target.sessionId,
+        trigger: HubSubscribeTrigger.auto,
         fromSeq: target.fromSeq,
+        autoReason: 'app_resumed',
       );
     }
   }
@@ -455,10 +457,12 @@ extension PdaControllerConnection on PdaController {
             );
           }
           for (final target in targets) {
-            _transport.subscribeRemoteSession(
+            _sendRemoteSubscribe(
               target.nodeId,
               target.sessionId,
+              trigger: HubSubscribeTrigger.auto,
               fromSeq: target.fromSeq,
+              autoReason: 'node_online',
             );
           }
         }

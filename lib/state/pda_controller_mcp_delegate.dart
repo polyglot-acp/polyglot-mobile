@@ -165,7 +165,11 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
     required Duration timeout,
   }) async {
     if (_controller._disposed) return null;
-    _controller.subscribeSession(kLocalPhoneNodeId, sessionId);
+    _controller.subscribeSession(
+      kLocalPhoneNodeId,
+      sessionId,
+      trigger: HubSubscribeTrigger.auto,
+    );
     final completer = Completer<String?>();
     var sawActive = false;
 

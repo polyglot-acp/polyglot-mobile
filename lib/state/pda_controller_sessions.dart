@@ -4,9 +4,14 @@ part of 'pda_controller.dart';
 /// branch orchestration methods for [PdaController].
 extension PdaControllerSessions on PdaController {
   /// Subscribes to live snapshots/deltas for `(nodeId, sessionId)`.
+  ///
+  /// [trigger] is required with no default so every call site explicitly marks
+  /// user-initiated subscribes ([HubSubscribeTrigger.manual]) vs automatic
+  /// recovery/resubscribe paths ([HubSubscribeTrigger.auto]).
   void subscribeSession(
     String nodeId,
     String sessionId, {
+    required HubSubscribeTrigger trigger,
     bool forceFullSnapshot = false,
   }) {
     final fromSeq = _mirrors.markSubscribed(nodeId, sessionId);
@@ -17,13 +22,47 @@ extension PdaControllerSessions on PdaController {
       );
       return;
     }
-    if (_transport.isConnected) {
-      _transport.subscribeRemoteSession(
-        nodeId,
-        sessionId,
-        fromSeq: forceFullSnapshot ? null : fromSeq,
+    _sendRemoteSubscribe(
+      nodeId,
+      sessionId,
+      trigger: trigger,
+      fromSeq: forceFullSnapshot ? null : fromSeq,
+    );
+  }
+
+  /// Single remote `session.subscribe` exit shared by manual and automatic paths.
+  ///
+  /// Manual subscribes refill the session's auto-resubscribe budget; automatic
+  /// subscribes spend 1 unit from the shared per-session budget and are skipped
+  /// once exhausted until the user manually subscribes or the session makes
+  /// confirmed progress (`session.snapshot`, `session.delta`, `ack up_to_date`).
+  bool _sendRemoteSubscribe(
+    String nodeId,
+    String sessionId, {
+    required HubSubscribeTrigger trigger,
+    int? fromSeq,
+    String? autoReason,
+  }) {
+    final ref = _remoteSessionRef(nodeId, sessionId);
+    if (ref == null || !_transport.isConnected) return false;
+    if (trigger == HubSubscribeTrigger.manual) {
+      _autoResubscribe.refill(ref, clearNodePause: true);
+    } else if (!_autoResubscribe.trySpend(ref)) {
+      _diagnosticsLog.warn(
+        'sync',
+        'Auto-resubscribe budget exhausted for ${ref.nodeId}/${ref.sessionId}'
+            '${autoReason != null ? ' ($autoReason)' : ''}; '
+            'waiting for manual resync or live session progress',
       );
+      return false;
     }
+    _transport.subscribeRemoteSession(
+      ref.nodeId,
+      ref.sessionId,
+      trigger: trigger,
+      fromSeq: fromSeq,
+    );
+    return true;
   }
 
   /// Forces a fresh `session.snapshot` (reconnecting first if offline on a
@@ -34,13 +73,23 @@ extension PdaControllerSessions on PdaController {
       'Manual resync requested for $nodeId/$sessionId',
     );
     if (isLocalNode(nodeId)) {
-      subscribeSession(nodeId, sessionId, forceFullSnapshot: true);
+      subscribeSession(
+        nodeId,
+        sessionId,
+        trigger: HubSubscribeTrigger.manual,
+        forceFullSnapshot: true,
+      );
       return;
     }
     if (!_transport.isConnected) {
       await connect(preserveMirrors: true);
     }
-    subscribeSession(nodeId, sessionId, forceFullSnapshot: true);
+    subscribeSession(
+      nodeId,
+      sessionId,
+      trigger: HubSubscribeTrigger.manual,
+      forceFullSnapshot: true,
+    );
   }
 
   /// Creates a new session on [nodeId] (local FFI or remote Relay Hub),
@@ -85,7 +134,11 @@ extension PdaControllerSessions on PdaController {
         parentNodeId: parentNodeId,
         notifyParentOnComplete: notifyParentOnComplete,
       );
-      subscribeSession(nodeId, created.id);
+      subscribeSession(
+        nodeId,
+        created.id,
+        trigger: HubSubscribeTrigger.manual,
+      );
       if (hasInitialPrompt) {
         await _requireLocalAcpd().sendPrompt(
           sessionId: created.id,
@@ -119,7 +172,11 @@ extension PdaControllerSessions on PdaController {
       notifyParentOnComplete: notifyParentOnComplete,
     );
     final created = result.session;
-    subscribeSession(nodeId, created.id);
+    subscribeSession(
+      nodeId,
+      created.id,
+      trigger: HubSubscribeTrigger.manual,
+    );
 
     if (hasInitialPrompt) {
       if (result.dispatched) {
@@ -258,7 +315,12 @@ extension PdaControllerSessions on PdaController {
         targetModelLabel: targetModelLabel,
         summaryNote: summaryNote,
       );
-      subscribeSession(nodeId, sessionId, forceFullSnapshot: true);
+      subscribeSession(
+        nodeId,
+        sessionId,
+        trigger: HubSubscribeTrigger.manual,
+        forceFullSnapshot: true,
+      );
       return;
     }
     await _transport.switchRemoteSessionProvider(
@@ -268,7 +330,12 @@ extension PdaControllerSessions on PdaController {
       targetModelId: targetModelId,
       summaryNote: summaryNote,
     );
-    subscribeSession(nodeId, sessionId, forceFullSnapshot: true);
+    subscribeSession(
+      nodeId,
+      sessionId,
+      trigger: HubSubscribeTrigger.manual,
+      forceFullSnapshot: true,
+    );
   }
 
   static String _skillsCacheKey(
@@ -647,7 +714,12 @@ extension PdaControllerSessions on PdaController {
     }
     if (_transport.isConnected) {
       final stuck = _mirrors.isAwaitingResync(nodeId, sessionId);
-      subscribeSession(nodeId, sessionId, forceFullSnapshot: stuck);
+      subscribeSession(
+        nodeId,
+        sessionId,
+        trigger: HubSubscribeTrigger.manual,
+        forceFullSnapshot: stuck,
+      );
     }
     final env = HubEnvelope(
       type: HubMessageType.sessionBranchBroadcast,
@@ -693,7 +765,12 @@ extension PdaControllerSessions on PdaController {
     }
     if (_transport.isConnected) {
       final stuck = _mirrors.isAwaitingResync(nodeId, sessionId);
-      subscribeSession(nodeId, sessionId, forceFullSnapshot: stuck);
+      subscribeSession(
+        nodeId,
+        sessionId,
+        trigger: HubSubscribeTrigger.manual,
+        forceFullSnapshot: stuck,
+      );
     }
     final env = HubEnvelope(
       type: HubMessageType.sessionBranchSend,

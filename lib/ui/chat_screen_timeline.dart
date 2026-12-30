@@ -468,6 +468,51 @@ extension _ChatScreenTimeline on _ChatScreenState {
     }
   }
 
+  Widget _buildSyncPausedBanner(BuildContext context) {
+    final colors = context.colors;
+    final tint = _ChatScreenActions._statusColor(
+      colors,
+      PdaRunPhase.queuePaused,
+    );
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        key: const ValueKey<String>('chat-sync-paused-banner'),
+        borderRadius: BorderRadius.circular(12),
+        onTap: () => unawaited(
+          widget.controller.forceResyncSession(
+            widget.nodeId,
+            widget.sessionId,
+          ),
+        ),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            color: colors.bgSubtle,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: tint.withValues(alpha: 0.45)),
+          ),
+          child: Row(
+            children: [
+              StatusDot(color: tint, size: 6, pulsing: false),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '已暂停同步，点按重试',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: PolyglotTypography.uiLabel(colors.textPrimary, size: 12),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Icon(Icons.refresh_rounded, size: 14, color: colors.accentPrimary),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildAttentionStatusCard(
     BuildContext context, {
     required PdaResolvedRunStatus resolvedStatus,
