@@ -10,6 +10,7 @@ import '../knowledge/hub_knowledge_sync_port.dart';
 import '../knowledge/mobile_context_radar_hook.dart';
 import '../knowledge/mobile_knowledge_service.dart';
 import '../knowledge/mobile_knowledge_store.dart';
+import 'auto_resubscribe_budget.dart';
 import 'local_acpd_service.dart';
 import 'local_linux_container.dart';
 import 'local_runtime_installer.dart';
@@ -238,10 +239,12 @@ final class PdaController extends ChangeNotifier {
           return;
         }
         if (_transport.isConnected) {
-          _transport.subscribeRemoteSession(
+          _sendRemoteSubscribe(
             nodeId,
             sessionId,
+            trigger: HubSubscribeTrigger.auto,
             fromSeq: fromSeq > 0 ? fromSeq : null,
+            autoReason: 'seq_gap',
           );
         }
       },
@@ -267,13 +270,20 @@ final class PdaController extends ChangeNotifier {
           unawaited(_relayHostBridge.registerWithHub());
         }
       },
-      onSubscribeUpToDate: _mirrors.handleSubscribeUpToDate,
+      onSubscribeUpToDate: (nodeId, sessionId) {
+        _refillAutoResubscribeBudget(nodeId, sessionId);
+        _mirrors.handleSubscribeUpToDate(nodeId, sessionId);
+      },
+      onAutoResubscribePaused: _handleAutoResubscribePaused,
       onNodeInventorySessions: _mirrors.syncHeadersFromInventory,
       onTeardown: ({required preserveMirrors}) {
         _knownOnlineRemoteNodeIds.clear();
         _relayHostBridge.resetConnectionState();
         _knowledgeService.handleHubDisconnected();
-        if (!preserveMirrors) {
+        if (preserveMirrors) {
+          _autoResubscribe.refundUnanswered();
+        } else {
+          _autoResubscribe.clear();
           _cancelRemoteWatchdogs();
           _mirrors.clearRemoteMirrors(localIdentity: localNodeIdentity);
         }
@@ -283,6 +293,7 @@ final class PdaController extends ChangeNotifier {
           'sync',
           'Hub WebSocket disconnected unexpectedly; marking remote mirrors for resync',
         );
+        _autoResubscribe.refundUnanswered();
         _cancelRemoteWatchdogs();
         _relayHostBridge.resetConnectionState();
         _knowledgeService.handleHubDisconnected();
@@ -304,10 +315,12 @@ final class PdaController extends ChangeNotifier {
         for (final target in targets) {
           if (isLocalNode(target.nodeId)) continue;
           if (_transport.isConnected) {
-            _transport.subscribeRemoteSession(
+            _sendRemoteSubscribe(
               target.nodeId,
               target.sessionId,
+              trigger: HubSubscribeTrigger.auto,
               fromSeq: target.fromSeq,
+              autoReason: 'ws_reconnect',
             );
           }
         }
@@ -423,6 +436,57 @@ final class PdaController extends ChangeNotifier {
   PdaSettings _settings = const PdaSettings();
   List<HubNodeInfo>? _nodesOverride;
   final Set<String> _knownOnlineRemoteNodeIds = <String>{};
+
+  late final AutoResubscribeBudget _autoResubscribe = AutoResubscribeBudget(
+    onPauseChanged: _handleSyncPauseChanged,
+  );
+
+  void _handleSyncPauseChanged({
+    List<RemoteSessionRef> sessions = const <RemoteSessionRef>[],
+    String? nodeId,
+  }) {
+    if (nodeId != null) _slices.notifySessionsForNode(nodeId);
+    for (final ref in sessions) {
+      _slices.notifySession(ref.nodeId, ref.sessionId);
+    }
+    notifyListeners();
+  }
+
+  /// Returns a normalized reference, or `null` for local or incomplete IDs.
+  RemoteSessionRef? _remoteSessionRef(String nodeId, String sessionId) {
+    final ref = (nodeId: nodeId.trim(), sessionId: sessionId.trim());
+    if (ref.nodeId.isEmpty || ref.sessionId.isEmpty) return null;
+    return isLocalNode(ref.nodeId) ? null : ref;
+  }
+
+  /// Returns `true` when automatic resubscribe for `(nodeId, sessionId)` is
+  /// paused due to budget exhaustion or a Hub `auto_resubscribe_paused` error.
+  bool isSyncPaused(String nodeId, String sessionId) {
+    final ref = _remoteSessionRef(nodeId, sessionId);
+    return ref != null && _autoResubscribe.isPaused(ref);
+  }
+
+  void _refillAutoResubscribeBudget(
+    String nodeId,
+    String sessionId, {
+    bool clearNodePause = false,
+  }) {
+    final ref = _remoteSessionRef(nodeId, sessionId);
+    if (ref == null) return;
+    _autoResubscribe.refill(ref, clearNodePause: clearNodePause);
+  }
+
+  void _handleAutoResubscribePaused(String nodeId, String sessionId) {
+    final ref = _remoteSessionRef(nodeId, sessionId);
+    if (ref != null) {
+      _autoResubscribe.pauseSession(ref);
+      return;
+    }
+    final cleanNode = nodeId.trim();
+    if (cleanNode.isEmpty || isLocalNode(cleanNode)) return;
+    _autoResubscribe.pauseNode(cleanNode);
+  }
+
   final Map<
     String,
     ({
@@ -641,6 +705,7 @@ final class PdaController extends ChangeNotifier {
           final nodeId = env.nodeId ?? '';
           final sessionId = (env.payload['sessionId'] as String?) ?? '';
           if (nodeId.isNotEmpty) {
+            _refillAutoResubscribeBudget(nodeId, sessionId);
             _mirrors.handleSubscribeUpToDate(nodeId, sessionId);
           }
         }
@@ -651,9 +716,28 @@ final class PdaController extends ChangeNotifier {
           _mirrors.syncHeadersFromInventory(kLocalPhoneNodeId, sessions);
         }
       case HubMessageType.sessionSnapshot:
+        final snapHeader = env.payload['header'];
+        final snapNodeId =
+            (env.nodeId ??
+                    (snapHeader is Map ? snapHeader['nodeId'] as String? : null) ??
+                    '')
+                .trim();
+        final snapSessionId =
+            ((snapHeader is Map ? snapHeader['id'] as String? : null) ??
+                    (env.payload['sessionId'] as String?) ??
+                    '')
+                .trim();
+        _refillAutoResubscribeBudget(
+          snapNodeId,
+          snapSessionId,
+          clearNodePause: true,
+        );
         _mirrors.handleSessionSnapshot(env);
         unawaited(refreshRoomPack());
       case HubMessageType.sessionDelta:
+        final deltaNodeId = (env.nodeId ?? '').trim();
+        final deltaSessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
+        _refillAutoResubscribeBudget(deltaNodeId, deltaSessionId);
         _logSessionDeltaErrors(env);
         _mirrors.handleSessionDelta(env);
         if (_shouldRefreshRoomPackForDelta(env)) {

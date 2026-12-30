@@ -141,6 +141,7 @@ final class _SkyFleetDrawerOverlayState extends State<SkyFleetDrawerOverlay>
       widget.controller.subscribeSession(
         destination.nodeId,
         destination.sessionId,
+        trigger: HubSubscribeTrigger.manual,
       );
     }
   }

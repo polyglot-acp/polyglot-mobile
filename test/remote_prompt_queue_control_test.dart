@@ -259,6 +259,7 @@ void main() {
         controller.subscribeSession(
           _QueueControlLoopbackHub.remoteNodeId,
           _QueueControlLoopbackHub.remoteSessionId,
+          trigger: HubSubscribeTrigger.manual,
         );
         await waitForListenable(
           controller,
@@ -415,6 +416,7 @@ void main() {
           controller.subscribeSession(
             _QueueControlLoopbackHub.remoteNodeId,
             _QueueControlLoopbackHub.remoteSessionId,
+            trigger: HubSubscribeTrigger.manual,
           );
           await waitForListenable(
             controller,

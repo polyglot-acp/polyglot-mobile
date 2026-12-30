@@ -268,7 +268,11 @@ extension _ChatScreenKnowledge on _ChatScreenState {
     final targetNodeId = _resolveNodeIdForAnchor(anchor);
     final mirror = widget.controller.mirrorFor(targetNodeId, anchor.sessionId);
     if (mirror == null || mirror.entries.isEmpty) {
-      widget.controller.subscribeSession(targetNodeId, anchor.sessionId);
+      widget.controller.subscribeSession(
+        targetNodeId,
+        anchor.sessionId,
+        trigger: HubSubscribeTrigger.manual,
+      );
     }
     unawaited(
       Navigator.of(context)

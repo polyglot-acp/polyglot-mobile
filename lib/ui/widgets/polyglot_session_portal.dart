@@ -517,7 +517,11 @@ bool openMobileSessionPortal(
     ),
   );
 
-  controller.subscribeSession(destination.nodeId, destination.sessionId);
+  controller.subscribeSession(
+    destination.nodeId,
+    destination.sessionId,
+    trigger: HubSubscribeTrigger.manual,
+  );
   unawaited(
     navigator
         .push(
