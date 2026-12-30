@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -49,15 +50,88 @@ Widget _wrap360({required Widget child}) {
   );
 }
 
+VoidCallback? _onFakeAsyncMicrotask;
+
+/// Runs a widget test inside a child [Zone] of Flutter's `FakeAsync` zone so
+/// real `dart:io` completions that schedule microtasks back into `FakeAsync`
+/// immediately wake [_pumpUntil] without sleep loops or fixed step caps.
+void _observedTestWidgets(
+  String description,
+  Future<void> Function(WidgetTester tester) body,
+) {
+  testWidgets(description, (tester) async {
+    await runZoned(
+      () => body(tester),
+      zoneSpecification: ZoneSpecification(
+        scheduleMicrotask: (self, parent, zone, fn) {
+          parent.scheduleMicrotask(zone, fn);
+          _onFakeAsyncMicrotask?.call();
+        },
+      ),
+    );
+  });
+}
+
+/// Waits for [condition] by waking whenever real async IO schedules a
+/// `FakeAsync` microtask and pumping a frame, bounded only by [timeout].
+/// Throws a descriptive [TimeoutException] instead of returning silently.
 Future<void> _pumpUntil(
   WidgetTester tester,
   bool Function() condition, {
-  int maxSteps = 40,
+  required String description,
+  Duration timeout = const Duration(seconds: 15),
 }) async {
-  for (var i = 0; i < maxSteps; i++) {
-    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+  final stopwatch = Stopwatch()..start();
+  await tester.pump();
+  if (!condition() && tester.binding.hasScheduledFrame) {
     await tester.pump();
-    if (condition()) return;
+  }
+  while (!condition()) {
+    final remaining = timeout - stopwatch.elapsed;
+    if (remaining <= Duration.zero) {
+      throw TimeoutException(
+        'Timed out after ${timeout.inSeconds}s waiting for $description',
+        timeout,
+      );
+    }
+    if (tester.binding.microtaskCount > 0) {
+      await tester.pump();
+      if (!condition() && tester.binding.hasScheduledFrame) {
+        await tester.pump();
+      }
+      continue;
+    }
+    final timedOut = await tester.runAsync<bool>(() async {
+      final wake = Completer<void>();
+      void trigger() {
+        if (!wake.isCompleted) wake.complete();
+      }
+
+      _onFakeAsyncMicrotask = trigger;
+      try {
+        if (condition() || tester.binding.microtaskCount > 0) {
+          return false;
+        }
+        await wake.future.timeout(remaining);
+        return false;
+      } on TimeoutException {
+        return true;
+      } finally {
+        if (identical(_onFakeAsyncMicrotask, trigger)) {
+          _onFakeAsyncMicrotask = null;
+        }
+      }
+    });
+    if (timedOut ?? false) {
+      throw TimeoutException(
+        'Timed out after ${timeout.inSeconds}s waiting for $description',
+        timeout,
+      );
+    }
+    await tester.pump();
+    if (!condition() && tester.binding.hasScheduledFrame) {
+      await tester.pump();
+    }
   }
 }
 
@@ -80,7 +154,7 @@ void main() {
     }
   });
 
-  testWidgets(
+  _observedTestWidgets(
     'renders remote Markdown absolute and relative images at 360x792 and upgrades lightbox to full-res',
     (tester) async {
       tester.view.physicalSize = const Size(360, 792);
@@ -153,6 +227,7 @@ void main() {
                 )
                 .evaluate()
                 .isNotEmpty,
+        description: 'both absolute and relative inline remote images to render',
       );
 
       expect(tester.takeException(), isNull);
@@ -192,6 +267,7 @@ void main() {
                   c.path == 'C:/Users/chen/project/out/plot.png' &&
                   c.maxWidth == null,
             ),
+        description: 'InlineImageLightbox and full-resolution fetch for plot.png',
       );
       await tester.pump(const Duration(milliseconds: 300));
 
@@ -208,7 +284,7 @@ void main() {
     },
   );
 
-  testWidgets(
+  _observedTestWidgets(
     'renders remote animated GIF without cacheWidth and preserves original bytes on lightbox',
     (tester) async {
       tester.view.physicalSize = const Size(360, 792);
@@ -277,6 +353,7 @@ void main() {
             )
             .evaluate()
             .isNotEmpty,
+        description: 'inline remote animated GIF demos/anim.gif to render',
       );
 
       expect(fetchCount, 1);
@@ -302,6 +379,7 @@ void main() {
         () =>
             find.byType(InlineImageLightbox).evaluate().isNotEmpty &&
             notModifiedCount == 1,
+        description: 'InlineImageLightbox and conditional 304 check for anim.gif',
       );
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.byType(InlineImageLightbox), findsOneWidget);
@@ -314,7 +392,7 @@ void main() {
     },
   );
 
-  testWidgets(
+  _observedTestWidgets(
     'renders remote user image attachment badge at 360x792 and opens lightbox on tap',
     (tester) async {
       tester.view.physicalSize = const Size(360, 792);
@@ -371,6 +449,7 @@ void main() {
       await _pumpUntil(
         tester,
         () => find.byType(Image).evaluate().isNotEmpty,
+        description: 'remote user image attachment thumbnail to render',
       );
 
       final badgeFinder = find.byKey(
@@ -387,6 +466,7 @@ void main() {
         () =>
             find.byType(InlineImageLightbox).evaluate().isNotEmpty &&
             requestedWidths.length == 2,
+        description: 'InlineImageLightbox and full-res fetch for attachment',
       );
       await tester.pump(const Duration(milliseconds: 300));
 
@@ -396,7 +476,7 @@ void main() {
     },
   );
 
-  testWidgets(
+  _observedTestWidgets(
     'shows graceful error fallback when remote node is offline and recovers on retry tap',
     (tester) async {
       tester.view.physicalSize = const Size(360, 792);
@@ -459,6 +539,7 @@ void main() {
             )
             .evaluate()
             .isNotEmpty,
+        description: 'offline error fallback card for offline.png',
       );
 
       final errorFinder = find.byKey(
@@ -481,6 +562,7 @@ void main() {
             )
             .evaluate()
             .isNotEmpty,
+        description: 'recovered inline remote image after retry tap',
       );
 
       expect(attempt, 2);
@@ -496,7 +578,7 @@ void main() {
     },
   );
 
-  testWidgets(
+  _observedTestWidgets(
     'disk cache renders immediately and stale-while-revalidate swaps overwritten GIF on 200',
     (tester) async {
       tester.view.physicalSize = const Size(360, 792);
@@ -577,6 +659,8 @@ void main() {
                 )
                 .evaluate()
                 .isNotEmpty,
+        description:
+            'stale-while-revalidate to swap overwritten GIF to revision 1',
       );
 
       expect(seenIfNoneMatch, <String?>['"chibi-v1"']);
