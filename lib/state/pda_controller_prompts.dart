@@ -397,7 +397,12 @@ extension PdaControllerPrompts on PdaController {
     // resync, live `session.delta` frames stream back immediately.
     if (_transport.isConnected) {
       final stuck = _mirrors.isAwaitingResync(nodeId, sessionId);
-      subscribeSession(nodeId, sessionId, forceFullSnapshot: stuck);
+      subscribeSession(
+        nodeId,
+        sessionId,
+        trigger: HubSubscribeTrigger.manual,
+        forceFullSnapshot: stuck,
+      );
     }
 
     _transport.sendRemotePrompt(
@@ -481,7 +486,12 @@ extension PdaControllerPrompts on PdaController {
 
     if (_transport.isConnected) {
       final stuck = _mirrors.isAwaitingResync(nodeId, sessionId);
-      subscribeSession(nodeId, sessionId, forceFullSnapshot: stuck);
+      subscribeSession(
+        nodeId,
+        sessionId,
+        trigger: HubSubscribeTrigger.manual,
+        forceFullSnapshot: stuck,
+      );
     }
     await _transport.controlRemoteQueue(
       nodeId: nodeId,
@@ -531,7 +541,12 @@ extension PdaControllerPrompts on PdaController {
       } else {
         _mirrors.forceSettleCancelled(nodeId, sessionId);
         if (_transport.isConnected) {
-          subscribeSession(nodeId, sessionId, forceFullSnapshot: true);
+          subscribeSession(
+            nodeId,
+            sessionId,
+            trigger: HubSubscribeTrigger.auto,
+            forceFullSnapshot: true,
+          );
         }
       }
     });
