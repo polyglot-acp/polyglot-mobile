@@ -78,12 +78,15 @@ extension _PdaSessionMirrorBackground on PdaSessionMirrorStore {
     final mirror = _mirrors[key];
     if (mirror == null || matchedIds.isEmpty) return;
     final entries = List<HubRemoteTranscriptEntry>.of(mirror.entries);
+    final branchStage = _branchIndexFor(key).beginDelta();
     var entriesChanged = false;
     for (var i = 0; i < entries.length; i++) {
       final cur = entries[i];
       if (!isTranscriptEntryActive(cur)) continue;
       if (isToolCallMatchingIds(cur, matchedIds)) {
-        entries[i] = settleTranscriptEntry(cur, mode: mode);
+        final settled = settleTranscriptEntry(cur, mode: mode);
+        entries[i] = settled;
+        branchStage.upsert(settled, previous: cur);
         entriesChanged = true;
       }
     }
@@ -91,6 +94,7 @@ extension _PdaSessionMirrorBackground on PdaSessionMirrorStore {
       _mirrors[key] = mirror.copyWith(
         entries: List<HubRemoteTranscriptEntry>.unmodifiable(entries),
       );
+      branchStage.commit();
     }
   }
 

@@ -77,6 +77,44 @@ final class PdaSideBranch {
     updatedAt: updatedAt ?? this.updatedAt,
   );
 
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is PdaSideBranch &&
+        branchId == other.branchId &&
+        anchorEntryId == other.anchorEntryId &&
+        agentProfileId == other.agentProfileId &&
+        status == other.status &&
+        mainlineEpoch == other.mainlineEpoch &&
+        title == other.title &&
+        summaryEntryId == other.summaryEntryId &&
+        mergeGroupId == other.mergeGroupId &&
+        returnPolicy == other.returnPolicy &&
+        landedBy == other.landedBy &&
+        turnStatus == other.turnStatus &&
+        hasUnlandedUpdates == other.hasUnlandedUpdates &&
+        createdAt == other.createdAt &&
+        updatedAt == other.updatedAt;
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    branchId,
+    anchorEntryId,
+    agentProfileId,
+    status,
+    mainlineEpoch,
+    title,
+    summaryEntryId,
+    mergeGroupId,
+    returnPolicy,
+    landedBy,
+    turnStatus,
+    hasUnlandedUpdates,
+    createdAt,
+    updatedAt,
+  );
+
   factory PdaSideBranch.fromJson(Map<String, Object?> json) => PdaSideBranch(
     branchId: (json['branchId'] as String?)?.trim() ?? '',
     anchorEntryId: (json['anchorEntryId'] as String?)?.trim() ?? '',
@@ -146,6 +184,14 @@ final class PdaBranchTargetSpec {
   };
 }
 
+/// Normalizes a raw `branchId` string so `null`, empty, and whitespace-only
+/// values all map cleanly to `null` (mainline), while non-empty IDs are
+/// trimmed.
+String? normalizeBranchId(String? raw) {
+  final trimmed = raw?.trim();
+  return (trimmed == null || trimmed.isEmpty) ? null : trimmed;
+}
+
 /// Filters transcript entries for either the session mainline (`activeBranchId == null`)
 /// or a specific ADR 0007 side branch (`activeBranchId != null`), hiding
 /// detached reset history.
@@ -153,18 +199,16 @@ List<HubRemoteTranscriptEntry> filterEntriesForBranch(
   List<HubRemoteTranscriptEntry> entries, {
   String? activeBranchId,
 }) {
-  final target = activeBranchId?.trim();
-  if (target == null || target.isEmpty) {
+  final target = normalizeBranchId(activeBranchId);
+  if (target == null) {
     return entries
         .where(
-          (e) =>
-              !e.detached &&
-              (e.branchId == null || e.branchId!.trim().isEmpty),
+          (e) => !e.detached && normalizeBranchId(e.branchId) == null,
         )
         .toList(growable: false);
   }
   return entries
-      .where((e) => !e.detached && e.branchId?.trim() == target)
+      .where((e) => !e.detached && normalizeBranchId(e.branchId) == target)
       .toList(growable: false);
 }
 

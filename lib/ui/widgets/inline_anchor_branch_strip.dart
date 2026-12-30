@@ -1,25 +1,29 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../../state/pda_attachments.dart';
 import '../../state/pda_branches.dart';
+import '../sheets/branch_fullscreen_reader_screen.dart';
+import 'branch_tail_preview_body.dart';
 import 'remote_media_image.dart';
-import 'transcript_entry_card.dart';
 
 /// ADR 0007 v2 inline side-branch strip anchored directly beneath its
 /// triggering `user_prompt` inside the mobile transcript list.
 ///
-/// Keeps mainline conversation context visible above and below while allowing
-/// compact horizontal tab switching between parallel fanout branches,
-/// collapsible inspection on narrow mobile screens, and direct branch actions
-/// (`Follow up`, `Land`, `Prune`, `Stop`).
+/// Consumes the pre-indexed per-`branchId` entry map instead of scanning the
+/// full transcript on every build, enforces a uniform fixed preview height
+/// (~40% viewport height) with tail-only card rendering and zero nested
+/// vertical scrolling, isolates background-branch updates from rebuilding the
+/// visible branch body, and opens [BranchFullscreenReaderScreen] on tap.
 final class InlineAnchorBranchStrip extends StatefulWidget {
   const InlineAnchorBranchStrip({
     super.key,
     required this.anchorEntryId,
     required this.branches,
-    required this.allEntries,
+    required this.branchEntriesById,
     required this.replyTargetBranchId,
     required this.busy,
     required this.attachmentsForEntry,
@@ -31,11 +35,17 @@ final class InlineAnchorBranchStrip extends StatefulWidget {
     this.showChainOfThought = true,
     this.onTapLink,
     this.remoteMediaContext,
+    this.liveListenable,
+    this.liveBranchResolver,
+    this.liveEntriesResolver,
   });
 
   final String anchorEntryId;
   final List<PdaSideBranch> branches;
-  final List<HubRemoteTranscriptEntry> allEntries;
+
+  /// Pre-indexed non-detached side-branch entries keyed by `branchId`.
+  /// Unchanged branches retain `identical()` list references across deltas.
+  final Map<String, List<HubRemoteTranscriptEntry>> branchEntriesById;
   final String? replyTargetBranchId;
   final bool busy;
   final List<PdaEntryAttachmentSummary> Function(String entryId)
@@ -57,6 +67,13 @@ final class InlineAnchorBranchStrip extends StatefulWidget {
   /// entries render inside the expanded side-branch transcript.
   final bool showChainOfThought;
 
+  /// Optional live reactive hooks forwarded to [BranchFullscreenReaderScreen]
+  /// so streaming updates remain visible while reading a branch fullscreen.
+  final Listenable? liveListenable;
+  final PdaSideBranch? Function(String branchId)? liveBranchResolver;
+  final List<HubRemoteTranscriptEntry> Function(String branchId)?
+  liveEntriesResolver;
+
   @override
   State<InlineAnchorBranchStrip> createState() =>
       _InlineAnchorBranchStripState();
@@ -66,6 +83,47 @@ final class _InlineAnchorBranchStripState
     extends State<InlineAnchorBranchStrip> {
   String? _selectedBranchId;
   bool _expanded = true;
+
+  // Memoized visible branch body so background-branch streaming/status updates
+  // short-circuit Flutter's Element diff (identical widget -> 0 body rebuilds).
+  ({
+    PdaSideBranch branch,
+    List<HubRemoteTranscriptEntry> entries,
+    bool showCot,
+    double height,
+    Brightness brightness,
+    Color elevatedColor,
+    Color accentColor,
+    PdaRemoteMediaContext? mediaContext,
+    Widget widget,
+  })?
+  _cachedBody;
+
+  // Per-branch memoized tab pills so status changes on a background branch
+  // rebuild only that branch's tab pill.
+  final Map<
+    String,
+    ({
+      PdaSideBranch branch,
+      bool selected,
+      bool isReplyTarget,
+      Brightness brightness,
+      Color accentColor,
+      Widget widget,
+    })
+  >
+  _cachedTabPills =
+      <
+        String,
+        ({
+          PdaSideBranch branch,
+          bool selected,
+          bool isReplyTarget,
+          Brightness brightness,
+          Color accentColor,
+          Widget widget,
+        })
+      >{};
 
   PdaSideBranch _resolveSelectedBranch(List<PdaSideBranch> visible) {
     if (_selectedBranchId != null) {
@@ -84,6 +142,17 @@ final class _InlineAnchorBranchStripState
     return visible.first;
   }
 
+  static bool _sameRemoteMediaContext(
+    PdaRemoteMediaContext? a,
+    PdaRemoteMediaContext? b,
+  ) {
+    if (identical(a, b)) return true;
+    if (a == null || b == null) return false;
+    return a.nodeId == b.nodeId &&
+        a.workspacePath == b.workspacePath &&
+        identical(a.cache, b.cache);
+  }
+
   @override
   void didUpdateWidget(covariant InlineAnchorBranchStrip oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -96,6 +165,116 @@ final class _InlineAnchorBranchStripState
     }
   }
 
+  void _openReaderFor(
+    PdaSideBranch selected,
+    List<HubRemoteTranscriptEntry> initialEntries,
+  ) {
+    unawaited(
+      openBranchFullscreenReader(
+        context,
+        initialBranch: selected,
+        initialEntries: initialEntries,
+        showChainOfThought: widget.showChainOfThought,
+        attachmentsForEntry: widget.attachmentsForEntry,
+        liveListenable: widget.liveListenable,
+        liveBranchResolver: widget.liveBranchResolver,
+        liveEntriesResolver: widget.liveEntriesResolver,
+        onTapLink: widget.onTapLink,
+        remoteMediaContext: widget.remoteMediaContext,
+      ),
+    );
+  }
+
+  Widget _resolveCachedBody({
+    required BuildContext context,
+    required PolyglotColors colors,
+    required Brightness brightness,
+    required PdaSideBranch selected,
+    required List<HubRemoteTranscriptEntry> selectedEntries,
+    required double previewHeight,
+    required String stripKeySuffix,
+  }) {
+    final cached = _cachedBody;
+    if (cached != null &&
+        cached.branch == selected &&
+        identical(cached.entries, selectedEntries) &&
+        cached.showCot == widget.showChainOfThought &&
+        cached.height == previewHeight &&
+        cached.brightness == brightness &&
+        cached.elevatedColor == colors.bgElevated &&
+        cached.accentColor == colors.accentPrimary &&
+        _sameRemoteMediaContext(
+          cached.mediaContext,
+          widget.remoteMediaContext,
+        )) {
+      return cached.widget;
+    }
+
+    final nextBody = BranchTailPreviewBody(
+      key: ValueKey<String>(
+        'branch-preview-body-$stripKeySuffix-${selected.branchId}',
+      ),
+      branch: selected,
+      entries: selectedEntries,
+      height: previewHeight,
+      showChainOfThought: widget.showChainOfThought,
+      attachmentsForEntry: widget.attachmentsForEntry,
+      onOpenFullscreenReader: () => _openReaderFor(selected, selectedEntries),
+      onTapLink: widget.onTapLink,
+      remoteMediaContext: widget.remoteMediaContext,
+    );
+
+    _cachedBody = (
+      branch: selected,
+      entries: selectedEntries,
+      showCot: widget.showChainOfThought,
+      height: previewHeight,
+      brightness: brightness,
+      elevatedColor: colors.bgElevated,
+      accentColor: colors.accentPrimary,
+      mediaContext: widget.remoteMediaContext,
+      widget: nextBody,
+    );
+    return nextBody;
+  }
+
+  Widget _resolveCachedTabPill({
+    required PdaSideBranch branch,
+    required bool selected,
+    required bool isReplyTarget,
+    required Brightness brightness,
+    required Color accentColor,
+  }) {
+    final cached = _cachedTabPills[branch.branchId];
+    if (cached != null &&
+        cached.branch == branch &&
+        cached.selected == selected &&
+        cached.isReplyTarget == isReplyTarget &&
+        cached.brightness == brightness &&
+        cached.accentColor == accentColor) {
+      return cached.widget;
+    }
+    final pill = _InlineBranchTab(
+      key: ValueKey<String>('branch-tab-${branch.branchId}'),
+      branch: branch,
+      selected: selected,
+      isReplyTarget: isReplyTarget,
+      onTap: () => setState(() {
+        _selectedBranchId = branch.branchId;
+        _expanded = true;
+      }),
+    );
+    _cachedTabPills[branch.branchId] = (
+      branch: branch,
+      selected: selected,
+      isReplyTarget: isReplyTarget,
+      brightness: brightness,
+      accentColor: accentColor,
+      widget: pill,
+    );
+    return pill;
+  }
+
   @override
   Widget build(BuildContext context) {
     final visible = widget.branches
@@ -106,23 +285,24 @@ final class _InlineAnchorBranchStripState
     }
 
     final colors = context.colors;
+    final brightness = Theme.of(context).brightness;
     final selected = _resolveSelectedBranch(visible);
     final isReplyTarget = widget.replyTargetBranchId == selected.branchId;
     final anyRunning = visible.any((b) => b.isRunning);
-    final rawBranchEntries = filterEntriesForBranch(
-      widget.allEntries,
-      activeBranchId: selected.branchId,
-    );
-    final branchEntries = widget.showChainOfThought
-        ? rawBranchEntries
-        : rawBranchEntries
-              .where(
-                (e) => e.type != 'thought' && e.type != 'agent_thought',
-              )
-              .toList(growable: false);
+    final selectedEntries =
+        widget.branchEntriesById[selected.branchId] ??
+        const <HubRemoteTranscriptEntry>[];
     final stripKeySuffix = widget.anchorEntryId.isEmpty
         ? 'orphan'
         : widget.anchorEntryId;
+
+    // Prune stale tab cache entries for disposed/removed branches.
+    if (_cachedTabPills.length > visible.length) {
+      final liveIds = <String>{for (final b in visible) b.branchId};
+      _cachedTabPills.removeWhere((id, _) => !liveIds.contains(id));
+    }
+
+    final previewHeight = BranchTailPreviewBody.resolvePreviewHeight(context);
 
     return Padding(
       padding: const EdgeInsets.only(top: 4, bottom: 10),
@@ -144,7 +324,7 @@ final class _InlineAnchorBranchStripState
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             // Header: split indicator + horizontally scrollable branch tabs +
-            // collapse toggle.
+            // fullscreen reader trigger + collapse toggle.
             Container(
               padding: const EdgeInsets.fromLTRB(10, 7, 6, 7),
               decoration: BoxDecoration(
@@ -182,22 +362,32 @@ final class _InlineAnchorBranchStripState
                       child: Row(
                         children: [
                           for (final branch in visible) ...[
-                            _InlineBranchTab(
-                              key: ValueKey<String>(
-                                'branch-tab-${branch.branchId}',
-                              ),
+                            _resolveCachedTabPill(
                               branch: branch,
                               selected: branch.branchId == selected.branchId,
                               isReplyTarget:
                                   branch.branchId == widget.replyTargetBranchId,
-                              onTap: () => setState(() {
-                                _selectedBranchId = branch.branchId;
-                                _expanded = true;
-                              }),
+                              brightness: brightness,
+                              accentColor: colors.accentPrimary,
                             ),
                             const SizedBox(width: 6),
                           ],
                         ],
+                      ),
+                    ),
+                  ),
+                  InkWell(
+                    key: ValueKey<String>(
+                      'branch-strip-expand-$stripKeySuffix',
+                    ),
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: () => _openReaderFor(selected, selectedEntries),
+                    child: Padding(
+                      padding: const EdgeInsets.all(4),
+                      child: Icon(
+                        Icons.open_in_full_rounded,
+                        size: 15,
+                        color: colors.textMuted,
                       ),
                     ),
                   ),
@@ -222,29 +412,14 @@ final class _InlineAnchorBranchStripState
               ),
             ),
             if (_expanded) ...[
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-                child: branchEntries.isEmpty
-                    ? _buildEmptyBranchBody(colors, selected)
-                    : Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          for (final entry in branchEntries)
-                            TranscriptEntryCard(
-                              key: ValueKey<String>(
-                                'branch_${selected.branchId}_${entry.id}',
-                              ),
-                              entry: entry,
-                              compact: true,
-                              showSpeakerHeader: false,
-                              fallbackSpeakerLabel: selected.displayLabel,
-                              attachments: widget.attachmentsForEntry(entry.id),
-                              onTapLink: widget.onTapLink,
-                              remoteMediaContext: widget.remoteMediaContext,
-                            ),
-                        ],
-                      ),
+              _resolveCachedBody(
+                context: context,
+                colors: colors,
+                brightness: brightness,
+                selected: selected,
+                selectedEntries: selectedEntries,
+                previewHeight: previewHeight,
+                stripKeySuffix: stripKeySuffix,
               ),
               _buildFooterActions(
                 colors,
@@ -254,46 +429,6 @@ final class _InlineAnchorBranchStripState
             ],
           ],
         ),
-      ),
-    );
-  }
-
-  Widget _buildEmptyBranchBody(
-    PolyglotColors colors,
-    PdaSideBranch selected,
-  ) {
-    if (selected.isRunning) {
-      return Padding(
-        padding: const EdgeInsets.symmetric(vertical: 6),
-        child: Row(
-          children: [
-            StatusDot(
-              color: colors.accentPrimary,
-              size: 6,
-              pulsing: true,
-              glow: true,
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                'Running ${selected.displayLabel}…',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: PolyglotTypography.uiLabel(
-                  colors.textSecondary,
-                  size: 12,
-                ),
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Text(
-        'No messages in ${selected.displayLabel} yet.',
-        style: PolyglotTypography.uiLabel(colors.textMuted, size: 12),
       ),
     );
   }
@@ -315,75 +450,99 @@ final class _InlineAnchorBranchStripState
     final canLand = !selected.isLanded || selected.hasUnlandedUpdates;
 
     return Container(
-      padding: const EdgeInsets.fromLTRB(10, 6, 10, 7),
+      height: 38,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
       decoration: BoxDecoration(
         color: colors.bgSubtle.withValues(alpha: 0.55),
         borderRadius: const BorderRadius.vertical(bottom: Radius.circular(13)),
         border: Border(top: BorderSide(color: colors.borderSubtle)),
       ),
-      child: Wrap(
-        spacing: 6,
-        runSpacing: 6,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        alignment: WrapAlignment.spaceBetween,
+      child: Row(
         children: [
-          Text(
-            statusLabel,
-            style: PolyglotTypography.monoBadge(
-              selected.isError
-                  ? colors.statusDanger
-                  : selected.isRunning
-                  ? colors.accentPrimary
-                  : selected.isLanded && !selected.hasUnlandedUpdates
-                  ? colors.statusOk
-                  : colors.textMuted,
-              size: 10,
-              weight: FontWeight.w600,
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 72),
+            child: Text(
+              statusLabel,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: PolyglotTypography.monoBadge(
+                selected.isError
+                    ? colors.statusDanger
+                    : selected.isRunning
+                    ? colors.accentPrimary
+                    : selected.isLanded && !selected.hasUnlandedUpdates
+                    ? colors.statusOk
+                    : colors.textMuted,
+                size: 10,
+                weight: FontWeight.w600,
+              ),
             ),
           ),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              if (selected.isRunning)
-                _InlineBranchActionButton(
-                  key: ValueKey<String>('branch-cancel-${selected.branchId}'),
-                  icon: Icons.stop_rounded,
-                  label: 'Stop',
-                  color: colors.statusDanger,
-                  onTap: () => widget.onCancelBranch(selected),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (selected.isRunning) ...[
+                      _InlineBranchActionButton(
+                        key: ValueKey<String>(
+                          'branch-cancel-${selected.branchId}',
+                        ),
+                        icon: Icons.stop_rounded,
+                        label: 'Stop',
+                        color: colors.statusDanger,
+                        onTap: () => widget.onCancelBranch(selected),
+                      ),
+                      const SizedBox(width: 5),
+                    ],
+                    _InlineBranchActionButton(
+                      key: ValueKey<String>(
+                        'branch-reply-${selected.branchId}',
+                      ),
+                      icon: isReplyTarget
+                          ? Icons.check_rounded
+                          : Icons.reply_rounded,
+                      label: isReplyTarget ? 'Replying' : 'Follow up',
+                      color: isReplyTarget
+                          ? colors.accentPrimary
+                          : colors.textSecondary,
+                      filled: isReplyTarget,
+                      onTap: () => widget.onToggleReplyTarget(
+                        isReplyTarget ? null : selected,
+                      ),
+                    ),
+                    if (canLand) ...[
+                      const SizedBox(width: 5),
+                      _InlineBranchActionButton(
+                        key: ValueKey<String>(
+                          'branch-land-${selected.branchId}',
+                        ),
+                        icon: Icons.merge_rounded,
+                        label: selected.isLanded ? 'Re-land' : 'Land',
+                        color: colors.accentPrimary,
+                        disabled: widget.busy,
+                        onTap: () => widget.onLandBranch(selected),
+                      ),
+                    ],
+                    const SizedBox(width: 5),
+                    _InlineBranchActionButton(
+                      key: ValueKey<String>(
+                        'branch-prune-${selected.branchId}',
+                      ),
+                      icon: Icons.close_rounded,
+                      label: 'Prune',
+                      color: colors.statusDanger,
+                      disabled: widget.busy,
+                      onTap: () => widget.onPruneBranch(selected),
+                    ),
+                  ],
                 ),
-              _InlineBranchActionButton(
-                key: ValueKey<String>('branch-reply-${selected.branchId}'),
-                icon: isReplyTarget
-                    ? Icons.check_rounded
-                    : Icons.reply_rounded,
-                label: isReplyTarget ? 'Replying' : 'Follow up',
-                color: isReplyTarget
-                    ? colors.accentPrimary
-                    : colors.textSecondary,
-                filled: isReplyTarget,
-                onTap: () =>
-                    widget.onToggleReplyTarget(isReplyTarget ? null : selected),
               ),
-              if (canLand)
-                _InlineBranchActionButton(
-                  key: ValueKey<String>('branch-land-${selected.branchId}'),
-                  icon: Icons.merge_rounded,
-                  label: selected.isLanded ? 'Re-land' : 'Land',
-                  color: colors.accentPrimary,
-                  disabled: widget.busy,
-                  onTap: () => widget.onLandBranch(selected),
-                ),
-              _InlineBranchActionButton(
-                key: ValueKey<String>('branch-prune-${selected.branchId}'),
-                icon: Icons.close_rounded,
-                label: 'Prune',
-                color: colors.statusDanger,
-                disabled: widget.busy,
-                onTap: () => widget.onPruneBranch(selected),
-              ),
-            ],
+            ),
           ),
         ],
       ),

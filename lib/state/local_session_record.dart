@@ -423,3 +423,75 @@ String? extractLatestSessionPreviewFromMaps(
   }
   return null;
 }
+
+/// Applies a raw `tool_call_patch` delta op onto a mutable raw entry map.
+void applyRawToolCallPatchInPlace(
+  Map<String, Object?> cur,
+  Map<String, Object?> op,
+) {
+  if (op['title'] is String) cur['title'] = op['title'];
+  if (op['kind'] is String) cur['kind'] = op['kind'];
+  if (op['status'] is String) cur['status'] = op['status'];
+  if (op['command'] is String &&
+      (op['command']! as String).trim().isNotEmpty) {
+    cur['command'] = (op['command']! as String).trim();
+  }
+  if (op['locations'] is List) {
+    cur['locations'] = copyLocalSessionMapList(op['locations']);
+  }
+  if (op['content'] is List) {
+    cur['content'] = copyLocalSessionMapList(op['content']);
+  }
+  if (op.containsKey('rawInput') && op['rawInput'] != null) {
+    cur['rawInput'] = deepCopyLocalSessionValue(op['rawInput']);
+  }
+  if (op['output'] is String && (op['output']! as String).isNotEmpty) {
+    cur['output'] = op['output'];
+  }
+  if (op.containsKey('rawOutput') && op['rawOutput'] != null) {
+    cur['rawOutput'] = deepCopyLocalSessionValue(op['rawOutput']);
+  } else if (op['terminalOutputDelta'] is String &&
+      (op['terminalOutputDelta']! as String).isNotEmpty) {
+    final delta = op['terminalOutputDelta']! as String;
+    final prev = cur['rawOutput'] is String ? cur['rawOutput']! as String : '';
+    cur['rawOutput'] = '$prev$delta';
+    final prevOut = cur['output'] is String ? cur['output']! as String : '';
+    cur['output'] = '$prevOut$delta';
+  }
+  normalizeRawToolCallEntryInPlace(
+    cur,
+    preferDerivedCommand:
+        op.containsKey('rawInput') || op.containsKey('content'),
+    preferDerivedOutput:
+        op.containsKey('rawOutput') || op.containsKey('content'),
+  );
+}
+
+/// Returns `true` when [nextBranches] contains a branch that newly transitioned
+/// to `status == 'landed'` or received a new `summaryEntryId` relative to
+/// [prevBranches] (used to flush local session persistence immediately on
+/// branch land while debouncing high-frequency `running`/`idle` churn).
+bool hasNewlyLandedRawBranch(
+  List<Map<String, Object?>> prevBranches,
+  List<Map<String, Object?>> nextBranches,
+) {
+  if (nextBranches.isEmpty) return false;
+  final prevById = <String, Map<String, Object?>>{};
+  for (final raw in prevBranches) {
+    final id = (raw['branchId'] as String?)?.trim() ?? '';
+    if (id.isNotEmpty) prevById[id] = raw;
+  }
+  for (final raw in nextBranches) {
+    final status = (raw['status'] as String?)?.trim().toLowerCase() ?? '';
+    if (status != 'landed') continue;
+    final id = (raw['branchId'] as String?)?.trim() ?? '';
+    final prev = prevById[id];
+    if (prev == null) return true;
+    final prevStatus = (prev['status'] as String?)?.trim().toLowerCase() ?? '';
+    if (prevStatus != 'landed') return true;
+    final nextSummary = (raw['summaryEntryId'] as String?)?.trim() ?? '';
+    final prevSummary = (prev['summaryEntryId'] as String?)?.trim() ?? '';
+    if (nextSummary.isNotEmpty && nextSummary != prevSummary) return true;
+  }
+  return false;
+}

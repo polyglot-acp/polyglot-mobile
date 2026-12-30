@@ -203,11 +203,13 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
       compactionInProgress: snapshotCompacting,
     );
 
+    final unmodifiableEntries =
+        List<HubRemoteTranscriptEntry>.unmodifiable(entries);
     _mirrors[key] =
         (existing ?? RemoteSessionMirror(nodeId: nodeId, sessionId: sessionId))
             .copyWith(
               header: header,
-              entries: List<HubRemoteTranscriptEntry>.unmodifiable(entries),
+              entries: unmodifiableEntries,
               configOptions: configOptions,
               pendingApprovals: parsedApprovals,
               lastSeq: seq,
@@ -219,6 +221,7 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
               loadingMoreBefore: false,
               clearLoadMoreError: true,
             );
+    _rebuildBranchIndex(key, unmodifiableEntries);
     PdaDiagnosticsLog.instance.debug(
       'sync',
       'Snapshot applied ($nodeId/$sessionId, seq=$seq, entries=${entries.length}, branches=${parsedSideBranches.length})',
@@ -306,6 +309,8 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
     if (rawOps is! List) return;
 
     final entries = List<HubRemoteTranscriptEntry>.of(existing.entries);
+    final branchStage = _branchIndexFor(key).beginDelta();
+    var rebuildBranchIndexOnExit = false;
     var appendedNewEntries = 0;
     var header = existing.header;
     var configOptions = existing.configOptions;
@@ -364,7 +369,9 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
             );
             if (idx >= 0) {
               final cur = entries[idx];
-              entries[idx] = cur.copyWith(output: '${cur.output ?? ''}$delta');
+              final updated = cur.copyWith(output: '${cur.output ?? ''}$delta');
+              entries[idx] = updated;
+              branchStage.upsert(updated, previous: cur);
             }
           }
         }
@@ -380,16 +387,25 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
             _recordEntryChildCompletion(key, parsed.id, entryMap);
             final existingIdx = entries.indexWhere((e) => e.id == parsed.id);
             if (existingIdx >= 0) {
+              final prev = entries[existingIdx];
               entries[existingIdx] = parsed;
+              branchStage.upsert(parsed, previous: prev);
             } else {
+              final targetBranchId = normalizeBranchId(parsed.branchId);
               for (var i = 0; i < entries.length; i++) {
                 final prev = entries[i];
                 if (prev.isStreaming &&
-                    PdaSessionMirrorStore._streamableTextEntryTypes.contains(prev.type)) {
-                  entries[i] = prev.copyWith(isStreaming: false);
+                    normalizeBranchId(prev.branchId) == targetBranchId &&
+                    PdaSessionMirrorStore._streamableTextEntryTypes.contains(
+                      prev.type,
+                    )) {
+                  final settled = prev.copyWith(isStreaming: false);
+                  entries[i] = settled;
+                  branchStage.upsert(settled, previous: prev);
                 }
               }
               entries.add(parsed);
+              branchStage.upsert(parsed);
               appendedNewEntries++;
             }
             if (parsed.type == 'compaction' &&
@@ -408,10 +424,13 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
           if (entryId != null) {
             final idx = entries.lastIndexWhere((e) => e.id == entryId);
             if (idx >= 0) {
-              entries[idx] = entries[idx].copyWith(
-                text: '${entries[idx].text}$delta',
-                isStreaming: isStreaming ?? entries[idx].isStreaming,
+              final prev = entries[idx];
+              final updated = prev.copyWith(
+                text: '${prev.text}$delta',
+                isStreaming: isStreaming ?? prev.isStreaming,
               );
+              entries[idx] = updated;
+              branchStage.upsert(updated, previous: prev);
             }
           }
         case HubDeltaOpKind.entryFinalize:
@@ -427,16 +446,20 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
                 final durationMs = op['durationMs'] is num
                     ? (op['durationMs']! as num).toInt()
                     : cur.durationMs;
-                entries[idx] = _finalizeLocalShell(
+                final updated = _finalizeLocalShell(
                   cur,
                   exitCode: exitCode,
                   durationMs: durationMs,
                 );
+                entries[idx] = updated;
+                branchStage.upsert(updated, previous: cur);
               } else {
-                entries[idx] = settleTranscriptEntry(
+                final updated = settleTranscriptEntry(
                   cur,
                   mode: EntrySettleMode.completed,
                 );
+                entries[idx] = updated;
+                branchStage.upsert(updated, previous: cur);
                 if (cur.type == 'compaction' &&
                     isMainlineTranscriptEntry(cur)) {
                   runtimeState = runtimeState.copyWith(
@@ -457,7 +480,10 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
                 (toolCallId != null && e.toolCallId == toolCallId),
           );
           if (idx >= 0) {
-            entries[idx] = patchToolCallTranscriptEntry(entries[idx], op);
+            final prev = entries[idx];
+            final updated = patchToolCallTranscriptEntry(prev, op);
+            entries[idx] = updated;
+            branchStage.upsert(updated, previous: prev);
           }
         case HubDeltaOpKind.configOptionsReplace:
           final rawOpts = op['configOptions'];
@@ -489,9 +515,18 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
             _recordEntryChildCompletion(key, targetId, entryMap);
             final idx = entries.indexWhere((e) => e.id == targetId);
             if (idx >= 0) {
+              final prev = entries[idx];
               entries[idx] = parsed;
+              if (prev.detached != parsed.detached ||
+                  normalizeBranchId(prev.branchId) !=
+                      normalizeBranchId(parsed.branchId)) {
+                rebuildBranchIndexOnExit = true;
+              } else {
+                branchStage.upsert(parsed, previous: prev);
+              }
             } else {
               entries.add(parsed);
+              branchStage.upsert(parsed);
             }
             if (parsed.type == 'compaction' &&
                 isMainlineTranscriptEntry(parsed)) {
@@ -598,6 +633,7 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
               failed: failed,
               excludedToolCallIds: effectiveBgToolCallIds,
             );
+            rebuildBranchIndexOnExit = true;
           }
         case HubDeltaOpKind.queueReplace:
           final nextQueue = PdaSessionMirrorStore._parseQueuedPrompts(op['queuedPrompts']);
@@ -669,16 +705,22 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
       }
     }
 
+    final nextEntries = entriesChanged
+        ? List<HubRemoteTranscriptEntry>.unmodifiable(entries)
+        : existing.entries;
     _runtimeStates[key] = runtimeState;
     _mirrors[key] = existing.copyWith(
       header: header,
-      entries: entriesChanged
-          ? List<HubRemoteTranscriptEntry>.unmodifiable(entries)
-          : existing.entries,
+      entries: nextEntries,
       configOptions: configOptions,
       lastSeq: seq > existing.lastSeq ? seq : existing.lastSeq,
       totalEntryCount: effectiveTotal,
     );
+    if (rebuildBranchIndexOnExit) {
+      _rebuildBranchIndex(key, nextEntries);
+    } else if (entriesChanged) {
+      branchStage.commit();
+    }
     final compactionChanged =
         runtimeState.compactionInProgress != prevCompacting;
     if (!compactionChanged &&
@@ -845,11 +887,11 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
       for (final e in normalizedPageEntries)
         if (e.id.isEmpty || !existingIds.contains(e.id)) e,
     ];
+    final nextEntries = List<HubRemoteTranscriptEntry>.unmodifiable(
+      <HubRemoteTranscriptEntry>[...prepended, ...cur.entries],
+    );
     _mirrors[key] = cur.copyWith(
-      entries: List<HubRemoteTranscriptEntry>.unmodifiable(<HubRemoteTranscriptEntry>[
-        ...prepended,
-        ...cur.entries,
-      ]),
+      entries: nextEntries,
       hasMoreBefore: page.hasMoreBefore,
       oldestSeq: page.oldestSeq,
       clearOldestSeq: page.oldestSeq == null,
@@ -857,6 +899,7 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
       loadingMoreBefore: false,
       clearLoadMoreError: true,
     );
+    _rebuildBranchIndex(key, nextEntries);
     _coalescer.flushStructural(nodeId: nodeId, sessionId: sessionId);
   }
 }

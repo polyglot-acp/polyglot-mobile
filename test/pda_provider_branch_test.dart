@@ -737,7 +737,9 @@ void main() {
           },
         });
 
-        await tester.binding.setSurfaceSize(const Size(412, 1200));
+        // Tall surface so all 3 fixed-height inline branch strips (~40% viewport
+        // height, clamped to 420dp each) and mainline anchors fit simultaneously.
+        await tester.binding.setSurfaceSize(const Size(412, 2200));
         addTearDown(() => tester.binding.setSurfaceSize(null));
 
         await tester.pumpWidget(
