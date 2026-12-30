@@ -274,13 +274,19 @@ final class PdaController extends ChangeNotifier {
         _refillAutoResubscribeBudget(nodeId, sessionId);
         _mirrors.handleSubscribeUpToDate(nodeId, sessionId);
       },
+      onAutoResubscribePaused: _handleAutoResubscribePaused,
       onNodeInventorySessions: _mirrors.syncHeadersFromInventory,
       onTeardown: ({required preserveMirrors}) {
         _knownOnlineRemoteNodeIds.clear();
         _relayHostBridge.resetConnectionState();
         _knowledgeService.handleHubDisconnected();
-        if (!preserveMirrors) {
+        if (preserveMirrors) {
+          _refundInFlightAutoSubscribes();
+        } else {
           _autoResubscribeRemaining.clear();
+          _inFlightAutoSubscribes.clear();
+          _syncPausedSessions.clear();
+          _syncPausedNodes.clear();
           _cancelRemoteWatchdogs();
           _mirrors.clearRemoteMirrors(localIdentity: localNodeIdentity);
         }
@@ -290,6 +296,7 @@ final class PdaController extends ChangeNotifier {
           'sync',
           'Hub WebSocket disconnected unexpectedly; marking remote mirrors for resync',
         );
+        _refundInFlightAutoSubscribes();
         _cancelRemoteWatchdogs();
         _relayHostBridge.resetConnectionState();
         _knowledgeService.handleHubDisconnected();
@@ -439,8 +446,28 @@ final class PdaController extends ChangeNotifier {
   /// session receives `session.snapshot`, `session.delta`, or `ack up_to_date`.
   final int autoResubscribeBudget;
   final Map<String, int> _autoResubscribeRemaining = <String, int>{};
+  final Set<String> _inFlightAutoSubscribes = <String>{};
+  final Set<String> _syncPausedSessions = <String>{};
+  final Set<String> _syncPausedNodes = <String>{};
 
-  void _refillAutoResubscribeBudget(String nodeId, String sessionId) {
+  /// Returns `true` when automatic resubscribe for `(nodeId, sessionId)` is
+  /// paused due to budget exhaustion or a Hub `auto_resubscribe_paused` error.
+  bool isSyncPaused(String nodeId, String sessionId) {
+    final cleanNode = nodeId.trim();
+    final cleanSession = sessionId.trim();
+    if (cleanNode.isEmpty || cleanSession.isEmpty || isLocalNode(cleanNode)) {
+      return false;
+    }
+    final key = PdaSessionMirrorStore.mirrorKey(cleanNode, cleanSession);
+    return _syncPausedSessions.contains(key) ||
+        _syncPausedNodes.contains(cleanNode);
+  }
+
+  void _refillAutoResubscribeBudget(
+    String nodeId,
+    String sessionId, {
+    bool clearNodePause = false,
+  }) {
     final cleanNode = nodeId.trim();
     final cleanSession = sessionId.trim();
     if (cleanNode.isEmpty || cleanSession.isEmpty || isLocalNode(cleanNode)) {
@@ -448,6 +475,67 @@ final class PdaController extends ChangeNotifier {
     }
     final key = PdaSessionMirrorStore.mirrorKey(cleanNode, cleanSession);
     _autoResubscribeRemaining[key] = autoResubscribeBudget;
+    _inFlightAutoSubscribes.remove(key);
+    final clearedSession = _syncPausedSessions.remove(key);
+    final clearedNode = clearNodePause && _syncPausedNodes.remove(cleanNode);
+    if (clearedNode) {
+      _slices.notifySessionsForNode(cleanNode);
+      notifyListeners();
+    } else if (clearedSession) {
+      _slices.notifySession(cleanNode, cleanSession);
+      notifyListeners();
+    }
+  }
+
+  /// Refunds the spent auto-resubscribe budget for automatic subscribes that
+  /// were sent on the phone's own WebSocket connection and never received a
+  /// reply before the connection dropped. Node offline presence never calls this.
+  void _refundInFlightAutoSubscribes() {
+    if (_inFlightAutoSubscribes.isEmpty) return;
+    final keys = _inFlightAutoSubscribes.toList(growable: false);
+    _inFlightAutoSubscribes.clear();
+    var changed = false;
+    for (final key in keys) {
+      final current = _autoResubscribeRemaining[key] ?? 0;
+      final refunded = current + 1;
+      _autoResubscribeRemaining[key] = refunded > autoResubscribeBudget
+          ? autoResubscribeBudget
+          : refunded;
+      if (_syncPausedSessions.remove(key)) {
+        changed = true;
+        final sep = key.indexOf('::');
+        if (sep > 0) {
+          _slices.notifySession(key.substring(0, sep), key.substring(sep + 2));
+        }
+      }
+    }
+    if (changed) {
+      notifyListeners();
+    }
+  }
+
+  void _handleAutoResubscribePaused(String nodeId, String sessionId) {
+    final cleanNode = nodeId.trim();
+    final cleanSession = sessionId.trim();
+    if (cleanNode.isEmpty || isLocalNode(cleanNode)) return;
+    if (cleanSession.isNotEmpty) {
+      final key = PdaSessionMirrorStore.mirrorKey(cleanNode, cleanSession);
+      _inFlightAutoSubscribes.remove(key);
+      _autoResubscribeRemaining[key] = 0;
+      final added = _syncPausedSessions.add(key);
+      if (added) {
+        _slices.notifySession(cleanNode, cleanSession);
+        notifyListeners();
+      }
+      return;
+    }
+    final prefix = '$cleanNode::';
+    _inFlightAutoSubscribes.removeWhere((k) => k.startsWith(prefix));
+    final addedNode = _syncPausedNodes.add(cleanNode);
+    if (addedNode) {
+      _slices.notifySessionsForNode(cleanNode);
+      notifyListeners();
+    }
   }
 
   /// Single remote `session.subscribe` exit shared by manual and automatic paths.
@@ -464,26 +552,43 @@ final class PdaController extends ChangeNotifier {
     String? autoReason,
   }) {
     if (!_transport.isConnected || isLocalNode(nodeId)) return false;
-    final key = PdaSessionMirrorStore.mirrorKey(nodeId, sessionId);
+    final cleanNode = nodeId.trim();
+    final cleanSession = sessionId.trim();
+    final key = PdaSessionMirrorStore.mirrorKey(cleanNode, cleanSession);
     if (trigger == HubSubscribeTrigger.manual) {
       _autoResubscribeRemaining[key] = autoResubscribeBudget;
+      _inFlightAutoSubscribes.remove(key);
+      final clearedSession = _syncPausedSessions.remove(key);
+      final clearedNode = _syncPausedNodes.remove(cleanNode);
+      if (clearedNode) {
+        _slices.notifySessionsForNode(cleanNode);
+        notifyListeners();
+      } else if (clearedSession) {
+        _slices.notifySession(cleanNode, cleanSession);
+        notifyListeners();
+      }
     } else {
       final remaining =
           _autoResubscribeRemaining[key] ?? autoResubscribeBudget;
-      if (remaining <= 0) {
+      if (_syncPausedNodes.contains(cleanNode) || remaining <= 0) {
         _diagnosticsLog.warn(
           'sync',
-          'Auto-resubscribe budget exhausted for $nodeId/$sessionId'
+          'Auto-resubscribe budget exhausted for $cleanNode/$cleanSession'
               '${autoReason != null ? ' ($autoReason)' : ''}; '
               'waiting for manual resync or live session progress',
         );
+        if (_syncPausedSessions.add(key)) {
+          _slices.notifySession(cleanNode, cleanSession);
+          notifyListeners();
+        }
         return false;
       }
       _autoResubscribeRemaining[key] = remaining - 1;
+      _inFlightAutoSubscribes.add(key);
     }
     _transport.subscribeRemoteSession(
-      nodeId,
-      sessionId,
+      cleanNode,
+      cleanSession,
       trigger: trigger,
       fromSeq: fromSeq,
     );
@@ -729,7 +834,11 @@ final class PdaController extends ChangeNotifier {
                     (env.payload['sessionId'] as String?) ??
                     '')
                 .trim();
-        _refillAutoResubscribeBudget(snapNodeId, snapSessionId);
+        _refillAutoResubscribeBudget(
+          snapNodeId,
+          snapSessionId,
+          clearNodePause: true,
+        );
         _mirrors.handleSessionSnapshot(env);
         unawaited(refreshRoomPack());
       case HubMessageType.sessionDelta:

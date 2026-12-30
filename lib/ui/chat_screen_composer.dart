@@ -545,6 +545,13 @@ extension _ChatScreenComposer on _ChatScreenState {
         ),
       ),
     if (pendingApprovals.isEmpty &&
+        widget.controller.isSyncPaused(widget.nodeId, widget.sessionId))
+      Padding(
+        key: const ValueKey<String>('chat-sync-paused-slot'),
+        padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+        child: _buildSyncPausedBanner(context),
+      ),
+    if (pendingApprovals.isEmpty &&
         _shouldShowAttentionBanner(
           resolvedStatus,
           hasQueuedWork: runtimeState.hasQueuedWork,

@@ -2,10 +2,13 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_mobile/state/pda_controller.dart';
 import 'package:polyglot_mobile/state/pda_keep_alive_coordinator.dart';
 import 'package:polyglot_mobile/state/pda_settings_store.dart';
+import 'package:polyglot_mobile/ui/chat_screen.dart';
+import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import 'support/async_test_helpers.dart';
 import 'support/fake_keep_alive_bridge.dart';
@@ -371,6 +374,214 @@ void main() {
         for (var i = 1; i < 6; i++) {
           expect(hub.subscribes[i].payload['trigger'], 'auto');
         }
+      }, _DirectHttpOverrides());
+    },
+  );
+
+  test(
+    'refunds unanswered in-flight auto-subscribe when phone connection drops and reconnects (but not on node offline)',
+    () async {
+      await HttpOverrides.runWithHttpOverrides(() async {
+        final hub = _BudgetTestHubServer();
+        await hub.start();
+        addTearDown(hub.close);
+
+        final controller = PdaController(
+          settingsStore: MemoryPdaSettingsStore(
+            PdaSettings(
+              serverUrl: hub.baseUrl,
+              token: 'tok-refund',
+              deviceId: 'dev-mobile-refund',
+              deviceName: 'Test PDA',
+            ),
+          ),
+          keepAliveCoordinator: PdaKeepAliveCoordinator(
+            bridge: FakeKeepAliveBridge(),
+          ),
+          enableLocalAcpd: false,
+          autoReconnect: false,
+        );
+        addTearDown(controller.dispose);
+
+        await controller.init(autoConnect: false);
+        await controller.connect();
+
+        controller.subscribeSession(
+          _BudgetTestHubServer.remoteNodeId,
+          _BudgetTestHubServer.remoteSessionId,
+          trigger: HubSubscribeTrigger.manual,
+        );
+        await hub.waitForSubscribes(1);
+        await waitForListenable(
+          controller,
+          () =>
+              controller
+                  .mirrorFor(
+                    _BudgetTestHubServer.remoteNodeId,
+                    _BudgetTestHubServer.remoteSessionId,
+                  )
+                  ?.lastSeq ==
+              1,
+        );
+
+        // 1. Switch to silentDrop: foreground resume sends auto-subscribe with NO reply.
+        hub.replyMode = _SubscribeReplyMode.silentDrop;
+        controller.handleAppResumed();
+        await hub.waitForSubscribes(2);
+        expect(hub.subscribes[1].payload['trigger'], 'auto');
+
+        // 2. Node flapping offline -> online MUST NOT refund the unanswered auto-subscribe.
+        for (var i = 0; i < 3; i++) {
+          hub.sendPresence(online: false);
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+          hub.sendPresence(online: true);
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+        }
+        expect(hub.subscribes.length, 2);
+
+        // 3. Phone's own WebSocket disconnects and reconnects -> unanswered in-flight
+        //    auto-subscribe MUST be refunded so reconnect sends session.subscribe again.
+        await hub.activeSocket?.close();
+        await waitForListenable(
+          controller,
+          () => !controller.isConnected,
+          reason: 'controller did not observe phone WS disconnect',
+        );
+
+        hub.replyMode = _SubscribeReplyMode.upToDateAck;
+        await controller.connect(preserveMirrors: true);
+        await hub.waitForSubscribes(3);
+        expect(hub.subscribes[2].payload['trigger'], 'auto');
+      }, _DirectHttpOverrides());
+    },
+  );
+
+  testWidgets(
+    'ChatScreen shows sync-paused banner on auto_resubscribe_paused or budget exhaustion and tap retries with manual trigger',
+    (WidgetTester tester) async {
+      await HttpOverrides.runWithHttpOverrides(() async {
+        tester.view.devicePixelRatio = 1.0;
+        tester.view.physicalSize = const Size(360, 792);
+        addTearDown(tester.view.reset);
+
+        final hub = _BudgetTestHubServer();
+        await tester.runAsync(hub.start);
+        addTearDown(() => tester.runAsync(hub.close));
+
+        final controller = PdaController(
+          settingsStore: MemoryPdaSettingsStore(
+            PdaSettings(
+              serverUrl: hub.baseUrl,
+              token: 'tok-ui-paused',
+              deviceId: 'dev-mobile-ui',
+              deviceName: 'Test PDA',
+            ),
+          ),
+          keepAliveCoordinator: PdaKeepAliveCoordinator(
+            bridge: FakeKeepAliveBridge(),
+          ),
+          enableLocalAcpd: false,
+          autoReconnect: false,
+        );
+        addTearDown(controller.dispose);
+
+        await tester.runAsync(() async {
+          await controller.init(autoConnect: false);
+          await controller.connect();
+          controller.subscribeSession(
+            _BudgetTestHubServer.remoteNodeId,
+            _BudgetTestHubServer.remoteSessionId,
+            trigger: HubSubscribeTrigger.manual,
+          );
+          await hub.waitForSubscribes(1);
+          await waitForListenable(
+            controller,
+            () =>
+                controller
+                    .mirrorFor(
+                      _BudgetTestHubServer.remoteNodeId,
+                      _BudgetTestHubServer.remoteSessionId,
+                    )
+                    ?.lastSeq ==
+                1,
+          );
+        });
+
+        await tester.pumpWidget(
+          PolyglotWindowScope(
+            isWindowFocused: true,
+            glowEnabled: false,
+            fileIconThemeId: 'catppuccin',
+            accentId: 'supernova',
+            child: MaterialApp(
+              theme: buildPolyglotTheme(
+                brightness: Brightness.dark,
+                accentId: 'supernova',
+              ),
+              home: ChatScreen(
+                controller: controller,
+                nodeId: _BudgetTestHubServer.remoteNodeId,
+                sessionId: _BudgetTestHubServer.remoteSessionId,
+              ),
+            ),
+          ),
+        );
+        await tester.runAsync(flushEventQueue);
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(find.text('已暂停同步，点按重试'), findsNothing);
+
+        // Case 1: Hub returns auto_resubscribe_paused -> banner appears.
+        await tester.runAsync(() async {
+          hub.replyMode = _SubscribeReplyMode.pausedError;
+          controller.handleAppResumed();
+          await hub.waitForSubscribes(2);
+          await waitForListenable(
+            controller,
+            () => controller.isSyncPaused(
+              _BudgetTestHubServer.remoteNodeId,
+              _BudgetTestHubServer.remoteSessionId,
+            ),
+          );
+        });
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(find.text('已暂停同步，点按重试'), findsOneWidget);
+
+        // Tapping banner sends manual subscribe and clears banner.
+        hub.replyMode = _SubscribeReplyMode.snapshot;
+        await tester.tap(find.byKey(const ValueKey<String>('chat-sync-paused-banner')));
+        await tester.runAsync(() async {
+          await hub.waitForSubscribes(3);
+          await Future<void>.delayed(const Duration(milliseconds: 40));
+        });
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(hub.subscribes[2].payload['trigger'], 'manual');
+        expect(find.text('已暂停同步，点按重试'), findsNothing);
+
+        // Case 2: Budget exhaustion (silentDrop + 2 auto resumes) -> banner appears.
+        await tester.runAsync(() async {
+          hub.replyMode = _SubscribeReplyMode.silentDrop;
+          controller.handleAppResumed();
+          await hub.waitForSubscribes(4);
+          controller.handleAppResumed();
+          await waitForListenable(
+            controller,
+            () => controller.isSyncPaused(
+              _BudgetTestHubServer.remoteNodeId,
+              _BudgetTestHubServer.remoteSessionId,
+            ),
+          );
+        });
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(find.text('已暂停同步，点按重试'), findsOneWidget);
+
+        // Tap again -> manual retry clears banner.
+        hub.replyMode = _SubscribeReplyMode.snapshot;
+        await tester.tap(find.byKey(const ValueKey<String>('chat-sync-paused-banner')));
+        await tester.runAsync(() => hub.waitForSubscribes(5));
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(hub.subscribes[4].payload['trigger'], 'manual');
+        expect(find.text('已暂停同步，点按重试'), findsNothing);
+        expect(tester.takeException(), isNull);
       }, _DirectHttpOverrides());
     },
   );
