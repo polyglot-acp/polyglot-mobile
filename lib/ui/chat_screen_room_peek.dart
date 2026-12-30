@@ -224,7 +224,8 @@ extension _ChatScreenRoomPeek on _ChatScreenState {
   Widget _buildTimelineViewport(
     BuildContext context, {
     required RemoteSessionMirror? mirror,
-    required List<HubRemoteTranscriptEntry> allEntries,
+    required Map<String, List<PdaSideBranch>> groupedBranches,
+    required Map<String, List<HubRemoteTranscriptEntry>> branchEntriesById,
     required List<HubRemoteTranscriptEntry> rawMainlineEntries,
     required List<HubRemoteTranscriptEntry> mainlineEntries,
     required List<_ChatTimelineItem> timelineItems,
@@ -407,12 +408,28 @@ extension _ChatScreenRoomPeek on _ChatScreenState {
                         'branch-strip-host-${anchorEntryId.isEmpty ? 'orphan' : anchorEntryId}',
                       ),
                       anchorEntryId: anchorEntryId,
-                      branches: branches,
-                      allEntries: allEntries,
+                      branches: groupedBranches[anchorEntryId] ?? branches,
+                      branchEntriesById: branchEntriesById,
                       replyTargetBranchId: replyBranch?.branchId,
                       busy: _branchActionInFlight,
                       isOrphan: isOrphan,
                       showChainOfThought: showChainOfThought,
+                      liveListenable: _chatListenable,
+                      liveBranchResolver: (branchId) {
+                        for (final b in widget.controller.sideBranchesFor(
+                          widget.nodeId,
+                          widget.sessionId,
+                        )) {
+                          if (b.branchId == branchId) return b;
+                        }
+                        return null;
+                      },
+                      liveEntriesResolver: (branchId) => widget.controller
+                          .branchEntriesFor(
+                            widget.nodeId,
+                            widget.sessionId,
+                            branchId,
+                          ),
                       attachmentsForEntry: (entryId) => widget.controller
                           .entryAttachments(
                             widget.nodeId,

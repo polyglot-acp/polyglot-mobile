@@ -582,7 +582,11 @@ final class _ChatScreenState extends State<ChatScreen>
           _cachedTimelineViewport = _buildTimelineViewport(
             context,
             mirror: mirror,
-            allEntries: allEntries,
+            groupedBranches: groupedBranches,
+            branchEntriesById: widget.controller.branchEntriesMapFor(
+              widget.nodeId,
+              widget.sessionId,
+            ),
             rawMainlineEntries: rawMainlineEntries,
             mainlineEntries: computedMainline,
             timelineItems: computedItems,

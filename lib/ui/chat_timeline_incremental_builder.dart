@@ -156,7 +156,7 @@ final class _SettledPrefixCache {
     required this.showChainOfThought,
     required this.pendingApprovalToolCallIds,
     required this.pendingApprovalNames,
-    required this.sideBranchesRef,
+    required this.visibleAnchorIds,
     required this.childCompletionsRef,
     required this.persistedChildCompletionsRef,
     required this.sortedCompletions,
@@ -179,7 +179,7 @@ final class _SettledPrefixCache {
   final bool showChainOfThought;
   final Set<String> pendingApprovalToolCallIds;
   final Set<String> pendingApprovalNames;
-  final List<PdaSideBranch> sideBranchesRef;
+  final Set<String> visibleAnchorIds;
   final List<PdaChildCompletionNotice> childCompletionsRef;
   final Map<String, PdaChildCompletionEntry> persistedChildCompletionsRef;
   final List<PdaChildCompletionNotice> sortedCompletions;
@@ -230,6 +230,17 @@ final class IncrementalTimelineBuilder {
     return true;
   }
 
+  static bool _mapKeysMatchSet(
+    Map<String, List<PdaSideBranch>> map,
+    Set<String> expectedKeys,
+  ) {
+    if (map.length != expectedKeys.length) return false;
+    for (final key in map.keys) {
+      if (!expectedKeys.contains(key)) return false;
+    }
+    return true;
+  }
+
   static bool _isMainlineEntry(HubRemoteTranscriptEntry entry) =>
       isMainlineTranscriptEntry(entry);
 
@@ -266,7 +277,7 @@ final class IncrementalTimelineBuilder {
   bool _canReusePrefix(
     _SettledPrefixCache cache, {
     required List<HubRemoteTranscriptEntry> allEntries,
-    required List<PdaSideBranch> sideBranches,
+    required Map<String, List<PdaSideBranch>> groupedBranches,
     required List<PdaChildCompletionNotice> childCompletions,
     required Map<String, PdaChildCompletionEntry> persistedChildCompletions,
     required Set<String> pendingApprovalToolCallIds,
@@ -275,15 +286,24 @@ final class IncrementalTimelineBuilder {
     required bool showChainOfThought,
   }) {
     if (allEntries.length < cache.cutIndex) return false;
-    if (allEntries.length - cache.cutIndex > _kMaxTailBeforeAdvance) {
-      return false;
+    // Advance the settled prefix only when mainline tail entries exceed
+    // `_kMaxTailBeforeAdvance` so > 64 accumulated side-branch entries after
+    // the final mainline anchor never thrash the mainline prefix cache.
+    var mainlineTailCount = 0;
+    for (var i = cache.cutIndex; i < allEntries.length; i++) {
+      if (_isMainlineEntry(allEntries[i])) {
+        mainlineTailCount++;
+        if (mainlineTailCount > _kMaxTailBeforeAdvance) return false;
+      }
     }
     if (cache.isRoomMode != isRoomMode ||
         cache.showChainOfThought != showChainOfThought) {
       return false;
     }
-    if (!identical(cache.sideBranchesRef, sideBranches) &&
-        !(cache.sideBranchesRef.isEmpty && sideBranches.isEmpty)) {
+    // Preserve the settled mainline prefix cache when `sideBranches` only
+    // updates per-branch status (e.g. `turnStatus` / `hasUnlandedUpdates`)
+    // without changing which anchors display inline strips.
+    if (!_mapKeysMatchSet(groupedBranches, cache.visibleAnchorIds)) {
       return false;
     }
     if (!identical(cache.childCompletionsRef, childCompletions) &&
@@ -434,7 +454,7 @@ final class IncrementalTimelineBuilder {
   /// prefix whenever valid so streaming tail deltas run in O(tail).
   IncrementalTimelineBuildResult build({
     required List<HubRemoteTranscriptEntry> allEntries,
-    required List<PdaSideBranch> sideBranches,
+    List<PdaSideBranch> sideBranches = const <PdaSideBranch>[],
     required Map<String, List<PdaSideBranch>> groupedBranches,
     List<PdaChildCompletionNotice> childCompletions =
         const <PdaChildCompletionNotice>[],
@@ -450,7 +470,7 @@ final class IncrementalTimelineBuilder {
         _canReusePrefix(
           cache,
           allEntries: allEntries,
-          sideBranches: sideBranches,
+          groupedBranches: groupedBranches,
           childCompletions: childCompletions,
           persistedChildCompletions: persistedChildCompletions,
           pendingApprovalToolCallIds: pendingApprovalToolCallIds,
@@ -471,7 +491,6 @@ final class IncrementalTimelineBuilder {
 
     return _buildFull(
       allEntries: allEntries,
-      sideBranches: sideBranches,
       groupedBranches: groupedBranches,
       childCompletions: childCompletions,
       persistedChildCompletions: persistedChildCompletions,
@@ -581,10 +600,10 @@ final class IncrementalTimelineBuilder {
 
     for (var idx = startIndex; idx < allEntries.length; idx++) {
       final entry = allEntries[idx];
+      if (!_isMainlineEntry(entry)) continue;
       if (trackCutpoint && _isEntryActiveOrStreaming(entry)) {
         activeIndices.add(idx);
       }
-      if (!_isMainlineEntry(entry)) continue;
       rawMainline.add(entry);
       if (!showChainOfThought && _ChatScreenTimeline._isThoughtEntry(entry)) {
         continue;
@@ -758,7 +777,6 @@ final class IncrementalTimelineBuilder {
 
   IncrementalTimelineBuildResult _buildFull({
     required List<HubRemoteTranscriptEntry> allEntries,
-    required List<PdaSideBranch> sideBranches,
     required Map<String, List<PdaSideBranch>> groupedBranches,
     required List<PdaChildCompletionNotice> childCompletions,
     required Map<String, PdaChildCompletionEntry> persistedChildCompletions,
@@ -822,7 +840,7 @@ final class IncrementalTimelineBuilder {
           pendingApprovalToolCallIds,
         ),
         pendingApprovalNames: Set<String>.unmodifiable(pendingApprovalNames),
-        sideBranchesRef: sideBranches,
+        visibleAnchorIds: Set<String>.unmodifiable(groupedBranches.keys),
         childCompletionsRef: childCompletions,
         persistedChildCompletionsRef: persistedChildCompletions,
         sortedCompletions: sortedCompletions,

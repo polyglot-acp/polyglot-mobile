@@ -9,6 +9,7 @@ import 'package:polyglot_core/polyglot_core.dart';
 
 import 'async_file_write_queue.dart';
 import 'local_session_record.dart';
+import 'pda_branches.dart';
 import 'pda_diagnostics_log.dart';
 import 'tool_call_normalizer.dart';
 import 'transcript_entry_lifecycle.dart';
@@ -617,8 +618,10 @@ final class LocalSessionStore {
             if (idx >= 0) {
               rec.entries[idx] = entry;
             } else {
+              final targetBranch = normalizeBranchId(entry['branchId'] as String?);
               for (final prev in rec.entries) {
                 if (prev['isStreaming'] == true &&
+                    normalizeBranchId(prev['branchId'] as String?) == targetBranch &&
                     _streamableTextTypes.contains(prev['type'])) {
                   prev['isStreaming'] = false;
                 }
@@ -628,9 +631,10 @@ final class LocalSessionStore {
             }
             changed = true;
             bumpUpdatedAt = true;
-            if (entry['type'] == 'user_prompt' ||
-                entry['type'] == 'local_shell' ||
-                entry['type'] == 'child_completion') {
+            final isMain = normalizeBranchId(entry['branchId'] as String?) == null;
+            final isLand = (entry['summaryOfBranchId'] as String?)?.trim().isNotEmpty ?? false;
+            if (isLand || (isMain && (entry['type'] == 'user_prompt' ||
+                entry['type'] == 'local_shell' || entry['type'] == 'child_completion'))) {
               flushImmediately = true;
             }
           }
@@ -689,7 +693,10 @@ final class LocalSessionStore {
             );
             changed = true;
             bumpUpdatedAt = true;
-            flushImmediately = true;
+            if (normalizeBranchId(cur['branchId'] as String?) == null &&
+                !isThoughtTranscriptEntryType(type)) {
+              flushImmediately = true;
+            }
           }
         case HubDeltaOpKind.toolCallPatch:
           final entryId = op['entryId'] as String?;
@@ -701,50 +708,11 @@ final class LocalSessionStore {
           );
           if (idx >= 0) {
             final cur = rec.entries[idx];
-            if (op['title'] is String) cur['title'] = op['title'];
-            if (op['kind'] is String) cur['kind'] = op['kind'];
-            if (op['status'] is String) cur['status'] = op['status'];
-            if (op['command'] is String &&
-                (op['command']! as String).trim().isNotEmpty) {
-              cur['command'] = (op['command']! as String).trim();
-            }
-            if (op['locations'] is List) {
-              cur['locations'] = _copyMapList(op['locations']);
-            }
-            if (op['content'] is List) {
-              cur['content'] = _copyMapList(op['content']);
-            }
-            if (op.containsKey('rawInput') && op['rawInput'] != null) {
-              cur['rawInput'] = _deepCopyValue(op['rawInput']);
-            }
-            if (op['output'] is String &&
-                (op['output']! as String).isNotEmpty) {
-              cur['output'] = op['output'];
-            }
-            if (op.containsKey('rawOutput') && op['rawOutput'] != null) {
-              cur['rawOutput'] = _deepCopyValue(op['rawOutput']);
-            } else if (op['terminalOutputDelta'] is String &&
-                (op['terminalOutputDelta']! as String).isNotEmpty) {
-              final delta = op['terminalOutputDelta']! as String;
-              final prev = cur['rawOutput'] is String
-                  ? cur['rawOutput']! as String
-                  : '';
-              cur['rawOutput'] = '$prev$delta';
-              final prevOut = cur['output'] is String
-                  ? cur['output']! as String
-                  : '';
-              cur['output'] = '$prevOut$delta';
-            }
-            normalizeRawToolCallEntryInPlace(
-              cur,
-              preferDerivedCommand:
-                  op.containsKey('rawInput') || op.containsKey('content'),
-              preferDerivedOutput:
-                  op.containsKey('rawOutput') || op.containsKey('content'),
-            );
+            applyRawToolCallPatchInPlace(cur, op);
             changed = true;
             bumpUpdatedAt = true;
-            if (op['status'] == 'completed' || op['status'] == 'failed') {
+            if (normalizeBranchId(cur['branchId'] as String?) == null &&
+                (op['status'] == 'completed' || op['status'] == 'failed')) {
               flushImmediately = true;
             }
           }
@@ -766,7 +734,10 @@ final class LocalSessionStore {
             }
             changed = true;
             bumpUpdatedAt = true;
-            flushImmediately = true;
+            if (normalizeBranchId(entry['branchId'] as String?) == null ||
+                ((entry['summaryOfBranchId'] as String?)?.trim().isNotEmpty ?? false)) {
+              flushImmediately = true;
+            }
           }
         case HubDeltaOpKind.planReplace:
           final parsedPlan = StreamingDeltaCoalescer.parsePlanSteps(
@@ -850,7 +821,7 @@ final class LocalSessionStore {
               rec.usage = settleUsageForTerminalState(rec.usage);
               usageSettled = true;
             }
-            if (settled || usageSettled) {
+            if (settled || usageSettled || _dirtyIds.contains(sessionId) || changed) {
               changed = true;
               flushImmediately = true;
             }
@@ -874,10 +845,14 @@ final class LocalSessionStore {
         case HubDeltaOpKind.sideBranchesReplace:
           final rawBranches = op['sideBranches'];
           if (rawBranches == null || rawBranches is List) {
-            rec.sideBranches = _copyMapList(rawBranches);
+            final prevBranches = rec.sideBranches;
+            final nextBranches = _copyMapList(rawBranches);
+            rec.sideBranches = nextBranches;
             changed = true;
             bumpUpdatedAt = true;
-            flushImmediately = true;
+            if (hasNewlyLandedRawBranch(prevBranches, nextBranches)) {
+              flushImmediately = true;
+            }
           }
         case HubDeltaOpKind.steerStateUpdate ||
             HubDeltaOpKind.backgroundTasksReplace ||
@@ -993,5 +968,3 @@ Map<String, Object?> _copyStringMap(Object? raw) =>
 
 List<Map<String, Object?>> _copyMapList(Object? raw) =>
     copyLocalSessionMapList(raw);
-
-Object? _deepCopyValue(Object? value) => deepCopyLocalSessionValue(value);

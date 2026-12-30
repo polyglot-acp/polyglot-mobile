@@ -1,5 +1,6 @@
 import 'package:polyglot_core/polyglot_core.dart';
 
+import 'branch_entry_index.dart';
 import 'pda_attachments.dart';
 import 'pda_branches.dart';
 import 'pda_diagnostics_log.dart';
@@ -71,6 +72,8 @@ final class PdaSessionMirrorStore {
   _entryAttachments = <String, Map<String, List<PdaEntryAttachmentSummary>>>{};
   final Map<String, Map<String, PdaChildCompletionEntry>>
   _entryChildCompletions = <String, Map<String, PdaChildCompletionEntry>>{};
+  final Map<String, BranchEntryIndex> _branchEntryIndices =
+      <String, BranchEntryIndex>{};
 
   static String mirrorKey(String nodeId, String sessionId) =>
       '$nodeId::$sessionId';
@@ -172,6 +175,35 @@ final class PdaSessionMirrorStore {
   /// Returns tracked ADR 0007 side branches for `(nodeId, sessionId)`.
   List<PdaSideBranch> sideBranchesFor(String nodeId, String sessionId) =>
       runtimeStateFor(nodeId, sessionId).sideBranches;
+
+  /// Returns an immutable per-`branchId` map of non-detached side-branch
+  /// transcript entries for `(nodeId, sessionId)`. Unchanged branches keep
+  /// `identical()` list references across deltas.
+  Map<String, List<HubRemoteTranscriptEntry>> branchEntriesMapFor(
+    String nodeId,
+    String sessionId,
+  ) =>
+      _branchEntryIndices[mirrorKey(nodeId, sessionId)]?.entriesByBranch ??
+      const <String, List<HubRemoteTranscriptEntry>>{};
+
+  /// Returns cached non-detached transcript entries for [branchId] in $O(1)$.
+  List<HubRemoteTranscriptEntry> branchEntriesFor(
+    String nodeId,
+    String sessionId,
+    String branchId,
+  ) =>
+      _branchEntryIndices[mirrorKey(nodeId, sessionId)]?.entriesFor(branchId) ??
+      const <HubRemoteTranscriptEntry>[];
+
+  BranchEntryIndex _branchIndexFor(String key) =>
+      _branchEntryIndices.putIfAbsent(key, BranchEntryIndex.new);
+
+  void _rebuildBranchIndex(
+    String key,
+    List<HubRemoteTranscriptEntry> entries,
+  ) {
+    _branchIndexFor(key).replaceAll(entries);
+  }
 
   /// Returns tracked ACP slash commands (`availableCommands`) for
   /// `(nodeId, sessionId)`.
@@ -604,6 +636,7 @@ final class PdaSessionMirrorStore {
     _resyncRequestedAt.removeWhere((k, _) => isRemoteKey(k));
     _entryAttachments.removeWhere((k, _) => isRemoteKey(k));
     _entryChildCompletions.removeWhere((k, _) => isRemoteKey(k));
+    _branchEntryIndices.removeWhere((k, _) => isRemoteKey(k));
     _coalescer.flushStructural(preserveNodeId: identity.localEngineNodeId);
   }
 
@@ -654,6 +687,7 @@ final class PdaSessionMirrorStore {
     _resyncRequestedAt.clear();
     _entryAttachments.clear();
     _entryChildCompletions.clear();
+    _branchEntryIndices.clear();
     _coalescer.flushStructural();
   }
 
@@ -676,6 +710,7 @@ final class PdaSessionMirrorStore {
     _resyncRequestedAt.remove(key);
     _entryAttachments.removeWhere((k, _) => k.startsWith('$key::'));
     _entryChildCompletions.remove(key);
+    _branchEntryIndices.remove(key);
     if (removed) {
       _coalescer.flushStructural(nodeId: nodeId, sessionId: sessionId);
     }
@@ -769,10 +804,13 @@ final class PdaSessionMirrorStore {
           preserveIdleRunnable: !shouldSettleAll,
           excludedToolCallIds: excludedBgIds,
         );
+        final unmodifiableEntries =
+            List<HubRemoteTranscriptEntry>.unmodifiable(entries);
         _mirrors[entry.key] = mirror.copyWith(
           header: incoming,
-          entries: List<HubRemoteTranscriptEntry>.unmodifiable(entries),
+          entries: unmodifiableEntries,
         );
+        _rebuildBranchIndex(entry.key, unmodifiableEntries);
       } else {
         _mirrors[entry.key] = mirror.copyWith(header: incoming);
       }
@@ -876,11 +914,14 @@ final class PdaSessionMirrorStore {
       sideBranches: nextBranches,
     );
     if (mirror != null) {
+      final unmodifiableEntries =
+          List<HubRemoteTranscriptEntry>.unmodifiable(entries);
       _mirrors[key] = mirror.copyWith(
         header: nextHeader,
-        entries: List<HubRemoteTranscriptEntry>.unmodifiable(entries),
+        entries: unmodifiableEntries,
         pendingApprovals: const <HubRemoteApprovalRequest>[],
       );
+      _rebuildBranchIndex(key, unmodifiableEntries);
     }
     _coalescer.flushStructural(nodeId: nodeId, sessionId: sessionId);
   }

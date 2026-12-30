@@ -314,6 +314,19 @@ extension PdaControllerSessions on PdaController {
   List<PdaSideBranch> sideBranchesFor(String nodeId, String sessionId) =>
       _mirrors.sideBranchesFor(nodeId, sessionId);
 
+  /// Returns an immutable per-`branchId` entry index for `(nodeId, sessionId)`.
+  Map<String, List<HubRemoteTranscriptEntry>> branchEntriesMapFor(
+    String nodeId,
+    String sessionId,
+  ) => _mirrors.branchEntriesMapFor(nodeId, sessionId);
+
+  /// Returns cached non-detached transcript entries for [branchId] in $O(1)$.
+  List<HubRemoteTranscriptEntry> branchEntriesFor(
+    String nodeId,
+    String sessionId,
+    String branchId,
+  ) => _mirrors.branchEntriesFor(nodeId, sessionId, branchId);
+
   /// Switches the active ACP provider of `(nodeId, sessionId)` in-thread.
   Future<void> switchSessionProvider({
     required String nodeId,
