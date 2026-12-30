@@ -665,6 +665,8 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen>
                       isRoomMode: isRoomMode,
                       nodes: nodes,
                       target: activeTarget,
+                      preferredAgentByNode:
+                          _controller.settings.preferredAgentByNode,
                       textController: _omnibarController,
                       focusNode: _omnibarFocusNode,
                       isFocused: _omnibarFocused,
@@ -724,8 +726,8 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen>
                         }
                         _targetConstellationOpenNotifier.value = open;
                       },
-                      onSelectTarget: (target) =>
-                          setState(() => _selectedTarget = target),
+                      onSelectTarget: _handleSelectTarget,
+                      onSelectProvider: _handleSelectProvider,
                       onManageProjects: () {
                         _workspaceStage?.closeDeck();
                         _settingsOpenNotifier.value = false;
@@ -875,8 +877,7 @@ final class _NodesSessionsScreenState extends State<NodesSessionsScreen>
                     return HomeProjectsOverlay(
                       controller: _controller,
                       onClose: () => _projectsOpenNotifier.value = false,
-                      onSelectTarget: (target) =>
-                          setState(() => _selectedTarget = target),
+                      onSelectTarget: _handleSelectTarget,
                     );
                   },
                 ),

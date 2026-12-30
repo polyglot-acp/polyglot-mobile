@@ -20,7 +20,18 @@ extension _NodesSessionsScreenActions on _NodesSessionsScreenState {
         nodes: nodes,
         selected: _selectedTarget,
         preferredNodeFilter: _selectedDeviceFilter,
+        preferredAgentByNode: _controller.settings.preferredAgentByNode,
       );
+
+  void _handleSelectTarget(HomeOmnibarTarget target) {
+    _updateState(() => _selectedTarget = target);
+  }
+
+  void _handleSelectProvider(String nodeId, String agentId) {
+    final cleanAgentId = agentId.trim();
+    if (cleanAgentId.isEmpty) return;
+    unawaited(_controller.setPreferredAgentForNode(nodeId, cleanAgentId));
+  }
 
   void _openSession(
     BuildContext context,
@@ -241,9 +252,11 @@ extension _NodesSessionsScreenActions on _NodesSessionsScreenState {
     _updateState(() => _sending = true);
     try {
       final agents = _controller.agentsForNode(target.nodeId);
+      final resolvedAgentId =
+          target.agentId ?? (agents.isNotEmpty ? agents.first.id : null);
       final created = await _controller.createRemoteSession(
         nodeId: target.nodeId,
-        agentId: agents.isNotEmpty ? agents.first.id : null,
+        agentId: resolvedAgentId,
         projectId: target.projectId,
         workspacePath: target.workspacePath,
       );

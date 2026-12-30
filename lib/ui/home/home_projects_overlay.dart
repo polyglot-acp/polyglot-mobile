@@ -591,6 +591,8 @@ final class _HomeProjectsOverlayState extends State<HomeProjectsOverlay> {
                           projectId: project.id,
                           projectName: title,
                           workspacePath: project.rootPath,
+                          showAgentInPlaceholder:
+                              installedHomeNodeAgents(node).length >= 2,
                         ),
                       );
                       widget.onClose();

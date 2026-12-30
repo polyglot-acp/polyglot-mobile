@@ -18,6 +18,9 @@ import 'home_session_models.dart';
 ///
 /// Layout:
 /// - Compact online **Node selector** row (Phone / Desktop nodes).
+/// - Compact horizontal **Provider capsule** row when the selected node has
+///   `>= 2` installed execution engines (omitted when 0 or 1 provider is
+///   installed).
 /// - Progressive **`2×2` Project fission grid** (`General` + projects for the
 ///   selected node + `MORE (+N)` / `LESS` progressive expansion when `> 4`
 ///   targets exist).
@@ -29,6 +32,8 @@ final class HomeTargetConstellation extends StatefulWidget {
     required this.accentColor,
     required this.onSelectTarget,
     required this.onClose,
+    this.preferredAgentByNode = const <String, String>{},
+    this.onSelectProvider,
     this.onManageProjects,
   });
 
@@ -37,6 +42,8 @@ final class HomeTargetConstellation extends StatefulWidget {
   final Color accentColor;
   final ValueChanged<HomeOmnibarTarget> onSelectTarget;
   final VoidCallback onClose;
+  final Map<String, String> preferredAgentByNode;
+  final void Function(String nodeId, String agentId)? onSelectProvider;
   final VoidCallback? onManageProjects;
 
   @override
@@ -53,6 +60,7 @@ final class _HomeTargetConstellationState
   final ValueNotifier<double> _dragDownOffset = ValueNotifier<double>(0.0);
 
   late String _selectedNodeId;
+  final Map<String, String> _localAgentByNode = <String, String>{};
   bool _showAllProjects = false;
   int? _activePointerId;
   Offset _downGlobal = Offset.zero;
@@ -156,6 +164,25 @@ final class _HomeTargetConstellationState
       _selectedNodeId = _resolveInitialNodeId();
       _showAllProjects = false;
     }
+    final nextTarget = widget.currentTarget;
+    if (nextTarget != null &&
+        (nextTarget.nodeId != oldWidget.currentTarget?.nodeId ||
+            nextTarget.agentId != oldWidget.currentTarget?.agentId)) {
+      _localAgentByNode.remove(nextTarget.nodeId);
+    }
+  }
+
+  HubRemoteAgent? _resolveAgentForNode(HubNodeInfo node) {
+    final selectedAgentId =
+        _localAgentByNode[node.nodeId] ??
+        (widget.currentTarget?.nodeId == node.nodeId
+            ? widget.currentTarget?.agentId
+            : null);
+    return resolveHomeNodeAgent(
+      node,
+      selectedAgentId: selectedAgentId,
+      preferredAgentId: widget.preferredAgentByNode[node.nodeId],
+    );
   }
 
   String _resolveInitialNodeId() {
@@ -182,6 +209,9 @@ final class _HomeTargetConstellationState
     final palette = SkyIslandPalette.of(context);
     final node = _selectedNode;
     if (node == null) return const SizedBox.shrink();
+
+    final installedAgents = installedHomeNodeAgents(node);
+    final activeAgent = _resolveAgentForNode(node);
 
     final optionLabels = <String>[_kGeneralOption];
     final labelToProject = <String, HubRemoteProject?>{_kGeneralOption: null};
@@ -284,6 +314,15 @@ final class _HomeTargetConstellationState
                   ],
                 ],
               ),
+              if (installedAgents.length >= 2) ...[
+                const SizedBox(height: SkyIslandTokens.spaceXs),
+                _buildProviderCapsuleRow(
+                  palette: palette,
+                  node: node,
+                  agents: installedAgents,
+                  activeAgentId: activeAgent?.id,
+                ),
+              ],
               const SizedBox(height: SkyIslandTokens.spaceSm),
               // 2x2 progressive project fission shards.
               _buildProjectShardGrid(
@@ -356,6 +395,131 @@ final class _HomeTargetConstellationState
                       : (node.online ? palette.inkPrimary : palette.inkMuted),
                   size: SkyIslandTokens.textCaption,
                   weight: selected ? FontWeight.w700 : FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildProviderCapsuleRow({
+    required SkyIslandPalette palette,
+    required HubNodeInfo node,
+    required List<HubRemoteAgent> agents,
+    required String? activeAgentId,
+  }) {
+    return SingleChildScrollView(
+      key: ValueKey<String>('home-target-provider-row-${node.nodeId}'),
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (var i = 0; i < agents.length; i++) ...[
+            if (i > 0) const SizedBox(width: SkyIslandTokens.spaceXs),
+            _buildProviderPill(
+              palette: palette,
+              node: node,
+              agent: agents[i],
+              selected: agents[i].id == activeAgentId,
+              selectable: node.online,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildProviderPill({
+    required SkyIslandPalette palette,
+    required HubNodeInfo node,
+    required HubRemoteAgent agent,
+    required bool selected,
+    required bool selectable,
+  }) {
+    final accent = widget.accentColor;
+    final label = shortHomeAgentLabel(agent);
+
+    return Semantics(
+      button: true,
+      selected: selected,
+      enabled: selectable,
+      label: 'Provider $label',
+      child: GestureDetector(
+        key: ValueKey<String>('home-target-provider-${node.nodeId}-${agent.id}'),
+        behavior: HitTestBehavior.opaque,
+        onTap: !selectable
+            ? null
+            : () {
+                unawaited(HapticFeedback.selectionClick());
+                setState(() {
+                  _localAgentByNode[node.nodeId] = agent.id;
+                });
+                widget.onSelectProvider?.call(node.nodeId, agent.id);
+                final preserveProject =
+                    widget.currentTarget != null &&
+                    widget.currentTarget!.nodeId == node.nodeId;
+                widget.onSelectTarget(
+                  HomeOmnibarTarget(
+                    nodeId: node.nodeId,
+                    nodeName: shortHomeNodeLabel(node),
+                    isLocal: isHomeLocalNode(node),
+                    projectId: preserveProject
+                        ? widget.currentTarget!.projectId
+                        : null,
+                    projectName: preserveProject
+                        ? widget.currentTarget!.projectName
+                        : null,
+                    workspacePath: preserveProject
+                        ? widget.currentTarget!.workspacePath
+                        : null,
+                    agentId: agent.id,
+                    agentName: label,
+                    showAgentInPlaceholder:
+                        installedHomeNodeAgents(node).length >= 2,
+                  ),
+                );
+              },
+        child: SkyIslandSurface(
+          altitude: selected
+              ? SkyIslandAltitude.ephemeralFocus
+              : SkyIslandAltitude.anchoredChrome,
+          radius: SkyIslandTokens.composerPillRadius,
+          baseColor: selected
+              ? (Color.lerp(palette.surfaceBase, accent, 0.16) ??
+                    palette.surfaceBase)
+              : palette.surfaceBase,
+          accentColor: selected ? accent : palette.hairline,
+          rimStrength: selected
+              ? SkyIslandTokens.rimStrengthActive
+              : SkyIslandTokens.rimStrengthSubtle,
+          opacity: SkyIslandTokens.surfaceOpacityElevated,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.bolt_rounded,
+                size: 12.5,
+                color: selected
+                    ? accent
+                    : (selectable ? palette.inkSecondary : palette.inkMuted),
+              ),
+              const SizedBox(width: 4),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 160.0),
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: SkyIslandTokens.monoStyle(
+                    selected
+                        ? accent
+                        : (selectable ? palette.inkPrimary : palette.inkMuted),
+                    size: SkyIslandTokens.textMicro,
+                    weight: selected ? FontWeight.w700 : FontWeight.w500,
+                  ),
                 ),
               ),
             ],
@@ -454,6 +618,17 @@ final class _HomeTargetConstellationState
             return;
           }
           unawaited(HapticFeedback.mediumImpact());
+          final installedAgents = installedHomeNodeAgents(node);
+          final explicitAgentId = _localAgentByNode[node.nodeId];
+          HubRemoteAgent? explicitAgent;
+          if (explicitAgentId != null) {
+            for (final candidate in installedAgents) {
+              if (candidate.id == explicitAgentId) {
+                explicitAgent = candidate;
+                break;
+              }
+            }
+          }
           widget.onSelectTarget(
             HomeOmnibarTarget(
               nodeId: node.nodeId,
@@ -466,6 +641,11 @@ final class _HomeTargetConstellationState
                         ? project.displayName.trim()
                         : project.rootPath),
               workspacePath: project?.rootPath,
+              agentId: explicitAgent?.id,
+              agentName: explicitAgent == null
+                  ? null
+                  : shortHomeAgentLabel(explicitAgent),
+              showAgentInPlaceholder: installedAgents.length >= 2,
             ),
           );
           widget.onClose();

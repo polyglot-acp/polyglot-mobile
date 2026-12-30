@@ -187,6 +187,7 @@ final class PdaSettings {
     this.phoneUseEnabled = false,
     this.shareAsRelayNode = false,
     this.modelCompactionPolicies = const <String, ModelCompactionPolicy>{},
+    this.preferredAgentByNode = const <String, String>{},
     this.uiMode = uiModeRoom,
     this.voiceLiveTranscriptEnabled = true,
     this.voiceDirectAudioOnly = false,
@@ -214,6 +215,18 @@ final class PdaSettings {
         if (!policy.isNativeDefault) {
           policies[key] = policy;
         }
+      }
+    }
+
+    final preferredAgents = <String, String>{};
+    final rawPreferredAgents = json['preferredAgentByNode'];
+    if (rawPreferredAgents is Map<Object?, Object?>) {
+      for (final entry in rawPreferredAgents.entries) {
+        final nodeId = entry.key?.toString().trim() ?? '';
+        final val = entry.value;
+        final agentId = val is String ? val.trim() : '';
+        if (nodeId.isEmpty || agentId.isEmpty) continue;
+        preferredAgents[nodeId] = agentId;
       }
     }
 
@@ -256,6 +269,7 @@ final class PdaSettings {
       shareAsRelayNode: json['shareAsRelayNode'] == true,
       modelCompactionPolicies:
           Map<String, ModelCompactionPolicy>.unmodifiable(policies),
+      preferredAgentByNode: Map<String, String>.unmodifiable(preferredAgents),
       uiMode: resolvedUiMode,
       voiceLiveTranscriptEnabled: json['voiceLiveTranscriptEnabled'] is bool
           ? json['voiceLiveTranscriptEnabled']! as bool
@@ -313,6 +327,11 @@ final class PdaSettings {
   /// (`ADR 0009 v2`).
   final Map<String, ModelCompactionPolicy> modelCompactionPolicies;
 
+  /// Per-node default execution engine (`nodeId -> agentId`) for new Home
+  /// Omnibar sessions. Strictly execution-engine-only (decoupled from Room
+  /// persona/theme).
+  final Map<String, String> preferredAgentByNode;
+
   /// Single unified global interface mode (`'room'` default on phone, or
   /// `'studio'` mission control). Also serves as the sole cognitive mode
   /// switch (`room` hides CoT; `studio` shows CoT, ADR 0014 / TD-006).
@@ -343,6 +362,37 @@ final class PdaSettings {
   /// Enables the 2D Spatial Workspace (Sky Islands floating capsules &
   /// Singularity stash) on `ChatScreen`. Defaults to `true`.
   final bool spatialWorkspaceEnabled;
+
+  /// Returns the persisted default execution engine ID for [nodeId], or `null`
+  /// when unset.
+  String? preferredAgentForNode(String nodeId) {
+    final key = nodeId.trim();
+    if (key.isEmpty) return null;
+    final agentId = preferredAgentByNode[key]?.trim();
+    return (agentId != null && agentId.isNotEmpty) ? agentId : null;
+  }
+
+  /// Returns a copy with [nodeId]'s default execution engine set to [agentId]
+  /// (or cleared when [agentId] is `null`/blank).
+  PdaSettings withPreferredAgentForNode(String nodeId, String? agentId) {
+    final key = nodeId.trim();
+    if (key.isEmpty) return this;
+    final cleanAgent = agentId?.trim() ?? '';
+    final existing = preferredAgentByNode[key];
+    if (cleanAgent.isEmpty) {
+      if (existing == null) return this;
+      final next = Map<String, String>.from(preferredAgentByNode)..remove(key);
+      return copyWith(
+        preferredAgentByNode: Map<String, String>.unmodifiable(next),
+      );
+    }
+    if (existing == cleanAgent) return this;
+    final next = Map<String, String>.from(preferredAgentByNode)
+      ..[key] = cleanAgent;
+    return copyWith(
+      preferredAgentByNode: Map<String, String>.unmodifiable(next),
+    );
+  }
 
   /// Returns a copy switched to global [mode] (`'room'` or `'studio'`).
   PdaSettings withUiMode(String mode) {
@@ -474,6 +524,7 @@ final class PdaSettings {
     bool? phoneUseEnabled,
     bool? shareAsRelayNode,
     Map<String, ModelCompactionPolicy>? modelCompactionPolicies,
+    Map<String, String>? preferredAgentByNode,
     String? uiMode,
     bool? voiceLiveTranscriptEnabled,
     bool? voiceDirectAudioOnly,
@@ -494,6 +545,9 @@ final class PdaSettings {
     shareAsRelayNode: shareAsRelayNode ?? this.shareAsRelayNode,
     modelCompactionPolicies:
         modelCompactionPolicies ?? this.modelCompactionPolicies,
+    preferredAgentByNode: preferredAgentByNode != null
+        ? Map<String, String>.unmodifiable(preferredAgentByNode)
+        : this.preferredAgentByNode,
     uiMode: uiMode ?? this.uiMode,
     voiceLiveTranscriptEnabled:
         voiceLiveTranscriptEnabled ?? this.voiceLiveTranscriptEnabled,
@@ -527,6 +581,8 @@ final class PdaSettings {
         for (final entry in modelCompactionPolicies.entries)
           entry.key: entry.value.toJson(),
       },
+    if (preferredAgentByNode.isNotEmpty)
+      'preferredAgentByNode': Map<String, Object?>.from(preferredAgentByNode),
     'uiMode': uiMode,
     'voiceLiveTranscriptEnabled': voiceLiveTranscriptEnabled,
     'voiceDirectAudioOnly': voiceDirectAudioOnly,
