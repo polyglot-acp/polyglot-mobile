@@ -444,6 +444,7 @@ extension LocalAcpdSessions on LocalAcpdService {
     String? sourceNodeId,
     String? sourceSessionId,
     bool? notifyParentOnComplete,
+    String? dispatchId,
     HostTurnMeta? turnMeta,
   }) async {
     final trimmed = prompt.trim();
@@ -467,11 +468,61 @@ extension LocalAcpdSessions on LocalAcpdService {
         if (sourceSessionId != null && sourceSessionId.trim().isNotEmpty)
           'sourceSessionId': sourceSessionId.trim(),
         'notifyParentOnComplete': ?notifyParentOnComplete,
+        if (dispatchId != null && dispatchId.trim().isNotEmpty)
+          'dispatchId': dispatchId.trim(),
         if (mcpServers.isNotEmpty) 'mcpServers': mcpServers,
         if (turnMeta != null) 'turnMeta': turnMeta.toJson(),
       },
     );
     await _sendCorrelated(env);
+  }
+
+  /// Synchronizes caller-side First-Wins `dispatchId` and monotonic child-turn
+  /// watermark state into embedded `acpd-core` (`orchestration.wakeup.control`,
+  /// `PLG-44`). Awaits the local `ack` with a short bounded timeout for strict
+  /// happens-before ordering, while gracefully ignoring unsupported/unavailable
+  /// errors on pre-PLG-44 native binaries.
+  Future<void> sendWakeupControl({
+    required String action,
+    required String parentSessionId,
+    String? dispatchId,
+    bool waitForTurn = false,
+    bool completed = false,
+    String? childNodeId,
+    String? childSessionId,
+    int? observedMainlineEpoch,
+    int? observedTurnIndex,
+  }) async {
+    if (!isAvailable) return;
+    final cleanParent = parentSessionId.trim();
+    if (cleanParent.isEmpty) return;
+    try {
+      await _sendCorrelated(
+        HubEnvelope(
+          type: HubMessageType.orchestrationWakeupControl,
+          nodeId: kLocalPhoneNodeId,
+          payload: <String, Object?>{
+            'action': action,
+            'parentSessionId': cleanParent,
+            if (dispatchId != null && dispatchId.trim().isNotEmpty)
+              'dispatchId': dispatchId.trim(),
+            if (waitForTurn) 'waitForTurn': true,
+            if (completed) 'completed': true,
+            if (childNodeId != null && childNodeId.trim().isNotEmpty)
+              'childNodeId': childNodeId.trim(),
+            if (childSessionId != null && childSessionId.trim().isNotEmpty)
+              'childSessionId': childSessionId.trim(),
+            if (observedMainlineEpoch != null && observedMainlineEpoch >= 0)
+              'observedMainlineEpoch': observedMainlineEpoch,
+            if (observedTurnIndex != null && observedTurnIndex > 0)
+              'observedTurnIndex': observedTurnIndex,
+          },
+        ),
+        timeout: const Duration(seconds: 2),
+      );
+    } catch (_) {
+      // Best-effort compatibility with pre-PLG-44 libacpd_ffi.so binaries.
+    }
   }
 
   /// Controls a local session's FIFO prompt queue (`remove`, `clear`, `pause`,

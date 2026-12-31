@@ -204,6 +204,7 @@ final class PdaSessionDispatcher {
     String? sourceNodeId,
     String? sourceSessionId,
     bool? notifyParentOnComplete,
+    String? dispatchId,
     HostTurnMeta? turnMeta,
   }) async {
     final trimmed = rawInput.trim();
@@ -275,6 +276,7 @@ final class PdaSessionDispatcher {
         sourceNodeId: sourceNodeId,
         sourceSessionId: sourceSessionId,
         notifyParentOnComplete: notifyParentOnComplete,
+        dispatchId: dispatchId,
         turnMeta: turnMeta,
       );
       _syncKeepAliveWorkload();

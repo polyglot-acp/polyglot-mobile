@@ -316,6 +316,10 @@ HubNodeInfo? _projectSnapshot({
             : existing.hasPendingQuestion);
   final nextActiveBranchCount =
       payloadActiveBranchCount ?? existing.activeBranchCount;
+  final rawSnapshotEpoch = header?['mainlineEpoch'] ?? payload['mainlineEpoch'];
+  final nextMainlineEpoch = rawSnapshotEpoch is num && rawSnapshotEpoch.toInt() >= 0
+      ? rawSnapshotEpoch.toInt()
+      : existing.mainlineEpoch;
 
   final metadataChanged =
       nextTitle != existing.title ||
@@ -326,6 +330,7 @@ HubNodeInfo? _projectSnapshot({
       nextModelLabel != existing.currentModelLabel ||
       nextHasPerm != existing.hasPendingPermission ||
       nextHasQuest != existing.hasPendingQuestion ||
+      nextMainlineEpoch != existing.mainlineEpoch ||
       nextActiveBranchCount != existing.activeBranchCount;
 
   final hasTranscriptGrowth = computedEntryCount > existing.entryCount;
@@ -347,6 +352,7 @@ HubNodeInfo? _projectSnapshot({
     currentModelLabel: nextModelLabel,
     hasPendingPermission: nextHasPerm,
     hasPendingQuestion: nextHasQuest,
+    mainlineEpoch: nextMainlineEpoch,
     activeBranchCount: nextActiveBranchCount,
     updatedAt: nextUpdatedAt,
   );
@@ -395,6 +401,7 @@ HubNodeInfo? _projectDelta({
   var nextStatus = existing.status;
   var nextModelId = existing.currentModelId;
   var nextModelLabel = existing.currentModelLabel;
+  var nextMainlineEpoch = existing.mainlineEpoch;
   var nextActiveBranchCount = existing.activeBranchCount;
   var appendedCount = 0;
   int? explicitEntryCount;
@@ -453,6 +460,15 @@ HubNodeInfo? _projectDelta({
         if (h['activeBranchCount'] is num) {
           nextActiveBranchCount = (h['activeBranchCount']! as num).toInt();
         }
+        if (h['mainlineEpoch'] is num && (h['mainlineEpoch']! as num).toInt() >= 0) {
+          nextMainlineEpoch = (h['mainlineEpoch']! as num).toInt();
+        }
+      case HubDeltaOpKind.mainlineReset:
+      case HubDeltaOpKind.mainlineUndoReset:
+        final rawEpoch = op['mainlineEpoch'];
+        if (rawEpoch is num && rawEpoch.toInt() >= 0) {
+          nextMainlineEpoch = rawEpoch.toInt();
+        }
       case HubDeltaOpKind.textAppend:
       case HubDeltaOpKind.entryFinalize:
       case HubDeltaOpKind.toolCallPatch:
@@ -467,8 +483,6 @@ HubNodeInfo? _projectDelta({
       case HubDeltaOpKind.affinitiesReplace:
       case HubDeltaOpKind.steerStateUpdate:
       case HubDeltaOpKind.backgroundTasksReplace:
-      case HubDeltaOpKind.mainlineReset:
-      case HubDeltaOpKind.mainlineUndoReset:
       case HubDeltaOpKind.branchHandlesReplace:
       case HubDeltaOpKind.subagentsReplace:
         // Pure streaming or non-inventory-header ops.
@@ -499,6 +513,7 @@ HubNodeInfo? _projectDelta({
       nextEntryCount != existing.entryCount ||
       nextModelId != existing.currentModelId ||
       nextModelLabel != existing.currentModelLabel ||
+      nextMainlineEpoch != existing.mainlineEpoch ||
       nextActiveBranchCount != existing.activeBranchCount;
 
   if (!metadataChanged) return null;
@@ -514,6 +529,7 @@ HubNodeInfo? _projectDelta({
     entryCount: nextEntryCount,
     currentModelId: nextModelId,
     currentModelLabel: nextModelLabel,
+    mainlineEpoch: nextMainlineEpoch,
     activeBranchCount: nextActiveBranchCount,
     updatedAt: hasActivityUpdate
         ? (storeUpdatedAt ?? _parseEnvelopeTimestamp(envelope))
@@ -704,6 +720,7 @@ HubRemoteSession _rebuildSession(
   bool? hasPendingQuestion,
   String? currentModelId,
   String? currentModelLabel,
+  int? mainlineEpoch,
   int? activeBranchCount,
   DateTime? updatedAt,
 }) => HubRemoteSession(
@@ -726,7 +743,7 @@ HubRemoteSession _rebuildSession(
   currentModelLabel: currentModelLabel ?? base.currentModelLabel,
   currentModeId: base.currentModeId,
   currentThoughtLevelLabel: base.currentThoughtLevelLabel,
-  mainlineEpoch: base.mainlineEpoch,
+  mainlineEpoch: mainlineEpoch ?? base.mainlineEpoch,
   activeBranchCount: activeBranchCount ?? base.activeBranchCount,
   updatedAt: updatedAt ?? base.updatedAt,
 );

@@ -917,10 +917,18 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
             backgroundTasks: reconciled,
           );
         }
-      case HubDeltaOpKind.goalUpdate:
-      case HubDeltaOpKind.affinitiesReplace:
       case HubDeltaOpKind.mainlineReset:
       case HubDeltaOpKind.mainlineUndoReset:
+        final rawEpoch = op['mainlineEpoch'];
+        if (rawEpoch is num && rawEpoch.toInt() >= 0) {
+          final nextEpoch = rawEpoch.toInt();
+          final currentHeader = state.header;
+          if (currentHeader != null && currentHeader.mainlineEpoch != nextEpoch) {
+            state.header = currentHeader.copyWith(mainlineEpoch: nextEpoch);
+          }
+        }
+      case HubDeltaOpKind.goalUpdate:
+      case HubDeltaOpKind.affinitiesReplace:
       case HubDeltaOpKind.branchHandlesReplace:
       case HubDeltaOpKind.entryAppend:
       case HubDeltaOpKind.entryUpdate:
