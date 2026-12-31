@@ -16,12 +16,16 @@ import 'dart:io';
 final class AsyncFileWriteQueue {
   AsyncFileWriteQueue({
     this.onError,
+    this.writeFileOverride,
   });
 
   final void Function(String filePath, Object error, StackTrace stackTrace)?
   onError;
+  final Future<void> Function(File target, String payload)? writeFileOverride;
 
-  final Map<String, String> _pendingPayloads = <String, String>{};
+  final Map<String, ({String payload, void Function()? onWritten})>
+  _pendingPayloads =
+      <String, ({String payload, void Function()? onWritten})>{};
   final Set<String> _pendingDeletes = <String>{};
   final Map<String, Future<void>> _inFlight = <String, Future<void>>{};
 
@@ -37,10 +41,17 @@ final class AsyncFileWriteQueue {
 
   /// Enqueues an atomic UTF-8 write for [filePath], superseding any queued
   /// payload or pending delete for the same path.
-  void enqueueWrite(String filePath, String payload) {
+  ///
+  /// When provided, [onWritten] fires only after this exact write finishes
+  /// without error (never when superseded or when disk I/O fails).
+  void enqueueWrite(
+    String filePath,
+    String payload, {
+    void Function()? onWritten,
+  }) {
     final key = _normalize(filePath);
     _pendingDeletes.remove(key);
-    _pendingPayloads[key] = payload;
+    _pendingPayloads[key] = (payload: payload, onWritten: onWritten);
     _ensureDraining(key, filePath);
   }
 
@@ -98,9 +109,11 @@ final class AsyncFileWriteQueue {
         continue;
       }
       if (_pendingPayloads.containsKey(key)) {
-        final payload = _pendingPayloads.remove(key)!;
+        final item = _pendingPayloads.remove(key)!;
         try {
-          await _atomicWrite(File(rawPath), payload);
+          final writer = writeFileOverride ?? _atomicWrite;
+          await writer(File(rawPath), item.payload);
+          item.onWritten?.call();
         } catch (err, st) {
           onError?.call(rawPath, err, st);
         }

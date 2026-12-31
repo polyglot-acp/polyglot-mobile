@@ -255,6 +255,7 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
               clearSubscribeError: true,
             );
     _rebuildBranchIndex(key, unmodifiableEntries);
+    _touchLru(key);
     PdaDiagnosticsLog.instance.debug(
       'sync',
       'Snapshot applied ($nodeId/$sessionId, seq=$seq, entries=${entries.length}, branches=${parsedSideBranches.length})',
@@ -553,6 +554,7 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
               clearSubscribeError: true,
             );
     _rebuildBranchIndex(key, unmodifiableEntries);
+    _touchLru(key);
     PdaDiagnosticsLog.instance.debug(
       'sync',
       'Catalog snapshot applied ($nodeId/$sessionId, seq=${snap.seq}, entries=${entries.length})',
@@ -952,6 +954,7 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
       lastSeq: seq > existing.lastSeq ? seq : existing.lastSeq,
       totalEntryCount: effectiveTotal,
     );
+    _touchLru(key);
     if (state.rebuildBranchIndexOnExit) {
       _rebuildBranchIndex(key, nextEntries);
     } else if (entriesChanged) {

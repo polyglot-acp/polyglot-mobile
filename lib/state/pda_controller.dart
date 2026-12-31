@@ -81,6 +81,8 @@ final class PdaController extends ChangeNotifier {
     bool enableLocalAcpd = true,
     Duration streamingCoalesceWindow = kDefaultStreamingCoalesceWindow,
     this.cancelRecoveryTimeout = const Duration(seconds: 4),
+    int maxInactiveMirrors = kDefaultMaxInactiveMirrors,
+    int maxInactiveMirrorEntries = kDefaultMaxInactiveMirrorEntries,
   }) : _diagnosticsLog = diagnosticsLog ?? PdaDiagnosticsLog.instance,
        _attachmentPicker = attachmentPicker ?? AndroidPdaAttachmentPicker(),
        _knowledgeSupportDirProvider =
@@ -415,6 +417,8 @@ final class PdaController extends ChangeNotifier {
         );
       },
       streamingCoalesceWindow: streamingCoalesceWindow,
+      maxInactiveMirrors: maxInactiveMirrors,
+      maxInactiveMirrorEntries: maxInactiveMirrorEntries,
       onMirrorChanged: (event) => _envelopeRouter.handleMirrorChanged(event),
     );
     _remoteDetailManager = PdaRemoteDetailManager(
@@ -1296,6 +1300,8 @@ final class PdaController extends ChangeNotifier {
     trigger: trigger,
     forceFullSnapshot: forceFullSnapshot,
   );
+  void enterSession(String nodeId, String sessionId) =>
+      _sessionLifecycle.enterSession(nodeId, sessionId);
   Future<void> forceResyncSession(String nodeId, String sessionId) =>
       _sessionLifecycle.forceResyncSession(nodeId, sessionId);
   Future<HubRemoteSession> createRemoteSession({
@@ -1586,13 +1592,15 @@ final class PdaController extends ChangeNotifier {
     );
   }
 
-  /// Stops active running detail pulls when leaving a remote session screen.
-  void leaveSession(String nodeId, String sessionId) {
-    if (isLocalNode(nodeId)) return;
-    _remoteDetailManager.leaveSession(
-      PdaSessionMirrorStore.mirrorKey(nodeId, sessionId),
-    );
-  }
+  /// Marks `(nodeId, sessionId)` inactive, stops active remote detail pulls,
+  /// and triggers bounded LRU eviction for inactive idle mirrors.
+  void leaveSession(String nodeId, String sessionId) =>
+      _sessionLifecycle.leaveSession(nodeId, sessionId);
+
+  /// Evicts all eligible inactive, idle session mirrors under OS memory
+  /// pressure while preserving active, running, queued, and pending-approval
+  /// sessions. Returns the number of evicted mirrors.
+  int handleMemoryPressure() => _sessionLifecycle.handleMemoryPressure();
 
   String? get connectionError => _transport.lastError;
   HubHealthInfo? get lastHealth => _transport.lastHealth;

@@ -319,6 +319,775 @@ void main() {
         reloaded.dispose();
       },
     );
+
+    test(
+      'skips disk rewrites when re-ingesting an unchanged cold-restored session.snapshot',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync('polyglot_snap_noop_');
+        addTearDown(() {
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+        final sessionsDir = p.join(tmp.path, 'local_sessions');
+        const createdAt = '2026-12-20T09:00:00.000Z';
+        const updatedAt = '2026-12-21T10:30:00.000Z';
+
+        final configOptions = <Map<String, Object?>>[
+          <String, Object?>{
+            'id': 'model',
+            'category': 'model',
+            'currentValue': 'model-pro',
+            'options': <Object?>[
+              <String, Object?>{'value': 'model-pro', 'name': 'Model Pro'},
+            ],
+          },
+        ];
+
+        // Seed a clean v2 persisted session + provider_config_cache on disk.
+        Directory(sessionsDir).createSync(recursive: true);
+        File(p.join(sessionsDir, 'sess-heavy.json')).writeAsStringSync(
+          jsonEncode(<String, Object?>{
+            'schemaVersion': LocalSessionRecord.currentSchemaVersion,
+            'sessionId': 'sess-heavy',
+            'agentId': 'agy',
+            'projectId': 'proj-demo',
+            'workspacePath': '/workspace/demo',
+            'title': 'Heavy Local Chat',
+            'pinned': false,
+            'createdAt': createdAt,
+            'updatedAt': updatedAt,
+            'seq': 42,
+            'bypassPermissions': true,
+            'entries': <Object?>[
+              <String, Object?>{
+                'id': 'u1',
+                'type': 'user_prompt',
+                'timestamp': createdAt,
+                'text': 'Inspect workspace',
+              },
+              <String, Object?>{
+                'id': 'tc1',
+                'type': 'tool_call',
+                'toolCallId': 'call-1',
+                'kind': 'execute',
+                'title': 'bash',
+                'status': 'completed',
+                'command': 'git status -s',
+                'output': 'M lib/app.dart\n',
+                'rawInput': <String, Object?>{'CommandLine': 'git status -s'},
+                'rawOutput': <String, Object?>{'stdout': 'M lib/app.dart\n'},
+                'timestamp': '2026-12-21T10:29:00.000Z',
+              },
+              <String, Object?>{
+                'id': 'a1',
+                'type': 'assistant_message',
+                'timestamp': updatedAt,
+                'text': 'All clean.',
+                'isStreaming': false,
+                'error': null,
+              },
+            ],
+            'plan': <Object?>[
+              <String, Object?>{'step': 'Verify status', 'status': 'completed'},
+            ],
+            'configOptions': configOptions,
+            'availableCommands': <Object?>[
+              <String, Object?>{'name': 'compact', 'description': 'Compact'},
+            ],
+            'providerAffinities': <String, Object?>{
+              'agy': <String, Object?>{
+                'providerId': 'agy',
+                'acpSessionId': 'acp-heavy-1',
+              },
+            },
+            'queuedPrompts': const <Object?>[],
+            'isQueuePaused': false,
+            'usage': <String, Object?>{
+              'inputTokens': 1200,
+              'outputTokens': 350,
+              'compactionInProgress': false,
+            },
+          }),
+        );
+        File(
+          p.join(sessionsDir, 'provider_config_cache.json'),
+        ).writeAsStringSync(jsonEncode(<String, Object?>{'agy': configOptions}));
+
+        final store = LocalSessionStore(
+          sessionsDir: sessionsDir,
+          flushDebounce: Duration.zero,
+        );
+        store.loadAll();
+        expect(store.diskWriteEnqueueCountForTesting, 0);
+
+        // Simulate realistic cold-restored local `session.snapshot` emitted by
+        // `acpd-core`: omits null `error`, omits default-false `isStreaming`,
+        // omits derived `command`/`output` on `tool_call`, omits empty
+        // `sideBranches`/`queuedPrompts`, and carries a fresh `now` updatedAt.
+        store.ingestEnvelope(
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'sessionId': 'sess-heavy',
+              'seq': 42,
+              'bypassPermissions': true,
+              'header': <String, Object?>{
+                'id': 'sess-heavy',
+                'agentId': 'agy',
+                'projectId': 'proj-demo',
+                'workspacePath': '/workspace/demo',
+                'title': 'Heavy Local Chat',
+                'status': 'idle',
+                'updatedAt': DateTime.now().toUtc().toIso8601String(),
+              },
+              'entries': <Object?>[
+                <String, Object?>{
+                  'id': 'u1',
+                  'type': 'user_prompt',
+                  'timestamp': createdAt,
+                  'text': 'Inspect workspace',
+                },
+                <String, Object?>{
+                  'id': 'tc1',
+                  'type': 'tool_call',
+                  'toolCallId': 'call-1',
+                  'kind': 'execute',
+                  'title': 'bash',
+                  'status': 'completed',
+                  'rawInput': <String, Object?>{'CommandLine': 'git status -s'},
+                  'rawOutput': <String, Object?>{'stdout': 'M lib/app.dart\n'},
+                  'timestamp': '2026-12-21T10:29:00.000Z',
+                },
+                <String, Object?>{
+                  'id': 'a1',
+                  'type': 'assistant_message',
+                  'timestamp': updatedAt,
+                  'text': 'All clean.',
+                },
+              ],
+              'plan': <Object?>[
+                <String, Object?>{
+                  'step': 'Verify status',
+                  'status': 'completed',
+                },
+              ],
+              'configOptions': configOptions,
+              'availableCommands': <Object?>[
+                <String, Object?>{'name': 'compact', 'description': 'Compact'},
+              ],
+              'providerAffinities': <String, Object?>{
+                'agy': <String, Object?>{
+                  'providerId': 'agy',
+                  'acpSessionId': 'acp-heavy-1',
+                },
+              },
+              'isQueuePaused': false,
+              'usage': <String, Object?>{
+                'inputTokens': 1200,
+                'outputTokens': 350,
+                'compactionInProgress': false,
+              },
+            },
+          ),
+        );
+
+        await store.flush();
+        expect(store.skippedNoOpSnapshotCountForTesting, 1);
+        expect(store.diskWriteEnqueueCountForTesting, 0);
+        expect(store.records['sess-heavy']!.updatedAt, updatedAt);
+
+        // Re-opening an already-settled errored session also performs 0 writes.
+        store.ingestEnvelope(
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'sessionId': 'sess-heavy',
+              'seq': 42,
+              'header': <String, Object?>{
+                'id': 'sess-heavy',
+                'agentId': 'agy',
+                'projectId': 'proj-demo',
+                'workspacePath': '/workspace/demo',
+                'title': 'Heavy Local Chat',
+                'status': 'error',
+              },
+              'entries': <Object?>[
+                <String, Object?>{
+                  'id': 'u1',
+                  'type': 'user_prompt',
+                  'timestamp': createdAt,
+                  'text': 'Inspect workspace',
+                },
+                <String, Object?>{
+                  'id': 'tc1',
+                  'type': 'tool_call',
+                  'toolCallId': 'call-1',
+                  'kind': 'execute',
+                  'title': 'bash',
+                  'status': 'completed',
+                  'rawInput': <String, Object?>{'CommandLine': 'git status -s'},
+                  'rawOutput': <String, Object?>{'stdout': 'M lib/app.dart\n'},
+                  'timestamp': '2026-12-21T10:29:00.000Z',
+                },
+                <String, Object?>{
+                  'id': 'a1',
+                  'type': 'assistant_message',
+                  'timestamp': updatedAt,
+                  'text': 'All clean.',
+                  'isStreaming': false,
+                },
+              ],
+            },
+          ),
+        );
+        await store.flush();
+        expect(store.skippedNoOpSnapshotCountForTesting, 2);
+        expect(store.diskWriteEnqueueCountForTesting, 0);
+
+        store.dispose();
+      },
+    );
+
+    test(
+      'writes cleanly whenever session.snapshot changes persisted state or targets a new or dirty session',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync('polyglot_snap_write_');
+        addTearDown(() {
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+        final sessionsDir = p.join(tmp.path, 'local_sessions');
+        final store = LocalSessionStore(
+          sessionsDir: sessionsDir,
+          flushDebounce: Duration.zero,
+        );
+
+        Map<String, Object?> baseSnapshot({
+          int seq = 5,
+          String title = 'Session One',
+          bool isStreaming = false,
+          List<Map<String, Object?>>? entries,
+          List<Map<String, Object?>>? configOptions,
+          List<Map<String, Object?>>? sideBranches,
+          List<Map<String, Object?>>? queuedPrompts,
+          Map<String, Object?>? usage,
+        }) => <String, Object?>{
+          'sessionId': 'sess-change',
+          'seq': seq,
+          'header': <String, Object?>{
+            'id': 'sess-change',
+            'agentId': 'agy',
+            'workspacePath': '/workspace/demo',
+            'title': title,
+            'status': 'idle',
+          },
+          'entries': entries ??
+              <Map<String, Object?>>[
+                <String, Object?>{
+                  'id': 'a1',
+                  'type': 'assistant_message',
+                  'timestamp': '2026-12-21T10:00:00.000Z',
+                  'text': 'Initial',
+                  'isStreaming': isStreaming,
+                },
+              ],
+          'configOptions': ?configOptions,
+          'sideBranches': ?sideBranches,
+          'queuedPrompts': ?queuedPrompts,
+          'usage': ?usage,
+        };
+
+        void sendSnap(Map<String, Object?> payload) {
+          store.ingestEnvelope(
+            HubEnvelope(
+              type: HubMessageType.sessionSnapshot,
+              nodeId: kLocalPhoneNodeId,
+              payload: payload,
+            ),
+          );
+        }
+
+        // 1. First-time unsaved session MUST write.
+        sendSnap(baseSnapshot(isStreaming: true));
+        await store.flush();
+        expect(store.diskWriteEnqueueCountForTesting, 1);
+
+        // 2. Streaming settlement (`isStreaming: true -> false`) MUST write.
+        sendSnap(baseSnapshot(isStreaming: false));
+        await store.flush();
+        expect(store.diskWriteEnqueueCountForTesting, 2);
+
+        // 3. Repeating identical settled snapshot skips write.
+        sendSnap(baseSnapshot(isStreaming: false));
+        await store.flush();
+        expect(store.diskWriteEnqueueCountForTesting, 2);
+        expect(store.skippedNoOpSnapshotCountForTesting, 1);
+
+        // 4. Seq bump MUST write.
+        sendSnap(baseSnapshot(seq: 6));
+        await store.flush();
+        expect(store.diskWriteEnqueueCountForTesting, 3);
+
+        // 5. Title change MUST write.
+        sendSnap(baseSnapshot(seq: 6, title: 'Renamed Title'));
+        await store.flush();
+        expect(store.diskWriteEnqueueCountForTesting, 4);
+
+        // 6. New entry MUST write.
+        final twoEntries = <Map<String, Object?>>[
+          <String, Object?>{
+            'id': 'a1',
+            'type': 'assistant_message',
+            'timestamp': '2026-12-21T10:00:00.000Z',
+            'text': 'Initial',
+            'isStreaming': false,
+          },
+          <String, Object?>{
+            'id': 'u2',
+            'type': 'user_prompt',
+            'timestamp': '2026-12-21T10:01:00.000Z',
+            'text': 'Follow up',
+          },
+        ];
+        sendSnap(baseSnapshot(seq: 6, title: 'Renamed Title', entries: twoEntries));
+        await store.flush();
+        expect(store.diskWriteEnqueueCountForTesting, 5);
+
+        // 7. Side branch addition AND removal (via omitted field) MUST write.
+        sendSnap(
+          baseSnapshot(
+            seq: 6,
+            title: 'Renamed Title',
+            entries: twoEntries,
+            sideBranches: <Map<String, Object?>>[
+              <String, Object?>{'branchId': 'br-1', 'status': 'active'},
+            ],
+          ),
+        );
+        await store.flush();
+        expect(store.diskWriteEnqueueCountForTesting, 6);
+        sendSnap(
+          baseSnapshot(seq: 6, title: 'Renamed Title', entries: twoEntries),
+        );
+        await store.flush();
+        expect(store.diskWriteEnqueueCountForTesting, 7);
+
+        // 8. Queue change, usage change, and configOptions change MUST write.
+        sendSnap(
+          baseSnapshot(
+            seq: 6,
+            title: 'Renamed Title',
+            entries: twoEntries,
+            queuedPrompts: <Map<String, Object?>>[
+              <String, Object?>{'id': 'q1', 'text': 'Next'},
+            ],
+          ),
+        );
+        await store.flush();
+        expect(store.diskWriteEnqueueCountForTesting, 8);
+
+        sendSnap(
+          baseSnapshot(
+            seq: 6,
+            title: 'Renamed Title',
+            entries: twoEntries,
+            queuedPrompts: <Map<String, Object?>>[
+              <String, Object?>{'id': 'q1', 'text': 'Next'},
+            ],
+            usage: <String, Object?>{'inputTokens': 900, 'outputTokens': 100},
+          ),
+        );
+        await store.flush();
+        expect(store.diskWriteEnqueueCountForTesting, 9);
+
+        sendSnap(
+          baseSnapshot(
+            seq: 6,
+            title: 'Renamed Title',
+            entries: twoEntries,
+            queuedPrompts: <Map<String, Object?>>[
+              <String, Object?>{'id': 'q1', 'text': 'Next'},
+            ],
+            usage: <String, Object?>{'inputTokens': 900, 'outputTokens': 100},
+            configOptions: <Map<String, Object?>>[
+              <String, Object?>{
+                'id': 'model',
+                'currentValue': 'model-fast',
+              },
+            ],
+          ),
+        );
+        await store.flush();
+        // +1 for session JSON, +1 for provider_config_cache.json.
+        expect(store.diskWriteEnqueueCountForTesting, 11);
+
+        store.dispose();
+
+        // 9. Pending dirty debounced delta MUST NOT be skipped by a matching snapshot.
+        final debouncedStore = LocalSessionStore(
+          sessionsDir: sessionsDir,
+          flushDebounce: const Duration(hours: 1),
+        );
+        debouncedStore.loadAll();
+        final writesAfterLoad = debouncedStore.diskWriteEnqueueCountForTesting;
+        debouncedStore.ingestEnvelope(
+          HubEnvelope(
+            type: HubMessageType.sessionDelta,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'sessionId': 'sess-change',
+              'seq': 7,
+              'ops': <Object?>[
+                <String, Object?>{
+                  'op': 'text_append',
+                  'entryId': 'a1',
+                  'delta': ' updated',
+                },
+              ],
+            },
+          ),
+        );
+        expect(debouncedStore.hasPendingDebouncedFlush('sess-change'), isTrue);
+        expect(debouncedStore.diskWriteEnqueueCountForTesting, writesAfterLoad);
+
+        // Snapshot matches in-memory dirty record, but disk is still stale -> MUST flush.
+        debouncedStore.ingestEnvelope(
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'sessionId': 'sess-change',
+              'seq': 7,
+              'header': <String, Object?>{
+                'id': 'sess-change',
+                'agentId': 'agy',
+                'workspacePath': '/workspace/demo',
+                'title': 'Renamed Title',
+                'status': 'idle',
+              },
+              'entries': <Object?>[
+                <String, Object?>{
+                  'id': 'a1',
+                  'type': 'assistant_message',
+                  'timestamp': '2026-12-21T10:00:00.000Z',
+                  'text': 'Initial updated',
+                  'isStreaming': false,
+                },
+                twoEntries[1],
+              ],
+              'queuedPrompts': <Object?>[
+                <String, Object?>{'id': 'q1', 'text': 'Next'},
+              ],
+              'usage': <String, Object?>{
+                'inputTokens': 900,
+                'outputTokens': 100,
+              },
+              'configOptions': <Object?>[
+                <String, Object?>{
+                  'id': 'model',
+                  'currentValue': 'model-fast',
+                },
+              ],
+            },
+          ),
+        );
+        await debouncedStore.flush();
+        expect(
+          debouncedStore.diskWriteEnqueueCountForTesting,
+          greaterThan(writesAfterLoad),
+        );
+        expect(debouncedStore.hasPendingDebouncedFlush('sess-change'), isFalse);
+
+        final diskRaw = jsonDecode(
+          File(p.join(sessionsDir, 'sess-change.json')).readAsStringSync(),
+        ) as Map<String, Object?>;
+        final diskEntries = (diskRaw['entries']! as List)
+            .cast<Map<String, Object?>>();
+        expect(diskEntries.first['text'], 'Initial updated');
+
+        debouncedStore.dispose();
+      },
+    );
+
+    test(
+      'handles async write failures, queuePauseReason clearing, non-persisted seq advances, default-false usage keys, and error-header settlement without aliasing',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync('polyglot_snap_edge_');
+        addTearDown(() {
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+        final sessionsDir = p.join(tmp.path, 'local_sessions');
+
+        // --- 1. Failed async disk write must NOT poison `_persistedOnDisk` ---
+        var failNextWrite = true;
+        var successfulWrites = 0;
+        final failingStore = LocalSessionStore(
+          sessionsDir: sessionsDir,
+          flushDebounce: Duration.zero,
+          writeFileOverride: (target, payload) async {
+            if (failNextWrite) {
+              throw const FileSystemException('Simulated disk full');
+            }
+            await target.parent.create(recursive: true);
+            await target.writeAsString(payload, flush: true);
+            successfulWrites++;
+          },
+        );
+
+        final baseSnap = HubEnvelope(
+          type: HubMessageType.sessionSnapshot,
+          nodeId: kLocalPhoneNodeId,
+          payload: <String, Object?>{
+            'sessionId': 'sess-fail-write',
+            'seq': 3,
+            'header': <String, Object?>{
+              'id': 'sess-fail-write',
+              'agentId': 'agy',
+              'workspacePath': '/workspace/demo',
+              'title': 'Retry Persistence',
+              'status': 'idle',
+            },
+            'entries': <Object?>[
+              <String, Object?>{
+                'id': 'u1',
+                'type': 'user_prompt',
+                'timestamp': '2026-12-21T10:00:00.000Z',
+                'text': 'Persist me',
+              },
+            ],
+            'usage': <String, Object?>{
+              'inputTokens': 500,
+              'outputTokens': 100,
+              'compactionInProgress': false,
+              'contextUsagePendingRefresh': false,
+            },
+          },
+        );
+
+        failingStore.ingestEnvelope(baseSnap);
+        await failingStore.flush();
+        expect(successfulWrites, 0);
+        expect(failingStore.diskWriteEnqueueCountForTesting, 1);
+
+        // Retry with the exact same snapshot after disk recovers: MUST write (not skip)!
+        failNextWrite = false;
+        failingStore.ingestEnvelope(baseSnap);
+        await failingStore.flush();
+        expect(successfulWrites, 1);
+        expect(failingStore.diskWriteEnqueueCountForTesting, 2);
+        expect(failingStore.skippedNoOpSnapshotCountForTesting, 0);
+
+        // --- 2. Cold-hydrated `usage` omitting default-false keys skips write ---
+        failingStore.ingestEnvelope(
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'sessionId': 'sess-fail-write',
+              'seq': 3,
+              'header': <String, Object?>{
+                'id': 'sess-fail-write',
+                'agentId': 'agy',
+                'workspacePath': '/workspace/demo',
+                'title': 'Retry Persistence',
+                'status': 'idle',
+              },
+              'entries': <Object?>[
+                <String, Object?>{
+                  'id': 'u1',
+                  'type': 'user_prompt',
+                  'timestamp': '2026-12-21T10:00:00.000Z',
+                  'text': 'Persist me',
+                },
+              ],
+              'usage': <String, Object?>{
+                'inputTokens': 500,
+                'outputTokens': 100,
+              },
+            },
+          ),
+        );
+        await failingStore.flush();
+        expect(successfulWrites, 1);
+        expect(failingStore.skippedNoOpSnapshotCountForTesting, 1);
+
+        // --- 3. Non-persisted delta advances in-memory seq, but follow-up snapshot at new seq STILL writes ---
+        failingStore.ingestEnvelope(
+          HubEnvelope(
+            type: HubMessageType.sessionDelta,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'sessionId': 'sess-fail-write',
+              'seq': 4,
+              'ops': <Object?>[
+                <String, Object?>{'op': 'status_update', 'status': 'running'},
+              ],
+            },
+          ),
+        );
+        expect(failingStore.records['sess-fail-write']!.seq, 4);
+        failingStore.ingestEnvelope(
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'sessionId': 'sess-fail-write',
+              'seq': 4,
+              'header': <String, Object?>{
+                'id': 'sess-fail-write',
+                'agentId': 'agy',
+                'workspacePath': '/workspace/demo',
+                'title': 'Retry Persistence',
+                'status': 'idle',
+              },
+              'entries': <Object?>[
+                <String, Object?>{
+                  'id': 'u1',
+                  'type': 'user_prompt',
+                  'timestamp': '2026-12-21T10:00:00.000Z',
+                  'text': 'Persist me',
+                },
+              ],
+              'usage': <String, Object?>{
+                'inputTokens': 500,
+                'outputTokens': 100,
+              },
+            },
+          ),
+        );
+        await failingStore.flush();
+        expect(successfulWrites, 2);
+
+        // --- 4. Unpausing queue (`isQueuePaused: false`, omitted reason) clears stale `queuePauseReason` ---
+        failingStore.ingestEnvelope(
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'sessionId': 'sess-fail-write',
+              'seq': 5,
+              'isQueuePaused': true,
+              'queuePauseReason': 'restored',
+              'header': <String, Object?>{
+                'id': 'sess-fail-write',
+                'agentId': 'agy',
+                'workspacePath': '/workspace/demo',
+                'title': 'Retry Persistence',
+                'status': 'idle',
+              },
+              'entries': <Object?>[
+                <String, Object?>{
+                  'id': 'u1',
+                  'type': 'user_prompt',
+                  'timestamp': '2026-12-21T10:00:00.000Z',
+                  'text': 'Persist me',
+                },
+              ],
+            },
+          ),
+        );
+        await failingStore.flush();
+        expect(failingStore.records['sess-fail-write']!.isQueuePaused, isTrue);
+        expect(
+          failingStore.records['sess-fail-write']!.queuePauseReason,
+          'restored',
+        );
+        final writesBeforeUnpause = successfulWrites;
+
+        failingStore.ingestEnvelope(
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'sessionId': 'sess-fail-write',
+              'seq': 5,
+              'isQueuePaused': false,
+              'header': <String, Object?>{
+                'id': 'sess-fail-write',
+                'agentId': 'agy',
+                'workspacePath': '/workspace/demo',
+                'title': 'Retry Persistence',
+                'status': 'idle',
+              },
+              'entries': <Object?>[
+                <String, Object?>{
+                  'id': 'u1',
+                  'type': 'user_prompt',
+                  'timestamp': '2026-12-21T10:00:00.000Z',
+                  'text': 'Persist me',
+                },
+              ],
+            },
+          ),
+        );
+        await failingStore.flush();
+        expect(successfulWrites, writesBeforeUnpause + 1);
+        expect(failingStore.records['sess-fail-write']!.isQueuePaused, isFalse);
+        expect(
+          failingStore.records['sess-fail-write']!.queuePauseReason,
+          isNull,
+        );
+
+        // --- 5. Error-header snapshot omitting `entries` settles open entry without aliasing `existing.entries` ---
+        failingStore.ingestEnvelope(
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'sessionId': 'sess-fail-write',
+              'seq': 6,
+              'header': <String, Object?>{
+                'id': 'sess-fail-write',
+                'agentId': 'agy',
+                'workspacePath': '/workspace/demo',
+                'title': 'Retry Persistence',
+                'status': 'running',
+              },
+              'entries': <Object?>[
+                <String, Object?>{
+                  'id': 'tc-open',
+                  'type': 'tool_call',
+                  'toolCallId': 'call-open',
+                  'title': 'bash',
+                  'status': 'in_progress',
+                  'timestamp': '2026-12-21T10:05:00.000Z',
+                },
+              ],
+            },
+          ),
+        );
+        await failingStore.flush();
+        final writesBeforeErrorSnap = successfulWrites;
+
+        // Error snapshot omits `entries`; must clone & settle without mutating
+        // `existing.entries` in place, detect the change, and write to disk.
+        failingStore.ingestEnvelope(
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'sessionId': 'sess-fail-write',
+              'seq': 6,
+              'header': <String, Object?>{
+                'id': 'sess-fail-write',
+                'agentId': 'agy',
+                'workspacePath': '/workspace/demo',
+                'title': 'Retry Persistence',
+                'status': 'error',
+              },
+            },
+          ),
+        );
+        await failingStore.flush();
+        expect(successfulWrites, writesBeforeErrorSnap + 1);
+        expect(
+          failingStore.records['sess-fail-write']!.entries.single['status'],
+          'failed',
+        );
+
+        failingStore.dispose();
+      },
+    );
   });
 
   group('LocalAcpdService cold-resume hydration', () {

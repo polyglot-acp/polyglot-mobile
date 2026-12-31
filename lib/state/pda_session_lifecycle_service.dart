@@ -80,6 +80,11 @@ final class PdaSessionLifecycleService {
   final void Function(String nodeId, String sessionId) _notifySessionChanged;
 
   /// Subscribes to live snapshots/deltas for `(nodeId, sessionId)`.
+  ///
+  /// Active-screen protection is owned strictly by [enterSession] /
+  /// [leaveSession] so non-screen callers (e.g. fleet peek, session creation,
+  /// MCP dispatch) never leak permanent active pins. The target session is
+  /// still excluded from eviction during this subscribe pass.
   void subscribeSession(
     String nodeId,
     String sessionId, {
@@ -87,6 +92,9 @@ final class PdaSessionLifecycleService {
     bool forceFullSnapshot = false,
   }) {
     final fromSeq = _mirrors.markSubscribed(nodeId, sessionId);
+    _evictInactiveMirrors(
+      excludeKey: PdaSessionMirrorStore.mirrorKey(nodeId, sessionId),
+    );
     if (_isLocalNode(nodeId)) {
       _getLocalAcpd()?.subscribeSession(
         sessionId,
@@ -100,6 +108,59 @@ final class PdaSessionLifecycleService {
       trigger: trigger,
       fromSeq: forceFullSnapshot ? null : fromSeq,
     );
+  }
+
+  /// Marks `(nodeId, sessionId)` actively displayed (ref-counted; paired
+  /// symmetrically with [leaveSession]).
+  void enterSession(String nodeId, String sessionId) {
+    _mirrors.markSessionActive(nodeId, sessionId);
+  }
+
+  /// Decrements the active-screen refcount for `(nodeId, sessionId)`, stops
+  /// running remote detail pulls once no active screen remains, and runs
+  /// bounded LRU eviction for inactive idle mirrors.
+  void leaveSession(String nodeId, String sessionId) {
+    _mirrors.markSessionInactive(nodeId, sessionId);
+    if (!_isLocalNode(nodeId) && !_mirrors.isSessionActive(nodeId, sessionId)) {
+      _remoteDetailManager.leaveSession(
+        PdaSessionMirrorStore.mirrorKey(nodeId, sessionId),
+      );
+    }
+    _evictInactiveMirrors();
+  }
+
+  /// Evicts all eligible inactive, idle session mirrors under OS memory
+  /// pressure while preserving active, running, queued, and pending-approval
+  /// sessions. Returns the number of evicted mirrors.
+  int handleMemoryPressure() {
+    final evictedCount = _evictInactiveMirrors(maxMirrors: 0, maxEntries: 0);
+    if (evictedCount > 0) {
+      _diagnosticsLog.info(
+        'memory',
+        'Memory pressure: evicted $evictedCount inactive session mirror(s)',
+      );
+    }
+    return evictedCount;
+  }
+
+  int _evictInactiveMirrors({
+    int? maxMirrors,
+    int? maxEntries,
+    String? excludeKey,
+  }) {
+    final evicted = _mirrors.evictInactiveMirrors(
+      maxMirrors: maxMirrors,
+      maxEntries: maxEntries,
+      excludeKey: excludeKey,
+    );
+    final transport = _getTransport();
+    for (final item in evicted) {
+      _remoteDetailManager.clearSession(item.key);
+      if (!_isLocalNode(item.nodeId) && transport.isConnected) {
+        transport.unsubscribeRemoteSession(item.nodeId, item.sessionId);
+      }
+    }
+    return evicted.length;
   }
 
   /// Forces a fresh `session.snapshot` (reconnecting first if offline on a
@@ -210,7 +271,11 @@ final class PdaSessionLifecycleService {
       notifyParentOnComplete: notifyParentOnComplete,
     );
     final created = result.session;
-    subscribeSession(nodeId, created.id, trigger: HubSubscribeTrigger.manual);
+    subscribeSession(
+      nodeId,
+      created.id,
+      trigger: HubSubscribeTrigger.manual,
+    );
 
     if (hasInitialPrompt) {
       if (result.dispatched) {
