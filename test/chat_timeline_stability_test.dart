@@ -7,6 +7,7 @@ import 'package:polyglot_mobile/state/local_acpd_service.dart';
 import 'package:polyglot_mobile/state/pda_branches.dart';
 import 'package:polyglot_mobile/state/pda_controller.dart';
 import 'package:polyglot_mobile/state/pda_settings_store.dart';
+import 'package:polyglot_mobile/ui/chat/chat_timeline_incremental_builder.dart';
 import 'package:polyglot_mobile/ui/chat_screen.dart';
 import 'package:polyglot_mobile/ui/widgets/transcript_entry_card.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';

@@ -40,7 +40,7 @@ extension _ChatScreenKnowledge on _ChatScreenState {
   }
 
   void _consumePendingInitialAnchorJump(
-    List<_ChatTimelineItem> items, {
+    List<ChatTimelineItem> items, {
     required bool hasMoreBefore,
   }) {
     final pending = _pendingInitialAnchorEntryId;
@@ -343,16 +343,16 @@ extension _ChatScreenKnowledge on _ChatScreenState {
     return true;
   }
 
-  bool _timelineItemMatchesEntry(_ChatTimelineItem item, String entryId) =>
+  bool _timelineItemMatchesEntry(ChatTimelineItem item, String entryId) =>
       switch (item) {
-        _EntryTimelineItem(:final row) => row.entry.id == entryId,
-        _ActivityGroupTimelineItem(:final entries) =>
+        ChatEntryTimelineItem(:final row) => row.entry.id == entryId,
+        ChatActivityGroupTimelineItem(:final entries) =>
           entries.any((e) => e.id == entryId),
-        _RoomActionGroupTimelineItem(:final entries) =>
+        ChatRoomActionGroupTimelineItem(:final entries) =>
           entries.any((e) => e.id == entryId),
-        _BranchStripTimelineItem(:final anchorEntryId) =>
+        ChatBranchStripTimelineItem(:final anchorEntryId) =>
           anchorEntryId == entryId,
-        _ChildCompletionTimelineItem() => false,
+        ChatChildCompletionTimelineItem() => false,
       };
 
   void _scrubTimelineToFraction(double fraction) {
@@ -369,7 +369,7 @@ extension _ChatScreenKnowledge on _ChatScreenState {
   }
 
   List<SemanticScrubberLandmark> _buildSemanticScrubberLandmarks(
-    List<_ChatTimelineItem> items,
+    List<ChatTimelineItem> items,
   ) {
     if (items.isEmpty) return const <SemanticScrubberLandmark>[];
     final landmarks = <SemanticScrubberLandmark>[];
@@ -380,7 +380,7 @@ extension _ChatScreenKnowledge on _ChatScreenState {
       final fraction = (i / denom).clamp(0.0, 1.0).toDouble();
       final item = items[i];
       switch (item) {
-        case _EntryTimelineItem(:final row):
+        case ChatEntryTimelineItem(:final row):
           entryFractions[row.entry.id] = fraction;
           if (row.entry.type == 'user_prompt' || row.entry.type == 'user') {
             final clean = row.entry.text
@@ -401,19 +401,19 @@ extension _ChatScreenKnowledge on _ChatScreenState {
               ),
             );
           }
-        case _ActivityGroupTimelineItem(:final entries):
+        case ChatActivityGroupTimelineItem(:final entries):
           for (final e in entries) {
             entryFractions[e.id] = fraction;
           }
-        case _RoomActionGroupTimelineItem(:final entries):
+        case ChatRoomActionGroupTimelineItem(:final entries):
           for (final e in entries) {
             entryFractions[e.id] = fraction;
           }
-        case _BranchStripTimelineItem(:final anchorEntryId):
+        case ChatBranchStripTimelineItem(:final anchorEntryId):
           if (anchorEntryId.isNotEmpty) {
             entryFractions.putIfAbsent(anchorEntryId, () => fraction);
           }
-        case _ChildCompletionTimelineItem():
+        case ChatChildCompletionTimelineItem():
           break;
       }
     }
@@ -529,7 +529,7 @@ extension _ChatScreenKnowledge on _ChatScreenState {
     required bool isDark,
     required double topClearance,
     required double bottomClearance,
-    required List<_ChatTimelineItem> timelineItems,
+    required List<ChatTimelineItem> timelineItems,
   }) {
     if (timelineItems.isEmpty) {
       return const SizedBox.shrink();

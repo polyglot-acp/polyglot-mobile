@@ -2,8 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
-import 'package:flutter/services.dart'
-    show Clipboard, ClipboardData, HapticFeedback, MethodChannel;
+import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
@@ -17,7 +16,12 @@ import '../state/pda_voice_audio_bridge.dart';
 import '../state/pda_voice_models.dart';
 import '../state/pda_voice_stt.dart';
 import '../state/quoted_prompt_parser.dart';
+import 'chat/chat_room_whisper_peek.dart';
+import 'chat/chat_session_config_controller.dart';
 import 'chat/chat_session_host_scope.dart';
+import 'chat/chat_status_banners.dart';
+import 'chat/chat_timeline_incremental_builder.dart';
+import 'chat/chat_timeline_models.dart';
 import 'chat_timeline_stability.dart';
 import 'knowledge/chat_knowledge_ui_controller.dart';
 import 'knowledge/knowledge_card_pill.dart';
@@ -33,15 +37,12 @@ import 'sky_islands/sky_island_tokens.dart';
 import 'widgets/approval_sheet_card.dart';
 import 'widgets/assistant_markdown_blocks.dart';
 import 'widgets/chat_floating_header.dart';
-import 'widgets/chat_picker_sheets.dart';
 import 'widgets/chat_session_actions_sheet.dart';
 import 'widgets/chat_settings_constellation_overlay.dart';
 import 'widgets/child_completion_portal_chip.dart';
 import 'widgets/composer_attachments.dart';
 import 'widgets/composer_intellisense.dart';
-import 'widgets/floating_island.dart';
 import 'widgets/inline_anchor_branch_strip.dart';
-import 'widgets/liquid_spring_physics.dart';
 import 'widgets/polyglot_surface_theme.dart';
 import 'widgets/quoted_context_pill.dart';
 import 'widgets/remote_media_image.dart';
@@ -56,16 +57,13 @@ import 'workspace/sky_islands_models.dart';
 import 'workspace/sky_islands_overlay_layers.dart';
 import 'workspace/sky_islands_stage_controller.dart';
 
-part 'chat_screen_models.dart';
 part 'chat_screen_actions.dart';
 part 'chat_screen_composer.dart';
 part 'chat_screen_header.dart';
 part 'chat_screen_knowledge.dart';
 part 'chat_screen_room_peek.dart';
-part 'chat_screen_timeline.dart';
 part 'chat_screen_voice.dart';
 part 'chat_screen_workspace.dart';
-part 'chat_timeline_incremental_builder.dart';
 
 /// Full-screen Aerospace streaming session screen for Polyglot PDA.
 final class ChatScreen extends StatefulWidget {
@@ -115,41 +113,15 @@ final class _ChatScreenState extends State<ChatScreen>
   late final Listenable _headerCrownListenable;
   late Listenable _popScopeListenable;
 
-  static const String _kBypassPermissionsValue = 'bypass-permissions';
-
   final ValueNotifier<bool> _atBottomNotifier = ValueNotifier<bool>(true);
-  final ValueNotifier<double> _roomWhisperPeekNotifier = ValueNotifier<double>(
-    0.0,
-  );
-  late final AnimationController _roomWhisperRetractController;
-  double _roomWhisperOverscrollPx = 0.0;
-  bool _roomWhisperHapticFired = false;
-  bool _roomWhisperPeekEnabled = false;
-  int _roomWhisperRetractSeq = 0;
-  final Map<
-    String,
-    ({
-      Timer timer,
-      Completer<void> completer,
-      HubRemoteConfigOption opt,
-      String value,
-    })
-  >
-  _deferredConfigTimers =
-      <
-        String,
-        ({
-          Timer timer,
-          Completer<void> completer,
-          HubRemoteConfigOption opt,
-          String value,
-        })
-      >{};
+  final ChatRoomWhisperPeekController _roomWhisperPeek =
+      ChatRoomWhisperPeekController();
+  late final ChatSessionConfigController _configController;
   int _voiceStoreEpoch = 0;
-  _TimelineSnapshotKey? _cachedTimelineKey;
+  ChatTimelineSnapshotKey? _cachedTimelineKey;
   List<HubRemoteTranscriptEntry> _cachedMainlineEntries =
       const <HubRemoteTranscriptEntry>[];
-  List<_ChatTimelineItem> _cachedTimelineItems = const <_ChatTimelineItem>[];
+  List<ChatTimelineItem> _cachedTimelineItems = const <ChatTimelineItem>[];
   Widget? _cachedTimelineViewport;
   double _dockHeight = 96.0;
   bool _sending = false;
@@ -174,8 +146,6 @@ final class _ChatScreenState extends State<ChatScreen>
       <PdaPendingAttachment>[];
   final Map<String, HubRelayCancellationToken> _uploadCancelTokens =
       <String, HubRelayCancellationToken>{};
-  final ValueNotifier<Map<String, String>> _optimisticConfigNotifier =
-      ValueNotifier<Map<String, String>>(const <String, String>{});
   final ValueNotifier<PdaVoiceRecordingSnapshot> _voiceSnapshotNotifier =
       ValueNotifier<PdaVoiceRecordingSnapshot>(
         PdaVoiceRecordingSnapshot.inactive,
@@ -216,6 +186,11 @@ final class _ChatScreenState extends State<ChatScreen>
     if (initialQuote.isNotEmpty) {
       _quotedSnippet = initialQuote;
     }
+    _configController = ChatSessionConfigController(
+      controller: widget.controller,
+      nodeId: widget.nodeId,
+      sessionId: widget.sessionId,
+    );
     _scrollController = _createAnchoredScrollController();
     _expansionController.autoExpandStreamingThoughts = widget.controller
         .isLocalNode(widget.nodeId);
@@ -231,13 +206,9 @@ final class _ChatScreenState extends State<ChatScreen>
       _settingsOpenNotifier,
     ]);
     _headerCrownListenable = Listenable.merge(<Listenable>[
-      _optimisticConfigNotifier,
+      _configController.optimisticConfigListenable,
       _settingsOpenNotifier,
     ]);
-    _roomWhisperRetractController = AnimationController.unbounded(
-      vsync: this,
-      value: 0.0,
-    )..addListener(_onRoomWhisperRetractTick);
     _syncWorkspaceController();
     _initKnowledgeUi();
     widget.controller.settingsListenable.addListener(
@@ -256,13 +227,22 @@ final class _ChatScreenState extends State<ChatScreen>
     rearmExpandedAnchor: _expansionController.lastChangeExpanded,
   );
 
-  void _onRoomWhisperRetractTick() {
-    if (!mounted) return;
-    _roomWhisperPeekNotifier.value = _roomWhisperRetractController.value.clamp(
-      0.0,
-      1.0,
-    );
-  }
+  Future<void> _applyConfigOption(
+    HubRemoteConfigOption opt,
+    String value, {
+    Duration deferDispatch = Duration.zero,
+  }) => _configController.applyConfigOption(
+    opt,
+    value,
+    deferDispatch: deferDispatch,
+    disableAnimations: !mounted || MediaQuery.disableAnimationsOf(context),
+    onError: (message) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(message)),
+      );
+    },
+  );
 
   @override
   void didUpdateWidget(covariant ChatScreen oldWidget) {
@@ -284,10 +264,10 @@ final class _ChatScreenState extends State<ChatScreen>
     if (!identical(oldWidget.controller, widget.controller) ||
         oldWidget.nodeId != widget.nodeId ||
         oldWidget.sessionId != widget.sessionId) {
-      _flushDeferredConfigWrites(
-        controller: oldWidget.controller,
-        nodeId: oldWidget.nodeId,
-        sessionId: oldWidget.sessionId,
+      _configController.resetForSessionSwitch(
+        controller: widget.controller,
+        nodeId: widget.nodeId,
+        sessionId: widget.sessionId,
       );
       oldWidget.controller.leaveSession(oldWidget.nodeId, oldWidget.sessionId);
       _cachedTimelineKey = null;
@@ -297,7 +277,10 @@ final class _ChatScreenState extends State<ChatScreen>
       _expansionController.autoExpandStreamingThoughts = widget.controller
           .isLocalNode(widget.nodeId);
       _scrollController.resetAnchor();
-      _resetRoomWhisperPeek(immediate: true);
+      _roomWhisperPeek.resetForSessionSwitch(
+        nodeId: widget.nodeId,
+        sessionId: widget.sessionId,
+      );
       _voiceGestureSeq++;
       _voicePointerDown = false;
       _voiceHoldOrigin = null;
@@ -322,7 +305,6 @@ final class _ChatScreenState extends State<ChatScreen>
       _setNotifier(_atBottomNotifier, true);
       _dismissComposerAttach();
       _setQueueDropArmed(false);
-      _setNotifier(_optimisticConfigNotifier, const <String, String>{});
       if (!identical(oldWidget.controller, widget.controller)) {
         _disposeWorkspaceController();
         _syncWorkspaceController();
@@ -340,11 +322,7 @@ final class _ChatScreenState extends State<ChatScreen>
 
   @override
   void dispose() {
-    _flushDeferredConfigWrites(
-      controller: widget.controller,
-      nodeId: widget.nodeId,
-      sessionId: widget.sessionId,
-    );
+    _configController.dispose();
     widget.controller.leaveSession(widget.nodeId, widget.sessionId);
     widget.controller.settingsListenable.removeListener(
       _onWorkspaceSettingChanged,
@@ -396,12 +374,8 @@ final class _ChatScreenState extends State<ChatScreen>
     _fleetDrawerOpenNotifier.dispose();
     _arcRecedeCanvas.dispose();
     _atBottomNotifier.dispose();
-    _roomWhisperRetractController
-      ..removeListener(_onRoomWhisperRetractTick)
-      ..dispose();
-    _roomWhisperPeekNotifier.dispose();
+    _roomWhisperPeek.dispose();
     _queueDropArmed.dispose();
-    _optimisticConfigNotifier.dispose();
     _voiceSnapshotNotifier.dispose();
     _scrollController.dispose();
     _composerController.dispose();
@@ -476,7 +450,7 @@ final class _ChatScreenState extends State<ChatScreen>
           widget.sessionId,
         );
         final isRunning = resolvedStatus.isActive;
-        final statusColor = _ChatScreenActions._statusColor(colors, resolvedStatus.phase);
+        final statusColor = chatStatusColor(colors, resolvedStatus.phase);
         final pendingApprovals =
             mirror?.pendingApprovals ?? const <HubRemoteApprovalRequest>[];
         final sideBranches = widget.controller.sideBranchesFor(
@@ -555,7 +529,7 @@ final class _ChatScreenState extends State<ChatScreen>
         final timelineTopClearance = topClearance;
         final persistedChildCompletions = widget.controller
             .entryChildCompletions(widget.nodeId, widget.sessionId);
-        final timelineSnapshotKey = _TimelineSnapshotKey(
+        final timelineSnapshotKey = ChatTimelineSnapshotKey(
           mirrorExists: mirror != null,
           allEntries: allEntries,
           catalogOverlay: catalogOverlay,
@@ -601,7 +575,7 @@ final class _ChatScreenState extends State<ChatScreen>
           );
           final rawMainlineEntries = buildResult.rawMainlineEntries;
           final computedMainline = buildResult.mainlineEntries;
-          final computedItems = buildResult._timelineItems;
+          final computedItems = buildResult.timelineItems;
           ChatScreen.debugTimelineBuildCount++;
           _cachedTimelineKey = timelineSnapshotKey;
           _cachedMainlineEntries = computedMainline;
@@ -645,10 +619,7 @@ final class _ChatScreenState extends State<ChatScreen>
           hasMoreBefore: hasLoadMore,
         );
         final nextPeekEnabled = showRoomFooter && timelineItems.isNotEmpty;
-        if (_roomWhisperPeekEnabled && !nextPeekEnabled) {
-          _resetRoomWhisperPeek(immediate: true);
-        }
-        _roomWhisperPeekEnabled = nextPeekEnabled;
+        _roomWhisperPeek.syncEnabled(nextPeekEnabled);
 
         final showCompletionPopover =
             replyBranch == null &&
@@ -833,19 +804,32 @@ final class _ChatScreenState extends State<ChatScreen>
                 // Layer 1.5: Tactile bottom overscroll whisper peek for active
                 // Room Mode chats (0 dp at rest, zero idle tickers).
                 if (nextPeekEnabled)
-                  _buildRoomWhisperPeekBand(
-                    roomStyle: roomStyle,
-                    mainlineCount: mainlineEntries.length,
-                    latestEntryId: latestEntryId,
-                    dockHeight: _dockHeight,
+                  Positioned(
+                    left: 16.0,
+                    right: 16.0,
+                    bottom: _dockHeight + 6.0,
+                    child: ChatRoomWhisperPeekHost(
+                      controller: _roomWhisperPeek,
+                      roomStyle: roomStyle,
+                      mainlineCount: mainlineEntries.length,
+                      latestEntryId: latestEntryId,
+                    ),
                   ),
                 // Layer 2: Scroll-to-bottom floating orb hovering above dock.
                 // Driven by _atBottomNotifier so crossing offset < 72 never
                 // calls setState or rebuilds ChatFloatingHeader / BackdropFilter.
                 if (timelineItems.isNotEmpty)
-                  _buildScrollToBottomOrb(
-                    surface: surface,
-                    bottomClearance: bottomClearance,
+                  Positioned(
+                    right: 14,
+                    bottom: bottomClearance + 4,
+                    child: ChatScrollToBottomOrb(
+                      atBottomListenable: _atBottomNotifier,
+                      surface: surface,
+                      onScrollToBottom: () {
+                        _atBottomNotifier.value = true;
+                        _scrollToBottom();
+                      },
+                    ),
                   ),
                 // Layer 2.5: Stage 2 Invisible Semantic Scrubber rail.
                 if (timelineItems.isNotEmpty)
@@ -960,11 +944,11 @@ final class _ChatScreenState extends State<ChatScreen>
                               ),
                             if (settingsOpen)
                               ValueListenableBuilder<Map<String, String>>(
-                                valueListenable: _optimisticConfigNotifier,
+                                valueListenable:
+                                    _configController.optimisticConfigListenable,
                                 builder: (context, _, _) {
-                                  final resolvedConfig = _resolveSettingsConfig(
-                                    mirror,
-                                  );
+                                  final resolvedConfig = _configController
+                                      .resolveSettingsConfig(mirror);
                                   return _buildSettingsOverlay(
                                     context,
                                     isRoomMode: isRoomMode,

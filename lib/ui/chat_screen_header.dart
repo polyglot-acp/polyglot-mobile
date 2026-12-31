@@ -88,16 +88,17 @@ extension _ChatScreenHeader on _ChatScreenState {
       child: ListenableBuilder(
         listenable: _headerCrownListenable,
         builder: (context, _) {
-          final settingsPreviewSummary = _buildSettingsPreviewSummary(
-            mirror,
-            fallbackSpeakerLabel: fallbackSpeakerLabel,
-          );
+          final settingsPreviewSummary = _configController
+              .buildSettingsPreviewSummary(
+                mirror,
+                fallbackSpeakerLabel: fallbackSpeakerLabel,
+              );
           return ChatFloatingHeader(
             surface: surface,
             isRoomMode: isRoomMode,
             isSettingsOpen: overlaysAllowed && _settingsOpenNotifier.value,
             title: title,
-            badgeText: _crownAlertBadgeText(resolvedStatus),
+            badgeText: chatCrownAlertBadgeText(resolvedStatus),
             settingsPreviewSummary: settingsPreviewSummary,
             statusDotColor: isRoomMode ? roomDotColor : statusColor,
             statusPulsing:

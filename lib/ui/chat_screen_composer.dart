@@ -70,7 +70,7 @@ extension _ChatScreenComposer on _ChatScreenState {
     final liveStatusColor = isRunning
         ? (isRoomMode
               ? roomStyle.accentWarm
-              : _ChatScreenActions._statusColor(
+              : chatStatusColor(
                   colors,
                   inSideBranch ? PdaRunPhase.thinking : resolvedStatus.phase,
                 ))
@@ -411,10 +411,12 @@ extension _ChatScreenComposer on _ChatScreenState {
       onToggleBypassPermissions: (bypass) {
         if (modeOption == null) return;
         final fallbackNonBypass = modeOption.options
-            .where((c) => c.value != _ChatScreenState._kBypassPermissionsValue)
+            .where(
+              (c) => c.value != ChatSessionConfigController.bypassPermissionsValue,
+            )
             .firstOrNull;
         final targetValue = bypass
-            ? _ChatScreenState._kBypassPermissionsValue
+            ? ChatSessionConfigController.bypassPermissionsValue
             : (fallbackNonBypass?.value ?? 'default');
         unawaited(
           _applyConfigOption(
@@ -520,9 +522,9 @@ extension _ChatScreenComposer on _ChatScreenState {
         key: const ValueKey<String>('chat-approval-sheet-slot'),
         padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
         child: ValueListenableBuilder<Map<String, String>>(
-          valueListenable: _optimisticConfigNotifier,
+          valueListenable: _configController.optimisticConfigListenable,
           builder: (context, _, _) {
-            final config = _resolveSettingsConfig(mirror);
+            final config = _configController.resolveSettingsConfig(mirror);
             final modeOption = config.modeOption;
             final activeApproval = pendingApprovals.first;
             final approvalDetail = catalogOverlay?.approvalDetail(
@@ -551,7 +553,7 @@ extension _ChatScreenComposer on _ChatScreenState {
                         unawaited(
                           _applyConfigOption(
                             modeOption,
-                            _ChatScreenState._kBypassPermissionsValue,
+                            ChatSessionConfigController.bypassPermissionsValue,
                           ),
                         );
                       }
@@ -565,19 +567,32 @@ extension _ChatScreenComposer on _ChatScreenState {
       Padding(
         key: const ValueKey<String>('chat-sync-paused-slot'),
         padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
-        child: _buildSyncPausedBanner(context),
+        child: ChatSyncPausedBanner(
+          onResync: () => unawaited(
+            widget.controller.forceResyncSession(
+              widget.nodeId,
+              widget.sessionId,
+            ),
+          ),
+        ),
       ),
     if (pendingApprovals.isEmpty &&
-        _shouldShowAttentionBanner(
+        shouldShowChatAttentionBanner(
           resolvedStatus,
           hasQueuedWork: runtimeState.hasQueuedWork,
         ))
       Padding(
         key: const ValueKey<String>('chat-attention-status-slot'),
         padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
-        child: _buildAttentionStatusCard(
-          context,
+        child: ChatAttentionStatusCard(
           resolvedStatus: resolvedStatus,
+          onResync: () => unawaited(
+            widget.controller.forceResyncSession(
+              widget.nodeId,
+              widget.sessionId,
+            ),
+          ),
+          onResumeQueue: () => unawaited(_handleQueueAction('resume')),
         ),
       ),
     if (pendingApprovals.isEmpty)

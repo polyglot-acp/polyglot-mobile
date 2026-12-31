@@ -275,7 +275,7 @@ extension _ChatScreenWorkspace on _ChatScreenState {
       roomStyle: roomStyle,
       blockPeelWrapper: blockPeelWrapper,
       speakerHeaderWrapper: speakerHeaderWrapper,
-      onTapLink: (url, _) => unawaited(_openExternalUrl(url)),
+      onTapLink: (url, _) => unawaited(openChatExternalUrl(context, url)),
       remoteMediaContext: remoteMediaContext,
       isRemoteSession: isRemoteNode,
       catalogMeta: catalogOverlay?.entryMeta(entry.id),

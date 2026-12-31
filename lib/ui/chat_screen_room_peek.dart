@@ -1,194 +1,7 @@
 part of 'chat_screen.dart';
 
-/// Active-chat Room Mode bottom overscroll whisper peek (`RoomFooterMark`) and
-/// memoized timeline viewport builder for [_ChatScreenState].
+/// Memoized timeline viewport builder and scroll anchoring for [_ChatScreenState].
 extension _ChatScreenRoomPeek on _ChatScreenState {
-  static const double _kRoomWhisperPeekStartPx = 20.0;
-  static const double _kRoomWhisperPeekFullPx = 72.0;
-
-  void _resetRoomWhisperPeek({required bool immediate}) {
-    final seq = ++_roomWhisperRetractSeq;
-    _roomWhisperOverscrollPx = 0.0;
-    _roomWhisperHapticFired = false;
-    final current = _roomWhisperPeekNotifier.value;
-    final inBuildPhase =
-        SchedulerBinding.instance.schedulerPhase != SchedulerPhase.idle;
-    if (current <= 0.005) {
-      _roomWhisperRetractController.stop();
-      if (current != 0.0) {
-        if (inBuildPhase) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (!mounted || seq != _roomWhisperRetractSeq) return;
-            _roomWhisperRetractController.value = 0.0;
-            _roomWhisperPeekNotifier.value = 0.0;
-          });
-        } else {
-          _roomWhisperRetractController.value = 0.0;
-          _roomWhisperPeekNotifier.value = 0.0;
-        }
-      }
-      return;
-    }
-    if (immediate || !mounted || MediaQuery.disableAnimationsOf(context)) {
-      _roomWhisperRetractController.stop();
-      if (inBuildPhase) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted || seq != _roomWhisperRetractSeq) return;
-          _roomWhisperRetractController.value = 0.0;
-          _roomWhisperPeekNotifier.value = 0.0;
-        });
-      } else {
-        _roomWhisperRetractController.value = 0.0;
-        _roomWhisperPeekNotifier.value = 0.0;
-      }
-      return;
-    }
-    _roomWhisperRetractController.stop();
-    _roomWhisperRetractController.value = current;
-    final sim = LiquidSpringPhysics.createReboundSimulation(
-      start: current,
-      end: 0.0,
-      velocity: -1.6,
-      spring: SkyIslandTokens.springBuoyantSettle,
-      tolerance: SkyIslandTokens.unitTolerance,
-    );
-    unawaited(
-      _roomWhisperRetractController.animateWith(sim).whenComplete(() {
-        if (!mounted || seq != _roomWhisperRetractSeq) return;
-        _roomWhisperRetractController.value = 0.0;
-        _roomWhisperPeekNotifier.value = 0.0;
-      }),
-    );
-  }
-
-  void _updateRoomWhisperFromOverscrollPx(double nextPx) {
-    final clampedPx = nextPx.clamp(0.0, 96.0);
-    _roomWhisperOverscrollPx = clampedPx;
-    final progress =
-        ((clampedPx - _kRoomWhisperPeekStartPx) /
-                (_kRoomWhisperPeekFullPx - _kRoomWhisperPeekStartPx))
-            .clamp(0.0, 1.0);
-    if (progress != _roomWhisperPeekNotifier.value) {
-      _roomWhisperPeekNotifier.value = progress;
-    }
-    if (progress >= 0.85 && !_roomWhisperHapticFired) {
-      _roomWhisperHapticFired = true;
-      unawaited(HapticFeedback.selectionClick());
-    } else if (progress < 0.40 && _roomWhisperHapticFired) {
-      _roomWhisperHapticFired = false;
-    }
-  }
-
-  bool _handleTimelineScrollNotification(ScrollNotification notification) {
-    if (!_roomWhisperPeekEnabled ||
-        notification.depth != 0 ||
-        notification.metrics.axis != Axis.vertical) {
-      return false;
-    }
-    if (notification is ScrollStartNotification) {
-      if (_roomWhisperRetractController.isAnimating) {
-        _roomWhisperRetractSeq++;
-        _roomWhisperRetractController.stop();
-        final current = _roomWhisperPeekNotifier.value;
-        if (current > 0.0) {
-          _roomWhisperOverscrollPx =
-              _kRoomWhisperPeekStartPx +
-              current * (_kRoomWhisperPeekFullPx - _kRoomWhisperPeekStartPx);
-        }
-      }
-      return false;
-    }
-    if (notification is OverscrollNotification) {
-      if (notification.dragDetails == null) return false;
-      if (notification.overscroll < 0.0) {
-        _updateRoomWhisperFromOverscrollPx(
-          _roomWhisperOverscrollPx + (-notification.overscroll),
-        );
-      } else if (notification.overscroll > 0.0 &&
-          _roomWhisperOverscrollPx > 0.0) {
-        _updateRoomWhisperFromOverscrollPx(
-          _roomWhisperOverscrollPx - notification.overscroll,
-        );
-      }
-      return false;
-    }
-    if (notification is ScrollUpdateNotification) {
-      if (notification.metrics.pixels < 0.0) {
-        _updateRoomWhisperFromOverscrollPx(-notification.metrics.pixels);
-      } else if (notification.metrics.pixels > 0.0 &&
-          (_roomWhisperOverscrollPx > 0.0 ||
-              _roomWhisperPeekNotifier.value > 0.0)) {
-        _resetRoomWhisperPeek(immediate: true);
-      }
-      return false;
-    }
-    if (notification is ScrollEndNotification) {
-      _resetRoomWhisperPeek(immediate: false);
-    }
-    return false;
-  }
-
-  Widget _buildRoomWhisperPeekBand({
-    required RoomStyle roomStyle,
-    required int mainlineCount,
-    required String? latestEntryId,
-    required double dockHeight,
-  }) {
-    return Positioned(
-      left: 16.0,
-      right: 16.0,
-      bottom: dockHeight + 6.0,
-      child: IgnorePointer(
-        child: ValueListenableBuilder<double>(
-          valueListenable: _roomWhisperPeekNotifier,
-          builder: (context, progress, _) {
-            if (progress <= 0.005) {
-              return const SizedBox.shrink();
-            }
-            final eased = Curves.easeOutCubic.transform(
-              progress.clamp(0.0, 1.0),
-            );
-            return Opacity(
-              key: const ValueKey<String>('room-whisper-peek-band'),
-              opacity: eased,
-              child: Transform.translate(
-                offset: Offset(0.0, (1.0 - eased) * 24.0),
-                child: Center(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: roomStyle.cardBg.withValues(alpha: 0.90),
-                      borderRadius: BorderRadius.circular(
-                        SkyIslandTokens.radiusRoomRest,
-                      ),
-                      border: Border.all(
-                        color: roomStyle.hairlineColor,
-                        width: SkyIslandTokens.lightGlassHairlineWidth,
-                      ),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 18.0,
-                        vertical: SkyIslandTokens.spaceSm,
-                      ),
-                      child: RoomFooterMark(
-                        roomStyle: roomStyle,
-                        activityPulseCount: mainlineCount,
-                        lastEntryId: latestEntryId,
-                        enableIdlePerk: false,
-                        twitchOnMount: true,
-                        padding: EdgeInsets.zero,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            );
-          },
-        ),
-      ),
-    );
-  }
-
   static const String _kLoadEarlierStableId = 'timeline-load-earlier-button';
 
   String? _timelineStableIdAtReverseIndex(int reverseIndex) {
@@ -229,7 +42,7 @@ extension _ChatScreenRoomPeek on _ChatScreenState {
     required Map<String, List<HubRemoteTranscriptEntry>> branchEntriesById,
     required List<HubRemoteTranscriptEntry> rawMainlineEntries,
     required List<HubRemoteTranscriptEntry> mainlineEntries,
-    required List<_ChatTimelineItem> timelineItems,
+    required List<ChatTimelineItem> timelineItems,
     required IncrementalTimelineBuildResult timelineResult,
     required Set<String> pendingApprovalToolCallIds,
     required Set<String> pendingApprovalNames,
@@ -247,8 +60,7 @@ extension _ChatScreenRoomPeek on _ChatScreenState {
     required String? latestEntryId,
   }) {
     if (timelineItems.isEmpty) {
-      return _buildTimelineEmptyState(
-        context,
+      return ChatTimelineEmptyState(
         mirror: mirror,
         subscribeError: catalogOverlay?.subscribeError,
         isRoomMode: isRoomMode,
@@ -259,6 +71,12 @@ extension _ChatScreenRoomPeek on _ChatScreenState {
         showRoomFooter: showRoomFooter,
         mainlineCount: mainlineEntries.length,
         latestEntryId: latestEntryId,
+        onRetrySubscribe: () => unawaited(
+          widget.controller.forceResyncSession(
+            widget.nodeId,
+            widget.sessionId,
+          ),
+        ),
       );
     }
     final isRemoteNode = !widget.controller.isLocalNode(widget.nodeId);
@@ -272,7 +90,7 @@ extension _ChatScreenRoomPeek on _ChatScreenState {
     return ChatTimelineExpansionScope(
       controller: _expansionController,
       child: NotificationListener<ScrollNotification>(
-        onNotification: _handleTimelineScrollNotification,
+        onNotification: _roomWhisperPeek.handleScrollNotification,
         child: _wrapScrollLockableList(
           alwaysScrollable: showRoomFooter,
           (scrollPhysics) => ListView.custom(
@@ -290,13 +108,21 @@ extension _ChatScreenRoomPeek on _ChatScreenState {
                 if (hasLoadMore && reverseIndex == timelineItems.length) {
                   return KeyedSubtree(
                     key: const ValueKey<String>(_kLoadEarlierStableId),
-                    child: _buildLoadEarlierButton(context, mirror!),
+                    child: ChatLoadEarlierButton(
+                      mirror: mirror!,
+                      onLoadEarlier: () => unawaited(
+                        widget.controller.loadOlderEntries(
+                          widget.nodeId,
+                          widget.sessionId,
+                        ),
+                      ),
+                    ),
                   );
                 }
                 final item =
                     timelineItems[timelineItems.length - 1 - reverseIndex];
                 final child = switch (item) {
-                  _EntryTimelineItem(:final row) => () {
+                  ChatEntryTimelineItem(:final row) => () {
                     if (isChildCompletionTranscriptEntryType(row.entry.type)) {
                       final persisted = widget.controller.entryChildCompletion(
                         widget.nodeId,
@@ -357,7 +183,7 @@ extension _ChatScreenRoomPeek on _ChatScreenState {
                       catalogOverlay: catalogOverlay,
                     );
                   }(),
-                  _ActivityGroupTimelineItem(
+                  ChatActivityGroupTimelineItem(
                     :final entries,
                     :final showSpeakerHeader,
                   ) =>
@@ -371,7 +197,7 @@ extension _ChatScreenRoomPeek on _ChatScreenState {
                           showSpeakerHeader: showSpeakerHeader,
                           fallbackSpeakerLabel: fallbackSpeakerLabel,
                           onTapLink: (url, _) =>
-                              unawaited(_openExternalUrl(url)),
+                              unawaited(openChatExternalUrl(context, url)),
                           isExpanded: _expansionController.isGroupExpanded(
                             anchorId,
                             entries,
@@ -428,7 +254,7 @@ extension _ChatScreenRoomPeek on _ChatScreenState {
                         );
                       },
                     ),
-                  _RoomActionGroupTimelineItem(:final entries) =>
+                  ChatRoomActionGroupTimelineItem(:final entries) =>
                     RoomActionStatusPill(
                       key: ValueKey<String>(
                         'room-action-group-${entries.first.id}',
@@ -439,7 +265,7 @@ extension _ChatScreenRoomPeek on _ChatScreenState {
                       pendingApprovalToolCallIds: pendingApprovalToolCallIds,
                       pendingApprovalNames: pendingApprovalNames,
                     ),
-                  _BranchStripTimelineItem(
+                  ChatBranchStripTimelineItem(
                     :final anchorEntryId,
                     :final branches,
                     :final isOrphan,
@@ -502,9 +328,10 @@ extension _ChatScreenRoomPeek on _ChatScreenState {
                       onLandBranch: (b) => unawaited(_handleLandBranch(b)),
                       onPruneBranch: (b) => unawaited(_handlePruneBranch(b)),
                       onCancelBranch: (b) => unawaited(_handleCancelBranch(b)),
-                      onTapLink: (url, _) => unawaited(_openExternalUrl(url)),
+                      onTapLink: (url, _) =>
+                          unawaited(openChatExternalUrl(context, url)),
                     ),
-                  _ChildCompletionTimelineItem(:final notice) =>
+                  ChatChildCompletionTimelineItem(:final notice) =>
                     ChildCompletionPortalChip(
                       key: ValueKey<String>(
                         'child-completion-live-${notice.dedupKey}',

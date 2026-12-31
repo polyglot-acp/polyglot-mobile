@@ -418,7 +418,8 @@ extension _ChatScreenActions on _ChatScreenState {
       targetNodeId,
       targetSessionId,
     );
-    final sessionBypassPermissions = _isSessionBypassPermissions(sessionMirror);
+    final sessionBypassPermissions =
+        _configController.isSessionBypassPermissions(sessionMirror);
     if (replyBranchId != null && outboundPrompt.isEmpty) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -568,7 +569,7 @@ extension _ChatScreenActions on _ChatScreenState {
           targetModelLabel: selection.modelLabel,
         );
         if (mounted) {
-          _setNotifier(_optimisticConfigNotifier, const <String, String>{});
+          _configController.clearOptimisticOverrides();
         }
       }
     } catch (err) {
@@ -595,7 +596,8 @@ extension _ChatScreenActions on _ChatScreenState {
       nodeId: widget.nodeId,
       currentAgentId: currentAgentId,
       initialConfig: _armedFanout,
-      defaultBypassPermissions: _isSessionBypassPermissions(mirror),
+      defaultBypassPermissions:
+          _configController.isSessionBypassPermissions(mirror),
     );
     if (result == null || !mounted) return;
     _updateState(() {
@@ -832,20 +834,6 @@ extension _ChatScreenActions on _ChatScreenState {
       }
     }
   }
-
-  static Color _statusColor(PolyglotColors colors, PdaRunPhase phase) =>
-      switch (phase) {
-        PdaRunPhase.error || PdaRunPhase.disconnected => colors.statusDanger,
-        PdaRunPhase.needsApproval ||
-        PdaRunPhase.queuePaused ||
-        PdaRunPhase.steering => colors.accentPrimary,
-        PdaRunPhase.connecting ||
-        PdaRunPhase.syncing ||
-        PdaRunPhase.thinking ||
-        PdaRunPhase.working ||
-        PdaRunPhase.talking => colors.accentSecondary,
-        PdaRunPhase.idle => colors.statusOk,
-      };
 
   Future<void> _handleCompact() async {
     try {

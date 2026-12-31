@@ -1,24 +1,14 @@
-part of 'chat_screen.dart';
+import 'package:flutter/foundation.dart' show immutable, visibleForTesting;
+import 'package:polyglot_core/polyglot_core.dart';
 
-/// Stable item key helpers for `findChildIndexCallback` and anti-drift viewport
-/// anchoring.
-extension _ChatTimelineItemIdentity on _ChatTimelineItem {
-  String get stableId => switch (this) {
-    _EntryTimelineItem(:final row) => 'entry:${row.entry.id}',
-    _ActivityGroupTimelineItem(:final entries) => 'group:${entries.first.id}',
-    _RoomActionGroupTimelineItem(:final entries) =>
-      'room-group:${entries.first.id}',
-    _BranchStripTimelineItem(:final anchorEntryId, :final isOrphan) =>
-      'branch:${isOrphan ? 'orphan:' : ''}$anchorEntryId',
-    _ChildCompletionTimelineItem(:final notice) =>
-      'completion:${notice.childSessionId}:${notice.completedAt.microsecondsSinceEpoch}',
-  };
-}
+import '../../state/pda_branches.dart';
+import '../../state/pda_session_mirror.dart';
+import 'chat_timeline_models.dart';
 
 /// Public read-only inspection summary for a single item produced by
 /// [IncrementalTimelineBuilder], enabling deterministic unit tests to verify
 /// streaming grouping stability and prefix-cache equivalence without exposing
-/// private widget models.
+/// widget-layer rendering details.
 @immutable
 final class ChatTimelineItemSummary {
   const ChatTimelineItemSummary({
@@ -61,7 +51,7 @@ final class ChatTimelineItemSummary {
 /// Output snapshot returned by [IncrementalTimelineBuilder.build].
 final class IncrementalTimelineBuildResult {
   const IncrementalTimelineBuildResult._(
-    this._timelineItems, {
+    this.timelineItems, {
     required this.rawMainlineEntries,
     required this.mainlineEntries,
     required this.prefixStableIdToChronoIndex,
@@ -72,12 +62,12 @@ final class IncrementalTimelineBuildResult {
 
   final List<HubRemoteTranscriptEntry> rawMainlineEntries;
   final List<HubRemoteTranscriptEntry> mainlineEntries;
-  final List<_ChatTimelineItem> _timelineItems;
+  final List<ChatTimelineItem> timelineItems;
   final Map<String, int> prefixStableIdToChronoIndex;
   final Map<String, int> tailStableIdToChronoIndex;
 
   /// Number of rendered timeline items produced by this build.
-  int get itemCount => _timelineItems.length;
+  int get itemCount => timelineItems.length;
 
   /// Whether this build reused the cached immutable settled prefix.
   final bool hitPrefixCache;
@@ -93,22 +83,22 @@ final class IncrementalTimelineBuildResult {
         tailStableIdToChronoIndex[stableId] ??
         prefixStableIdToChronoIndex[stableId];
     if (chronoIndex == null) return null;
-    return _timelineItems.length - 1 - chronoIndex;
+    return timelineItems.length - 1 - chronoIndex;
   }
 
   /// Test-friendly deterministic summary of all emitted timeline items.
   @visibleForTesting
   List<ChatTimelineItemSummary> toItemSummaries() =>
-      _timelineItems
+      timelineItems
           .map(
             (item) => switch (item) {
-              _EntryTimelineItem(:final row) => ChatTimelineItemSummary(
+              ChatEntryTimelineItem(:final row) => ChatTimelineItemSummary(
                 kind: 'entry',
                 stableId: item.stableId,
                 entryIds: <String>[row.entry.id],
                 showSpeakerHeader: row.showSpeakerHeader,
               ),
-              _ActivityGroupTimelineItem(
+              ChatActivityGroupTimelineItem(
                 :final entries,
                 :final showSpeakerHeader,
               ) =>
@@ -118,21 +108,24 @@ final class IncrementalTimelineBuildResult {
                   entryIds: entries.map((e) => e.id).toList(growable: false),
                   showSpeakerHeader: showSpeakerHeader,
                 ),
-              _RoomActionGroupTimelineItem(:final entries) =>
+              ChatRoomActionGroupTimelineItem(:final entries) =>
                 ChatTimelineItemSummary(
                   kind: 'room_action_group',
                   stableId: item.stableId,
                   entryIds: entries.map((e) => e.id).toList(growable: false),
                   showSpeakerHeader: false,
                 ),
-              _BranchStripTimelineItem(:final anchorEntryId, :final isOrphan) =>
+              ChatBranchStripTimelineItem(
+                :final anchorEntryId,
+                :final isOrphan,
+              ) =>
                 ChatTimelineItemSummary(
                   kind: isOrphan ? 'branch_orphan' : 'branch_strip',
                   stableId: item.stableId,
                   entryIds: <String>[anchorEntryId],
                   showSpeakerHeader: false,
                 ),
-              _ChildCompletionTimelineItem(:final notice) =>
+              ChatChildCompletionTimelineItem(:final notice) =>
                 ChatTimelineItemSummary(
                   kind: 'child_completion',
                   stableId: item.stableId,
@@ -187,14 +180,14 @@ final class _SettledPrefixCache {
   final List<PdaChildCompletionNotice> sortedCompletions;
   final List<HubRemoteTranscriptEntry> rawMainlinePrefix;
   final List<HubRemoteTranscriptEntry> mainlinePrefix;
-  final List<_ChatTimelineItem> timelineItemsPrefix;
+  final List<ChatTimelineItem> timelineItemsPrefix;
   final Map<String, int> prefixStableIdToChronoIndex;
   final bool inAssistantTurn;
   final int completionCursor;
   final Set<String> anchoredBranchKeys;
 }
 
-/// Incremental O(tail) timeline builder for `ChatScreen`.
+/// Incremental O(tail) timeline builder for the chat transcript.
 ///
 /// Caches the immutable settled prefix of transcript entries & grouped
 /// timeline items up to the latest clean flush boundary so streaming token
@@ -253,7 +246,7 @@ final class IncrementalTimelineBuilder {
         !entry.contextDelivered) {
       return true;
     }
-    final norm = _ChatScreenTimeline._normalizeToolStatus(entry.status);
+    final norm = normalizeChatToolStatus(entry.status);
     return norm == 'inprogress' || norm == 'pending' || norm == 'running';
   }
 
@@ -266,12 +259,44 @@ final class IncrementalTimelineBuilder {
     if (_isEntryActiveOrStreaming(entry)) return false;
     if (isRoomMode && entry.type == 'tool_call') return false;
     if (!isRoomMode &&
-        _ChatScreenTimeline._isGroupableIntermediateEntry(
+        isGroupableChatIntermediateEntry(
           entry,
           pendingApprovalToolCallIds: pendingApprovalToolCallIds,
           pendingApprovalNames: pendingApprovalNames,
         )) {
       return false;
+    }
+    return true;
+  }
+
+  static bool _exceedsMainlineTailLimit(
+    List<HubRemoteTranscriptEntry> allEntries,
+    int cutIndex,
+  ) {
+    var mainlineTailCount = 0;
+    for (var i = cutIndex; i < allEntries.length; i++) {
+      if (_isMainlineEntry(allEntries[i])) {
+        mainlineTailCount++;
+        if (mainlineTailCount > _kMaxTailBeforeAdvance) return true;
+      }
+    }
+    return false;
+  }
+
+  static bool _boundaryEntriesUnchanged(
+    _SettledPrefixCache cache,
+    List<HubRemoteTranscriptEntry> allEntries,
+  ) {
+    if (!identical(allEntries[0], cache.firstEntry) ||
+        !identical(allEntries[cache.cutIndex ~/ 2], cache.midEntry) ||
+        !identical(allEntries[cache.cutIndex - 1], cache.lastEntry)) {
+      return false;
+    }
+    for (var i = 0; i < cache.activePrefixWatchIndices.length; i++) {
+      final idx = cache.activePrefixWatchIndices[i];
+      if (!identical(allEntries[idx], cache.activePrefixWatchEntries[i])) {
+        return false;
+      }
     }
     return true;
   }
@@ -290,38 +315,25 @@ final class IncrementalTimelineBuilder {
   }) {
     if (allEntries.length < cache.cutIndex) return false;
     if (!identical(cache.catalogOverlayRef, catalogOverlay)) return false;
-    // Advance the settled prefix only when mainline tail entries exceed
-    // `_kMaxTailBeforeAdvance` so > 64 accumulated side-branch entries after
-    // the final mainline anchor never thrash the mainline prefix cache.
-    var mainlineTailCount = 0;
-    for (var i = cache.cutIndex; i < allEntries.length; i++) {
-      if (_isMainlineEntry(allEntries[i])) {
-        mainlineTailCount++;
-        if (mainlineTailCount > _kMaxTailBeforeAdvance) return false;
-      }
-    }
+    if (_exceedsMainlineTailLimit(allEntries, cache.cutIndex)) return false;
     if (cache.isRoomMode != isRoomMode ||
         cache.showChainOfThought != showChainOfThought) {
       return false;
     }
-    // Preserve the settled mainline prefix cache when `sideBranches` only
-    // updates per-branch status (e.g. `turnStatus` / `hasUnlandedUpdates`)
-    // without changing which anchors display inline strips.
     if (!_mapKeysMatchSet(groupedBranches, cache.visibleAnchorIds)) {
       return false;
     }
-    if (!identical(cache.childCompletionsRef, childCompletions) &&
-        !(cache.childCompletionsRef.isEmpty && childCompletions.isEmpty)) {
-      return false;
-    }
-    if (!identical(
+    final liveUnchanged =
+        identical(cache.childCompletionsRef, childCompletions) ||
+        (cache.childCompletionsRef.isEmpty && childCompletions.isEmpty);
+    final persistedUnchanged =
+        identical(
           cache.persistedChildCompletionsRef,
           persistedChildCompletions,
-        ) &&
-        !(cache.persistedChildCompletionsRef.isEmpty &&
-            persistedChildCompletions.isEmpty)) {
-      return false;
-    }
+        ) ||
+        (cache.persistedChildCompletionsRef.isEmpty &&
+            persistedChildCompletions.isEmpty);
+    if (!liveUnchanged || !persistedUnchanged) return false;
     if (!_setEquals(
           cache.pendingApprovalToolCallIds,
           pendingApprovalToolCallIds,
@@ -329,27 +341,117 @@ final class IncrementalTimelineBuilder {
         !_setEquals(cache.pendingApprovalNames, pendingApprovalNames)) {
       return false;
     }
-    // O(1) object-identity boundary checks detect snapshot replacements,
-    // loadOlderEntries prepends, and in-place mutations of watched open tools.
-    if (!identical(allEntries[0], cache.firstEntry) ||
-        !identical(allEntries[cache.cutIndex ~/ 2], cache.midEntry) ||
-        !identical(allEntries[cache.cutIndex - 1], cache.lastEntry)) {
-      return false;
-    }
-    for (var i = 0; i < cache.activePrefixWatchIndices.length; i++) {
-      final idx = cache.activePrefixWatchIndices[i];
-      if (!identical(allEntries[idx], cache.activePrefixWatchEntries[i])) {
-        return false;
+    return _boundaryEntriesUnchanged(cache, allEntries);
+  }
+
+  static List<PdaChildCompletionEntry> _collectPersistedMainlineCompletions(
+    List<HubRemoteTranscriptEntry> allEntries,
+    Map<String, PdaChildCompletionEntry> persistedChildCompletions,
+  ) {
+    final persistedMainline = <PdaChildCompletionEntry>[];
+    for (final entry in allEntries) {
+      if (entry.type != 'child_completion') continue;
+      if (!_isMainlineEntry(entry) || entry.detached) continue;
+      final record = persistedChildCompletions[entry.id];
+      if (record != null) {
+        persistedMainline.add(record);
       }
     }
-    return true;
+    return persistedMainline;
+  }
+
+  static void _matchExactTimestampCompletions({
+    required List<PdaChildCompletionNotice> childCompletions,
+    required List<PdaChildCompletionEntry> persistedMainline,
+    required List<bool> matchedNotices,
+    required List<bool> consumedPersisted,
+  }) {
+    for (var ni = 0; ni < childCompletions.length; ni++) {
+      final notice = childCompletions[ni];
+      final pi = _findFirstMatchingPersistedIndex(
+        persistedMainline: persistedMainline,
+        consumedPersisted: consumedPersisted,
+        predicate: (persisted) =>
+            persisted.matchesChildAndStatus(notice) &&
+            persisted.timestampDeltaFrom(notice) == Duration.zero,
+      );
+      if (pi >= 0) {
+        consumedPersisted[pi] = true;
+        matchedNotices[ni] = true;
+      }
+    }
+  }
+
+  static int _findFirstMatchingPersistedIndex({
+    required List<PdaChildCompletionEntry> persistedMainline,
+    required List<bool> consumedPersisted,
+    required bool Function(PdaChildCompletionEntry) predicate,
+  }) {
+    for (var pi = 0; pi < persistedMainline.length; pi++) {
+      if (!consumedPersisted[pi] && predicate(persistedMainline[pi])) {
+        return pi;
+      }
+    }
+    return -1;
+  }
+
+  static void _matchClosestCompletions({
+    required List<PdaChildCompletionNotice> childCompletions,
+    required List<PdaChildCompletionEntry> persistedMainline,
+    required List<bool> matchedNotices,
+    required List<bool> consumedPersisted,
+    required bool Function(
+      PdaChildCompletionEntry persisted,
+      PdaChildCompletionNotice notice,
+    )
+    matches,
+  }) {
+    for (var ni = 0; ni < childCompletions.length; ni++) {
+      if (matchedNotices[ni]) continue;
+      final notice = childCompletions[ni];
+      final bestPi = _findClosestPersistedIndex(
+        notice: notice,
+        persistedMainline: persistedMainline,
+        consumedPersisted: consumedPersisted,
+        matches: matches,
+      );
+      if (bestPi >= 0) {
+        consumedPersisted[bestPi] = true;
+        matchedNotices[ni] = true;
+      }
+    }
+  }
+
+  static int _findClosestPersistedIndex({
+    required PdaChildCompletionNotice notice,
+    required List<PdaChildCompletionEntry> persistedMainline,
+    required List<bool> consumedPersisted,
+    required bool Function(
+      PdaChildCompletionEntry persisted,
+      PdaChildCompletionNotice notice,
+    )
+    matches,
+  }) {
+    var bestPi = -1;
+    Duration? bestDelta;
+    for (var pi = 0; pi < persistedMainline.length; pi++) {
+      if (consumedPersisted[pi]) continue;
+      final persisted = persistedMainline[pi];
+      if (!matches(persisted, notice)) continue;
+      final delta = persisted.timestampDeltaFrom(notice);
+      if (bestDelta == null || delta < bestDelta) {
+        bestDelta = delta;
+        bestPi = pi;
+      }
+    }
+    return bestPi;
   }
 
   /// Filters live in-memory [childCompletions] against persisted mainline
   /// `type: "child_completion"` entries in [allEntries] using 1-to-1 matching
-  /// (exact timestamp first, then closest match within tolerance) so upgraded
-  /// daemons never double-render a completion chip while legacy daemons keep
-  /// their in-memory fallback chip.
+  /// (exact timestamp first, then closest match within tolerance, then detail
+  /// text correlation) so upgraded daemons never double-render a completion
+  /// chip while legacy daemons keep their in-memory fallback chip.
   @visibleForTesting
   static List<PdaChildCompletionNotice> filterUnpersistedChildCompletions({
     required List<HubRemoteTranscriptEntry> allEntries,
@@ -362,15 +464,10 @@ final class IncrementalTimelineBuilder {
     if (persistedChildCompletions.isEmpty) {
       return childCompletions;
     }
-    final persistedMainline = <PdaChildCompletionEntry>[];
-    for (final entry in allEntries) {
-      if (entry.type != 'child_completion') continue;
-      if (!_isMainlineEntry(entry) || entry.detached) continue;
-      final record = persistedChildCompletions[entry.id];
-      if (record != null) {
-        persistedMainline.add(record);
-      }
-    }
+    final persistedMainline = _collectPersistedMainlineCompletions(
+      allEntries,
+      persistedChildCompletions,
+    );
     if (persistedMainline.isEmpty) {
       return childCompletions;
     }
@@ -382,76 +479,38 @@ final class IncrementalTimelineBuilder {
     final matchedNotices = List<bool>.filled(childCompletions.length, false);
 
     // Pass 1: exact timestamp + childSessionId + status match (1-to-1).
-    for (var ni = 0; ni < childCompletions.length; ni++) {
-      final notice = childCompletions[ni];
-      for (var pi = 0; pi < persistedMainline.length; pi++) {
-        if (consumedPersisted[pi]) continue;
-        final persisted = persistedMainline[pi];
-        if (persisted.matchesChildAndStatus(notice) &&
-            persisted.timestampDeltaFrom(notice) == Duration.zero) {
-          consumedPersisted[pi] = true;
-          matchedNotices[ni] = true;
-          break;
-        }
-      }
-    }
+    _matchExactTimestampCompletions(
+      childCompletions: childCompletions,
+      persistedMainline: persistedMainline,
+      matchedNotices: matchedNotices,
+      consumedPersisted: consumedPersisted,
+    );
 
-    // Pass 2: closest timestamp within tolerance + childSessionId + status (1-to-1).
-    for (var ni = 0; ni < childCompletions.length; ni++) {
-      if (matchedNotices[ni]) continue;
-      final notice = childCompletions[ni];
-      var bestPi = -1;
-      Duration? bestDelta;
-      for (var pi = 0; pi < persistedMainline.length; pi++) {
-        if (consumedPersisted[pi]) continue;
-        final persisted = persistedMainline[pi];
-        if (!persisted.matchesNotice(notice)) continue;
-        final delta = persisted.timestampDeltaFrom(notice);
-        if (bestDelta == null || delta < bestDelta) {
-          bestDelta = delta;
-          bestPi = pi;
-        }
-      }
-      if (bestPi >= 0) {
-        consumedPersisted[bestPi] = true;
-        matchedNotices[ni] = true;
-      }
-    }
+    // Pass 2: closest timestamp within tolerance + childSessionId + status.
+    _matchClosestCompletions(
+      childCompletions: childCompletions,
+      persistedMainline: persistedMainline,
+      matchedNotices: matchedNotices,
+      consumedPersisted: consumedPersisted,
+      matches: (persisted, notice) => persisted.matchesNotice(notice),
+    );
 
     // Pass 3: exact normalized detail-text correlation for remaining unmatched
-    // pairs of the same child + status, handling cross-node clock skew or
-    // busy-parent queue delays exceeding `dedupTimestampTolerance`.
-    for (var ni = 0; ni < childCompletions.length; ni++) {
-      if (matchedNotices[ni]) continue;
-      final notice = childCompletions[ni];
-      var bestPi = -1;
-      Duration? bestDelta;
-      for (var pi = 0; pi < persistedMainline.length; pi++) {
-        if (consumedPersisted[pi]) continue;
-        final persisted = persistedMainline[pi];
-        if (!persisted.matchesChildAndStatus(notice) ||
-            !persisted.matchesDetailText(notice)) {
-          continue;
-        }
-        final delta = persisted.timestampDeltaFrom(notice);
-        if (bestDelta == null || delta < bestDelta) {
-          bestDelta = delta;
-          bestPi = pi;
-        }
-      }
-      if (bestPi >= 0) {
-        consumedPersisted[bestPi] = true;
-        matchedNotices[ni] = true;
-      }
-    }
+    // pairs of the same child + status, handling clock skew / busy queues.
+    _matchClosestCompletions(
+      childCompletions: childCompletions,
+      persistedMainline: persistedMainline,
+      matchedNotices: matchedNotices,
+      consumedPersisted: consumedPersisted,
+      matches: (persisted, notice) =>
+          persisted.matchesChildAndStatus(notice) &&
+          persisted.matchesDetailText(notice),
+    );
 
-    final remaining = <PdaChildCompletionNotice>[];
-    for (var ni = 0; ni < childCompletions.length; ni++) {
-      if (!matchedNotices[ni]) {
-        remaining.add(childCompletions[ni]);
-      }
-    }
-    return remaining;
+    return <PdaChildCompletionNotice>[
+      for (var ni = 0; ni < childCompletions.length; ni++)
+        if (!matchedNotices[ni]) childCompletions[ni],
+    ];
   }
 
   /// Builds the timeline items for [allEntries], reusing the cached settled
@@ -515,7 +574,7 @@ final class IncrementalTimelineBuilder {
   ({
     List<HubRemoteTranscriptEntry> rawMainline,
     List<HubRemoteTranscriptEntry> mainline,
-    List<_ChatTimelineItem> items,
+    List<ChatTimelineItem> items,
     int bestCutIndex,
     int bestRawMainlineLen,
     int bestMainlineLen,
@@ -542,9 +601,9 @@ final class IncrementalTimelineBuilder {
   }) {
     final rawMainline = <HubRemoteTranscriptEntry>[];
     final mainline = <HubRemoteTranscriptEntry>[];
-    final items = <_ChatTimelineItem>[];
+    final items = <ChatTimelineItem>[];
     final anchoredKeys = Set<String>.of(initialAnchoredKeys);
-    final pendingGroup = <_TranscriptRow>[];
+    final pendingGroup = <ChatTranscriptRow>[];
     final pendingRoomActions = <HubRemoteTranscriptEntry>[];
     var completionCursor = initialCompletionCursor;
     var inAssistantTurn = initialInAssistantTurn;
@@ -552,7 +611,7 @@ final class IncrementalTimelineBuilder {
     void flushRoomActions() {
       if (pendingRoomActions.isEmpty) return;
       items.add(
-        _RoomActionGroupTimelineItem(
+        ChatRoomActionGroupTimelineItem(
           entries: List<HubRemoteTranscriptEntry>.unmodifiable(
             pendingRoomActions,
           ),
@@ -565,7 +624,7 @@ final class IncrementalTimelineBuilder {
       if (pendingGroup.isEmpty) return;
       if (!isRoomMode && pendingGroup.length >= 2) {
         items.add(
-          _ActivityGroupTimelineItem(
+          ChatActivityGroupTimelineItem(
             entries: List<HubRemoteTranscriptEntry>.unmodifiable(
               pendingGroup.map((r) => r.entry),
             ),
@@ -574,7 +633,7 @@ final class IncrementalTimelineBuilder {
         );
       } else {
         for (final r in pendingGroup) {
-          items.add(_EntryTimelineItem(r));
+          items.add(ChatEntryTimelineItem(r));
         }
       }
       pendingGroup.clear();
@@ -592,7 +651,7 @@ final class IncrementalTimelineBuilder {
         flushRoomActions();
         flushGroup();
         items.add(
-          _ChildCompletionTimelineItem(sortedCompletions[completionCursor]),
+          ChatChildCompletionTimelineItem(sortedCompletions[completionCursor]),
         );
         completionCursor++;
       }
@@ -614,11 +673,11 @@ final class IncrementalTimelineBuilder {
         activeIndices.add(idx);
       }
       rawMainline.add(entry);
-      if (!showChainOfThought && _ChatScreenTimeline._isThoughtEntry(entry)) {
+      if (!showChainOfThought && isChatThoughtEntry(entry)) {
         continue;
       }
       if (isRoomMode &&
-          !_ChatScreenTimeline._shouldDisplayEntryInRoomMode(
+          !shouldDisplayChatEntryInRoomMode(
             entry,
             catalogToolName: catalogOverlay?.entryMeta(entry.id)?.toolName,
             pendingApprovalToolCallIds: pendingApprovalToolCallIds,
@@ -628,16 +687,16 @@ final class IncrementalTimelineBuilder {
       }
       mainline.add(entry);
 
-      final _TranscriptRow row;
-      if (_ChatScreenTimeline._isAssistantSideEntry(entry)) {
-        row = _TranscriptRow(
+      final ChatTranscriptRow row;
+      if (isChatAssistantSideEntry(entry)) {
+        row = ChatTranscriptRow(
           entry: entry,
           showSpeakerHeader: !isRoomMode && !inAssistantTurn,
         );
         inAssistantTurn = true;
       } else {
         inAssistantTurn = false;
-        row = _TranscriptRow(entry: entry, showSpeakerHeader: false);
+        row = ChatTranscriptRow(entry: entry, showSpeakerHeader: false);
       }
 
       flushCompletionsUpTo(row.entry.timestamp);
@@ -650,7 +709,7 @@ final class IncrementalTimelineBuilder {
       flushRoomActions();
       if (!isRoomMode &&
           !hasAnchoredBranches &&
-          _ChatScreenTimeline._isGroupableIntermediateEntry(
+          isGroupableChatIntermediateEntry(
             row.entry,
             pendingApprovalToolCallIds: pendingApprovalToolCallIds,
             pendingApprovalNames: pendingApprovalNames,
@@ -659,10 +718,10 @@ final class IncrementalTimelineBuilder {
         continue;
       }
       flushGroup();
-      items.add(_EntryTimelineItem(row));
+      items.add(ChatEntryTimelineItem(row));
       if (hasAnchoredBranches) {
         items.add(
-          _BranchStripTimelineItem(
+          ChatBranchStripTimelineItem(
             anchorEntryId: row.entry.id,
             branches: anchored,
             isOrphan: false,
@@ -697,7 +756,7 @@ final class IncrementalTimelineBuilder {
     for (final entry in groupedBranches.entries) {
       if (anchoredKeys.contains(entry.key)) continue;
       items.add(
-        _BranchStripTimelineItem(
+        ChatBranchStripTimelineItem(
           anchorEntryId: entry.key,
           branches: entry.value,
           isOrphan: true,
@@ -706,7 +765,7 @@ final class IncrementalTimelineBuilder {
     }
     while (completionCursor < sortedCompletions.length) {
       items.add(
-        _ChildCompletionTimelineItem(sortedCompletions[completionCursor]),
+        ChatChildCompletionTimelineItem(sortedCompletions[completionCursor]),
       );
       completionCursor++;
     }
@@ -771,7 +830,7 @@ final class IncrementalTimelineBuilder {
         : <HubRemoteTranscriptEntry>[...cache.mainlinePrefix, ...tail.mainline];
     final timelineItems = tail.items.isEmpty
         ? cache.timelineItemsPrefix
-        : <_ChatTimelineItem>[...cache.timelineItemsPrefix, ...tail.items];
+        : <ChatTimelineItem>[...cache.timelineItemsPrefix, ...tail.items];
 
     prefixCacheHits++;
     lastTailEntriesProcessed = tailCount;
@@ -865,7 +924,7 @@ final class IncrementalTimelineBuilder {
         mainlinePrefix: List<HubRemoteTranscriptEntry>.unmodifiable(
           full.mainline.sublist(0, full.bestMainlineLen),
         ),
-        timelineItemsPrefix: List<_ChatTimelineItem>.unmodifiable(
+        timelineItemsPrefix: List<ChatTimelineItem>.unmodifiable(
           full.items.sublist(0, full.bestItemsLen),
         ),
         prefixStableIdToChronoIndex: prefixStableIdMap,
