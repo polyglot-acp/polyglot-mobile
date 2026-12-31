@@ -4,7 +4,7 @@ Interactive 2D physics stage and isomorphic `Black Hole <-> KB` deck overlays la
 
 ## Boundaries (Must NOT Enter)
 - **No durable collection persistence here:** Stage-local physics and overlays live here; persisted Black Hole collections and KB cards live in `lib/state/singularity_workspace_controller.dart` and `lib/knowledge/`.
-- **Zero idle backdrop sampling & file-size ratchet:** `GravitationalLensBackdrop` unmounts its `BackdropFilter` when `fieldActivation <= 0.01`, and every Dart file stays at or below `1,000` LOC (`test/architecture_boundary_test.dart`).
+- **Zero idle backdrop sampling & structural decomposition:** `GravitationalLensBackdrop` unmounts its `BackdropFilter` when `fieldActivation <= 0.01`. Split files by cohesive responsibilities and dependency direction rather than mechanical line count; org-wide `polyglot_guard` blocks new cross-file import cycles and new handwritten Dart `part`/`part of` directives (fan-out, mutable fields, and complexity are non-blocking PR advisories).
 
 ## File Responsibility Index
 - `sky_islands_stage_controller.dart` (+ part `sky_islands_stage_actions.dart`) — Demand-driven stage controller managing session-isolated viewport state and card float, promotion, recall, and group-fission actions.

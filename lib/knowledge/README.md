@@ -5,7 +5,7 @@ Widget-free knowledge layer owning tenant-scoped local persistence, Stage 2 card
 ## Boundaries (Must NOT Enter)
 - **No Flutter widget or UI-kit imports:** Only `package:flutter/foundation.dart` (`ChangeNotifier`) is imported here; knowledge UI views and sheets live under `lib/ui/knowledge/`.
 - **No background polling:** `mobile_knowledge_service_sync.dart` synchronizes strictly on Relay Hub connect, node-inventory, and `knowledge.changed` events.
-- **File-size ratchet:** Keep every Dart file at or below `1,000` LOC (`test/architecture_boundary_test.dart`).
+- **Structural decomposition:** Split by cohesive responsibilities and dependency direction rather than mechanical line count; org-wide `polyglot_guard` blocks new cross-file import cycles and new handwritten Dart `part`/`part of` directives (fan-out, mutable fields, and complexity are non-blocking PR advisories).
 
 ## File Responsibility Index
 - `mobile_knowledge_service.dart` (+ parts `mobile_knowledge_service_kb.dart`, `mobile_knowledge_service_kb_graph.dart`, `mobile_knowledge_service_sync.dart`) — Reactive knowledge coordinator, Stage 2 card/graph queries and mutations, Stage A retrieval funnel, Stage B Auto-MOC consolidation, and event-driven Primary Authority sync.

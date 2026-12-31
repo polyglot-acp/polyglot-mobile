@@ -83,3 +83,15 @@ jobs:
       - name: Build Android debug APK
         if: steps.scope.outputs.build_apk == 'true'
         run: flutter build apk --debug
+
+  guard:
+    name: Engineering Guard
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: polyglot-acp/.github/.github/workflows/reusable-guard.yml@main
+    with:
+      run_arch: true
+      post_pr_comment: true
+      run_stress: true
+      toolchain: flutter

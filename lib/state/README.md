@@ -5,7 +5,7 @@ Headless application state, session mirror, in-process `libacpd_ffi.so` engine a
 ## Boundaries (Must NOT Enter)
 - **No Flutter widget or UI-kit imports:** `package:flutter/material.dart`, `widgets.dart`, `cupertino.dart`, `package:material_ui/`, and `package:polyglot_ui_kit/` are forbidden (`test/architecture_boundary_test.dart`); `package:flutter/foundation.dart` is permitted for `ChangeNotifier` / `ValueListenable`.
 - **Allowlisted platform channels only:** `package:flutter/services.dart` is restricted to the seven allowlisted bridges in `test/architecture_boundary_test.dart` (`local_acpd_service.dart`, `pda_attachments.dart`, `pda_keep_alive_coordinator.dart`, `pda_secret_store.dart`, `pda_self_updater.dart`, `pda_voice_audio_bridge.dart`, `phone_use_service.dart`).
-- **Non-blocking persistence & file-size ratchet:** `local_session_store.dart` forbids synchronous `writeAsStringSync` (persist via `AsyncFileWriteQueue`), and every Dart file stays at or below `1,000` LOC (`test/architecture_boundary_test.dart`).
+- **Non-blocking persistence & structural decomposition:** `local_session_store.dart` forbids synchronous `writeAsStringSync` (persist via `AsyncFileWriteQueue`, enforced by `test/architecture_boundary_test.dart`). Split files by cohesive responsibilities and dependency direction rather than mechanical line count; org-wide `polyglot_guard` blocks new cross-file import cycles and new handwritten Dart `part`/`part of` directives (fan-out, mutable fields, and complexity are non-blocking PR advisories).
 
 ## File Responsibility Index
 
