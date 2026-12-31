@@ -156,6 +156,7 @@ final class ChatKnowledgeCoordinator {
     String cardId, {
     required String currentTitle,
   }) {
+    final navigator = Navigator.of(context);
     FocusScope.of(context).unfocus();
     _onCollapseWorkspaceOverlays();
     unawaited(
@@ -166,7 +167,7 @@ final class ChatKnowledgeCoordinator {
         callerFolderId: callerFolderIdForCurrentSession(),
         sessionTitleResolver: resolveSessionTitleForAnchor,
         onJumpToAnchor: (anchor) => handleJumpToSourceAnchor(
-          context,
+          navigator,
           anchor,
           currentTitle: currentTitle,
         ),
@@ -220,7 +221,7 @@ final class ChatKnowledgeCoordinator {
   }
 
   void handleJumpToSourceAnchor(
-    BuildContext context,
+    NavigatorState navigator,
     SourceAnchor anchor, {
     required String currentTitle,
   }) {
@@ -238,6 +239,8 @@ final class ChatKnowledgeCoordinator {
       _timelineController.scrollToEntryId(anchor.entryId);
       return;
     }
+
+    if (!navigator.mounted) return;
 
     final token = _knowledgeUi.jumpReturnStack.allocateJumpToken();
     _knowledgeUi.jumpReturnStack.push(
@@ -260,7 +263,7 @@ final class ChatKnowledgeCoordinator {
       );
     }
     unawaited(
-      Navigator.of(context)
+      navigator
           .push(
             _buildSessionRoute(
               controller: _controller,
