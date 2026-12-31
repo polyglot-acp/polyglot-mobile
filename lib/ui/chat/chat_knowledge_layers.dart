@@ -74,8 +74,11 @@ final class ChatKnowledgeCoordinator {
   List<SemanticScrubberLandmark>? _cachedLandmarks;
   List<ChatTimelineItem>? _cachedLandmarksItemsRef;
   int _cachedLandmarksItemsLength = -1;
-  List<(int, _TimelineItemLandmarkSignature)> _cachedLandmarksSentinels =
-      const <(int, _TimelineItemLandmarkSignature)>[];
+  bool _cachedLandmarksControllerOwned = false;
+  int _cachedTimelineFullRebuildCount = -1;
+  int _cachedSettledPrefixItemCount = -1;
+  List<_TimelineItemLandmarkSignature> _cachedTailSignatures =
+      const <_TimelineItemLandmarkSignature>[];
   int _cachedLandmarksKnowledgeRevision = -1;
   int _cachedLandmarksKbRev = -1;
   String _cachedLandmarksCallerFolderId = '';
@@ -93,8 +96,10 @@ final class ChatKnowledgeCoordinator {
     _cachedLandmarks = null;
     _cachedLandmarksItemsRef = null;
     _cachedLandmarksItemsLength = -1;
-    _cachedLandmarksSentinels =
-        const <(int, _TimelineItemLandmarkSignature)>[];
+    _cachedLandmarksControllerOwned = false;
+    _cachedTimelineFullRebuildCount = -1;
+    _cachedSettledPrefixItemCount = -1;
+    _cachedTailSignatures = const <_TimelineItemLandmarkSignature>[];
     _cachedLandmarksKnowledgeRevision = -1;
     _cachedLandmarksKbRev = -1;
     _cachedLandmarksCallerFolderId = '';
@@ -352,6 +357,9 @@ final class ChatKnowledgeCoordinator {
     List<ChatTimelineItem> items, {
     required int kbRev,
     required String callerFolderId,
+    required bool isControllerOwned,
+    required int fullRebuildCount,
+    required int settledPrefixItemCount,
   }) {
     if (_cachedLandmarks == null) return false;
     if (_cachedLandmarksKnowledgeRevision != _knowledgeRevision ||
@@ -362,33 +370,46 @@ final class ChatKnowledgeCoordinator {
     if (identical(items, _cachedLandmarksItemsRef)) {
       return true;
     }
-    if (items.length != _cachedLandmarksItemsLength) {
+    // Only reuse across distinct List allocations when backed by
+    // ChatTimelineController's verified immutable settled prefix cache:
+    // fullRebuildCount and settledPrefixItemCount must be unchanged and EVERY
+    // item in the active tail [settledPrefixItemCount .. items.length - 1]
+    // must match its landmark signature. Arbitrary external lists never assume
+    // interior items are unchanged.
+    if (!isControllerOwned || !_cachedLandmarksControllerOwned) {
       return false;
     }
-    for (final (index, signature) in _cachedLandmarksSentinels) {
-      if (index >= items.length || !signature.matchesItem(items[index])) {
+    if (items.length != _cachedLandmarksItemsLength ||
+        fullRebuildCount != _cachedTimelineFullRebuildCount ||
+        settledPrefixItemCount != _cachedSettledPrefixItemCount ||
+        settledPrefixItemCount <= 0 ||
+        settledPrefixItemCount > items.length) {
+      return false;
+    }
+    final expectedTailLen = items.length - settledPrefixItemCount;
+    if (_cachedTailSignatures.length != expectedTailLen) {
+      return false;
+    }
+    for (var offset = 0; offset < expectedTailLen; offset++) {
+      if (!_cachedTailSignatures[offset].matchesItem(
+        items[settledPrefixItemCount + offset],
+      )) {
         return false;
       }
     }
     return true;
   }
 
-  static List<(int, _TimelineItemLandmarkSignature)> _captureLandmarkSentinels(
+  static List<_TimelineItemLandmarkSignature> _captureTailSignatures(
     List<ChatTimelineItem> items,
+    int settledPrefixItemCount,
   ) {
-    final len = items.length;
-    if (len == 0) {
-      return const <(int, _TimelineItemLandmarkSignature)>[];
+    if (settledPrefixItemCount <= 0 || settledPrefixItemCount >= items.length) {
+      return const <_TimelineItemLandmarkSignature>[];
     }
-    final indices = <int>{0, len ~/ 2};
-    final tailStart = len > 4 ? len - 4 : 0;
-    for (var i = tailStart; i < len; i++) {
-      indices.add(i);
-    }
-    final sorted = indices.toList()..sort();
-    return <(int, _TimelineItemLandmarkSignature)>[
-      for (final idx in sorted)
-        (idx, _TimelineItemLandmarkSignature.fromItem(items[idx])),
+    return <_TimelineItemLandmarkSignature>[
+      for (var i = settledPrefixItemCount; i < items.length; i++)
+        _TimelineItemLandmarkSignature.fromItem(items[i]),
     ];
   }
 
@@ -402,10 +423,20 @@ final class ChatKnowledgeCoordinator {
     final kbService = _controller.knowledgeService;
     final kbRev = kbService.currentRev;
     final callerFolderId = callerFolderIdForCurrentSession();
+    final isControllerOwned = identical(
+      items,
+      _timelineController.cachedTimelineItems,
+    );
+    final builder = _timelineController.timelineBuilder;
+    final fullRebuildCount = builder.fullRebuildCount;
+    final settledPrefixItemCount = builder.settledPrefixItemCount;
     if (_canReuseCachedLandmarks(
       items,
       kbRev: kbRev,
       callerFolderId: callerFolderId,
+      isControllerOwned: isControllerOwned,
+      fullRebuildCount: fullRebuildCount,
+      settledPrefixItemCount: settledPrefixItemCount,
     )) {
       _cachedLandmarksItemsRef = items;
       return _cachedLandmarks!;
@@ -502,7 +533,14 @@ final class ChatKnowledgeCoordinator {
     _cachedLandmarks = built;
     _cachedLandmarksItemsRef = items;
     _cachedLandmarksItemsLength = items.length;
-    _cachedLandmarksSentinels = _captureLandmarkSentinels(items);
+    _cachedLandmarksControllerOwned = isControllerOwned;
+    _cachedTimelineFullRebuildCount = isControllerOwned ? fullRebuildCount : -1;
+    _cachedSettledPrefixItemCount = isControllerOwned
+        ? settledPrefixItemCount
+        : -1;
+    _cachedTailSignatures = isControllerOwned
+        ? _captureTailSignatures(items, settledPrefixItemCount)
+        : const <_TimelineItemLandmarkSignature>[];
     _cachedLandmarksKnowledgeRevision = _knowledgeRevision;
     _cachedLandmarksKbRev = kbRev;
     _cachedLandmarksCallerFolderId = callerFolderId;

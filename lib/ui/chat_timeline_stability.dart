@@ -272,6 +272,13 @@ final class ChatTimelineExpansionController extends ChangeNotifier {
       _notifyEntryKey(entryId);
       if (owningGroupAnchorId != null) {
         _notifyGroupKey(owningGroupAnchorId);
+      } else {
+        final associatedGroups = _stepToGroupAnchors[entryId];
+        if (associatedGroups != null) {
+          for (final groupId in List<String>.of(associatedGroups)) {
+            _notifyGroupKey(groupId);
+          }
+        }
       }
       notifyListeners();
     }
@@ -415,8 +422,10 @@ final class ChatTimelineExpansionScope extends InheritedWidget {
       !identical(oldWidget.controller, controller);
 }
 
-/// Snapshot of laid-out reverse-list sliver geometry used for viewport-verified
-/// target entry jumps on variable-height timelines.
+/// Snapshot of laid-out reverse-list sliver geometry in **viewport-global**
+/// coordinates (same frame as `ScrollPosition.pixels` and `maxScrollExtent`,
+/// including `precedingScrollExtent` such as `ListView` bottom padding) used
+/// for viewport-verified target entry jumps on variable-height timelines.
 @immutable
 final class ReverseSliverWindowSnapshot {
   const ReverseSliverWindowSnapshot({
@@ -424,6 +433,7 @@ final class ReverseSliverWindowSnapshot {
     required this.maxIndex,
     required this.minIndexBottomOffset,
     required this.maxIndexTopOffset,
+    required this.precedingScrollExtent,
     required this.scrollOffset,
     required this.viewportExtent,
     required this.maxScrollExtent,
@@ -435,6 +445,7 @@ final class ReverseSliverWindowSnapshot {
   final int maxIndex;
   final double minIndexBottomOffset;
   final double maxIndexTopOffset;
+  final double precedingScrollExtent;
   final double scrollOffset;
   final double viewportExtent;
   final double maxScrollExtent;
@@ -483,6 +494,12 @@ final class AnchoredReverseScrollController extends ScrollController {
   final double anchorThreshold;
 
   bool _suppressExpandedAnchor = false;
+  int _userScrollEpoch = 0;
+
+  /// Monotonically increments whenever the user applies a direct scroll offset
+  /// (`applyUserOffset`), allowing programmatic jump convergence to cancel
+  /// immediately even on a single-frame finger flick.
+  int get userScrollEpoch => _userScrollEpoch;
 
   /// Resets the captured anchor (e.g. on session switch or explicit scroll to
   /// bottom). When [suppressExpandedAnchor] is `true`, expanded-card anchoring
@@ -594,6 +611,12 @@ final class _AnchoredReverseScrollPosition
     final sliver = _findSliverList(context.notificationContext?.findRenderObject());
     if (sliver == null || sliver.debugNeedsLayout) return null;
 
+    // `pd.layoutOffset` is sliver-local (0 starts after RenderSliverPadding's
+    // leading/bottom padding), whereas `pixels` and `maxScrollExtent` are
+    // viewport-global. Offset all sliver-local measurements by
+    // `sliver.constraints.precedingScrollExtent` and report `viewportDimension`
+    // so every coordinate shares the exact viewport-global frame.
+    final sliverOrigin = sliver.constraints.precedingScrollExtent;
     int? minIndex;
     int? maxIndex;
     double? minIndexBottom;
@@ -610,31 +633,34 @@ final class _AnchoredReverseScrollPosition
           pd.index != null &&
           pd.layoutOffset != null) {
         final idx = pd.index!;
-        final bottom = pd.layoutOffset!;
-        double? top;
+        final localBottom = pd.layoutOffset!;
+        double? localTop;
         if (next != null) {
           final nextPd = next.parentData;
           if (nextPd is SliverMultiBoxAdaptorParentData &&
               nextPd.layoutOffset != null) {
-            top = nextPd.layoutOffset!;
+            localTop = nextPd.layoutOffset!;
           }
         } else if (totalScrollExtent != null &&
-            totalScrollExtent >= bottom &&
+            totalScrollExtent >= localBottom &&
             controller.isLastReverseIndex(idx)) {
-          top = totalScrollExtent;
+          localTop = totalScrollExtent;
         }
-        final resolvedTop = top ?? (bottom + (child.hasSize ? child.size.height : 0.0));
+        final resolvedLocalTop =
+            localTop ?? (localBottom + (child.hasSize ? child.size.height : 0.0));
+        final globalBottom = sliverOrigin + localBottom;
+        final globalTop = sliverOrigin + resolvedLocalTop;
         if (minIndex == null || idx < minIndex) {
           minIndex = idx;
-          minIndexBottom = bottom;
+          minIndexBottom = globalBottom;
         }
         if (maxIndex == null || idx > maxIndex) {
           maxIndex = idx;
-          maxIndexTop = resolvedTop;
+          maxIndexTop = globalTop;
         }
         if (targetReverseIndex != null && idx == targetReverseIndex) {
-          targetBottom = bottom;
-          targetTop = resolvedTop;
+          targetBottom = globalBottom;
+          targetTop = globalTop;
         }
       }
       child = next;
@@ -651,8 +677,9 @@ final class _AnchoredReverseScrollPosition
       maxIndex: maxIndex,
       minIndexBottomOffset: minIndexBottom,
       maxIndexTopOffset: maxIndexTop,
+      precedingScrollExtent: sliverOrigin,
       scrollOffset: pixels,
-      viewportExtent: sliver.constraints.remainingPaintExtent,
+      viewportExtent: viewportDimension,
       maxScrollExtent: maxScrollExtent,
       targetBottomOffset: targetBottom,
       targetTopOffset: targetTop,
@@ -679,6 +706,7 @@ final class _AnchoredReverseScrollPosition
 
   @override
   void applyUserOffset(double delta) {
+    controller._userScrollEpoch++;
     markNeedsRecapture();
     super.applyUserOffset(delta);
   }

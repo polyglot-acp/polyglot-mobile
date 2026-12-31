@@ -482,6 +482,7 @@ final class ChatTimelineController {
     if (idx < 0) return false;
     final targetReverseIndex = items.length - 1 - idx;
     final epoch = ++_entryJumpEpoch;
+    final startUserScrollEpoch = scrollController.userScrollEpoch;
 
     // Fast path: if the target item is already laid out in the sliver, center
     // or verify it directly without a blind fractional jump.
@@ -497,7 +498,8 @@ final class ChatTimelineController {
       }
       _scheduleEntryJumpConvergence(
         epoch: epoch,
-        targetReverseIndex: targetReverseIndex,
+        targetEntryId: clean,
+        startUserScrollEpoch: startUserScrollEpoch,
         pass: 1,
       );
       return true;
@@ -513,10 +515,25 @@ final class ChatTimelineController {
     }
     _scheduleEntryJumpConvergence(
       epoch: epoch,
-      targetReverseIndex: targetReverseIndex,
+      targetEntryId: clean,
+      startUserScrollEpoch: startUserScrollEpoch,
       pass: 1,
     );
     return true;
+  }
+
+  static ({double safeBottom, double safeTop}) _comfortableViewportMargins(
+    ReverseSliverWindowSnapshot window,
+  ) {
+    final safeBottom = math.min(
+      window.viewportExtent * 0.25,
+      math.max(12.0, window.precedingScrollExtent),
+    );
+    final safeTop = math.min(
+      window.viewportExtent * 0.20,
+      window.precedingScrollExtent > 12.0 ? 84.0 : 12.0,
+    );
+    return (safeBottom: safeBottom, safeTop: safeTop);
   }
 
   static bool _isTargetComfortablyVisible(ReverseSliverWindowSnapshot window) {
@@ -524,15 +541,20 @@ final class ChatTimelineController {
     final targetTop = window.targetTopOffset!;
     final visibleStart = window.scrollOffset;
     final visibleEnd = visibleStart + window.viewportExtent;
+    final margins = _comfortableViewportMargins(window);
+    final usableSpan = math.max(
+      24.0,
+      window.viewportExtent - margins.safeBottom - margins.safeTop,
+    );
     final targetHeight = math.max(0.0, targetTop - targetBottom);
-    if (targetHeight >= window.viewportExtent - 24.0) {
-      // Tall entry: ensure its top edge (start of message) is visible inside
-      // the viewport rather than clipped far above or below.
-      return targetTop >= visibleStart + 24.0 &&
-          targetTop <= visibleEnd + 16.0;
+    if (targetHeight >= usableSpan) {
+      // Tall entry: ensure its top edge (start of message) sits visibly below
+      // top clearance rather than clipped far above or below.
+      return targetTop >= visibleStart + margins.safeBottom + 16.0 &&
+          targetTop <= visibleEnd - margins.safeTop + 16.0;
     }
-    return targetBottom >= visibleStart + 12.0 &&
-        targetTop <= visibleEnd - 12.0;
+    return targetBottom >= visibleStart + margins.safeBottom &&
+        targetTop <= visibleEnd - margins.safeTop;
   }
 
   static double _desiredOffsetForLaidOutTarget(
@@ -540,20 +562,29 @@ final class ChatTimelineController {
   ) {
     final targetBottom = window.targetBottomOffset!;
     final targetTop = window.targetTopOffset!;
+    final margins = _comfortableViewportMargins(window);
+    final usableSpan = math.max(
+      24.0,
+      window.viewportExtent - margins.safeBottom - margins.safeTop,
+    );
     final targetHeight = math.max(0.0, targetTop - targetBottom);
     final double rawTarget;
-    if (targetHeight >= window.viewportExtent - 24.0) {
-      // Align top of tall entry comfortably below the top clearance.
-      rawTarget = targetTop - window.viewportExtent * 0.85;
+    if (targetHeight >= usableSpan) {
+      // Align top of tall entry cleanly just below top clearance.
+      rawTarget = targetTop - (window.viewportExtent - margins.safeTop - 12.0);
     } else {
-      rawTarget = targetBottom + (targetHeight - window.viewportExtent) * 0.5;
+      final comfortableCenter =
+          (margins.safeBottom + (window.viewportExtent - margins.safeTop)) *
+          0.5;
+      rawTarget = targetBottom + targetHeight * 0.5 - comfortableCenter;
     }
     return rawTarget.clamp(0.0, window.maxScrollExtent).toDouble();
   }
 
   void _scheduleEntryJumpConvergence({
     required int epoch,
-    required int targetReverseIndex,
+    required String targetEntryId,
+    required int startUserScrollEpoch,
     required int pass,
   }) {
     if (pass > _kMaxEntryJumpPasses) return;
@@ -561,16 +592,28 @@ final class ChatTimelineController {
       if (_disposed ||
           epoch != _entryJumpEpoch ||
           !scrollController.hasClients ||
-          scrollController.isUserDragging) {
+          scrollController.isUserDragging ||
+          scrollController.userScrollEpoch != startUserScrollEpoch) {
         return;
       }
+
+      // Re-resolve the target entry's current reverse index on every pass so
+      // newly appended messages during convergence never shift onto a neighbor.
+      final items = _cachedTimelineItems;
+      final idx = items.indexWhere(
+        (item) => timelineItemMatchesEntry(item, targetEntryId),
+      );
+      if (idx < 0) return;
+      final targetReverseIndex = items.length - 1 - idx;
+
       final pos = scrollController.position;
       if (pos.pixels > pos.maxScrollExtent + 0.5) {
         scrollController.jumpTo(pos.maxScrollExtent);
         if (pass < _kMaxEntryJumpPasses) {
           _scheduleEntryJumpConvergence(
             epoch: epoch,
-            targetReverseIndex: targetReverseIndex,
+            targetEntryId: targetEntryId,
+            startUserScrollEpoch: startUserScrollEpoch,
             pass: pass + 1,
           );
         }
@@ -581,7 +624,8 @@ final class ChatTimelineController {
         if (pass < _kMaxEntryJumpPasses) {
           _scheduleEntryJumpConvergence(
             epoch: epoch,
-            targetReverseIndex: targetReverseIndex,
+            targetEntryId: targetEntryId,
+            startUserScrollEpoch: startUserScrollEpoch,
             pass: pass + 1,
           );
         }
@@ -595,7 +639,8 @@ final class ChatTimelineController {
         if (pass < _kMaxEntryJumpPasses) {
           _scheduleEntryJumpConvergence(
             epoch: epoch,
-            targetReverseIndex: targetReverseIndex,
+            targetEntryId: targetEntryId,
+            startUserScrollEpoch: startUserScrollEpoch,
             pass: pass + 1,
           );
         }
@@ -614,7 +659,8 @@ final class ChatTimelineController {
         if (pass < _kMaxEntryJumpPasses) {
           _scheduleEntryJumpConvergence(
             epoch: epoch,
-            targetReverseIndex: targetReverseIndex,
+            targetEntryId: targetEntryId,
+            startUserScrollEpoch: startUserScrollEpoch,
             pass: pass + 1,
           );
         }
@@ -622,8 +668,8 @@ final class ChatTimelineController {
       }
 
       // Target reverseIndex is not yet laid out: estimate exact jump delta from
-      // measured heights in the active sliver window without overshooting when
-      // the target is only a few items away.
+      // measured viewport-global bounds in the active sliver window without
+      // overshooting when the target is only a few items away.
       final laidOutCount = math.max(1, window.maxIndex - window.minIndex + 1);
       final avgExtent = math.max(
         24.0,
@@ -667,7 +713,8 @@ final class ChatTimelineController {
       if (pass < _kMaxEntryJumpPasses) {
         _scheduleEntryJumpConvergence(
           epoch: epoch,
-          targetReverseIndex: targetReverseIndex,
+          targetEntryId: targetEntryId,
+          startUserScrollEpoch: startUserScrollEpoch,
           pass: pass + 1,
         );
       }

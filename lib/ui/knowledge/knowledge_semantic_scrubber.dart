@@ -258,6 +258,8 @@ final class KnowledgeSemanticScrubberState
   double? _pendingThrottledFraction;
   bool _isDragging = false;
   bool _isInteractive = false;
+  bool _collapsedCleanupScheduled = false;
+  double? _lastLayoutRailHeight;
   SemanticScrubberLandmark? _highlightedLandmark;
   int _convergenceEpoch = 0;
 
@@ -274,6 +276,9 @@ final class KnowledgeSemanticScrubberState
 
   @visibleForTesting
   bool get isInteractiveForTesting => _isInteractive;
+
+  @visibleForTesting
+  bool get isDraggingForTesting => _isDragging;
 
   @visibleForTesting
   double get activeFractionForTesting => _activeFractionNotifier.value;
@@ -302,12 +307,55 @@ final class KnowledgeSemanticScrubberState
     widget.scrollController.addListener(_onScrollChanged);
   }
 
+  void _abortActiveInteraction({required bool resetFade}) {
+    _convergenceEpoch++;
+    _idleTimer?.cancel();
+    _idleTimer = null;
+    _scrubThrottleTimer?.cancel();
+    _scrubThrottleTimer = null;
+    _pendingThrottledFraction = null;
+    _isDragging = false;
+    _highlightedLandmark = null;
+    if (resetFade) {
+      _isInteractive = false;
+      if (_fadeController.value != 0.0 || _fadeController.isAnimating) {
+        _fadeController.value = 0.0;
+      }
+    } else {
+      _isInteractive = _fadeController.value > _kInteractiveOpacityThreshold;
+    }
+  }
+
+  void _scheduleCollapsedRailCleanup() {
+    if (_collapsedCleanupScheduled) return;
+    final hasActiveState =
+        _isDragging ||
+        _isInteractive ||
+        _highlightedLandmark != null ||
+        _fadeController.value > 0.0 ||
+        _idleTimer != null ||
+        _scrubThrottleTimer != null;
+    if (!hasActiveState) return;
+    _collapsedCleanupScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _collapsedCleanupScheduled = false;
+      if (!mounted) return;
+      final stillCollapsed =
+          widget.landmarks.isEmpty ||
+          (_lastLayoutRailHeight != null && _lastLayoutRailHeight! < 48.0);
+      if (!stillCollapsed) return;
+      _abortActiveInteraction(resetFade: true);
+      setState(() {});
+    });
+  }
+
   @override
   void didUpdateWidget(covariant KnowledgeSemanticScrubber oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.scrollController, widget.scrollController)) {
       oldWidget.scrollController.removeListener(_onScrollChanged);
       _lastObservedScrollOffset = null;
+      _abortActiveInteraction(resetFade: true);
       widget.scrollController.addListener(_onScrollChanged);
     }
     if (!identical(oldWidget.landmarks, widget.landmarks) ||
@@ -315,6 +363,10 @@ final class KnowledgeSemanticScrubberState
         oldWidget.maxUserTurnDividers != widget.maxUserTurnDividers) {
       _cachedSourceLandmarks = null;
       _cachedRailHeight = null;
+      if (widget.landmarks.isEmpty) {
+        _cachedAggregatedTicks = const <SemanticScrubberLandmark>[];
+        _abortActiveInteraction(resetFade: true);
+      }
     }
   }
 
@@ -659,6 +711,9 @@ final class KnowledgeSemanticScrubberState
   @override
   Widget build(BuildContext context) {
     if (widget.landmarks.isEmpty) {
+      _lastLayoutRailHeight = 0.0;
+      _cachedAggregatedTicks = const <SemanticScrubberLandmark>[];
+      _scheduleCollapsedRailCleanup();
       return const SizedBox.shrink();
     }
     final palette = SkyIslandPalette.of(context);
@@ -672,7 +727,9 @@ final class KnowledgeSemanticScrubberState
     return LayoutBuilder(
       builder: (context, constraints) {
         final railHeight = constraints.maxHeight;
+        _lastLayoutRailHeight = railHeight;
         if (railHeight < 48.0) {
+          _scheduleCollapsedRailCleanup();
           return const SizedBox.shrink();
         }
         _ensureAggregatedCache(railHeight);
