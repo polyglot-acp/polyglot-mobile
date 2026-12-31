@@ -41,8 +41,9 @@ final class PdaRelayHostBridge {
     required this.onStateChanged,
     this.uploadNodeFileStream,
     this.inventoryDebounceDuration = const Duration(milliseconds: 150),
+    CrossSessionWakeupGate? wakeupGate,
     DateTime Function()? clock,
-  }) {
+  }) : wakeupGate = wakeupGate ?? CrossSessionWakeupGate() {
     _catalogBridge = PdaRelayHostCatalogBridge(
       getLocalAcpd: getLocalAcpd,
       getLocalIdentity: () => localIdentity,
@@ -106,6 +107,11 @@ final class PdaRelayHostBridge {
   uploadNodeFileStream;
   final Duration inventoryDebounceDuration;
 
+  /// Caller-side First-Wins `dispatchId` + monotonic child-turn watermark dedup
+  /// gate shared with `PdaControllerMcpDelegate` (`PLG-44`). Preserved across
+  /// transient Hub reconnects and cleared on [dispose].
+  final CrossSessionWakeupGate wakeupGate;
+
   final Set<String> _relayedSessions = <String>{};
   final Map<String, String> _pendingApprovals = <String, String>{};
   final Set<String> _forwardedCorrelationIds = <String>{};
@@ -147,7 +153,24 @@ final class PdaRelayHostBridge {
   void dispose() {
     _disposed = true;
     _catalogBridge.dispose();
+    wakeupGate.clear();
     resetConnectionState();
+  }
+
+  /// Forwards a parked `orchestration.child_completed` payload released by
+  /// [CrossSessionWakeupGate.completeSyncDispatch] when a synchronous
+  /// `waitForTurn=true` remote dispatch times out or fails (`PLG-44`).
+  void deliverParkedChildCompleted(Map<String, Object?> payload) {
+    if (_disposed) return;
+    final localAcpd = getLocalAcpd();
+    if (localAcpd == null || !localAcpd.isAvailable) return;
+    _forwardPayloadToLocal(
+      localAcpd: localAcpd,
+      type: HubMessageType.orchestrationChildCompleted,
+      corr: null,
+      payload: payload,
+      trackCorrelation: false,
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -539,11 +562,12 @@ final class PdaRelayHostBridge {
               localAcpd.sessionStore.records.containsKey(sid),
         );
         if (prepared == null) return false;
+        final eval = wakeupGate.evaluateIncomingChildCompleted(prepared);
         _forwardPayloadToLocal(
           localAcpd: localAcpd,
           type: HubMessageType.orchestrationChildCompleted,
           corr: env.correlationId ?? env.id,
-          payload: prepared,
+          payload: eval.payload,
           trackCorrelation: false,
         );
         return true;

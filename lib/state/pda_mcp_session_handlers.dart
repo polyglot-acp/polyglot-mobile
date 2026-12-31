@@ -301,7 +301,12 @@ extension _PdaMcpSessionHandlers on PdaMcpServer {
     }
   }
 
-  PdaMcpToolResult _readLocalSession(Map<String, Object?> args) {
+  Future<PdaMcpToolResult> _readLocalSession(
+    Map<String, Object?> args, {
+    String? callerNodeId,
+    String? callerSessionId,
+    bool isRemoteCaller = false,
+  }) async {
     final sessionId = _PdaMcpAppDispatch._extractSessionIdArg(args);
     if (sessionId == null) {
       return PdaMcpToolResult.error(
@@ -382,7 +387,7 @@ extension _PdaMcpSessionHandlers on PdaMcpServer {
             : 8000)
         .clamp(256, 32000);
 
-    return _buildReadSessionPayload(
+    final result = _buildReadSessionPayload(
       nodeId: kLocalPhoneNodeId,
       sessionId: sessionId,
       header: effectiveHeader,
@@ -399,6 +404,50 @@ extension _PdaMcpSessionHandlers on PdaMcpServer {
       includeDiffs: args['includeDiffs'] == true,
       maxCharsPerEntry: maxChars,
     );
+
+    // Advance the LOCAL caller session's monotonic watermark ONLY when the
+    // caller is local (`!isRemoteCaller` and `callerNodeId` omitted) and the
+    // full tail was returned (`hasMore != true`), preventing remote-caller
+    // pollution (including omitted/spoofed callerNodeId) and truncated slice
+    // suppression (`PLG-44`).
+    final cleanCallerNode = callerNodeId?.trim();
+    final cleanCaller = callerSessionId?.trim();
+    if (!isRemoteCaller &&
+        (cleanCallerNode == null || cleanCallerNode.isEmpty) &&
+        cleanCaller != null &&
+        cleanCaller.isNotEmpty &&
+        cleanCaller != sessionId &&
+        result.body['hasMore'] != true) {
+      final totalTurns = result.body['totalTurns'] is num
+          ? (result.body['totalTurns']! as num).toInt()
+          : 0;
+      final mainlineEpoch = _localMainlineEpoch(sessionId);
+      final effectiveStatus = delegate.isLocalSessionActive(sessionId)
+          ? 'running'
+          : effectiveHeader?.status;
+      final observedCompleted =
+          CrossSessionWakeupGate.computeObservedCompletedTurn(
+            totalTurns: totalTurns,
+            status: effectiveStatus,
+          );
+      if (observedCompleted > 0) {
+        delegate.wakeupGate.recordObservation(
+          parentSessionId: cleanCaller,
+          childNodeId: '',
+          childSessionId: sessionId,
+          observedMainlineEpoch: mainlineEpoch,
+          observedTurnIndex: observedCompleted,
+        );
+        await delegate.sendLocalWakeupControl(
+          action: 'observe',
+          parentSessionId: cleanCaller,
+          childSessionId: sessionId,
+          observedMainlineEpoch: mainlineEpoch,
+          observedTurnIndex: observedCompleted,
+        );
+      }
+    }
+    return result;
   }
 
   PdaMcpToolResult _buildReadSessionPayload({
@@ -417,15 +466,14 @@ extension _PdaMcpSessionHandlers on PdaMcpServer {
     required int maxCharsPerEntry,
   }) {
     final visibleEntries = rawEntries
-        .where((e) => e['detached'] != true)
+        .where((e) => e['detached'] != true && e['branchId'] == null)
         .toList(growable: false);
 
     final turnIndices = List<int>.filled(visibleEntries.length, 0);
     final turnStartOffsets = <int>[];
     var currentTurn = 0;
     for (var i = 0; i < visibleEntries.length; i++) {
-      final t = (visibleEntries[i]['type'] as String?) ?? '';
-      if (t == 'user_prompt' || t == 'user_message' || t == 'user') {
+      if (_isMainlineNonHostUserPrompt(visibleEntries[i])) {
         currentTurn++;
         turnStartOffsets.add(i);
       }
@@ -478,6 +526,7 @@ extension _PdaMcpSessionHandlers on PdaMcpServer {
           : <String, Object?>{'id': sessionId, 'nodeId': nodeId},
       'totalEntries': visibleEntries.length,
       'totalTurns': currentTurn,
+      'mainlineEpoch': header?.mainlineEpoch ?? 0,
       'returnedFromIndex': startIndex,
       'nextEntryIndex': nextIndex,
       'hasMore': nextIndex < visibleEntries.length,
@@ -702,6 +751,7 @@ extension _PdaMcpSessionHandlers on PdaMcpServer {
     Map<String, Object?> args, {
     String? callerNodeId,
     String? callerSessionId,
+    bool isRemoteCaller = false,
   }) async {
     final rawPrompt = args['prompt'] ?? args['message'] ?? args['text'];
     if (rawPrompt is! String || rawPrompt.trim().isEmpty) {
@@ -723,13 +773,35 @@ extension _PdaMcpSessionHandlers on PdaMcpServer {
     }
 
     final waitForTurn = args['waitForTurn'] == true;
+    final cleanCallerNode = callerNodeId?.trim();
+    final hasRemoteCallerNode =
+        cleanCallerNode != null && cleanCallerNode.isNotEmpty;
+    final effectiveIsRemoteCaller = isRemoteCaller || hasRemoteCallerNode;
+    final cleanCallerSid = callerSessionId?.trim();
+    final hasCallerSid = cleanCallerSid != null && cleanCallerSid.isNotEmpty;
+    final rawDispatchId = args['dispatchId'];
+    final cleanDispatchId =
+        (rawDispatchId is String && rawDispatchId.trim().isNotEmpty)
+        ? rawDispatchId.trim()
+        : null;
+    // Mint a per-dispatch ID ONLY for genuine local parented calls so First-Wins
+    // dedup protects same-node sync/async handovers; preserve null for remote
+    // callers omitting `dispatchId` (even if `callerNodeId` was omitted/spoofed)
+    // so `resolveDelegatedNotifyParentOnComplete` hard-blocks `waitForTurn=true`
+    // from double-waking them (`PLG-44`).
+    final effectiveDispatchId =
+        cleanDispatchId ??
+        ((hasCallerSid && !effectiveIsRemoteCaller)
+            ? CrossSessionWakeupGate.generateDispatchId()
+            : null);
     final notifyParent =
         HubChildCompletionRouting.resolveDelegatedNotifyParentOnComplete(
           explicitValue: args['notifyParentOnComplete'] is bool
               ? args['notifyParentOnComplete']! as bool
               : null,
-          callerSessionId: callerSessionId,
+          callerSessionId: cleanCallerSid,
           waitForTurn: waitForTurn,
+          dispatchId: effectiveDispatchId,
         );
 
     var createdNew = false;
@@ -744,8 +816,8 @@ extension _PdaMcpSessionHandlers on PdaMcpServer {
               : null,
           workspacePath: rawWs is String ? rawWs : null,
           title: args['title'] is String ? args['title']! as String : null,
-          parentSessionId: callerSessionId,
-          parentNodeId: callerNodeId,
+          parentSessionId: cleanCallerSid,
+          parentNodeId: hasRemoteCallerNode ? cleanCallerNode : null,
           notifyParentOnComplete: notifyParent,
         );
         targetSessionId = created.id;
@@ -763,15 +835,46 @@ extension _PdaMcpSessionHandlers on PdaMcpServer {
       );
     }
 
+    final baseTurnCount = _countLocalMainlineTurns(targetSessionId);
+    final isLocalParentDispatch =
+        hasCallerSid && !effectiveIsRemoteCaller && effectiveDispatchId != null;
+    if (isLocalParentDispatch) {
+      delegate.wakeupGate.registerDispatch(
+        dispatchId: effectiveDispatchId,
+        parentSessionId: cleanCallerSid,
+        childNodeId: '',
+        childSessionId: targetSessionId,
+        waitForTurn: waitForTurn,
+      );
+      await delegate.sendLocalWakeupControl(
+        action: 'register',
+        parentSessionId: cleanCallerSid,
+        dispatchId: effectiveDispatchId,
+        waitForTurn: waitForTurn,
+        childSessionId: targetSessionId,
+      );
+    }
+
     try {
       await delegate.sendLocalPrompt(
         sessionId: targetSessionId,
         prompt: prompt,
-        sourceNodeId: callerNodeId,
-        sourceSessionId: callerSessionId,
+        sourceNodeId: hasRemoteCallerNode ? cleanCallerNode : null,
+        sourceSessionId: cleanCallerSid,
         notifyParentOnComplete: notifyParent ? true : null,
+        dispatchId: effectiveDispatchId,
       );
     } catch (err) {
+      if (isLocalParentDispatch) {
+        delegate.wakeupGate.cancelPendingDispatch(effectiveDispatchId);
+        await delegate.sendLocalWakeupControl(
+          action: 'complete_sync',
+          parentSessionId: cleanCallerSid,
+          dispatchId: effectiveDispatchId,
+          completed: false,
+          childSessionId: targetSessionId,
+        );
+      }
       return PdaMcpToolResult.error(
         HttpStatus.internalServerError,
         'Failed dispatching prompt: $err',
@@ -779,15 +882,46 @@ extension _PdaMcpSessionHandlers on PdaMcpServer {
     }
 
     String? reply;
+    var completed = false;
+    int? childTurnIndex;
+    int? childMainlineEpoch;
     if (waitForTurn) {
       final timeoutSec = (args['timeoutSec'] is num
               ? (args['timeoutSec']! as num).toInt()
               : 120)
           .clamp(5, 600);
-      reply = await delegate.waitForLocalTurnCompletion(
-        sessionId: targetSessionId,
-        timeout: Duration(seconds: timeoutSec),
-      );
+      try {
+        reply = await delegate.waitForLocalTurnCompletion(
+          sessionId: targetSessionId,
+          timeout: Duration(seconds: timeoutSec),
+          baseTurnCount: baseTurnCount,
+        );
+        final currentTurns = _countLocalMainlineTurns(targetSessionId);
+        completed = reply != null && currentTurns > baseTurnCount;
+        childTurnIndex = completed ? currentTurns : null;
+        childMainlineEpoch =
+            childTurnIndex != null ? _localMainlineEpoch(targetSessionId) : null;
+      } finally {
+        if (isLocalParentDispatch) {
+          delegate.wakeupGate.completeSyncDispatch(
+            dispatchId: effectiveDispatchId,
+            completed: completed,
+            childNodeId: '',
+            childSessionId: targetSessionId,
+            observedMainlineEpoch: childMainlineEpoch,
+            observedTurnIndex: childTurnIndex,
+          );
+          await delegate.sendLocalWakeupControl(
+            action: 'complete_sync',
+            parentSessionId: cleanCallerSid,
+            dispatchId: effectiveDispatchId,
+            completed: completed,
+            childSessionId: targetSessionId,
+            observedMainlineEpoch: childMainlineEpoch,
+            observedTurnIndex: childTurnIndex,
+          );
+        }
+      }
     }
 
     return PdaMcpToolResult.ok(<String, Object?>{
@@ -797,9 +931,63 @@ extension _PdaMcpSessionHandlers on PdaMcpServer {
       'sessionId': targetSessionId,
       'created': createdNew,
       'dispatched': true,
-      if (waitForTurn) 'completed': reply != null,
-      'reply': ?reply,
+      'dispatchId': ?effectiveDispatchId,
+      if (waitForTurn) 'completed': completed,
+      if (waitForTurn && !completed) 'timedOut': true,
+      if (childTurnIndex != null && childTurnIndex > 0)
+        'childTurnIndex': childTurnIndex,
+      if (childMainlineEpoch != null && childMainlineEpoch >= 0)
+        'childMainlineEpoch': childMainlineEpoch,
+      if (reply != null && (!waitForTurn || completed)) 'reply': reply,
     });
+  }
+
+  int _countLocalMainlineTurns(String sessionId) {
+    final record = delegate.localSessionRecords[sessionId];
+    final mirror = delegate.mirrorFor(kLocalPhoneNodeId, sessionId);
+    final List<Map<String, Object?>> rawEntries;
+    if (record != null && record.entries.isNotEmpty) {
+      rawEntries = record.entries;
+    } else if (mirror != null && mirror.entries.isNotEmpty) {
+      rawEntries = mirror.entries
+          .map(_mirrorEntryToRawMap)
+          .toList(growable: false);
+    } else {
+      return 0;
+    }
+    var count = 0;
+    for (final entry in rawEntries) {
+      if (entry['detached'] == true || entry['branchId'] != null) continue;
+      if (_isMainlineNonHostUserPrompt(entry)) count++;
+    }
+    return count;
+  }
+
+  int _localMainlineEpoch(String sessionId) {
+    final mirrorEpoch = delegate.mirrorFor(kLocalPhoneNodeId, sessionId)?.header?.mainlineEpoch ?? 0;
+    var inventoryEpoch = 0;
+    final local = delegate.localNode;
+    if (local != null) {
+      for (final s in local.sessions) {
+        if (s.id == sessionId) {
+          inventoryEpoch = s.mainlineEpoch;
+          break;
+        }
+      }
+    }
+    return mirrorEpoch >= inventoryEpoch ? mirrorEpoch : inventoryEpoch;
+  }
+
+  static bool _isMainlineNonHostUserPrompt(Map<String, Object?> entry) {
+    final t = (entry['type'] as String?) ?? '';
+    if (t != 'user_prompt' && t != 'user_message' && t != 'user') {
+      return false;
+    }
+    final turnMeta = entry['turnMeta'];
+    if (turnMeta is Map && turnMeta['origin'] == 'host') {
+      return false;
+    }
+    return true;
   }
 
   // ---------------------------------------------------------------------------
@@ -837,6 +1025,9 @@ extension _PdaMcpSessionHandlers on PdaMcpServer {
     'isStreaming': e.isStreaming,
     'isRunning': e.isRunning,
     'sharedWithAgent': e.sharedWithAgent,
+    if (e.detached) 'detached': true,
+    if (e.branchId != null) 'branchId': e.branchId,
+    if (e.turnMeta != null) 'turnMeta': e.turnMeta!.toJson(),
     'timestamp': e.timestamp.toUtc().toIso8601String(),
   };
 

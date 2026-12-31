@@ -728,6 +728,184 @@ void main() {
         }, _DirectRelayHttpOverrides());
       },
     );
+
+    test(
+      'PLG-44 wakeup gate: inbound child_completed parks racing sync dispatches, hands over on timeout, and filters stale turns by (mainlineEpoch, turnIndex)',
+      () async {
+        final tmpDir = Directory.systemTemp.createTempSync(
+          'pda_relay_plg44_',
+        );
+        addTearDown(() {
+          if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+        });
+
+        final events = StreamController<Map<String, Object?>>.broadcast();
+        addTearDown(events.close);
+
+        final localSent = <HubEnvelope>[];
+        final localAcpd = LocalAcpdService(
+          supportDirProvider: () async => tmpDir,
+          testEnvelopeSender: (env) => localSent.add(env),
+          testEngineEvents: events.stream,
+          initialLocalNode: const HubNodeInfo(
+            nodeId: kLocalPhoneNodeId,
+            name: kLocalPhoneNodeName,
+            kind: 'local',
+            platform: 'android',
+            arch: 'aarch64',
+            online: true,
+            sessions: <HubRemoteSession>[
+              HubRemoteSession(
+                id: 'phone-parent-1',
+                nodeId: kLocalPhoneNodeId,
+                title: 'Phone Parent',
+                agentId: 'agy',
+                status: 'idle',
+              ),
+            ],
+          ),
+          initialDiagnostics: LocalRuntimeDiagnostics(
+            ffiLoaded: true,
+            protocolVersion: 1,
+            platform: 'android',
+            arch: 'aarch64',
+            runtimeDir: p.join(tmpDir.path, 'runtime'),
+            workspacesDir: p.join(tmpDir.path, 'workspaces'),
+            execProbeState: LocalExecProbeState.passed,
+            execProbeDetail: 'OK',
+          ),
+        );
+        addTearDown(localAcpd.dispose);
+
+        final controller = PdaController(
+          settingsStore: MemoryPdaSettingsStore(
+            const PdaSettings(
+              deviceId: 'dev_phone_paired',
+              deviceName: 'Pixel Lab',
+              shareAsRelayNode: true,
+            ),
+          ),
+          localAcpdService: localAcpd,
+          autoReconnect: false,
+          enableLocalAcpd: true,
+        );
+        addTearDown(controller.dispose);
+        await controller.init(autoConnect: false);
+        localAcpd.sessionStore.recordCreatedSession(
+          const HubRemoteSession(
+            id: 'phone-parent-1',
+            nodeId: kLocalPhoneNodeId,
+            title: 'Phone Parent',
+            agentId: 'agy',
+            status: 'idle',
+          ),
+        );
+
+        final wakeupGate = CrossSessionWakeupGate();
+        final bridge = PdaRelayHostBridge(
+          getLocalAcpd: () => localAcpd,
+          getMcpServer: () => controller.mcpServerForTesting,
+          isConnected: () => true,
+          isRegisteredAsNode: () => true,
+          isShareEnabled: () => true,
+          getLocalNodeId: () => 'dev_phone_paired',
+          getLocalDeviceName: () => 'Pixel Lab',
+          getAppVersion: () => '1.0.0',
+          isPhoneUseExposed: () => false,
+          sendEnvelope: (_) {},
+          sendCorrelatedRpc: (env, {timeout = const Duration(seconds: 5), required timeoutMessage}) async =>
+              const <String, Object?>{'ok': true},
+          markRegisteredAsNode: () {},
+          listLocalSkills: ({workspacePath}) async =>
+              const <HubRemoteSkillSummary>[],
+          availableCommandsForLocal: ({agentId}) =>
+              const <HubRemoteCommandSummary>[],
+          onStateChanged: () {},
+          wakeupGate: wakeupGate,
+        );
+        addTearDown(bridge.dispose);
+
+        HubEnvelope childCompletedEnv({
+          required String dispatchId,
+          required int turnIndex,
+          int mainlineEpoch = 0,
+        }) => HubEnvelope(
+          type: HubMessageType.orchestrationChildCompleted,
+          nodeId: 'dev_desktop_01',
+          payload: <String, Object?>{
+            'parentNodeId': 'dev_phone_paired',
+            'parentSessionId': 'phone-parent-1',
+            'childSessionId': 'desk-child-1',
+            'sourceNodeId': 'dev_desktop_01',
+            'sourceSessionId': 'desk-child-1',
+            'status': 'completed',
+            'summary': 'Turn $turnIndex done',
+            'completedAt': '2027-01-01T00:00:00Z',
+            'notifyParentOnComplete': true,
+            'dispatchId': dispatchId,
+            'childTurnIndex': turnIndex,
+            'childMainlineEpoch': mainlineEpoch,
+          },
+        );
+
+        // 1. Racing child_completed during waitForTurn=true is parked (forwarded
+        //    with notifyParentOnComplete: false to settle backgroundTasks only).
+        wakeupGate.registerDispatch(
+          dispatchId: 'disp_sync_race',
+          parentSessionId: 'phone-parent-1',
+          childNodeId: 'dev_desktop_01',
+          childSessionId: 'desk-child-1',
+          waitForTurn: true,
+        );
+        localSent.clear();
+        expect(
+          bridge.handleIncomingEnvelope(
+            childCompletedEnv(dispatchId: 'disp_sync_race', turnIndex: 1),
+          ),
+          isTrue,
+        );
+        expect(localSent, hasLength(1));
+        expect(localSent.single.payload['notifyParentOnComplete'], isFalse);
+
+        // Timeout handover releases parked event ONCE via deliverParkedChildCompleted.
+        final parked = wakeupGate.completeSyncDispatch(
+          dispatchId: 'disp_sync_race',
+          completed: false,
+          childNodeId: 'dev_desktop_01',
+          childSessionId: 'desk-child-1',
+        );
+        expect(parked, isNotNull);
+        localSent.clear();
+        bridge.deliverParkedChildCompleted(parked!);
+        expect(localSent, hasLength(1));
+        expect(localSent.single.payload['notifyParentOnComplete'], isTrue);
+
+        // 2. Observed watermark suppresses stale Turn 2 while allowing post-reset
+        //    epoch-1 Turn 1.
+        wakeupGate.recordObservation(
+          parentSessionId: 'phone-parent-1',
+          childNodeId: 'dev_desktop_01',
+          childSessionId: 'desk-child-1',
+          observedMainlineEpoch: 0,
+          observedTurnIndex: 2,
+        );
+        localSent.clear();
+        bridge.handleIncomingEnvelope(
+          childCompletedEnv(dispatchId: 'disp_stale_2', turnIndex: 2),
+        );
+        expect(localSent.single.payload['notifyParentOnComplete'], isFalse);
+
+        localSent.clear();
+        bridge.handleIncomingEnvelope(
+          childCompletedEnv(
+            dispatchId: 'disp_reset_e1_t1',
+            turnIndex: 1,
+            mainlineEpoch: 1,
+          ),
+        );
+        expect(localSent.single.payload['notifyParentOnComplete'], isTrue);
+      },
+    );
   });
 
   group('Settings sheet Relay Node card', () {

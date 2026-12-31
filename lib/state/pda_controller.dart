@@ -311,6 +311,9 @@ final class PdaController extends ChangeNotifier {
         deleteLocalSession: (sessionId) =>
             _sessionLifecycle.deleteLocalSessionForMcp(sessionId),
         setUiModeFromMcp: setUiModeFromMcp,
+        wakeupGate: _wakeupGate,
+        deliverParkedChildCompleted: (payload) =>
+            _relayHostBridge.deliverParkedChildCompleted(payload),
         sendMessage: ({
           required nodeId,
           required sessionId,
@@ -318,6 +321,7 @@ final class PdaController extends ChangeNotifier {
           sourceNodeId,
           sourceSessionId,
           notifyParentOnComplete,
+          dispatchId,
         }) => sendMessage(
           nodeId: nodeId,
           sessionId: sessionId,
@@ -325,6 +329,7 @@ final class PdaController extends ChangeNotifier {
           sourceNodeId: sourceNodeId,
           sourceSessionId: sourceSessionId,
           notifyParentOnComplete: notifyParentOnComplete,
+          dispatchId: dispatchId,
         ),
       ),
       phoneUseService: _phoneUse,
@@ -692,6 +697,7 @@ final class PdaController extends ChangeNotifier {
       availableCommandsForLocal: ({String? agentId}) =>
           _workspaceCatalog.localCommandsForAgent(agentId),
       uploadNodeFileStream: _transport.uploadNodeFileStream,
+      wakeupGate: _wakeupGate,
       onStateChanged: _notifySettingsChanged,
     );
     _remoteMediaCache = PdaRemoteMediaCache(
@@ -702,6 +708,7 @@ final class PdaController extends ChangeNotifier {
   }
 
   final PdaDiagnosticsLog _diagnosticsLog;
+  final CrossSessionWakeupGate _wakeupGate = CrossSessionWakeupGate();
   final PdaAttachmentPicker _attachmentPicker;
   final Future<Directory> Function() _knowledgeSupportDirProvider;
   final Future<Directory> Function()? remoteMediaCacheDirProvider;
@@ -1159,6 +1166,7 @@ final class PdaController extends ChangeNotifier {
     String? sourceNodeId,
     String? sourceSessionId,
     bool? notifyParentOnComplete,
+    String? dispatchId,
     HostTurnMeta? turnMeta,
   }) => _sessionDispatcher.sendMessage(
     nodeId: nodeId,
@@ -1170,6 +1178,7 @@ final class PdaController extends ChangeNotifier {
     sourceNodeId: sourceNodeId,
     sourceSessionId: sourceSessionId,
     notifyParentOnComplete: notifyParentOnComplete,
+    dispatchId: dispatchId,
     turnMeta: turnMeta,
   );
   Future<void> dispatchHostDistillationTurn({

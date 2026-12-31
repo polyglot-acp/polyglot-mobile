@@ -85,12 +85,27 @@ abstract interface class PdaMcpDelegate {
     bool force = false,
   });
 
+  CrossSessionWakeupGate get wakeupGate;
+
+  Future<void> sendLocalWakeupControl({
+    required String action,
+    required String parentSessionId,
+    String? dispatchId,
+    bool waitForTurn = false,
+    bool completed = false,
+    String? childNodeId,
+    String? childSessionId,
+    int? observedMainlineEpoch,
+    int? observedTurnIndex,
+  });
+
   Future<void> sendLocalPrompt({
     required String sessionId,
     required String prompt,
     String? sourceNodeId,
     String? sourceSessionId,
     bool? notifyParentOnComplete,
+    String? dispatchId,
   });
 
   Future<void> sendRemotePrompt({
@@ -99,9 +114,15 @@ abstract interface class PdaMcpDelegate {
     required String prompt,
   });
 
+  /// Returns whether local [sessionId] currently has an active turn (including
+  /// streaming `activityState` like `working`/`thinking`/`talking`) so
+  /// `polyglot_read_session` watermarks never swallow in-flight turns (`PLG-44`).
+  bool isLocalSessionActive(String sessionId);
+
   Future<String?> waitForLocalTurnCompletion({
     required String sessionId,
     required Duration timeout,
+    int baseTurnCount = 0,
   });
 
   /// Forwards a `polyglot_*` MCP tool call to a paired remote node over the

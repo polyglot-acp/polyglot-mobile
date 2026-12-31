@@ -214,6 +214,10 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
       );
     }
 
+    final isRemoteCaller =
+        !allowRemoteRouting ||
+        (callerNodeId != null && callerNodeId.trim().isNotEmpty);
+
     switch (toolName) {
       case 'polyglot_list_projects':
       case 'polyglot_list_folders':
@@ -234,7 +238,12 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
       case 'polyglot_delete_session':
         return _deleteLocalSession(args);
       case 'polyglot_read_session':
-        return _readLocalSession(args);
+        return _readLocalSession(
+          args,
+          callerNodeId: callerNodeId,
+          callerSessionId: callerSessionId,
+          isRemoteCaller: isRemoteCaller,
+        );
       case 'polyglot_search_sessions':
         return _searchLocalSessions(args);
       case 'polyglot_read_session_diffs':
@@ -244,6 +253,7 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
           args,
           callerNodeId: callerNodeId,
           callerSessionId: callerSessionId,
+          isRemoteCaller: isRemoteCaller,
         );
       case 'polyglot_set_reasoning_effort':
         return _handleReasoningEffort(
@@ -525,6 +535,7 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
           nodeId: nodeId,
           sessionId: sid,
           args: forwardedArgs,
+          callerSessionId: callerSessionId,
         );
       }
     }
@@ -574,6 +585,7 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
     required String nodeId,
     required String sessionId,
     required Map<String, Object?> args,
+    String? callerSessionId,
   }) async {
     final maxEntries = (args['maxEntries'] is num
             ? (args['maxEntries']! as num).toInt()
@@ -594,11 +606,13 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
         .clamp(256, 32000);
 
     final mirror = delegate.mirrorFor(nodeId, sessionId);
+    var hasCompleteHistory = false;
     List<Map<String, Object?>> rawEntries = const <Map<String, Object?>>[];
     if (mirror != null && mirror.entries.isNotEmpty) {
       rawEntries = mirror.entries
           .map(_PdaMcpSessionHandlers._mirrorEntryToRawMap)
           .toList(growable: false);
+      hasCompleteHistory = !mirror.hasMoreBefore;
     } else {
       final page = await delegate.fetchRemoteEntriesFallback(
         nodeId: nodeId,
@@ -609,6 +623,7 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
         rawEntries = page.entries
             .map((e) => e.toJson())
             .toList(growable: false);
+        hasCompleteHistory = !page.hasMoreBefore;
       }
     }
 
@@ -625,7 +640,7 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
       }
     }
 
-    return _buildReadSessionPayload(
+    final result = _buildReadSessionPayload(
       nodeId: nodeId,
       sessionId: sessionId,
       header: header,
@@ -642,6 +657,43 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
       includeDiffs: args['includeDiffs'] == true,
       maxCharsPerEntry: maxChars,
     );
+
+    final cleanCaller = callerSessionId?.trim();
+    final scope = args['scope'] is String
+        ? (args['scope']! as String).trim().toLowerCase()
+        : '';
+    if (cleanCaller != null &&
+        cleanCaller.isNotEmpty &&
+        (scope.isEmpty || scope == 'mainline') &&
+        hasCompleteHistory &&
+        result.body['hasMore'] != true) {
+      final totalTurns = result.body['totalTurns'] is num
+          ? (result.body['totalTurns']! as num).toInt()
+          : 0;
+      final mainlineEpoch = header?.mainlineEpoch ?? 0;
+      final observed = CrossSessionWakeupGate.computeObservedCompletedTurn(
+        totalTurns: totalTurns,
+        status: header?.status,
+      );
+      if (observed > 0) {
+        delegate.wakeupGate.recordObservation(
+          parentSessionId: cleanCaller,
+          childNodeId: nodeId,
+          childSessionId: sessionId,
+          observedMainlineEpoch: mainlineEpoch,
+          observedTurnIndex: observed,
+        );
+        await delegate.sendLocalWakeupControl(
+          action: 'observe',
+          parentSessionId: cleanCaller,
+          childNodeId: nodeId,
+          childSessionId: sessionId,
+          observedMainlineEpoch: mainlineEpoch,
+          observedTurnIndex: observed,
+        );
+      }
+    }
+    return result;
   }
 
   // ---------------------------------------------------------------------------

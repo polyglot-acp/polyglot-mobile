@@ -1057,5 +1057,145 @@ void main() {
         expect(delegate.sentRemotePrompts, isEmpty);
       },
     );
+
+    test(
+      'PLG-44 MCP guardrails: remote callers omitting callerNodeId never pollute local gate, waitForTurn requires turn progression, and active mid-turn reads do not swallow current turn',
+      () async {
+        final rec = LocalSessionRecord(
+          sessionId: 'local-child-1',
+          agentId: 'agy',
+          title: 'Local Child',
+          workspacePath: '/data/local/workspaces',
+          createdAt: '2027-01-01T00:00:00Z',
+          updatedAt: '2027-01-01T00:00:00Z',
+          entries: <Map<String, Object?>>[
+            <String, Object?>{
+              'id': 'u1',
+              'type': 'user_prompt',
+              'text': 'Turn 1',
+              'timestamp': '2027-01-01T00:00:01Z',
+            },
+            <String, Object?>{
+              'id': 'a1',
+              'type': 'assistant_message',
+              'text': 'Reply 1',
+              'timestamp': '2027-01-01T00:00:02Z',
+            },
+            <String, Object?>{
+              'id': 'u2',
+              'type': 'user_prompt',
+              'text': 'Turn 2',
+              'timestamp': '2027-01-01T00:00:03Z',
+            },
+          ],
+        );
+        final delegate = FakeMcpDelegate(
+          localSessionRecords: <String, LocalSessionRecord>{
+            'local-child-1': rec,
+          },
+          localNode: const HubNodeInfo(
+            nodeId: kLocalPhoneNodeId,
+            name: kLocalPhoneNodeName,
+            kind: 'local',
+            platform: 'android',
+            arch: 'aarch64',
+            online: true,
+            sessions: <HubRemoteSession>[
+              HubRemoteSession(
+                id: 'local-child-1',
+                nodeId: kLocalPhoneNodeId,
+                title: 'Local Child',
+                agentId: 'agy',
+                status: 'idle',
+                mainlineEpoch: 0,
+              ),
+            ],
+          ),
+        );
+        final server = PdaMcpServer(delegate: delegate);
+        addTearDown(server.close);
+
+        // 1. Remote executeRemoteMcpTool omitting callerNodeId must NOT pollute
+        // local wakeupGate or mint a local dispatchId / flip notifyParentOnComplete.
+        final remoteRead = await server.executeRemoteMcpTool(
+          toolName: 'polyglot_read_session',
+          args: const <String, Object?>{'id': 'local-child-1'},
+          callerNodeId: null,
+          callerSessionId: 'remote-parent-1',
+        );
+        expect(remoteRead?.isSuccess, isTrue);
+        expect(delegate.wakeupGate.trackedWatermarkCount, 0);
+
+        final remoteSend = await server.executeRemoteMcpTool(
+          toolName: 'polyglot_send_to_session',
+          args: const <String, Object?>{
+            'sessionId': 'local-child-1',
+            'prompt': 'Follow up',
+            'waitForTurn': true,
+            'notifyParentOnComplete': true,
+          },
+          callerNodeId: null,
+          callerSessionId: 'remote-parent-1',
+        );
+        expect(remoteSend?.isSuccess, isTrue);
+        expect(delegate.wakeupGate.trackedDispatchCount, 0);
+        expect(delegate.sentLocalPrompts.last.dispatchId, isNull);
+        expect(delegate.sentLocalPrompts.last.notifyParentOnComplete, isNull);
+        // Because FakeMcpDelegate did not append a new UserPrompt (currentTurns == baseTurnCount),
+        // completed MUST be false and stale reply MUST be omitted.
+        expect(remoteSend!.body['completed'], isFalse);
+        expect(remoteSend.body['timedOut'], isTrue);
+        expect(remoteSend.body.containsKey('reply'), isFalse);
+
+        // 2. Local mid-turn read while isLocalSessionActive == true observes only
+        // totalTurns - 1 (Turn 1), NOT active Turn 2!
+        delegate.activeLocalSessionIds.add('local-child-1');
+        await server.ensureStarted();
+        final url = Uri.parse(
+          'http://127.0.0.1:${server.port}/mcp/local-parent-1',
+        );
+        final auth = 'Bearer ${server.authTokenForTesting!}';
+        final localReadResp = await _postJson(
+          url,
+          authHeader: auth,
+          payload: const <String, Object?>{
+            'jsonrpc': '2.0',
+            'id': 201,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'polyglot_read_session',
+              'arguments': <String, Object?>{'id': 'local-child-1'},
+            },
+          },
+        );
+        final localRead = _decodeToolResultJson(localReadResp.body);
+        expect(localRead['totalTurns'], 2);
+        // Turn 1 is suppressed, Turn 2 (in-flight) is still deliverable!
+        expect(
+          delegate.wakeupGate
+              .evaluateIncomingChildCompleted(<String, Object?>{
+                'parentSessionId': 'local-parent-1',
+                'childSessionId': 'local-child-1',
+                'sourceNodeId': '',
+                'notifyParentOnComplete': true,
+                'childTurnIndex': 1,
+              })
+              .decision,
+          WakeupGateDecision.suppress,
+        );
+        expect(
+          delegate.wakeupGate
+              .evaluateIncomingChildCompleted(<String, Object?>{
+                'parentSessionId': 'local-parent-1',
+                'childSessionId': 'local-child-1',
+                'sourceNodeId': '',
+                'notifyParentOnComplete': true,
+                'childTurnIndex': 2,
+              })
+              .decision,
+          WakeupGateDecision.deliver,
+        );
+      },
+    );
   });
 }

@@ -75,6 +75,37 @@ final class FakeMcpDelegate implements PdaMcpDelegate {
   setSessionConfigHandler;
   final Map<String, List<Map<String, Object?>>> _plans =
       <String, List<Map<String, Object?>>>{};
+  @override
+  final CrossSessionWakeupGate wakeupGate = CrossSessionWakeupGate();
+
+  final List<
+    ({
+      String action,
+      String parentSessionId,
+      String? dispatchId,
+      bool waitForTurn,
+      bool completed,
+      String? childNodeId,
+      String? childSessionId,
+      int? observedMainlineEpoch,
+      int? observedTurnIndex,
+    })
+  >
+  wakeupControlCalls =
+      <
+        ({
+          String action,
+          String parentSessionId,
+          String? dispatchId,
+          bool waitForTurn,
+          bool completed,
+          String? childNodeId,
+          String? childSessionId,
+          int? observedMainlineEpoch,
+          int? observedTurnIndex,
+        })
+      >[];
+
   final List<
     ({
       String sessionId,
@@ -82,6 +113,7 @@ final class FakeMcpDelegate implements PdaMcpDelegate {
       String? sourceNodeId,
       String? sourceSessionId,
       bool? notifyParentOnComplete,
+      String? dispatchId,
     })
   >
   sentLocalPrompts =
@@ -92,6 +124,7 @@ final class FakeMcpDelegate implements PdaMcpDelegate {
           String? sourceNodeId,
           String? sourceSessionId,
           bool? notifyParentOnComplete,
+          String? dispatchId,
         })
       >[];
   final List<({String nodeId, String sessionId, String prompt})>
@@ -287,12 +320,38 @@ final class FakeMcpDelegate implements PdaMcpDelegate {
   }
 
   @override
+  Future<void> sendLocalWakeupControl({
+    required String action,
+    required String parentSessionId,
+    String? dispatchId,
+    bool waitForTurn = false,
+    bool completed = false,
+    String? childNodeId,
+    String? childSessionId,
+    int? observedMainlineEpoch,
+    int? observedTurnIndex,
+  }) async {
+    wakeupControlCalls.add((
+      action: action,
+      parentSessionId: parentSessionId,
+      dispatchId: dispatchId,
+      waitForTurn: waitForTurn,
+      completed: completed,
+      childNodeId: childNodeId,
+      childSessionId: childSessionId,
+      observedMainlineEpoch: observedMainlineEpoch,
+      observedTurnIndex: observedTurnIndex,
+    ));
+  }
+
+  @override
   Future<void> sendLocalPrompt({
     required String sessionId,
     required String prompt,
     String? sourceNodeId,
     String? sourceSessionId,
     bool? notifyParentOnComplete,
+    String? dispatchId,
   }) async {
     sentLocalPrompts.add((
       sessionId: sessionId,
@@ -300,6 +359,7 @@ final class FakeMcpDelegate implements PdaMcpDelegate {
       sourceNodeId: sourceNodeId,
       sourceSessionId: sourceSessionId,
       notifyParentOnComplete: notifyParentOnComplete,
+      dispatchId: dispatchId,
     ));
   }
 
@@ -316,10 +376,17 @@ final class FakeMcpDelegate implements PdaMcpDelegate {
     ));
   }
 
+  final Set<String> activeLocalSessionIds = <String>{};
+
+  @override
+  bool isLocalSessionActive(String sessionId) =>
+      activeLocalSessionIds.contains(sessionId);
+
   @override
   Future<String?> waitForLocalTurnCompletion({
     required String sessionId,
     required Duration timeout,
+    int baseTurnCount = 0,
   }) async => 'Completed local turn';
 
   @override
