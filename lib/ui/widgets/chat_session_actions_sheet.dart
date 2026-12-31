@@ -36,6 +36,7 @@ String formatTranscriptAsMarkdown({
   }
 
   for (final entry in entries) {
+    if (entry.turnMeta?.isHost == true) continue;
     switch (entry.type) {
       case 'user_prompt':
       case 'user':
@@ -215,6 +216,45 @@ Future<void> showChatSessionActionsSheet(
                       sessionId: sessionId,
                       sessionTitle: title,
                     ),
+                  );
+                },
+              ),
+              const SizedBox(height: 8),
+              _ActionRow(
+                tileKey: const ValueKey<String>('chat-action-distill-ai'),
+                icon: Icons.auto_awesome_outlined,
+                label: 'Distill knowledge with AI',
+                color: c.accentPrimary,
+                enabled: true,
+                onTap: () {
+                  Navigator.of(sheetCtx).pop();
+                  unawaited(
+                    controller
+                        .dispatchHostDistillationTurn(
+                          nodeId: nodeId,
+                          sessionId: sessionId,
+                          sessionTitle: title,
+                        )
+                        .then((_) {
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text(
+                                'Queued AI knowledge distillation on this session.',
+                              ),
+                            ),
+                          );
+                        })
+                        .catchError((Object err) {
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                'Knowledge distillation failed: $err',
+                              ),
+                            ),
+                          );
+                        }),
                   );
                 },
               ),

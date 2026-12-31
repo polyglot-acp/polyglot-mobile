@@ -132,6 +132,13 @@ final class IncrementalTimelineBuildResult {
                   entryIds: <String>[notice.childSessionId],
                   showSpeakerHeader: false,
                 ),
+              ChatHostTurnPillTimelineItem(:final entries) =>
+                ChatTimelineItemSummary(
+                  kind: 'host_turn_pill',
+                  stableId: item.stableId,
+                  entryIds: entries.map((e) => e.id).toList(growable: false),
+                  showSpeakerHeader: false,
+                ),
             },
           )
           .toList(growable: false);
@@ -261,6 +268,9 @@ final class IncrementalTimelineBuilder {
     required Set<String> pendingApprovalNames,
   }) {
     if (_isEntryActiveOrStreaming(entry)) return false;
+    if (entry.turnMeta?.effectivePresentation == TurnPresentation.pill) {
+      return false;
+    }
     if (isRoomMode && entry.type == 'tool_call') return false;
     if (!isRoomMode &&
         isGroupableChatIntermediateEntry(
@@ -609,8 +619,34 @@ final class IncrementalTimelineBuilder {
     final anchoredKeys = Set<String>.of(initialAnchoredKeys);
     final pendingGroup = <ChatTranscriptRow>[];
     final pendingRoomActions = <HubRemoteTranscriptEntry>[];
+    String? pendingHostTurnId;
+    HostTurnMeta? pendingHostTurnMeta;
+    final pendingHostPillEntries = <HubRemoteTranscriptEntry>[];
     var completionCursor = initialCompletionCursor;
     var inAssistantTurn = initialInAssistantTurn;
+
+    void flushHostPill() {
+      if (pendingHostPillEntries.isEmpty ||
+          pendingHostTurnId == null ||
+          pendingHostTurnMeta == null) {
+        pendingHostPillEntries.clear();
+        pendingHostTurnId = null;
+        pendingHostTurnMeta = null;
+        return;
+      }
+      items.add(
+        ChatHostTurnPillTimelineItem(
+          hostTurnId: pendingHostTurnId!,
+          turnMeta: pendingHostTurnMeta!,
+          entries: List<HubRemoteTranscriptEntry>.unmodifiable(
+            pendingHostPillEntries,
+          ),
+        ),
+      );
+      pendingHostPillEntries.clear();
+      pendingHostTurnId = null;
+      pendingHostTurnMeta = null;
+    }
 
     void flushRoomActions() {
       if (pendingRoomActions.isEmpty) return;
@@ -652,6 +688,7 @@ final class IncrementalTimelineBuilder {
           !sortedCompletions[completionCursor].completedAt.isAfter(
             utcEntryTime,
           )) {
+        flushHostPill();
         flushRoomActions();
         flushGroup();
         items.add(
@@ -677,6 +714,34 @@ final class IncrementalTimelineBuilder {
         activeIndices.add(idx);
       }
       rawMainline.add(entry);
+      final turnMeta = entry.turnMeta;
+      final presentation =
+          turnMeta?.effectivePresentation ?? TurnPresentation.bubble;
+      if (presentation == TurnPresentation.hidden) {
+        continue;
+      }
+      if (turnMeta != null && presentation == TurnPresentation.pill) {
+        mainline.add(entry);
+        flushRoomActions();
+        flushGroup();
+        inAssistantTurn = false;
+        final rawHostTurnId = turnMeta.hostTurnId?.trim();
+        final groupId = (rawHostTurnId != null && rawHostTurnId.isNotEmpty)
+            ? rawHostTurnId
+            : entry.id;
+        if (pendingHostTurnId != null && pendingHostTurnId != groupId) {
+          flushHostPill();
+        }
+        pendingHostTurnId = groupId;
+        if (pendingHostTurnMeta == null ||
+            (pendingHostTurnMeta!.pillMeta == null &&
+                turnMeta.pillMeta != null)) {
+          pendingHostTurnMeta = turnMeta;
+        }
+        pendingHostPillEntries.add(entry);
+        continue;
+      }
+      flushHostPill();
       if (!showChainOfThought && isChatThoughtEntry(entry)) {
         continue;
       }
@@ -735,6 +800,7 @@ final class IncrementalTimelineBuilder {
       }
 
       if (trackCutpoint &&
+          pendingHostPillEntries.isEmpty &&
           pendingGroup.isEmpty &&
           pendingRoomActions.isEmpty &&
           _isSafeFlushBoundaryEntry(
@@ -755,6 +821,7 @@ final class IncrementalTimelineBuilder {
       }
     }
 
+    flushHostPill();
     flushRoomActions();
     flushGroup();
     for (final entry in groupedBranches.entries) {

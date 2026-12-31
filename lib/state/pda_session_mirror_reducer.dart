@@ -902,6 +902,7 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
       case HubDeltaOpKind.mainlineReset:
       case HubDeltaOpKind.mainlineUndoReset:
       case HubDeltaOpKind.branchHandlesReplace:
+      case HubDeltaOpKind.subagentsReplace:
       case HubDeltaOpKind.entryAppend:
       case HubDeltaOpKind.entryUpdate:
       case HubDeltaOpKind.thoughtPatch:

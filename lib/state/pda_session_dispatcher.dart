@@ -204,6 +204,7 @@ final class PdaSessionDispatcher {
     String? sourceNodeId,
     String? sourceSessionId,
     bool? notifyParentOnComplete,
+    HostTurnMeta? turnMeta,
   }) async {
     final trimmed = rawInput.trim();
     if (trimmed.isEmpty && attachments.isEmpty) return;
@@ -274,6 +275,7 @@ final class PdaSessionDispatcher {
         sourceNodeId: sourceNodeId,
         sourceSessionId: sourceSessionId,
         notifyParentOnComplete: notifyParentOnComplete,
+        turnMeta: turnMeta,
       );
       _syncKeepAliveWorkload();
       return;
@@ -297,6 +299,41 @@ final class PdaSessionDispatcher {
       attachments: attachments,
       senderDeviceName: _getDeviceName(),
       forceInterrupt: forceInterrupt,
+      turnMeta: turnMeta,
+    );
+  }
+
+  /// Dispatches an in-place ADR 0019 host maintenance turn onto the active
+  /// session to distill durable knowledge cards via `polyglot_kb_crystallize`
+  /// without spawning an upstream ghost session or bumping `updatedAt`.
+  Future<void> dispatchHostDistillationTurn({
+    required String nodeId,
+    required String sessionId,
+    String? sessionTitle,
+  }) {
+    final hostTurnId = 'ht_distill_${DateTime.now().microsecondsSinceEpoch}';
+    final titleHint = (sessionTitle != null && sessionTitle.trim().isNotEmpty)
+        ? ' ("${sessionTitle.trim()}")'
+        : '';
+    final prompt =
+        'Host maintenance — knowledge distillation for this session$titleHint.\n'
+        'Review our conversation so far and extract any durable, reusable insights, '
+        'decisions, root causes, or key facts into Polyglot Knowledge Base using '
+        '`polyglot_kb_crystallize` (skip ephemeral chatter; if nothing durable '
+        'is worth saving, reply briefly with "No durable cards to save."). '
+        'Keep your reply to 1-2 short sentences summarizing what was saved.';
+    final turnMeta = HostTurnMeta.hostPill(
+      label: 'Distilled knowledge',
+      icon: 'sparkle',
+      hostTurnId: hostTurnId,
+      touchActivityTimestamp: false,
+    );
+    return sendMessage(
+      nodeId: nodeId,
+      sessionId: sessionId,
+      rawInput: prompt,
+      dispatchMode: 'normal',
+      turnMeta: turnMeta,
     );
   }
 

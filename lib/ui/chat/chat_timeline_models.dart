@@ -63,6 +63,20 @@ final class ChatChildCompletionTimelineItem extends ChatTimelineItem {
   final PdaChildCompletionNotice notice;
 }
 
+/// Collapsed ADR 0019 host maintenance turn capsule grouping all consecutive
+/// `turnMeta.presentation == 'pill'` entries sharing a `hostTurnId`.
+final class ChatHostTurnPillTimelineItem extends ChatTimelineItem {
+  const ChatHostTurnPillTimelineItem({
+    required this.hostTurnId,
+    required this.turnMeta,
+    required this.entries,
+  });
+
+  final String hostTurnId;
+  final HostTurnMeta turnMeta;
+  final List<HubRemoteTranscriptEntry> entries;
+}
+
 /// Stable item key helpers for `findChildIndexCallback` and anti-drift viewport
 /// anchoring.
 extension ChatTimelineItemIdentity on ChatTimelineItem {
@@ -75,6 +89,7 @@ extension ChatTimelineItemIdentity on ChatTimelineItem {
       'branch:${isOrphan ? 'orphan:' : ''}$anchorEntryId',
     ChatChildCompletionTimelineItem(:final notice) =>
       'completion:${notice.childSessionId}:${notice.completedAt.microsecondsSinceEpoch}',
+    ChatHostTurnPillTimelineItem(:final hostTurnId) => 'host:$hostTurnId',
   };
 }
 

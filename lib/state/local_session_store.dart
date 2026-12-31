@@ -649,6 +649,10 @@ final class LocalSessionStore {
     (_entryIndexBySession[sessionId] ??= <String, int>{})[entryId] = idx;
   }
 
+  static bool _entryTouchesActivityTimestamp(Map<String, Object?> entry) =>
+      HostTurnMeta.tryFromJson(entry['turnMeta'])?.shouldTouchActivityTimestamp ??
+      true;
+
   static const Set<String> _streamableTextTypes = <String>{
     'assistant',
     'assistant_message',
@@ -713,7 +717,9 @@ final class LocalSessionStore {
                 cur['output'] = '${cur['output'] is String ? cur['output']! as String : ''}$delta';
               }
               changed = true;
-              bumpUpdatedAt = true;
+              if (_entryTouchesActivityTimestamp(cur)) {
+                bumpUpdatedAt = true;
+              }
             }
           }
         }
@@ -742,7 +748,9 @@ final class LocalSessionStore {
               _indexEntry(sessionId, entryId, rec.entries.length - 1);
             }
             changed = true;
-            bumpUpdatedAt = true;
+            if (_entryTouchesActivityTimestamp(entry)) {
+              bumpUpdatedAt = true;
+            }
             final isMain = normalizeBranchId(entry['branchId'] as String?) == null;
             final isLand = (entry['summaryOfBranchId'] as String?)?.trim().isNotEmpty ?? false;
             if (isLand || (isMain && (entry['type'] == 'user_prompt' ||
@@ -766,7 +774,9 @@ final class LocalSessionStore {
               cur['isStreaming'] = op['isStreaming'];
             }
             changed = true;
-            bumpUpdatedAt = true;
+            if (_entryTouchesActivityTimestamp(cur)) {
+              bumpUpdatedAt = true;
+            }
           }
         case HubDeltaOpKind.entryFinalize:
           final entryId = op['entryId'] as String?;
@@ -804,7 +814,9 @@ final class LocalSessionStore {
               nowIso: nowIso,
             );
             changed = true;
-            bumpUpdatedAt = true;
+            if (_entryTouchesActivityTimestamp(cur)) {
+              bumpUpdatedAt = true;
+            }
             if (normalizeBranchId(cur['branchId'] as String?) == null &&
                 !isThoughtTranscriptEntryType(type)) {
               flushImmediately = true;
@@ -822,7 +834,9 @@ final class LocalSessionStore {
               cur['durationMs'] = (op['durationMs']! as num).toInt();
             }
             changed = true;
-            bumpUpdatedAt = true;
+            if (_entryTouchesActivityTimestamp(cur)) {
+              bumpUpdatedAt = true;
+            }
           }
         case HubDeltaOpKind.toolCallPatch:
           final entryId = op['entryId'] as String?;
@@ -836,7 +850,9 @@ final class LocalSessionStore {
             final cur = rec.entries[idx];
             applyRawToolCallPatchInPlace(cur, op);
             changed = true;
-            bumpUpdatedAt = true;
+            if (_entryTouchesActivityTimestamp(cur)) {
+              bumpUpdatedAt = true;
+            }
             if (normalizeBranchId(cur['branchId'] as String?) == null &&
                 (op['status'] == 'completed' || op['status'] == 'failed')) {
               flushImmediately = true;
@@ -876,7 +892,9 @@ final class LocalSessionStore {
               }
             }
             changed = true;
-            bumpUpdatedAt = true;
+            if (_entryTouchesActivityTimestamp(entry)) {
+              bumpUpdatedAt = true;
+            }
             if (normalizeBranchId(entry['branchId'] as String?) == null ||
                 ((entry['summaryOfBranchId'] as String?)?.trim().isNotEmpty ?? false)) {
               flushImmediately = true;
@@ -1002,7 +1020,8 @@ final class LocalSessionStore {
             HubDeltaOpKind.goalUpdate ||
             HubDeltaOpKind.mainlineReset ||
             HubDeltaOpKind.mainlineUndoReset ||
-            HubDeltaOpKind.branchHandlesReplace:
+            HubDeltaOpKind.branchHandlesReplace ||
+            HubDeltaOpKind.subagentsReplace:
           break;
       }
     }

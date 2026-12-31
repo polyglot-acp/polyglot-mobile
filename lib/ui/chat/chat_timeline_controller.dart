@@ -733,6 +733,9 @@ final class ChatTimelineController {
         ChatBranchStripTimelineItem(:final anchorEntryId) =>
           anchorEntryId == entryId,
         ChatChildCompletionTimelineItem() => false,
+        ChatHostTurnPillTimelineItem(:final entries) => entries.any(
+          (e) => e.id == entryId,
+        ),
       };
 
   /// Returns the cached timeline viewport when [frame.snapshotKey] matches, or

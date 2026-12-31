@@ -345,6 +345,7 @@ abstract final class PdaCatalogProjection {
           branchId: entry.branchId,
           detached: entry.detached,
           detachedAtEpoch: entry.detachedAtEpoch,
+          turnMeta: entry.turnMeta,
         );
 
       case AssistantMessageCatalogEntry():
@@ -388,6 +389,7 @@ abstract final class PdaCatalogProjection {
           landedTrace: List<HubRemoteTranscriptEntry>.unmodifiable(
             traceEntries,
           ),
+          turnMeta: entry.turnMeta,
         );
 
       case ThoughtCatalogEntry():
@@ -408,6 +410,7 @@ abstract final class PdaCatalogProjection {
           branchId: entry.branchId,
           detached: entry.detached,
           detachedAtEpoch: entry.detachedAtEpoch,
+          turnMeta: entry.turnMeta,
         );
 
       case ToolCallCatalogEntry():
@@ -436,6 +439,7 @@ abstract final class PdaCatalogProjection {
           branchId: entry.branchId,
           detached: entry.detached,
           detachedAtEpoch: entry.detachedAtEpoch,
+          turnMeta: entry.turnMeta,
         );
 
       case LocalShellCatalogEntry():
@@ -665,6 +669,7 @@ abstract final class PdaCatalogProjection {
     mergeGroupId: base.mergeGroupId,
     landedBy: base.landedBy,
     landedTrace: landedTrace ?? base.landedTrace,
+    turnMeta: base.turnMeta,
   );
 
   static ({String text, bool isIncomplete}) _ingestProseSlice({

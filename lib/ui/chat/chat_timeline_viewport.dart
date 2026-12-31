@@ -11,6 +11,7 @@ import '../../state/pda_session_mirror.dart';
 import '../chat_timeline_stability.dart';
 import '../sky_islands/sky_island_tokens.dart';
 import '../widgets/child_completion_portal_chip.dart';
+import '../widgets/host_turn_pill_card.dart';
 import '../widgets/inline_anchor_branch_strip.dart';
 import '../widgets/remote_media_image.dart';
 import '../widgets/room_action_whitelist.dart';
@@ -365,7 +366,51 @@ final class ChatTimelineViewport extends StatelessWidget {
       currentNodeId: frame.nodeId,
       currentSessionId: frame.sessionId,
     ),
+    ChatHostTurnPillTimelineItem(
+      :final hostTurnId,
+      :final turnMeta,
+      :final entries,
+    ) =>
+      _buildHostTurnPillItem(
+        hostTurnId: hostTurnId,
+        turnMeta: turnMeta,
+        entries: entries,
+      ),
   };
+
+  Widget _buildHostTurnPillItem({
+    required String hostTurnId,
+    required HostTurnMeta turnMeta,
+    required List<HubRemoteTranscriptEntry> entries,
+  }) {
+    final expansion = timelineController.expansionController;
+    final groupKey = 'host:$hostTurnId';
+    return ListenableBuilder(
+      listenable: expansion.listenableForGroup(groupKey),
+      builder: (context, _) {
+        return HostTurnPillCard(
+          hostTurnId: hostTurnId,
+          turnMeta: turnMeta,
+          entries: entries,
+          isExpanded: expansion.isGroupExpanded(
+            groupKey,
+            const <HubRemoteTranscriptEntry>[],
+          ),
+          onExpandedChanged: (expanded) =>
+              expansion.setGroupExpanded(groupKey, expanded),
+          buildEntryCard: (entry) => buildEntryCard(
+            entry: entry,
+            showSpeakerHeader: false,
+            attachments: controller.entryAttachments(
+              frame.nodeId,
+              frame.sessionId,
+              entry.id,
+            ),
+          ),
+        );
+      },
+    );
+  }
 
   Widget _buildEntryItem(ChatTranscriptRow row) {
     if (isChildCompletionTranscriptEntryType(row.entry.type)) {
