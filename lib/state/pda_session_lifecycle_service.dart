@@ -96,7 +96,34 @@ final class PdaSessionLifecycleService {
       excludeKey: PdaSessionMirrorStore.mirrorKey(nodeId, sessionId),
     );
     if (_isLocalNode(nodeId)) {
-      _getLocalAcpd()?.subscribeSession(
+      final localAcpd = _getLocalAcpd();
+      if (localAcpd != null &&
+          !localAcpd.isSessionHydrated(sessionId) &&
+          localAcpd.sessionStore.hasSession(sessionId)) {
+        final rec = localAcpd.sessionStore.loadRecord(sessionId);
+        if (rec != null) {
+          HubRemoteSession? header;
+          final localSessions = localAcpd.localNode?.sessions;
+          if (localSessions != null) {
+            for (final s in localSessions) {
+              if (s.id == sessionId) {
+                header = s;
+                break;
+              }
+            }
+          }
+          header ??= localAcpd.sessionStore
+              .indexEntryFor(sessionId)
+              ?.toHubRemoteSession(nodeId: nodeId);
+          _mirrors.applyColdLocalRecord(
+            nodeId: nodeId,
+            record: rec,
+            header: header,
+          );
+          return;
+        }
+      }
+      localAcpd?.subscribeSession(
         sessionId,
         fromSeq: forceFullSnapshot ? null : fromSeq,
       );
@@ -154,9 +181,12 @@ final class PdaSessionLifecycleService {
       excludeKey: excludeKey,
     );
     final transport = _getTransport();
+    final localAcpd = _getLocalAcpd();
     for (final item in evicted) {
       _remoteDetailManager.clearSession(item.key);
-      if (!_isLocalNode(item.nodeId) && transport.isConnected) {
+      if (_isLocalNode(item.nodeId)) {
+        localAcpd?.evictColdIdleSession(item.sessionId);
+      } else if (transport.isConnected) {
         transport.unsubscribeRemoteSession(item.nodeId, item.sessionId);
       }
     }

@@ -13,12 +13,15 @@ final class FakeMcpDelegate implements PdaMcpDelegate {
     List<HubNodeInfo>? allNodes,
     this.localNode,
     Map<String, LocalSessionRecord>? localSessionRecords,
+    Map<String, LocalSessionIndexEntry>? localSessionIndexEntries,
     Map<String, RemoteSessionMirror>? mirrors,
     this.isHubConnected = true,
     LocalNodeIdentity? localNodeIdentity,
   }) : allNodes = allNodes ?? const <HubNodeInfo>[],
        localSessionRecords =
            localSessionRecords ?? <String, LocalSessionRecord>{},
+       localSessionIndexEntries =
+           localSessionIndexEntries ?? <String, LocalSessionIndexEntry>{},
        _mirrors = mirrors ?? <String, RemoteSessionMirror>{},
        localNodeIdentity =
            localNodeIdentity ??
@@ -59,6 +62,17 @@ final class FakeMcpDelegate implements PdaMcpDelegate {
 
   @override
   Map<String, LocalSessionRecord> localSessionRecords;
+
+  @override
+  Map<String, LocalSessionIndexEntry> localSessionIndexEntries;
+
+  @override
+  LocalSessionRecord? loadLocalSessionRecord(String sessionId) =>
+      localSessionRecords[sessionId];
+
+  @override
+  LocalSessionRecord? readLocalSessionRecordTransient(String sessionId) =>
+      localSessionRecords[sessionId];
 
   final Map<String, RemoteSessionMirror> _mirrors;
   final Map<String, List<HubRemoteConfigOption>> sessionConfigOptions =

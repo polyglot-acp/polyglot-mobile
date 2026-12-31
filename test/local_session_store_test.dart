@@ -1092,7 +1092,7 @@ void main() {
 
   group('LocalAcpdService cold-resume hydration', () {
     test(
-      'init replays persisted local sessions via session.hydrate and restores localNode list',
+      'init indexes persisted local sessions lazily without eager session.hydrate and hydrates on demand',
       () async {
         final tmp = Directory.systemTemp.createTempSync('polyglot_hydrate_');
         addTearDown(() {
@@ -1161,13 +1161,24 @@ void main() {
 
         await svc.init();
 
+        // Cold boot populates localNode.sessions from the lightweight index
+        // with ZERO eager `session.hydrate` RPCs.
         expect(
           sent.any((e) => e.type == LocalHubMessageType.sessionHydrate),
-          isTrue,
+          isFalse,
         );
+        expect(svc.isSessionHydrated('sess-restored-1'), isFalse);
         expect(svc.localNode?.sessions, hasLength(1));
         expect(svc.localNode?.sessions.single.id, 'sess-restored-1');
         expect(svc.localNode?.sessions.single.title, 'Previous Mobile Chat');
+
+        // Lazy hydration replays `session.hydrate` on demand once.
+        await svc.ensureSessionHydrated('sess-restored-1');
+        expect(
+          sent.where((e) => e.type == LocalHubMessageType.sessionHydrate),
+          hasLength(1),
+        );
+        expect(svc.isSessionHydrated('sess-restored-1'), isTrue);
 
         svc.dispose();
         await events.close();

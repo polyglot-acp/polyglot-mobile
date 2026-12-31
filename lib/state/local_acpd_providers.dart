@@ -286,6 +286,9 @@ extension LocalAcpdProviders on LocalAcpdService {
 
     if (isAvailable) {
       try {
+        if (needsSessionHydration(sessionId)) {
+          await ensureSessionHydrated(sessionId);
+        }
         await _sendCorrelated(
           HubEnvelope(
             type: LocalHubMessageType.sessionEntryAppend,

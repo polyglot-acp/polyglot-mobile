@@ -116,6 +116,9 @@ final class LocalAcpdService {
   final Future<String> Function() _nativeLibDirProvider;
   final Duration idleDisconnectTimeout;
   final Map<String, Timer> _idleDisconnectTimers = <String, Timer>{};
+  final Set<String> _hydratedSessionIds = <String>{};
+  final Map<String, Future<void>> _hydrationInFlight =
+      <String, Future<void>>{};
   final Set<String> _warmSessionIds = <String>{};
   final Set<String> _busySessionIds = <String>{};
   final Set<String> _compactingSessionIds = <String>{};
@@ -248,9 +251,15 @@ final class LocalAcpdService {
     }
   }
 
-  /// Pushes updated per-model `CompactionPolicy` payloads to live local
-  /// sessions. When [agentId] (and optionally [modelId]) are specified, only
-  /// sessions currently using that provider/model are updated.
+  /// Returns `true` when [sessionId] is currently hydrated inside the embedded
+  /// `acpd-core` engine (either created in this process or lazily hydrated).
+  bool isSessionHydrated(String sessionId) =>
+      _hydratedSessionIds.contains(sessionId.trim());
+
+  /// Pushes updated per-model `CompactionPolicy` payloads to live hydrated
+  /// local sessions. Cold un-hydrated sessions receive their resolved policy
+  /// lazily upon hydration. When [agentId] (and optionally [modelId]) are
+  /// specified, only sessions currently using that provider/model are updated.
   void syncCompactionPolicies({String? agentId, String? modelId}) {
     if (!isAvailable || _disposed) return;
     final filterAgent = agentId?.trim();
@@ -259,9 +268,14 @@ final class LocalAcpdService {
     for (final s in sessions) {
       final sid = s.id.trim();
       if (sid.isEmpty) continue;
+      if (_sessionStore.hasSession(sid) && !_hydratedSessionIds.contains(sid)) {
+        continue;
+      }
       final sessionAgentId = s.agentId.trim().isNotEmpty
           ? s.agentId.trim()
-          : (_sessionStore.records[sid]?.agentId.trim() ?? '');
+          : (_sessionStore.indexEntryFor(sid)?.agentId.trim() ??
+                _sessionStore.getLoadedRecord(sid)?.agentId.trim() ??
+                '');
       if (sessionAgentId.isEmpty) continue;
       if (filterAgent != null &&
           filterAgent.isNotEmpty &&
@@ -321,7 +335,7 @@ final class LocalAcpdService {
   String? _activeModelIdForSession(String sessionId) {
     final direct = _sessionActiveModelIds[sessionId]?.trim();
     if (direct != null && direct.isNotEmpty) return direct;
-    final rec = _sessionStore.records[sessionId];
+    final rec = _sessionStore.getLoadedRecord(sessionId);
     if (rec != null) {
       final fromRec = _extractModelIdFromRawConfigOptions(rec.configOptions);
       if (fromRec != null && fromRec.isNotEmpty) {
@@ -329,11 +343,22 @@ final class LocalAcpdService {
         return fromRec;
       }
     }
+    final indexedModel = _sessionStore
+        .indexEntryFor(sessionId)
+        ?.currentModelId
+        ?.trim();
+    if (indexedModel != null && indexedModel.isNotEmpty) {
+      _sessionActiveModelIds[sessionId] = indexedModel;
+      return indexedModel;
+    }
     return null;
   }
 
   String _agentIdForSession(String sessionId) {
-    final recAgent = _sessionStore.records[sessionId]?.agentId.trim() ?? '';
+    final idxAgent = _sessionStore.indexEntryFor(sessionId)?.agentId.trim();
+    if (idxAgent != null && idxAgent.isNotEmpty) return idxAgent;
+    final recAgent =
+        _sessionStore.getLoadedRecord(sessionId)?.agentId.trim() ?? '';
     if (recAgent.isNotEmpty) return recAgent;
     final sessions = _localNode?.sessions ?? const <HubRemoteSession>[];
     for (final s in sessions) {
@@ -358,7 +383,7 @@ final class LocalAcpdService {
     }
     if (sessionId.isEmpty) return;
 
-    final rec = _sessionStore.records[sessionId];
+    final rec = _sessionStore.getLoadedRecord(sessionId);
     if (rec == null) return;
     final discoveredModel = _extractModelIdFromRawConfigOptions(
       rec.configOptions,
@@ -958,6 +983,8 @@ final class LocalAcpdService {
       timer.cancel();
     }
     _idleDisconnectTimers.clear();
+    _hydratedSessionIds.clear();
+    _hydrationInFlight.clear();
     _warmSessionIds.clear();
     _busySessionIds.clear();
     _compactingSessionIds.clear();

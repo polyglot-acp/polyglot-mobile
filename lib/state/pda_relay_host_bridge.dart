@@ -559,7 +559,7 @@ final class PdaRelayHostBridge {
           payload: env.payload,
           identity: localIdentity,
           ownsLocalParentSession: (sid) =>
-              localAcpd.sessionStore.records.containsKey(sid),
+              localAcpd.sessionStore.hasSession(sid),
         );
         if (prepared == null) return false;
         final eval = wakeupGate.evaluateIncomingChildCompleted(prepared);

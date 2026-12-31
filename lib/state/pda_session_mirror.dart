@@ -1,8 +1,10 @@
 import 'dart:collection';
+import 'dart:math' as math;
 
 import 'package:polyglot_core/polyglot_core.dart';
 
 import 'branch_entry_index.dart';
+import 'local_session_record.dart';
 import 'pda_attachments.dart';
 import 'pda_branches.dart';
 import 'pda_diagnostics_log.dart';
@@ -32,6 +34,14 @@ const int kDefaultMaxInactiveMirrors = 3;
 /// entries per chat) while keeping several normal-sized chats warm.
 const int kDefaultMaxInactiveMirrorEntries = 2000;
 
+/// Maximum number of transcript entries materialized in the initial tail
+/// window when opening a local on-device session (Track B2 local pagination).
+const int kLocalInitialSnapshotPageSize = 80;
+
+/// Default page size when prepending older local session transcript entries
+/// via `loadOlderEntries`.
+const int kLocalOlderEntriesPageSize = 60;
+
 /// Pure-Dart remote session mirror store for Polyglot PDA (ADR 0011).
 ///
 /// Tracks per-session snapshots, ordered `session.delta` updates guarded by
@@ -54,6 +64,7 @@ final class PdaSessionMirrorStore {
     this.resyncStallTimeout = const Duration(seconds: 3),
     this.maxInactiveMirrors = kDefaultMaxInactiveMirrors,
     this.maxInactiveMirrorEntries = kDefaultMaxInactiveMirrorEntries,
+    this.localInitialSnapshotPageSize = kLocalInitialSnapshotPageSize,
   }) : _clock = clock ?? DateTime.now {
     _coalescer = StreamingDeltaCoalescer(
       window: streamingCoalesceWindow,
@@ -112,6 +123,9 @@ final class PdaSessionMirrorStore {
   /// Maximum total transcript entries retained across all inactive, idle
   /// mirrors before LRU eviction reclaims the oldest mirrors.
   final int maxInactiveMirrorEntries;
+
+  /// Initial tail window size materialized when opening a local session.
+  final int localInitialSnapshotPageSize;
 
   final Map<String, RemoteSessionMirror> _mirrors =
       <String, RemoteSessionMirror>{};
@@ -1271,4 +1285,37 @@ final class PdaSessionMirrorStore {
     String sessionId,
     SessionEntriesPageResult page,
   ) => _applyPrependOlderPage(nodeId, sessionId, page);
+
+  /// Materializes a paginated initial tail window for a cold (un-hydrated)
+  /// local session directly from [LocalSessionRecord] without hydrating
+  /// `libacpd_ffi.so`.
+  void applyColdLocalRecord({
+    required String nodeId,
+    required LocalSessionRecord record,
+    HubRemoteSession? header,
+  }) => _applyColdLocalRecord(
+    nodeId: nodeId,
+    record: record,
+    header: header,
+  );
+
+  /// Prepends an older page of raw local session transcript entries loaded
+  /// from [LocalSessionStore] in chronological order with ID deduplication.
+  void prependLocalOlderEntries({
+    required String nodeId,
+    required String sessionId,
+    required List<Map<String, Object?>> rawEntries,
+    required CatalogPageCursor? nextBeforeCursor,
+    required bool hasMoreBefore,
+    required int totalEntryCount,
+    bool settleColdEntries = false,
+  }) => _applyPrependLocalOlderEntries(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    rawEntries: rawEntries,
+    nextBeforeCursor: nextBeforeCursor,
+    hasMoreBefore: hasMoreBefore,
+    totalEntryCount: totalEntryCount,
+    settleColdEntries: settleColdEntries,
+  );
 }

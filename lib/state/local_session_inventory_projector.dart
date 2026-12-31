@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:polyglot_core/polyglot_core.dart';
 
+import 'local_session_index.dart';
 import 'local_session_record.dart';
 
 /// Returns `true` when [session] should be counted in a node's
@@ -24,40 +25,63 @@ HubRemoteSession withAuthoritativeUpdatedAt(
 ) => _rebuildSession(session, updatedAt: updatedAt);
 
 /// Reconciles an incoming engine session header against persisted store-owned
-/// fields (`updatedAt`, `pinned`, and `customTitle` override).
+/// fields (`updatedAt`, `pinned`, and `customTitle` override), falling back to
+/// lightweight [indexEntry] metadata when the full record is cold on disk.
 HubRemoteSession reconcileLocalSessionHeader(
   HubRemoteSession session,
-  LocalSessionRecord? record,
-) {
-  if (record == null) return session;
-  return _rebuildSession(
-    session,
-    title: record.authoritativeCustomTitle ?? session.title,
-    pinned: record.pinned,
-    updatedAt: record.hasAuthoritativeTimestamp
-        ? record.sortTimestamp()
-        : session.updatedAt,
-  );
+  LocalSessionRecord? record, {
+  LocalSessionIndexEntry? indexEntry,
+}) {
+  if (record != null) {
+    return _rebuildSession(
+      session,
+      title: record.authoritativeCustomTitle ?? session.title,
+      pinned: record.pinned,
+      updatedAt: record.hasAuthoritativeTimestamp
+          ? record.sortTimestamp()
+          : session.updatedAt,
+    );
+  }
+  if (indexEntry != null) {
+    return _rebuildSession(
+      session,
+      title: indexEntry.authoritativeCustomTitle ?? session.title,
+      pinned: indexEntry.pinned,
+      updatedAt: indexEntry.hasAuthoritativeTimestamp
+          ? indexEntry.sortTimestamp()
+          : session.updatedAt,
+    );
+  }
+  return session;
 }
 
 /// Reconciles an incoming `node.inventory` snapshot against persisted
-/// [LocalSessionRecord] ownership (`updatedAt`, `pinned`, `customTitle`),
-/// preserves previously advertised metadata and `agents` when omitted by
-/// incremental `acpd-core` broadcasts (`hasAgentsField == false`), and
-/// recomputes `runningSessionCount` and `pendingApprovalCount`.
+/// [LocalSessionRecord] and lightweight [LocalSessionIndexEntry] ownership
+/// (`updatedAt`, `pinned`, `customTitle`), preserves cold un-hydrated sessions
+/// present in [indexEntries], preserves previously advertised metadata and
+/// `agents` when omitted by incremental `acpd-core` broadcasts
+/// (`hasAgentsField == false`), and recomputes `runningSessionCount` and
+/// `pendingApprovalCount`.
 ///
 /// Sessions are returned sorted newest-first with a deterministic ID
 /// tie-breaker.
 HubNodeInfo reconcileLocalNodeInventory(
   HubNodeInfo incoming,
   Map<String, LocalSessionRecord> records, {
+  Map<String, LocalSessionIndexEntry> indexEntries =
+      const <String, LocalSessionIndexEntry>{},
   HubNodeInfo? previous,
   required bool hasAgentsField,
   Map<String, Map<String, String>> pendingApprovalsBySession =
       const <String, Map<String, String>>{},
 }) {
-  final reconciled = incoming.sessions.map((raw) {
-    final base = reconcileLocalSessionHeader(raw, records[raw.id]);
+  final resolvedNodeId = incoming.nodeId.isNotEmpty
+      ? incoming.nodeId
+      : (previous?.nodeId ?? '');
+  final seenIds = <String>{};
+  final reconciled = <HubRemoteSession>[];
+
+  HubRemoteSession mergeApprovals(HubRemoteSession base) {
     final tracked = pendingApprovalsBySession[base.id];
     if (tracked == null || tracked.isEmpty) return base;
     final hasPerm =
@@ -74,7 +98,27 @@ HubNodeInfo reconcileLocalNodeInventory(
       hasPendingPermission: hasPerm,
       hasPendingQuestion: hasQuest,
     );
-  }).toList();
+  }
+
+  for (final raw in incoming.sessions) {
+    seenIds.add(raw.id);
+    final base = reconcileLocalSessionHeader(
+      raw,
+      records[raw.id],
+      indexEntry: indexEntries[raw.id],
+    );
+    reconciled.add(mergeApprovals(base));
+  }
+
+  // Preserve cold un-hydrated persisted sessions that are absent from
+  // `acpd-core`'s in-memory `node.inventory` so they never vanish from Home
+  // or Relay Hub inventories.
+  for (final entry in indexEntries.values) {
+    if (seenIds.contains(entry.sessionId)) continue;
+    final coldHeader = entry.toHubRemoteSession(nodeId: resolvedNodeId);
+    reconciled.add(mergeApprovals(coldHeader));
+  }
+
   DateTime ts(HubRemoteSession s) =>
       s.updatedAt?.toUtc() ?? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
   reconciled.sort((a, b) {
@@ -85,9 +129,7 @@ HubNodeInfo reconcileLocalNodeInventory(
       ? incoming.agents
       : (previous?.agents ?? incoming.agents);
   return HubNodeInfo(
-    nodeId: incoming.nodeId.isNotEmpty
-        ? incoming.nodeId
-        : (previous?.nodeId ?? ''),
+    nodeId: resolvedNodeId,
     deviceId: incoming.deviceId.isNotEmpty
         ? incoming.deviceId
         : (previous?.deviceId ?? ''),
@@ -132,6 +174,7 @@ HubNodeInfo? projectLocalSessionEnvelope({
   required HubEnvelope envelope,
   required Map<String, Map<String, String>> pendingApprovalsBySession,
   LocalSessionRecord? storeRecord,
+  LocalSessionIndexEntry? storeIndexEntry,
   int? storeEntryCount,
   DateTime? storeUpdatedAt,
   required String localNodeId,
@@ -147,12 +190,21 @@ HubNodeInfo? projectLocalSessionEnvelope({
   if (sessionId.isEmpty) return null;
 
   final effectiveStoreEntryCount =
-      storeEntryCount ?? storeRecord?.entries.length;
+      storeEntryCount ??
+      storeRecord?.entries.length ??
+      storeIndexEntry?.entryCount;
   final effectiveStoreUpdatedAt =
       storeUpdatedAt ??
       (storeRecord != null && storeRecord.hasAuthoritativeTimestamp
           ? storeRecord.sortTimestamp()
-          : null);
+          : (storeIndexEntry != null &&
+                    storeIndexEntry.hasAuthoritativeTimestamp
+                ? storeIndexEntry.sortTimestamp()
+                : null));
+  final effectiveCustomTitle =
+      storeRecord?.authoritativeCustomTitle ??
+      storeIndexEntry?.authoritativeCustomTitle;
+  final effectivePinned = storeRecord?.pinned ?? storeIndexEntry?.pinned;
 
   switch (envelope.type) {
     case HubMessageType.sessionSnapshot:
@@ -161,7 +213,8 @@ HubNodeInfo? projectLocalSessionEnvelope({
         envelope: envelope,
         sessionId: sessionId,
         pendingApprovalsBySession: pendingApprovalsBySession,
-        storeRecord: storeRecord,
+        storeCustomTitle: effectiveCustomTitle,
+        storePinned: effectivePinned,
         storeEntryCount: effectiveStoreEntryCount,
         storeUpdatedAt: effectiveStoreUpdatedAt,
         localNodeId: localNodeId,
@@ -172,7 +225,8 @@ HubNodeInfo? projectLocalSessionEnvelope({
         envelope: envelope,
         sessionId: sessionId,
         pendingApprovalsBySession: pendingApprovalsBySession,
-        storeRecord: storeRecord,
+        storeCustomTitle: effectiveCustomTitle,
+        storePinned: effectivePinned,
         storeEntryCount: effectiveStoreEntryCount,
         storeUpdatedAt: effectiveStoreUpdatedAt,
       );
@@ -200,7 +254,8 @@ HubNodeInfo? _projectSnapshot({
   required HubEnvelope envelope,
   required String sessionId,
   required Map<String, Map<String, String>> pendingApprovalsBySession,
-  required LocalSessionRecord? storeRecord,
+  required String? storeCustomTitle,
+  required bool? storePinned,
   required int? storeEntryCount,
   required DateTime? storeUpdatedAt,
   required String localNodeId,
@@ -267,8 +322,8 @@ HubNodeInfo? _projectSnapshot({
               _hasApprovalKind(trackedApprovals, isQuestion: true));
     final inserted = _rebuildSession(
       parsed,
-      title: storeRecord?.authoritativeCustomTitle ?? parsed.title,
-      pinned: storeRecord?.pinned ?? parsed.pinned,
+      title: storeCustomTitle ?? parsed.title,
+      pinned: storePinned ?? parsed.pinned,
       entryCount: computedEntryCount,
       currentModelId: _nonEmpty(parsed.currentModelId) ?? configModel.id,
       currentModelLabel:
@@ -297,9 +352,8 @@ HubNodeInfo? _projectSnapshot({
   final headerModelLabel = _nonEmpty(header?['currentModelLabel'] as String?);
   final headerUpdatedAt = _parseDateTime(header?['updatedAt']);
 
-  final nextTitle =
-      storeRecord?.authoritativeCustomTitle ?? headerTitle ?? existing.title;
-  final nextPinned = storeRecord?.pinned ?? existing.pinned;
+  final nextTitle = storeCustomTitle ?? headerTitle ?? existing.title;
+  final nextPinned = storePinned ?? existing.pinned;
   final nextStatus = headerStatus ?? existing.status;
   final nextModelId = headerModelId ?? configModel.id ?? existing.currentModelId;
   final nextModelLabel =
@@ -383,7 +437,8 @@ HubNodeInfo? _projectDelta({
   required HubEnvelope envelope,
   required String sessionId,
   required Map<String, Map<String, String>> pendingApprovalsBySession,
-  required LocalSessionRecord? storeRecord,
+  required String? storeCustomTitle,
+  required bool? storePinned,
   required int? storeEntryCount,
   required DateTime? storeUpdatedAt,
 }) {
@@ -395,9 +450,9 @@ HubNodeInfo? _projectDelta({
   if (idx < 0) return null;
   final existing = sessions[idx];
 
-  final lockedTitle = storeRecord?.authoritativeCustomTitle;
+  final lockedTitle = storeCustomTitle;
   var nextTitle = lockedTitle ?? existing.title;
-  final nextPinned = storeRecord?.pinned ?? existing.pinned;
+  final nextPinned = storePinned ?? existing.pinned;
   var nextStatus = existing.status;
   var nextModelId = existing.currentModelId;
   var nextModelLabel = existing.currentModelLabel;

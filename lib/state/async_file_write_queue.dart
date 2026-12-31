@@ -37,6 +37,15 @@ final class AsyncFileWriteQueue {
   bool isPendingDelete(String filePath) =>
       _pendingDeletes.contains(_normalize(filePath));
 
+  /// Returns `true` when [filePath] currently has a queued or in-flight write
+  /// or delete operation on this queue.
+  bool hasPendingWorkForPath(String filePath) {
+    final key = _normalize(filePath);
+    return _inFlight.containsKey(key) ||
+        _pendingPayloads.containsKey(key) ||
+        _pendingDeletes.contains(key);
+  }
+
   static String _normalize(String filePath) => filePath.replaceAll('\\', '/');
 
   /// Enqueues an atomic UTF-8 write for [filePath], superseding any queued

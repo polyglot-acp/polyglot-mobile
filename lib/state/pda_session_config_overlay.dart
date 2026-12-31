@@ -1,5 +1,6 @@
 import 'package:polyglot_core/polyglot_core.dart';
 
+import 'local_session_index.dart';
 import 'local_session_record.dart';
 import 'pda_session_mirror.dart';
 
@@ -21,6 +22,7 @@ final class PdaSessionConfigOverlay {
     required this._mirrors,
     required this._isLocalNode,
     required this._localSessionRecordFor,
+    this._localSessionIndexEntryFor,
     required this._nodeById,
     required this._cachedConfigOptionsForAgent,
   });
@@ -28,6 +30,8 @@ final class PdaSessionConfigOverlay {
   final PdaSessionMirrorStore _mirrors;
   final bool Function(String nodeId) _isLocalNode;
   final LocalSessionRecord? Function(String sessionId) _localSessionRecordFor;
+  final LocalSessionIndexEntry? Function(String sessionId)?
+  _localSessionIndexEntryFor;
   final HubNodeInfo? Function(String nodeId) _nodeById;
   final List<HubRemoteConfigOption> Function(String nodeId, String agentId)
   _cachedConfigOptionsForAgent;
@@ -60,11 +64,20 @@ final class PdaSessionConfigOverlay {
           rec.configOptions.map(HubRemoteConfigOption.fromJson),
         );
       }
+      final idxEntry = _localSessionIndexEntryFor?.call(cleanSessionId);
+      if (idxEntry != null && idxEntry.configOptions.isNotEmpty) {
+        return List<HubRemoteConfigOption>.unmodifiable(
+          idxEntry.configOptions.map(HubRemoteConfigOption.fromJson),
+        );
+      }
     }
 
     var agentId = mirror?.header?.agentId.trim() ?? '';
     if (agentId.isEmpty && _isLocalNode(cleanNodeId)) {
-      agentId = _localSessionRecordFor(cleanSessionId)?.agentId.trim() ?? '';
+      agentId =
+          _localSessionRecordFor(cleanSessionId)?.agentId.trim() ??
+          _localSessionIndexEntryFor?.call(cleanSessionId)?.agentId.trim() ??
+          '';
     }
     if (agentId.isEmpty) {
       final node = _nodeById(cleanNodeId);

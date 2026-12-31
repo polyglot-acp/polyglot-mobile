@@ -185,6 +185,7 @@ extension LocalAcpdSessions on LocalAcpdService {
     if (resolvedModelId != null && resolvedModelId.isNotEmpty) {
       _sessionActiveModelIds[created.id] = resolvedModelId;
     }
+    _hydratedSessionIds.add(created.id);
     _sessionStore.recordCreatedSession(
       created,
       bypassPermissions: bypassPermissions,
@@ -195,7 +196,9 @@ extension LocalAcpdSessions on LocalAcpdService {
   }
 
   /// Updates a local session's title and/or pinned state via `session.update`
-  /// and persists the metadata change atomically.
+  /// (when hydrated in `acpd-core`) and persists the metadata change atomically.
+  /// Cold un-hydrated sessions update directly in [LocalSessionStore] and
+  /// `localNode.sessions` without hydrating into Rust.
   Future<void> updateSessionMetadata({
     required String sessionId,
     String? title,
@@ -203,16 +206,19 @@ extension LocalAcpdSessions on LocalAcpdService {
   }) async {
     final cleanId = sessionId.trim();
     if (cleanId.isEmpty) return;
-    final env = HubEnvelope(
-      type: LocalHubMessageType.sessionUpdate,
-      nodeId: kLocalPhoneNodeId,
-      payload: <String, Object?>{
-        'sessionId': cleanId,
-        if (title != null) 'title': title.trim(),
-        'pinned': ?pinned,
-      },
-    );
-    await _sendCorrelated(env);
+    if (_hydratedSessionIds.contains(cleanId) ||
+        !_sessionStore.hasSession(cleanId)) {
+      final env = HubEnvelope(
+        type: LocalHubMessageType.sessionUpdate,
+        nodeId: kLocalPhoneNodeId,
+        payload: <String, Object?>{
+          'sessionId': cleanId,
+          if (title != null) 'title': title.trim(),
+          'pinned': ?pinned,
+        },
+      );
+      await _sendCorrelated(env);
+    }
     _sessionStore.recordMetadataUpdate(cleanId, title: title, pinned: pinned);
     final cur = _localNode;
     final cleanTitle = title?.trim();
@@ -255,11 +261,13 @@ extension LocalAcpdSessions on LocalAcpdService {
     }
   }
 
-  /// Deletes a local session from `AcpdEngine` and removes its persisted file.
+  /// Deletes a local session from `AcpdEngine` (when hydrated) and removes its
+  /// persisted file and lightweight index entry.
   Future<void> deleteSession(String sessionId) async {
     final cleanId = sessionId.trim();
     if (cleanId.isEmpty) return;
-    final existingRecord = _sessionStore.records[cleanId];
+    final existingRecord = _sessionStore.getLoadedRecord(cleanId);
+    final existingIndex = _sessionStore.indexEntryFor(cleanId);
     HubRemoteSession? existingHeader;
     final existingSessions = _localNode?.sessions;
     if (existingSessions != null) {
@@ -271,27 +279,40 @@ extension LocalAcpdSessions on LocalAcpdService {
       }
     }
     _clearIdleTracking(cleanId);
-    final env = HubEnvelope(
-      type: LocalHubMessageType.sessionDelete,
-      nodeId: kLocalPhoneNodeId,
-      payload: <String, Object?>{
-        'nodeId': kLocalPhoneNodeId,
-        'sessionId': cleanId,
-      },
-    );
-    await _sendCorrelated(env);
+    final wasHydrated = _hydratedSessionIds.remove(cleanId);
+    unawaited(_hydrationInFlight.remove(cleanId));
+    _sessionActiveModelIds.remove(cleanId);
+    if (wasHydrated || !_sessionStore.hasSession(cleanId)) {
+      final env = HubEnvelope(
+        type: LocalHubMessageType.sessionDelete,
+        nodeId: kLocalPhoneNodeId,
+        payload: <String, Object?>{
+          'nodeId': kLocalPhoneNodeId,
+          'sessionId': cleanId,
+        },
+      );
+      await _sendCorrelated(env);
+    }
     _pendingApprovalsBySession.remove(cleanId);
     _sessionStore.deleteSession(cleanId);
     unawaited(
       _hookPipeline.runSessionEnd(
         SessionEndHookContext(
           sessionId: cleanId,
-          agentId: existingRecord?.agentId ?? existingHeader?.agentId ?? '',
+          agentId:
+              existingRecord?.agentId ??
+              existingIndex?.agentId ??
+              existingHeader?.agentId ??
+              '',
           workspacePath:
               existingRecord?.workspacePath ??
+              existingIndex?.workspacePath ??
               existingHeader?.workspacePath ??
               '',
-          projectId: existingRecord?.projectId ?? existingHeader?.projectId,
+          projectId:
+              existingRecord?.projectId ??
+              existingIndex?.projectId ??
+              existingHeader?.projectId,
         ),
       ),
     );
@@ -409,6 +430,10 @@ extension LocalAcpdSessions on LocalAcpdService {
     if (!isAvailable || cleanId.isEmpty) return;
     _clearIdleTracking(cleanId);
     _pendingApprovalsBySession.remove(cleanId);
+    if (evict) {
+      _hydratedSessionIds.remove(cleanId);
+      _sessionActiveModelIds.remove(cleanId);
+    }
     _sessionStore.settleSessionAsTerminal(cleanId, failed: true);
     _markLocalNodeSessionIdle(cleanId);
     sendEnvelope(
@@ -449,6 +474,9 @@ extension LocalAcpdSessions on LocalAcpdService {
   }) async {
     final trimmed = prompt.trim();
     if (trimmed.isEmpty && attachments.isEmpty) return;
+    if (needsSessionHydration(sessionId)) {
+      await ensureSessionHydrated(sessionId);
+    }
     _markSessionActive(sessionId);
     final normalizedMode = dispatchMode == 'steer' ? 'steer' : 'normal';
     final mcpServers = await _resolveMcpServers(sessionId);
@@ -535,6 +563,9 @@ extension LocalAcpdSessions on LocalAcpdService {
     String? workflowModeName,
     String? pauseReason,
   }) async {
+    if (needsSessionHydration(sessionId)) {
+      await ensureSessionHydrated(sessionId);
+    }
     final env = HubEnvelope(
       type: LocalHubMessageType.promptQueueControl,
       nodeId: kLocalPhoneNodeId,
@@ -553,14 +584,19 @@ extension LocalAcpdSessions on LocalAcpdService {
 
   /// Cancels an active turn on a local session.
   void cancelTurn(String sessionId) {
-    if (!isAvailable || sessionId.trim().isEmpty) return;
+    final cleanId = sessionId.trim();
+    if (!isAvailable || cleanId.isEmpty) return;
+    if (_sessionStore.hasSession(cleanId) &&
+        !_hydratedSessionIds.contains(cleanId)) {
+      return;
+    }
     sendEnvelope(
       HubEnvelope(
         type: HubMessageType.promptCancel,
         nodeId: kLocalPhoneNodeId,
         payload: <String, Object?>{
           'nodeId': kLocalPhoneNodeId,
-          'sessionId': sessionId,
+          'sessionId': cleanId,
         },
       ),
     );
@@ -572,6 +608,9 @@ extension LocalAcpdSessions on LocalAcpdService {
     required String sessionId,
     required HubApprovalOutcome outcome,
   }) async {
+    if (needsSessionHydration(sessionId)) {
+      await ensureSessionHydrated(sessionId);
+    }
     final env = HubEnvelope(
       type: HubMessageType.approvalDecide,
       nodeId: kLocalPhoneNodeId,
@@ -592,6 +631,9 @@ extension LocalAcpdSessions on LocalAcpdService {
     required String value,
     bool syncCompactionPolicy = true,
   }) async {
+    if (needsSessionHydration(sessionId)) {
+      await ensureSessionHydrated(sessionId);
+    }
     final env = HubEnvelope(
       type: HubMessageType.sessionConfigSet,
       nodeId: kLocalPhoneNodeId,
@@ -634,6 +676,9 @@ extension LocalAcpdSessions on LocalAcpdService {
     String? instructions,
     String trigger = 'manual',
   }) async {
+    if (needsSessionHydration(sessionId)) {
+      await ensureSessionHydrated(sessionId);
+    }
     final trimmed = instructions?.trim();
     final env = HubEnvelope(
       type: HubMessageType.sessionCompact,
@@ -660,6 +705,9 @@ extension LocalAcpdSessions on LocalAcpdService {
     final cleanSessionId = sessionId.trim();
     final cleanTargetId = targetAgentId.trim();
     if (cleanSessionId.isEmpty || cleanTargetId.isEmpty) return null;
+    if (needsSessionHydration(cleanSessionId)) {
+      await ensureSessionHydrated(cleanSessionId);
+    }
     final mcpServers = await _resolveMcpServers(cleanSessionId);
     final resolvedTargetModelId =
         (targetModelId != null && targetModelId.trim().isNotEmpty)
@@ -730,6 +778,9 @@ extension LocalAcpdSessions on LocalAcpdService {
     if (cleanSessionId.isEmpty || targets.isEmpty) {
       return const <PdaSideBranch>[];
     }
+    if (needsSessionHydration(cleanSessionId)) {
+      await ensureSessionHydrated(cleanSessionId);
+    }
     _markSessionActive(cleanSessionId);
     final mcpServers = await _resolveMcpServers(cleanSessionId);
     final env = HubEnvelope(
@@ -760,6 +811,9 @@ extension LocalAcpdSessions on LocalAcpdService {
     if (sessionId.trim().isEmpty || branchId.trim().isEmpty || trimmed.isEmpty) {
       return;
     }
+    if (needsSessionHydration(sessionId)) {
+      await ensureSessionHydrated(sessionId);
+    }
     _markSessionActive(sessionId);
     final mcpServers = await _resolveMcpServers(sessionId);
     final env = HubEnvelope(
@@ -784,6 +838,9 @@ extension LocalAcpdSessions on LocalAcpdService {
     bool disposeUpstream = true,
     bool switchAdopted = false,
   }) async {
+    if (needsSessionHydration(sessionId)) {
+      await ensureSessionHydrated(sessionId);
+    }
     final env = HubEnvelope(
       type: HubMessageType.sessionBranchLand,
       nodeId: kLocalPhoneNodeId,
@@ -803,6 +860,9 @@ extension LocalAcpdSessions on LocalAcpdService {
     required String sessionId,
     required String branchId,
   }) async {
+    if (needsSessionHydration(sessionId)) {
+      await ensureSessionHydrated(sessionId);
+    }
     final env = HubEnvelope(
       type: HubMessageType.sessionBranchPrune,
       nodeId: kLocalPhoneNodeId,
@@ -821,6 +881,9 @@ extension LocalAcpdSessions on LocalAcpdService {
     required String sessionId,
     required String branchId,
   }) async {
+    if (needsSessionHydration(sessionId)) {
+      await ensureSessionHydrated(sessionId);
+    }
     final env = HubEnvelope(
       type: HubMessageType.sessionBranchCancel,
       nodeId: kLocalPhoneNodeId,
@@ -841,6 +904,9 @@ extension LocalAcpdSessions on LocalAcpdService {
     final cleanSessionId = sessionId.trim();
     final cleanTaskId = taskId.trim();
     if (cleanSessionId.isEmpty || cleanTaskId.isEmpty) return;
+    if (needsSessionHydration(cleanSessionId)) {
+      await ensureSessionHydrated(cleanSessionId);
+    }
     final env = HubEnvelope(
       type: LocalHubMessageType.sessionBackgroundTaskCancel,
       nodeId: kLocalPhoneNodeId,

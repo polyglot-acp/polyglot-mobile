@@ -111,8 +111,9 @@ extension _PdaRelayHostBridgeRpc on PdaRelayHostBridge {
     }
     final forwardPayload = Map<String, Object?>.of(env.payload)
       ..remove('fromSeq');
-    _forwardPayloadToLocal(
+    _forwardPayloadToLocalEnsuringHydrated(
       localAcpd: localAcpd,
+      sessionId: sessionId,
       type: env.type,
       corr: corr,
       payload: forwardPayload,
@@ -169,6 +170,15 @@ extension _PdaRelayHostBridgeRpc on PdaRelayHostBridge {
         payload['mcpServers'] = servers;
       }
     }
+    if (localAcpd.sessionStore.hasSession(sessionId) &&
+        !localAcpd.isSessionHydrated(sessionId)) {
+      try {
+        await localAcpd.ensureSessionHydrated(sessionId);
+      } catch (err) {
+        _sendError(corr, 'session_hydrate_failed', err.toString());
+        return;
+      }
+    }
     _forwardPayloadToLocal(
       localAcpd: localAcpd,
       type: HubMessageType.promptSend,
@@ -207,6 +217,16 @@ extension _PdaRelayHostBridgeRpc on PdaRelayHostBridge {
       final servers = await localAcpd.resolveMcpServers(sessionId);
       if (servers.isNotEmpty) {
         payload['mcpServers'] = servers;
+      }
+    }
+    if (sessionId.isNotEmpty &&
+        localAcpd.sessionStore.hasSession(sessionId) &&
+        !localAcpd.isSessionHydrated(sessionId)) {
+      try {
+        await localAcpd.ensureSessionHydrated(sessionId);
+      } catch (err) {
+        _sendError(corr, 'session_hydrate_failed', err.toString());
+        return;
       }
     }
     _forwardPayloadToLocal(
@@ -704,12 +724,64 @@ extension _PdaRelayHostBridgeRpc on PdaRelayHostBridge {
         env.type != HubMessageType.sessionUnsubscribe) {
       _relayedSessions.add(sessionId);
     }
+    if (sessionId.isNotEmpty &&
+        env.type != HubMessageType.sessionUnsubscribe &&
+        env.type != HubMessageType.promptCancel) {
+      _forwardPayloadToLocalEnsuringHydrated(
+        localAcpd: localAcpd,
+        sessionId: sessionId,
+        type: env.type,
+        corr: corr,
+        payload: Map<String, Object?>.of(env.payload),
+        trackCorrelation: trackCorrelation,
+      );
+      return;
+    }
     _forwardPayloadToLocal(
       localAcpd: localAcpd,
       type: env.type,
       corr: corr,
       payload: Map<String, Object?>.of(env.payload),
       trackCorrelation: trackCorrelation,
+    );
+  }
+
+  void _forwardPayloadToLocalEnsuringHydrated({
+    required LocalAcpdService localAcpd,
+    required String sessionId,
+    required String type,
+    required String? corr,
+    required Map<String, Object?> payload,
+    required bool trackCorrelation,
+  }) {
+    if (localAcpd.isSessionHydrated(sessionId) ||
+        !localAcpd.sessionStore.hasSession(sessionId)) {
+      _forwardPayloadToLocal(
+        localAcpd: localAcpd,
+        type: type,
+        corr: corr,
+        payload: payload,
+        trackCorrelation: trackCorrelation,
+      );
+      return;
+    }
+    unawaited(
+      localAcpd
+          .ensureSessionHydrated(sessionId)
+          .then((_) {
+            if (_disposed) return;
+            _forwardPayloadToLocal(
+              localAcpd: localAcpd,
+              type: type,
+              corr: corr,
+              payload: payload,
+              trackCorrelation: trackCorrelation,
+            );
+          })
+          .catchError((Object err) {
+            if (_disposed) return;
+            _sendError(corr, 'session_hydrate_failed', err.toString());
+          }),
     );
   }
 

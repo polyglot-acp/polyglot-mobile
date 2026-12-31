@@ -74,6 +74,26 @@ final class PdaSessionDispatcher {
 
   final Map<String, Timer> _cancelWatchdogs = <String, Timer>{};
 
+  Future<void> _ensureLocalHydratedAndSubscribed(
+    LocalAcpdService localAcpd,
+    String sessionId,
+  ) async {
+    final cleanId = sessionId.trim();
+    if (cleanId.isEmpty) return;
+    if (localAcpd.isSessionHydrated(cleanId) ||
+        !localAcpd.sessionStore.hasSession(cleanId)) {
+      return;
+    }
+    await localAcpd.ensureSessionHydrated(cleanId);
+    final mirror = _mirrors.mirrorFor(kLocalPhoneNodeId, cleanId);
+    if (mirror != null && mirror.isSubscribed) {
+      localAcpd.subscribeSession(
+        cleanId,
+        fromSeq: mirror.lastSeq > 0 ? mirror.lastSeq : null,
+      );
+    }
+  }
+
   /// Returns the live queue, steer, and activity state for `(nodeId, sessionId)`.
   PdaSessionRuntimeState runtimeStateFor(String nodeId, String sessionId) =>
       _mirrors.runtimeStateFor(nodeId, sessionId);
@@ -220,7 +240,11 @@ final class PdaSessionDispatcher {
           ? trimmed.substring('/compact'.length).trim()
           : null;
       if (_isLocalNode(nodeId)) {
-        await _requireLocalAcpd().compactSession(
+        final localAcpd = _requireLocalAcpd();
+        if (localAcpd.needsSessionHydration(sessionId)) {
+          await _ensureLocalHydratedAndSubscribed(localAcpd, sessionId);
+        }
+        await localAcpd.compactSession(
           sessionId: sessionId,
           instructions: instructions,
         );
@@ -243,7 +267,11 @@ final class PdaSessionDispatcher {
           ?.header
           ?.workspacePath;
       if (_isLocalNode(nodeId)) {
-        await _requireLocalAcpd().runLocalShellCommand(
+        final localAcpd = _requireLocalAcpd();
+        if (localAcpd.needsSessionHydration(sessionId)) {
+          await _ensureLocalHydratedAndSubscribed(localAcpd, sessionId);
+        }
+        await localAcpd.runLocalShellCommand(
           sessionId: sessionId,
           command: cmd,
           sharedWithAgent: !isPrivate,
@@ -266,7 +294,11 @@ final class PdaSessionDispatcher {
     }
 
     if (_isLocalNode(nodeId)) {
-      await _requireLocalAcpd().sendPrompt(
+      final localAcpd = _requireLocalAcpd();
+      if (localAcpd.needsSessionHydration(sessionId)) {
+        await _ensureLocalHydratedAndSubscribed(localAcpd, sessionId);
+      }
+      await localAcpd.sendPrompt(
         sessionId: sessionId,
         prompt: trimmed,
         attachments: attachments,
@@ -353,7 +385,11 @@ final class PdaSessionDispatcher {
       return;
     }
     if (_isLocalNode(cleanNodeId)) {
-      await _requireLocalAcpd().cancelBackgroundTask(
+      final localAcpd = _requireLocalAcpd();
+      if (localAcpd.needsSessionHydration(cleanSessionId)) {
+        await _ensureLocalHydratedAndSubscribed(localAcpd, cleanSessionId);
+      }
+      await localAcpd.cancelBackgroundTask(
         sessionId: cleanSessionId,
         taskId: cleanTaskId,
       );
@@ -392,7 +428,11 @@ final class PdaSessionDispatcher {
     String? pauseReason,
   }) async {
     if (_isLocalNode(nodeId)) {
-      await _requireLocalAcpd().controlPromptQueue(
+      final localAcpd = _requireLocalAcpd();
+      if (localAcpd.needsSessionHydration(sessionId)) {
+        await _ensureLocalHydratedAndSubscribed(localAcpd, sessionId);
+      }
+      await localAcpd.controlPromptQueue(
         sessionId: sessionId,
         action: action,
         itemId: itemId,
@@ -571,7 +611,11 @@ final class PdaSessionDispatcher {
       configId: cleanConfigId,
     );
     if (_isLocalNode(cleanNodeId)) {
-      await _requireLocalAcpd().setSessionConfig(
+      final localAcpd = _requireLocalAcpd();
+      if (localAcpd.needsSessionHydration(cleanSessionId)) {
+        await _ensureLocalHydratedAndSubscribed(localAcpd, cleanSessionId);
+      }
+      await localAcpd.setSessionConfig(
         sessionId: cleanSessionId,
         configId: cleanConfigId,
         value: value,
@@ -597,13 +641,10 @@ final class PdaSessionDispatcher {
   Future<void> loadOlderEntries(
     String nodeId,
     String sessionId, {
-    int limit = 60,
+    int limit = kLocalOlderEntriesPageSize,
   }) async {
-    if (_isLocalNode(nodeId)) return;
     final cur = _mirrors.mirrorFor(nodeId, sessionId);
     if (cur == null || !cur.hasMoreBefore || cur.loadingMoreBefore) return;
-    final transport = _getTransport();
-    if (!transport.isConnected) return;
     final beforeCursor = cur.nextBeforeCursor;
     if (beforeCursor == null) {
       _mirrors.setLoadingMoreBefore(
@@ -614,6 +655,43 @@ final class PdaSessionDispatcher {
       );
       return;
     }
+
+    if (_isLocalNode(nodeId)) {
+      _mirrors.setLoadingMoreBefore(nodeId, sessionId, loading: true);
+      final localAcpd = _getLocalAcpd();
+      final rec = localAcpd?.sessionStore.loadRecord(sessionId);
+      if (rec == null) {
+        _mirrors.setLoadingMoreBefore(
+          nodeId,
+          sessionId,
+          loading: false,
+          error: 'Local session transcript is unavailable.',
+        );
+        return;
+      }
+      final total = rec.entries.length;
+      final endIdx = beforeCursor.entrySeq.clamp(0, total);
+      final safeLimit = limit > 0 ? limit : kLocalOlderEntriesPageSize;
+      final startIdx = (endIdx - safeLimit).clamp(0, endIdx);
+      final rawSlice = startIdx < endIdx
+          ? rec.entries.sublist(startIdx, endIdx)
+          : const <Map<String, Object?>>[];
+      _mirrors.prependLocalOlderEntries(
+        nodeId: nodeId,
+        sessionId: sessionId,
+        rawEntries: rawSlice,
+        nextBeforeCursor: startIdx > 0
+            ? CatalogPageCursor(entrySeq: startIdx)
+            : null,
+        hasMoreBefore: startIdx > 0,
+        totalEntryCount: total,
+        settleColdEntries: !(localAcpd?.isSessionHydrated(sessionId) ?? false),
+      );
+      return;
+    }
+
+    final transport = _getTransport();
+    if (!transport.isConnected) return;
 
     _mirrors.setLoadingMoreBefore(nodeId, sessionId, loading: true);
     try {
@@ -646,7 +724,11 @@ final class PdaSessionDispatcher {
   }) async {
     if (targets.isEmpty) return const <PdaSideBranch>[];
     if (_isLocalNode(nodeId)) {
-      final created = await _requireLocalAcpd().broadcastBranches(
+      final localAcpd = _requireLocalAcpd();
+      if (localAcpd.needsSessionHydration(sessionId)) {
+        await _ensureLocalHydratedAndSubscribed(localAcpd, sessionId);
+      }
+      final created = await localAcpd.broadcastBranches(
         sessionId: sessionId,
         prompt: prompt,
         targets: targets,
@@ -700,7 +782,11 @@ final class PdaSessionDispatcher {
     final trimmed = prompt.trim();
     if (trimmed.isEmpty) return;
     if (_isLocalNode(nodeId)) {
-      await _requireLocalAcpd().sendBranchPrompt(
+      final localAcpd = _requireLocalAcpd();
+      if (localAcpd.needsSessionHydration(sessionId)) {
+        await _ensureLocalHydratedAndSubscribed(localAcpd, sessionId);
+      }
+      await localAcpd.sendBranchPrompt(
         sessionId: sessionId,
         branchId: branchId,
         prompt: trimmed,
@@ -744,7 +830,11 @@ final class PdaSessionDispatcher {
     bool switchAdopted = false,
   }) async {
     if (_isLocalNode(nodeId)) {
-      await _requireLocalAcpd().landBranch(
+      final localAcpd = _requireLocalAcpd();
+      if (localAcpd.needsSessionHydration(sessionId)) {
+        await _ensureLocalHydratedAndSubscribed(localAcpd, sessionId);
+      }
+      await localAcpd.landBranch(
         sessionId: sessionId,
         branchId: branchId,
         switchAdopted: switchAdopted,
@@ -776,7 +866,11 @@ final class PdaSessionDispatcher {
     required String branchId,
   }) async {
     if (_isLocalNode(nodeId)) {
-      await _requireLocalAcpd().pruneBranch(
+      final localAcpd = _requireLocalAcpd();
+      if (localAcpd.needsSessionHydration(sessionId)) {
+        await _ensureLocalHydratedAndSubscribed(localAcpd, sessionId);
+      }
+      await localAcpd.pruneBranch(
         sessionId: sessionId,
         branchId: branchId,
       );
@@ -806,7 +900,11 @@ final class PdaSessionDispatcher {
     required String branchId,
   }) async {
     if (_isLocalNode(nodeId)) {
-      await _requireLocalAcpd().cancelBranch(
+      final localAcpd = _requireLocalAcpd();
+      if (localAcpd.needsSessionHydration(sessionId)) {
+        await _ensureLocalHydratedAndSubscribed(localAcpd, sessionId);
+      }
+      await localAcpd.cancelBranch(
         sessionId: sessionId,
         branchId: branchId,
       );

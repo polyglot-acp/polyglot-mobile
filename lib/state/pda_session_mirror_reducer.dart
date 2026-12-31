@@ -26,6 +26,56 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
     'diffs',
   };
 
+  static ({
+    List<Map<String, Object?>> windowEntries,
+    int tailStart,
+    bool hasMoreBefore,
+    CatalogPageCursor? nextBeforeCursor,
+    int totalEntryCount,
+  })
+  _selectLocalTailWindow(
+    List<Map<String, Object?>> allEntries,
+    List<PdaSideBranch> sideBranches, {
+    required int pageSize,
+  }) {
+    final total = allEntries.length;
+    if (pageSize <= 0 || total <= pageSize) {
+      return (
+        windowEntries: allEntries,
+        tailStart: 0,
+        hasMoreBefore: false,
+        nextBeforeCursor: null,
+        totalEntryCount: total,
+      );
+    }
+
+    final tailStart = total - pageSize;
+    final activeBranchIds = <String>{
+      for (final b in sideBranches)
+        if (b.isActive && b.branchId.trim().isNotEmpty) b.branchId.trim(),
+    };
+    final window = <Map<String, Object?>>[];
+    if (activeBranchIds.isNotEmpty) {
+      for (var i = 0; i < tailStart; i++) {
+        final raw = allEntries[i];
+        final bid = normalizeBranchId(raw['branchId'] as String?);
+        if (bid != null && activeBranchIds.contains(bid)) {
+          window.add(raw);
+        }
+      }
+    }
+    window.addAll(allEntries.sublist(tailStart));
+    return (
+      windowEntries: window,
+      tailStart: tailStart,
+      hasMoreBefore: tailStart > 0,
+      nextBeforeCursor: tailStart > 0
+          ? CatalogPageCursor(entrySeq: tailStart)
+          : null,
+      totalEntryCount: total,
+    );
+  }
+
   /// Applies an authoritative `session.snapshot` envelope.
   ///
   /// Returns `true` only when the snapshot passed validation and was applied.
@@ -56,21 +106,75 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
         ? HubRemoteSession.fromJson(headerMap, fallbackNodeId: nodeId)
         : (existing?.header ?? findKnownSessionHeader?.call(nodeId, sessionId));
 
+    final parsedSideBranches = PdaSideBranch.listFromJson(
+      env.payload['sideBranches'],
+    );
+
     final rawEntries = env.payload['entries'];
-    final entries = <HubRemoteTranscriptEntry>[];
-    final snapshotChildCompletions = <String, PdaChildCompletionEntry>{};
+    final allRawEntryMaps = <Map<String, Object?>>[];
     if (rawEntries is List) {
       for (final raw in rawEntries) {
         if (raw is! Map) continue;
-        final map = raw.map((k, v) => MapEntry(k.toString(), v));
-        final parsed = parseNormalizedTranscriptEntry(map);
-        entries.add(parsed);
-        _recordEntryAttachments(key, parsed.id, map['attachments']);
-        if (map['type'] == 'child_completion' && parsed.id.isNotEmpty) {
-          final cc = PdaChildCompletionEntry.tryFromJson(map);
-          if (cc != null) {
-            snapshotChildCompletions[parsed.id] = cc;
-          }
+        allRawEntryMaps.add(raw.map((k, v) => MapEntry(k.toString(), v)));
+      }
+    }
+
+    final bool payloadSpecifiesPagination =
+        env.payload.containsKey('hasMoreBefore') ||
+        env.payload.containsKey('nextBeforeCursor');
+    final int effectivePageSize = math.max(
+      localInitialSnapshotPageSize,
+      existing?.entries.length ?? 0,
+    );
+    final bool applyLocalWindow =
+        !payloadSpecifiesPagination &&
+        localInitialSnapshotPageSize > 0 &&
+        allRawEntryMaps.length > effectivePageSize;
+
+    final List<Map<String, Object?>> selectedRawEntries;
+    final bool hasMoreBefore;
+    final CatalogPageCursor? nextBeforeCursor;
+    final int totalEntryCount;
+    if (applyLocalWindow) {
+      final sliced = _selectLocalTailWindow(
+        allRawEntryMaps,
+        parsedSideBranches,
+        pageSize: effectivePageSize,
+      );
+      selectedRawEntries = sliced.windowEntries;
+      hasMoreBefore = sliced.hasMoreBefore;
+      nextBeforeCursor = sliced.nextBeforeCursor;
+      totalEntryCount = sliced.totalEntryCount;
+    } else {
+      selectedRawEntries = allRawEntryMaps;
+      hasMoreBefore = env.payload['hasMoreBefore'] == true;
+      final rawCursor = env.payload['nextBeforeCursor'];
+      CatalogPageCursor? parsedCursor;
+      if (rawCursor is Map) {
+        try {
+          parsedCursor = CatalogPageCursor.fromJson(
+            rawCursor.map((k, v) => MapEntry(k.toString(), v)),
+          );
+        } on FormatException {
+          parsedCursor = null;
+        }
+      }
+      nextBeforeCursor = parsedCursor;
+      totalEntryCount = env.payload['totalEntryCount'] is num
+          ? (env.payload['totalEntryCount']! as num).toInt()
+          : selectedRawEntries.length;
+    }
+
+    final entries = <HubRemoteTranscriptEntry>[];
+    final snapshotChildCompletions = <String, PdaChildCompletionEntry>{};
+    for (final map in selectedRawEntries) {
+      final parsed = parseNormalizedTranscriptEntry(map);
+      entries.add(parsed);
+      _recordEntryAttachments(key, parsed.id, map['attachments']);
+      if (map['type'] == 'child_completion' && parsed.id.isNotEmpty) {
+        final cc = PdaChildCompletionEntry.tryFromJson(map);
+        if (cc != null) {
+          snapshotChildCompletions[parsed.id] = cc;
         }
       }
     }
@@ -143,16 +247,13 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
       parsedApprovals = List<HubRemoteApprovalRequest>.unmodifiable(collected);
     }
 
-    final hasMoreBefore = env.payload['hasMoreBefore'] == true;
-    final totalEntryCount = env.payload['totalEntryCount'] is num
-        ? (env.payload['totalEntryCount']! as num).toInt()
-        : entries.length;
-
     final rawActivity =
         (headerMap['activityState'] as String?) ??
         (env.payload['activityState'] as String?) ??
         (header?.status == 'error' ? 'error' : 'idle');
-    final queuedPrompts = PdaSessionMirrorStore._parseQueuedPrompts(env.payload['queuedPrompts']);
+    final queuedPrompts = PdaSessionMirrorStore._parseQueuedPrompts(
+      env.payload['queuedPrompts'],
+    );
     final steerBuffered = PdaSessionMirrorStore._parseQueuedPrompts(
       env.payload['steerBuffer'] ?? env.payload['bufferedPrompts'],
     );
@@ -173,9 +274,6 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
     final prevRt = _runtimeStates[key];
     final prevCompletions =
         prevRt?.childCompletions ?? const <PdaChildCompletionNotice>[];
-    final parsedSideBranches = PdaSideBranch.listFromJson(
-      env.payload['sideBranches'],
-    );
     final rawSubagents = _parseSubagentsList(env.payload['subagents']);
     final parsedBackgroundTasks =
         _PdaSessionMirrorBackground.reconcileBackgroundTasksWithCompletions(
@@ -255,7 +353,8 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
               lastSeq: seq,
               isSubscribed: true,
               hasMoreBefore: hasMoreBefore,
-              clearNextBeforeCursor: true,
+              nextBeforeCursor: nextBeforeCursor,
+              clearNextBeforeCursor: nextBeforeCursor == null,
               totalEntryCount: totalEntryCount,
               loadingMoreBefore: false,
               clearLoadMoreError: true,
@@ -265,10 +364,147 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
     _touchLru(key);
     PdaDiagnosticsLog.instance.debug(
       'sync',
-      'Snapshot applied ($nodeId/$sessionId, seq=$seq, entries=${entries.length}, branches=${parsedSideBranches.length})',
+      'Snapshot applied ($nodeId/$sessionId, seq=$seq, entries=${entries.length}/$totalEntryCount, branches=${parsedSideBranches.length})',
     );
     _coalescer.flushStructural(nodeId: nodeId, sessionId: sessionId);
     return true;
+  }
+
+  /// Materializes a paginated initial tail window for a cold (un-hydrated)
+  /// local session directly from [LocalSessionRecord] without hydrating
+  /// `libacpd_ffi.so`.
+  void _applyColdLocalRecord({
+    required String nodeId,
+    required LocalSessionRecord record,
+    HubRemoteSession? header,
+  }) {
+    final sessionId = record.sessionId.trim();
+    if (nodeId.trim().isEmpty || sessionId.isEmpty) return;
+    final key = PdaSessionMirrorStore.mirrorKey(nodeId, sessionId);
+    final existing = _mirrors[key];
+
+    final settledBranches = PdaSideBranch.listFromJson(record.sideBranches)
+        .map((b) => b.isRunning ? b.copyWith(turnStatus: 'idle') : b)
+        .toList(growable: false);
+
+    final effectivePageSize = math.max(
+      localInitialSnapshotPageSize,
+      existing?.entries.length ?? 0,
+    );
+    final sliced = _selectLocalTailWindow(
+      record.entries,
+      settledBranches,
+      pageSize: effectivePageSize,
+    );
+
+    final entries = <HubRemoteTranscriptEntry>[];
+    final snapshotChildCompletions = <String, PdaChildCompletionEntry>{};
+    for (final raw in sliced.windowEntries) {
+      final parsed = settleTranscriptEntry(
+        parseNormalizedTranscriptEntry(raw),
+        mode: EntrySettleMode.coldRestore,
+      );
+      entries.add(parsed);
+      _recordEntryAttachments(key, parsed.id, raw['attachments']);
+      if (raw['type'] == 'child_completion' && parsed.id.isNotEmpty) {
+        final cc = PdaChildCompletionEntry.tryFromJson(raw);
+        if (cc != null) {
+          snapshotChildCompletions[parsed.id] = cc;
+        }
+      }
+    }
+    _replaceEntryChildCompletions(key, snapshotChildCompletions);
+
+    final configOptions = List<HubRemoteConfigOption>.unmodifiable(
+      record.configOptions.map(HubRemoteConfigOption.fromJson),
+    );
+    final queuedPrompts = PdaSessionMirrorStore._parseQueuedPrompts(
+      record.queuedPrompts,
+    );
+    final isQueuePaused = queuedPrompts.isNotEmpty || record.isQueuePaused;
+    final cleanPauseReason = record.queuePauseReason?.trim();
+    final queuePauseReason = isQueuePaused
+        ? ((cleanPauseReason != null && cleanPauseReason.isNotEmpty)
+              ? cleanPauseReason
+              : (queuedPrompts.isNotEmpty ? 'restored' : null))
+        : null;
+    final parsedPlan =
+        StreamingDeltaCoalescer.parsePlanSteps(record.plan) ??
+        const <Map<String, Object?>>[];
+    final parsedCommands = PdaSessionMirrorStore._parseCommands(
+      record.availableCommands,
+    );
+
+    final resolvedHeader =
+        header ??
+        existing?.header ??
+        findKnownSessionHeader?.call(nodeId, sessionId) ??
+        HubRemoteSession(
+          id: sessionId,
+          nodeId: nodeId,
+          title: record.effectiveTitle.trim().isNotEmpty
+              ? record.effectiveTitle.trim()
+              : 'Session',
+          agentId: record.agentId,
+          status: 'idle',
+          workspacePath: record.workspacePath,
+          projectId: record.projectId,
+          pinned: record.pinned,
+          entryCount: record.entries.length,
+          queuedPromptCount: queuedPrompts.length,
+          activeBranchCount: settledBranches.where((b) => b.isActive).length,
+          updatedAt: record.hasAuthoritativeTimestamp
+              ? record.sortTimestamp()
+              : null,
+        );
+
+    _trackerFor(key).applySnapshot(record.seq);
+    _resyncRequestedAt.remove(key);
+
+    final prevRt = _runtimeStates[key];
+    _runtimeStates[key] = PdaSessionRuntimeState(
+      activityState: 'idle',
+      queuedPrompts: queuedPrompts,
+      isQueuePaused: isQueuePaused,
+      queuePauseReason: queuePauseReason,
+      steerPhase: 'idle',
+      steerBufferedPrompts: const <PdaQueuedPrompt>[],
+      plan: List<Map<String, Object?>>.unmodifiable(parsedPlan),
+      sideBranches: List<PdaSideBranch>.unmodifiable(settledBranches),
+      backgroundTasks: const <PdaBackgroundTask>[],
+      childCompletions:
+          prevRt?.childCompletions ?? const <PdaChildCompletionNotice>[],
+      childCompletionPulseEpoch: prevRt?.childCompletionPulseEpoch ?? 0,
+      availableCommands: parsedCommands,
+      compactionInProgress: false,
+    );
+
+    final unmodifiableEntries =
+        List<HubRemoteTranscriptEntry>.unmodifiable(entries);
+    _mirrors[key] =
+        (existing ?? RemoteSessionMirror(nodeId: nodeId, sessionId: sessionId))
+            .copyWith(
+              header: resolvedHeader,
+              entries: unmodifiableEntries,
+              configOptions: configOptions,
+              pendingApprovals: const <HubRemoteApprovalRequest>[],
+              lastSeq: record.seq,
+              isSubscribed: true,
+              hasMoreBefore: sliced.hasMoreBefore,
+              nextBeforeCursor: sliced.nextBeforeCursor,
+              clearNextBeforeCursor: sliced.nextBeforeCursor == null,
+              totalEntryCount: sliced.totalEntryCount,
+              loadingMoreBefore: false,
+              clearLoadMoreError: true,
+              clearSubscribeError: true,
+            );
+    _rebuildBranchIndex(key, unmodifiableEntries);
+    _touchLru(key);
+    PdaDiagnosticsLog.instance.debug(
+      'sync',
+      'Cold local snapshot materialized ($nodeId/$sessionId, seq=${record.seq}, entries=${entries.length}/${sliced.totalEntryCount})',
+    );
+    _coalescer.flushStructural(nodeId: nodeId, sessionId: sessionId);
   }
 
   /// Strict ADR 0007 catalog snapshot reducer for remote Relay Hub sessions.
@@ -2003,6 +2239,61 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
       clearLoadMoreError: !missingCursorFault,
     );
     _rebuildBranchIndex(key, nextEntries);
+    _coalescer.flushStructural(nodeId: nodeId, sessionId: sessionId);
+  }
+
+  /// Prepends a deduplicated page of older raw local transcript entries loaded
+  /// from [LocalSessionStore] in chronological order.
+  void _applyPrependLocalOlderEntries({
+    required String nodeId,
+    required String sessionId,
+    required List<Map<String, Object?>> rawEntries,
+    required CatalogPageCursor? nextBeforeCursor,
+    required bool hasMoreBefore,
+    required int totalEntryCount,
+    bool settleColdEntries = false,
+  }) {
+    final key = PdaSessionMirrorStore.mirrorKey(nodeId, sessionId);
+    final cur = _mirrors[key];
+    if (cur == null) return;
+
+    final existingIds = <String>{
+      for (final e in cur.entries)
+        if (e.id.isNotEmpty) e.id,
+    };
+    final prepended = <HubRemoteTranscriptEntry>[];
+    for (final raw in rawEntries) {
+      var parsed = parseNormalizedTranscriptEntry(raw);
+      if (parsed.id.isNotEmpty && !existingIds.add(parsed.id)) {
+        continue;
+      }
+      if (settleColdEntries) {
+        parsed = settleTranscriptEntry(
+          parsed,
+          mode: EntrySettleMode.coldRestore,
+        );
+      }
+      prepended.add(parsed);
+      _recordEntryAttachments(key, parsed.id, raw['attachments']);
+      if (raw['type'] == 'child_completion' && parsed.id.isNotEmpty) {
+        _recordEntryChildCompletion(key, parsed.id, raw);
+      }
+    }
+
+    final nextEntries = List<HubRemoteTranscriptEntry>.unmodifiable(
+      <HubRemoteTranscriptEntry>[...prepended, ...cur.entries],
+    );
+    _mirrors[key] = cur.copyWith(
+      entries: nextEntries,
+      hasMoreBefore: hasMoreBefore,
+      nextBeforeCursor: nextBeforeCursor,
+      clearNextBeforeCursor: nextBeforeCursor == null,
+      totalEntryCount: math.max(totalEntryCount, nextEntries.length),
+      loadingMoreBefore: false,
+      clearLoadMoreError: true,
+    );
+    _rebuildBranchIndex(key, nextEntries);
+    _touchLru(key);
     _coalescer.flushStructural(nodeId: nodeId, sessionId: sessionId);
   }
 
