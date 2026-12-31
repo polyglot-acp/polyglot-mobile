@@ -210,6 +210,10 @@ final class IncrementalTimelineBuilder {
   /// Number of source entries currently held inside the settled prefix cache.
   int get settledPrefixEntryCount => _cache?.cutIndex ?? 0;
 
+  /// Number of emitted timeline items currently held inside the immutable
+  /// settled prefix cache (`0` when no prefix cache is active).
+  int get settledPrefixItemCount => _cache?.timelineItemsPrefix.length ?? 0;
+
   /// Drops all cached prefix state (called when switching sessions).
   void reset() {
     _cache = null;

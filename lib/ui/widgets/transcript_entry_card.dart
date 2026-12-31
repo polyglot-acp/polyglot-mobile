@@ -137,10 +137,20 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
   bool _expanded = false;
   bool _userToggledThought = false;
   ChatTimelineExpansionController? _scopeController;
+  String? _subscribedEntryId;
   bool? _lastObservedScopeExpanded;
 
   bool get _isThoughtEntry =>
       widget.entry.type == 'thought' || widget.entry.type == 'agent_thought';
+
+  bool get _isExpandableEntryType {
+    final type = widget.entry.type;
+    return type == 'thought' ||
+        type == 'agent_thought' ||
+        type == 'tool_call' ||
+        type == 'local_shell' ||
+        type == 'shell_command';
+  }
 
   bool get _usesScopeController =>
       widget.isExpanded == null && _scopeController != null;
@@ -151,6 +161,33 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
     final scope = _scopeController;
     if (scope != null) return scope.isStepExpanded(widget.entry);
     return _expanded;
+  }
+
+  void _syncScopeSubscription(ChatTimelineExpansionController? nextScope) {
+    final nextEntryId = (nextScope != null && _isExpandableEntryType)
+        ? widget.entry.id
+        : null;
+    final resolvedScope = nextEntryId != null ? nextScope : null;
+    if (!identical(resolvedScope, _scopeController) ||
+        nextEntryId != _subscribedEntryId) {
+      if (_scopeController != null && _subscribedEntryId != null) {
+        _scopeController!.removeEntryListener(
+          _subscribedEntryId!,
+          _onScopeExpansionChanged,
+        );
+      }
+      _scopeController = resolvedScope;
+      _subscribedEntryId = nextEntryId;
+      if (_scopeController != null && _subscribedEntryId != null) {
+        _scopeController!.addEntryListener(
+          _subscribedEntryId!,
+          _onScopeExpansionChanged,
+        );
+      }
+    }
+    _lastObservedScopeExpanded = _usesScopeController
+        ? _scopeController!.isStepExpanded(widget.entry)
+        : null;
   }
 
   void _onScopeExpansionChanged() {
@@ -208,30 +245,21 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final nextScope = widget.isExpanded == null
+    final nextScope = (widget.isExpanded == null && _isExpandableEntryType)
         ? ChatTimelineExpansionScope.maybeOf(context)
         : null;
-    if (!identical(nextScope, _scopeController)) {
-      _scopeController?.removeListener(_onScopeExpansionChanged);
-      _scopeController = nextScope;
-      _scopeController?.addListener(_onScopeExpansionChanged);
-    }
-    _lastObservedScopeExpanded = _usesScopeController
-        ? _scopeController!.isStepExpanded(widget.entry)
-        : null;
+    _syncScopeSubscription(nextScope);
   }
 
   @override
   void didUpdateWidget(covariant TranscriptEntryCard oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.isExpanded != null && _scopeController != null) {
-      _scopeController?.removeListener(_onScopeExpansionChanged);
-      _scopeController = null;
-      _lastObservedScopeExpanded = null;
-    } else if (_usesScopeController) {
-      _lastObservedScopeExpanded = _scopeController!.isStepExpanded(
-        widget.entry,
-      );
+    if (widget.isExpanded != null || !_isExpandableEntryType) {
+      _syncScopeSubscription(null);
+    } else {
+      final nextScope =
+          _scopeController ?? ChatTimelineExpansionScope.maybeOf(context);
+      _syncScopeSubscription(nextScope);
     }
     if (widget.isExpanded == null &&
         _scopeController == null &&
@@ -253,7 +281,14 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
 
   @override
   void dispose() {
-    _scopeController?.removeListener(_onScopeExpansionChanged);
+    if (_scopeController != null && _subscribedEntryId != null) {
+      _scopeController!.removeEntryListener(
+        _subscribedEntryId!,
+        _onScopeExpansionChanged,
+      );
+    }
+    _scopeController = null;
+    _subscribedEntryId = null;
     super.dispose();
   }
 

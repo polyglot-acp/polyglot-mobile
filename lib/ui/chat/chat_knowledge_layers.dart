@@ -47,6 +47,7 @@ final class ChatKnowledgeCoordinator {
       knowledgeService: _controller.knowledgeService,
       sharedJumpReturnStack: sharedJumpReturnStack,
     );
+    _controller.knowledgeService.addListener(_onKnowledgeServiceChanged);
     armInitialAnchorJump(initialAnchorEntryId);
   }
 
@@ -68,7 +69,41 @@ final class ChatKnowledgeCoordinator {
   bool _initialAnchorJumpScheduled = false;
   bool _disposed = false;
 
+  int _knowledgeRevision = 0;
+  int _landmarkBuildCount = 0;
+  List<SemanticScrubberLandmark>? _cachedLandmarks;
+  List<ChatTimelineItem>? _cachedLandmarksItemsRef;
+  int _cachedLandmarksItemsLength = -1;
+  bool _cachedLandmarksControllerOwned = false;
+  int _cachedTimelineFullRebuildCount = -1;
+  int _cachedSettledPrefixItemCount = -1;
+  List<_TimelineItemLandmarkSignature> _cachedTailSignatures =
+      const <_TimelineItemLandmarkSignature>[];
+  int _cachedLandmarksKnowledgeRevision = -1;
+  int _cachedLandmarksKbRev = -1;
+  String _cachedLandmarksCallerFolderId = '';
+
   ChatKnowledgeUiController get knowledgeUi => _knowledgeUi;
+
+  @visibleForTesting
+  int get debugLandmarkBuildCount => _landmarkBuildCount;
+
+  void _onKnowledgeServiceChanged() {
+    _knowledgeRevision++;
+  }
+
+  void _invalidateLandmarkCache() {
+    _cachedLandmarks = null;
+    _cachedLandmarksItemsRef = null;
+    _cachedLandmarksItemsLength = -1;
+    _cachedLandmarksControllerOwned = false;
+    _cachedTimelineFullRebuildCount = -1;
+    _cachedSettledPrefixItemCount = -1;
+    _cachedTailSignatures = const <_TimelineItemLandmarkSignature>[];
+    _cachedLandmarksKnowledgeRevision = -1;
+    _cachedLandmarksKbRev = -1;
+    _cachedLandmarksCallerFolderId = '';
+  }
 
   ChatSessionJumpContext readJumpContext() => (
     returnStack: _knowledgeUi.jumpReturnStack,
@@ -318,10 +353,95 @@ final class ChatKnowledgeCoordinator {
     return '$hh:$mm';
   }
 
+  bool _canReuseCachedLandmarks(
+    List<ChatTimelineItem> items, {
+    required int kbRev,
+    required String callerFolderId,
+    required bool isControllerOwned,
+    required int fullRebuildCount,
+    required int settledPrefixItemCount,
+  }) {
+    if (_cachedLandmarks == null) return false;
+    if (_cachedLandmarksKnowledgeRevision != _knowledgeRevision ||
+        _cachedLandmarksKbRev != kbRev ||
+        _cachedLandmarksCallerFolderId != callerFolderId) {
+      return false;
+    }
+    if (identical(items, _cachedLandmarksItemsRef)) {
+      return true;
+    }
+    // Only reuse across distinct List allocations when backed by
+    // ChatTimelineController's verified immutable settled prefix cache:
+    // fullRebuildCount and settledPrefixItemCount must be unchanged and EVERY
+    // item in the active tail [settledPrefixItemCount .. items.length - 1]
+    // must match its landmark signature. Arbitrary external lists never assume
+    // interior items are unchanged.
+    if (!isControllerOwned || !_cachedLandmarksControllerOwned) {
+      return false;
+    }
+    if (items.length != _cachedLandmarksItemsLength ||
+        fullRebuildCount != _cachedTimelineFullRebuildCount ||
+        settledPrefixItemCount != _cachedSettledPrefixItemCount ||
+        settledPrefixItemCount <= 0 ||
+        settledPrefixItemCount > items.length) {
+      return false;
+    }
+    final expectedTailLen = items.length - settledPrefixItemCount;
+    if (_cachedTailSignatures.length != expectedTailLen) {
+      return false;
+    }
+    for (var offset = 0; offset < expectedTailLen; offset++) {
+      if (!_cachedTailSignatures[offset].matchesItem(
+        items[settledPrefixItemCount + offset],
+      )) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static List<_TimelineItemLandmarkSignature> _captureTailSignatures(
+    List<ChatTimelineItem> items,
+    int settledPrefixItemCount,
+  ) {
+    if (settledPrefixItemCount <= 0 || settledPrefixItemCount >= items.length) {
+      return const <_TimelineItemLandmarkSignature>[];
+    }
+    return <_TimelineItemLandmarkSignature>[
+      for (var i = settledPrefixItemCount; i < items.length; i++)
+        _TimelineItemLandmarkSignature.fromItem(items[i]),
+    ];
+  }
+
   List<SemanticScrubberLandmark> buildSemanticScrubberLandmarks(
     List<ChatTimelineItem> items,
   ) {
-    if (items.isEmpty) return const <SemanticScrubberLandmark>[];
+    if (items.isEmpty) {
+      _invalidateLandmarkCache();
+      return const <SemanticScrubberLandmark>[];
+    }
+    final kbService = _controller.knowledgeService;
+    final kbRev = kbService.currentRev;
+    final callerFolderId = callerFolderIdForCurrentSession();
+    final isControllerOwned = identical(
+      items,
+      _timelineController.cachedTimelineItems,
+    );
+    final builder = _timelineController.timelineBuilder;
+    final fullRebuildCount = builder.fullRebuildCount;
+    final settledPrefixItemCount = builder.settledPrefixItemCount;
+    if (_canReuseCachedLandmarks(
+      items,
+      kbRev: kbRev,
+      callerFolderId: callerFolderId,
+      isControllerOwned: isControllerOwned,
+      fullRebuildCount: fullRebuildCount,
+      settledPrefixItemCount: settledPrefixItemCount,
+    )) {
+      _cachedLandmarksItemsRef = items;
+      return _cachedLandmarks!;
+    }
+
     final landmarks = <SemanticScrubberLandmark>[];
     final entryFractions = <String, double>{};
     final denom = items.length <= 1 ? 1.0 : (items.length - 1).toDouble();
@@ -366,8 +486,6 @@ final class ChatKnowledgeCoordinator {
       }
     }
 
-    final kbService = _controller.knowledgeService;
-    final callerFolderId = callerFolderIdForCurrentSession();
     final anchoredCards = kbService.listCardsForSession(_sessionId);
     for (final card in anchoredCards) {
       if (kbService.readCardWithGraph(
@@ -390,12 +508,16 @@ final class ChatKnowledgeCoordinator {
           break;
         }
       }
+      // Never plot unanchored / unloaded knowledge cards at a fake 0.5 position.
+      if (matchedFraction == null || matchedEntryId == null) {
+        continue;
+      }
       final updatedAt = card.updatedAtMs > 0
           ? DateTime.fromMillisecondsSinceEpoch(card.updatedAtMs)
           : null;
       landmarks.add(
         SemanticScrubberLandmark(
-          fraction: matchedFraction ?? 0.5,
+          fraction: matchedFraction,
           kind: SemanticScrubberLandmarkKind.knowledgeCard,
           label: card.title,
           entryId: matchedEntryId,
@@ -406,7 +528,23 @@ final class ChatKnowledgeCoordinator {
     }
 
     landmarks.sort((a, b) => a.fraction.compareTo(b.fraction));
-    return List<SemanticScrubberLandmark>.unmodifiable(landmarks);
+    final built = List<SemanticScrubberLandmark>.unmodifiable(landmarks);
+    _landmarkBuildCount++;
+    _cachedLandmarks = built;
+    _cachedLandmarksItemsRef = items;
+    _cachedLandmarksItemsLength = items.length;
+    _cachedLandmarksControllerOwned = isControllerOwned;
+    _cachedTimelineFullRebuildCount = isControllerOwned ? fullRebuildCount : -1;
+    _cachedSettledPrefixItemCount = isControllerOwned
+        ? settledPrefixItemCount
+        : -1;
+    _cachedTailSignatures = isControllerOwned
+        ? _captureTailSignatures(items, settledPrefixItemCount)
+        : const <_TimelineItemLandmarkSignature>[];
+    _cachedLandmarksKnowledgeRevision = _knowledgeRevision;
+    _cachedLandmarksKbRev = kbRev;
+    _cachedLandmarksCallerFolderId = callerFolderId;
+    return built;
   }
 
   void resetForSessionSwitch({
@@ -419,11 +557,14 @@ final class ChatKnowledgeCoordinator {
     final controllerChanged =
         controller != null && !identical(_controller, controller);
     if (controllerChanged) {
+      _controller.knowledgeService.removeListener(_onKnowledgeServiceChanged);
       _knowledgeUi.dispose();
       _controller = controller;
+      _controller.knowledgeService.addListener(_onKnowledgeServiceChanged);
     }
     _nodeId = nodeId;
     _sessionId = sessionId;
+    _invalidateLandmarkCache();
     if (controllerChanged) {
       _knowledgeUi = ChatKnowledgeUiController(
         knowledgeService: _controller.knowledgeService,
@@ -438,8 +579,87 @@ final class ChatKnowledgeCoordinator {
 
   void dispose() {
     _disposed = true;
+    _controller.knowledgeService.removeListener(_onKnowledgeServiceChanged);
+    _invalidateLandmarkCache();
     _knowledgeUi.dispose();
   }
+}
+
+final class _TimelineItemLandmarkSignature {
+  const _TimelineItemLandmarkSignature({
+    required this.stableId,
+    required this.isUserTurn,
+    this.userEntryRef,
+    this.groupLength = 0,
+    this.groupFirstId,
+    this.groupLastId,
+  });
+
+  factory _TimelineItemLandmarkSignature.fromItem(ChatTimelineItem item) =>
+      switch (item) {
+        ChatEntryTimelineItem(:final row) =>
+          (row.entry.type == 'user_prompt' || row.entry.type == 'user')
+              ? _TimelineItemLandmarkSignature(
+                  stableId: item.stableId,
+                  isUserTurn: true,
+                  userEntryRef: row.entry,
+                )
+              : _TimelineItemLandmarkSignature(
+                  stableId: item.stableId,
+                  isUserTurn: false,
+                ),
+        ChatActivityGroupTimelineItem(:final entries) =>
+          _TimelineItemLandmarkSignature(
+            stableId: item.stableId,
+            isUserTurn: false,
+            groupLength: entries.length,
+            groupFirstId: entries.isEmpty ? null : entries.first.id,
+            groupLastId: entries.isEmpty ? null : entries.last.id,
+          ),
+        ChatRoomActionGroupTimelineItem(:final entries) =>
+          _TimelineItemLandmarkSignature(
+            stableId: item.stableId,
+            isUserTurn: false,
+            groupLength: entries.length,
+            groupFirstId: entries.isEmpty ? null : entries.first.id,
+            groupLastId: entries.isEmpty ? null : entries.last.id,
+          ),
+        ChatBranchStripTimelineItem() || ChatChildCompletionTimelineItem() =>
+          _TimelineItemLandmarkSignature(
+            stableId: item.stableId,
+            isUserTurn: false,
+          ),
+      };
+
+  final String stableId;
+  final bool isUserTurn;
+  final HubRemoteTranscriptEntry? userEntryRef;
+  final int groupLength;
+  final String? groupFirstId;
+  final String? groupLastId;
+
+  bool matchesItem(ChatTimelineItem item) => switch (item) {
+    ChatEntryTimelineItem(:final row) =>
+      (row.entry.type == 'user_prompt' || row.entry.type == 'user')
+          ? (isUserTurn &&
+                stableId == item.stableId &&
+                identical(userEntryRef, row.entry))
+          : (!isUserTurn && stableId == item.stableId && groupLength == 0),
+    ChatActivityGroupTimelineItem(:final entries) =>
+      !isUserTurn &&
+          stableId == item.stableId &&
+          groupLength == entries.length &&
+          groupFirstId == (entries.isEmpty ? null : entries.first.id) &&
+          groupLastId == (entries.isEmpty ? null : entries.last.id),
+    ChatRoomActionGroupTimelineItem(:final entries) =>
+      !isUserTurn &&
+          stableId == item.stableId &&
+          groupLength == entries.length &&
+          groupFirstId == (entries.isEmpty ? null : entries.first.id) &&
+          groupLastId == (entries.isEmpty ? null : entries.last.id),
+    ChatBranchStripTimelineItem() || ChatChildCompletionTimelineItem() =>
+      !isUserTurn && stableId == item.stableId && groupLength == 0,
+  };
 }
 
 /// Decorates a transcript entry card with a subtle gold knowledge star dot when
@@ -699,10 +919,10 @@ final class ChatKnowledgeScrubberLayer extends StatelessWidget {
           isDark: isDark,
           scrubOnlyOnRelease: true,
           onScrubToFraction: timelineController.scrubToFraction,
-          onSelectLandmark: (landmark) {
-            if (landmark.entryId != null && landmark.entryId!.isNotEmpty) {
-              timelineController.scrollToEntryId(landmark.entryId);
-            }
+          onJumpToLandmark: (landmark) {
+            final entryId = landmark.entryId;
+            if (entryId == null || entryId.isEmpty) return false;
+            return timelineController.scrollToEntryId(entryId);
           },
         );
       },
