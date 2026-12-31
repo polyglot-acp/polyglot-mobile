@@ -17,6 +17,7 @@ import '../state/pda_voice_audio_bridge.dart';
 import '../state/pda_voice_models.dart';
 import '../state/pda_voice_stt.dart';
 import '../state/quoted_prompt_parser.dart';
+import 'chat/chat_session_host_scope.dart';
 import 'chat_timeline_stability.dart';
 import 'knowledge/chat_knowledge_ui_controller.dart';
 import 'knowledge/knowledge_card_pill.dart';
@@ -435,9 +436,22 @@ final class _ChatScreenState extends State<ChatScreen>
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: _chatListenable,
-      builder: (context, _) {
+    return ChatSessionHostScope(
+      controller: widget.controller,
+      nodeId: widget.nodeId,
+      sessionId: widget.sessionId,
+      jumpReturnStack: widget.jumpReturnStack,
+      readJumpContext: () => _readChatScreenJumpContext(this),
+      restoreJumpOrigin: ({scrollOffset, entryId}) =>
+          _restoreChatScreenJumpOrigin(
+            this,
+            scrollOffset: scrollOffset,
+            entryId: entryId,
+          ),
+      buildSessionRoute: _buildChatSessionRoute,
+      child: ListenableBuilder(
+        listenable: _chatListenable,
+        builder: (context, _) {
         final colors = context.colors;
         final mirror = widget.controller.mirrorFor(
           widget.nodeId,
@@ -1002,6 +1016,7 @@ final class _ChatScreenState extends State<ChatScreen>
         ),
         );
       },
+      ),
     );
   }
 }

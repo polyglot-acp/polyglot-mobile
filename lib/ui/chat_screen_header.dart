@@ -1,19 +1,6 @@
 part of 'chat_screen.dart';
 
-/// Active [ChatScreen] return-stack and scroll-position snapshot used when
-/// hopping to another session via a Session MCP portal, Fleet Drawer, or
-/// `@session` reference.
-typedef ChatScreenJumpContext = ({
-  KnowledgeJumpReturnStack returnStack,
-  double scrollOffset,
-});
-
-/// Reads the enclosing [ChatScreen]'s shared [KnowledgeJumpReturnStack] and
-/// current scroll offset so every cross-session jump shares a single bounded
-/// LIFO return stack with KB `SourceAnchor` teleports.
-ChatScreenJumpContext? readChatScreenJumpContext(BuildContext context) {
-  final state = context.findAncestorStateOfType<_ChatScreenState>();
-  if (state == null) return null;
+ChatSessionJumpContext _readChatScreenJumpContext(_ChatScreenState state) {
   final scrollOffset = state._scrollController.hasClients
       ? state._scrollController.offset
       : 0.0;
@@ -23,16 +10,12 @@ ChatScreenJumpContext? readChatScreenJumpContext(BuildContext context) {
   );
 }
 
-/// Restores an explicit scroll offset or entry anchor on the enclosing
-/// [ChatScreen] after a cross-session route returns.
-void restoreChatScreenJumpOrigin(
-  BuildContext context, {
+void _restoreChatScreenJumpOrigin(
+  _ChatScreenState state, {
   double? scrollOffset,
   String? entryId,
 }) {
-  if (!context.mounted) return;
-  final state = context.findAncestorStateOfType<_ChatScreenState>();
-  if (state == null || !state.mounted) return;
+  if (!state.mounted) return;
   final cleanEntryId = entryId?.trim();
   if (cleanEntryId != null && cleanEntryId.isNotEmpty) {
     if (state._scrollToEntryId(cleanEntryId)) return;
@@ -45,6 +28,20 @@ void restoreChatScreenJumpOrigin(
     }
   }
 }
+
+Route<void> _buildChatSessionRoute({
+  required PdaController controller,
+  required String nodeId,
+  required String sessionId,
+  KnowledgeJumpReturnStack? jumpReturnStack,
+}) => MaterialPageRoute<void>(
+  builder: (_) => ChatScreen(
+    controller: controller,
+    nodeId: nodeId,
+    sessionId: sessionId,
+    jumpReturnStack: jumpReturnStack,
+  ),
+);
 
 /// Layer 3 top floating header and transient knowledge feedback builders for
 /// [_ChatScreenState].

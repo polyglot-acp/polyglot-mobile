@@ -6,6 +6,7 @@ import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_mobile/state/local_acpd_service.dart';
 import 'package:polyglot_mobile/state/pda_controller.dart';
 import 'package:polyglot_mobile/state/pda_settings_store.dart';
+import 'package:polyglot_mobile/ui/chat/chat_session_host_scope.dart';
 import 'package:polyglot_mobile/ui/chat_screen.dart';
 import 'package:polyglot_mobile/ui/knowledge/knowledge_jump_breadcrumb.dart';
 import 'package:polyglot_mobile/ui/widgets/polyglot_session_portal.dart';
@@ -610,9 +611,9 @@ void main() {
         await tester.pumpAndSettle();
 
         // Push an extra same-session frame inside C to verify unwindToToken clears it too.
-        final gammaJumpCtx = readChatScreenJumpContext(
+        final gammaJumpCtx = ChatSessionHostScope.maybeOf(
           tester.element(find.text('Inside Gamma Reviewer session.')),
-        );
+        )?.readJumpContext();
         expect(gammaJumpCtx, isNotNull);
         gammaJumpCtx!.returnStack.push(
           const KnowledgeJumpOrigin(
