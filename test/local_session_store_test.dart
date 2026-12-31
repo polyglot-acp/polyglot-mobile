@@ -808,6 +808,286 @@ void main() {
         debouncedStore.dispose();
       },
     );
+
+    test(
+      'handles async write failures, queuePauseReason clearing, non-persisted seq advances, default-false usage keys, and error-header settlement without aliasing',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync('polyglot_snap_edge_');
+        addTearDown(() {
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+        final sessionsDir = p.join(tmp.path, 'local_sessions');
+
+        // --- 1. Failed async disk write must NOT poison `_persistedOnDisk` ---
+        var failNextWrite = true;
+        var successfulWrites = 0;
+        final failingStore = LocalSessionStore(
+          sessionsDir: sessionsDir,
+          flushDebounce: Duration.zero,
+          writeFileOverride: (target, payload) async {
+            if (failNextWrite) {
+              throw const FileSystemException('Simulated disk full');
+            }
+            await target.parent.create(recursive: true);
+            await target.writeAsString(payload, flush: true);
+            successfulWrites++;
+          },
+        );
+
+        final baseSnap = HubEnvelope(
+          type: HubMessageType.sessionSnapshot,
+          nodeId: kLocalPhoneNodeId,
+          payload: <String, Object?>{
+            'sessionId': 'sess-fail-write',
+            'seq': 3,
+            'header': <String, Object?>{
+              'id': 'sess-fail-write',
+              'agentId': 'agy',
+              'workspacePath': '/workspace/demo',
+              'title': 'Retry Persistence',
+              'status': 'idle',
+            },
+            'entries': <Object?>[
+              <String, Object?>{
+                'id': 'u1',
+                'type': 'user_prompt',
+                'timestamp': '2026-12-21T10:00:00.000Z',
+                'text': 'Persist me',
+              },
+            ],
+            'usage': <String, Object?>{
+              'inputTokens': 500,
+              'outputTokens': 100,
+              'compactionInProgress': false,
+              'contextUsagePendingRefresh': false,
+            },
+          },
+        );
+
+        failingStore.ingestEnvelope(baseSnap);
+        await failingStore.flush();
+        expect(successfulWrites, 0);
+        expect(failingStore.diskWriteEnqueueCountForTesting, 1);
+
+        // Retry with the exact same snapshot after disk recovers: MUST write (not skip)!
+        failNextWrite = false;
+        failingStore.ingestEnvelope(baseSnap);
+        await failingStore.flush();
+        expect(successfulWrites, 1);
+        expect(failingStore.diskWriteEnqueueCountForTesting, 2);
+        expect(failingStore.skippedNoOpSnapshotCountForTesting, 0);
+
+        // --- 2. Cold-hydrated `usage` omitting default-false keys skips write ---
+        failingStore.ingestEnvelope(
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'sessionId': 'sess-fail-write',
+              'seq': 3,
+              'header': <String, Object?>{
+                'id': 'sess-fail-write',
+                'agentId': 'agy',
+                'workspacePath': '/workspace/demo',
+                'title': 'Retry Persistence',
+                'status': 'idle',
+              },
+              'entries': <Object?>[
+                <String, Object?>{
+                  'id': 'u1',
+                  'type': 'user_prompt',
+                  'timestamp': '2026-12-21T10:00:00.000Z',
+                  'text': 'Persist me',
+                },
+              ],
+              'usage': <String, Object?>{
+                'inputTokens': 500,
+                'outputTokens': 100,
+              },
+            },
+          ),
+        );
+        await failingStore.flush();
+        expect(successfulWrites, 1);
+        expect(failingStore.skippedNoOpSnapshotCountForTesting, 1);
+
+        // --- 3. Non-persisted delta advances in-memory seq, but follow-up snapshot at new seq STILL writes ---
+        failingStore.ingestEnvelope(
+          HubEnvelope(
+            type: HubMessageType.sessionDelta,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'sessionId': 'sess-fail-write',
+              'seq': 4,
+              'ops': <Object?>[
+                <String, Object?>{'op': 'status_update', 'status': 'running'},
+              ],
+            },
+          ),
+        );
+        expect(failingStore.records['sess-fail-write']!.seq, 4);
+        failingStore.ingestEnvelope(
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'sessionId': 'sess-fail-write',
+              'seq': 4,
+              'header': <String, Object?>{
+                'id': 'sess-fail-write',
+                'agentId': 'agy',
+                'workspacePath': '/workspace/demo',
+                'title': 'Retry Persistence',
+                'status': 'idle',
+              },
+              'entries': <Object?>[
+                <String, Object?>{
+                  'id': 'u1',
+                  'type': 'user_prompt',
+                  'timestamp': '2026-12-21T10:00:00.000Z',
+                  'text': 'Persist me',
+                },
+              ],
+              'usage': <String, Object?>{
+                'inputTokens': 500,
+                'outputTokens': 100,
+              },
+            },
+          ),
+        );
+        await failingStore.flush();
+        expect(successfulWrites, 2);
+
+        // --- 4. Unpausing queue (`isQueuePaused: false`, omitted reason) clears stale `queuePauseReason` ---
+        failingStore.ingestEnvelope(
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'sessionId': 'sess-fail-write',
+              'seq': 5,
+              'isQueuePaused': true,
+              'queuePauseReason': 'restored',
+              'header': <String, Object?>{
+                'id': 'sess-fail-write',
+                'agentId': 'agy',
+                'workspacePath': '/workspace/demo',
+                'title': 'Retry Persistence',
+                'status': 'idle',
+              },
+              'entries': <Object?>[
+                <String, Object?>{
+                  'id': 'u1',
+                  'type': 'user_prompt',
+                  'timestamp': '2026-12-21T10:00:00.000Z',
+                  'text': 'Persist me',
+                },
+              ],
+            },
+          ),
+        );
+        await failingStore.flush();
+        expect(failingStore.records['sess-fail-write']!.isQueuePaused, isTrue);
+        expect(
+          failingStore.records['sess-fail-write']!.queuePauseReason,
+          'restored',
+        );
+        final writesBeforeUnpause = successfulWrites;
+
+        failingStore.ingestEnvelope(
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'sessionId': 'sess-fail-write',
+              'seq': 5,
+              'isQueuePaused': false,
+              'header': <String, Object?>{
+                'id': 'sess-fail-write',
+                'agentId': 'agy',
+                'workspacePath': '/workspace/demo',
+                'title': 'Retry Persistence',
+                'status': 'idle',
+              },
+              'entries': <Object?>[
+                <String, Object?>{
+                  'id': 'u1',
+                  'type': 'user_prompt',
+                  'timestamp': '2026-12-21T10:00:00.000Z',
+                  'text': 'Persist me',
+                },
+              ],
+            },
+          ),
+        );
+        await failingStore.flush();
+        expect(successfulWrites, writesBeforeUnpause + 1);
+        expect(failingStore.records['sess-fail-write']!.isQueuePaused, isFalse);
+        expect(
+          failingStore.records['sess-fail-write']!.queuePauseReason,
+          isNull,
+        );
+
+        // --- 5. Error-header snapshot omitting `entries` settles open entry without aliasing `existing.entries` ---
+        failingStore.ingestEnvelope(
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'sessionId': 'sess-fail-write',
+              'seq': 6,
+              'header': <String, Object?>{
+                'id': 'sess-fail-write',
+                'agentId': 'agy',
+                'workspacePath': '/workspace/demo',
+                'title': 'Retry Persistence',
+                'status': 'running',
+              },
+              'entries': <Object?>[
+                <String, Object?>{
+                  'id': 'tc-open',
+                  'type': 'tool_call',
+                  'toolCallId': 'call-open',
+                  'title': 'bash',
+                  'status': 'in_progress',
+                  'timestamp': '2026-12-21T10:05:00.000Z',
+                },
+              ],
+            },
+          ),
+        );
+        await failingStore.flush();
+        final writesBeforeErrorSnap = successfulWrites;
+
+        // Error snapshot omits `entries`; must clone & settle without mutating
+        // `existing.entries` in place, detect the change, and write to disk.
+        failingStore.ingestEnvelope(
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'sessionId': 'sess-fail-write',
+              'seq': 6,
+              'header': <String, Object?>{
+                'id': 'sess-fail-write',
+                'agentId': 'agy',
+                'workspacePath': '/workspace/demo',
+                'title': 'Retry Persistence',
+                'status': 'error',
+              },
+            },
+          ),
+        );
+        await failingStore.flush();
+        expect(successfulWrites, writesBeforeErrorSnap + 1);
+        expect(
+          failingStore.records['sess-fail-write']!.entries.single['status'],
+          'failed',
+        );
+
+        failingStore.dispose();
+      },
+    );
   });
 
   group('LocalAcpdService cold-resume hydration', () {

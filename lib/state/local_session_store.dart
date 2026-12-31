@@ -30,6 +30,8 @@ final class LocalSessionStore {
   LocalSessionStore({
     String? sessionsDir,
     this.flushDebounce = kLocalSessionFlushDebounce,
+    @visibleForTesting
+    Future<void> Function(File target, String payload)? writeFileOverride,
   }) : _sessionsDir = sessionsDir ?? '' {
     _writeQueue = AsyncFileWriteQueue(
       onError: (filePath, err, _) {
@@ -38,6 +40,7 @@ final class LocalSessionStore {
           'Failed persisting local session file ${p.basename(filePath)}: $err',
         );
       },
+      writeFileOverride: writeFileOverride,
     );
   }
 
@@ -55,8 +58,11 @@ final class LocalSessionStore {
   final Map<String, List<Map<String, Object?>>> _providerConfigCache =
       <String, List<Map<String, Object?>>>{};
   final Set<String> _persistedOnDisk = <String>{};
+  final Map<String, int> _persistedSeqBySession = <String, int>{};
+  final Map<String, int> _writeGenerationBySession = <String, int>{};
   final Set<String> _dirtyIds = <String>{};
   final Map<String, Timer> _flushTimers = <String, Timer>{};
+  int _directoryEpoch = 0;
   int _diskWriteEnqueueCount = 0;
   int _skippedNoOpSnapshotCount = 0;
   bool _disposed = false;
@@ -85,7 +91,9 @@ final class LocalSessionStore {
   void configureDirectory(String sessionsDir) {
     final trimmed = sessionsDir.trim();
     if (_sessionsDir != trimmed) {
+      _directoryEpoch++;
       _persistedOnDisk.clear();
+      _persistedSeqBySession.clear();
       _sessionsDir = trimmed;
     }
     _loadProviderConfigCache();
@@ -196,10 +204,14 @@ final class LocalSessionStore {
         if (rec == null || rec.sessionId.isEmpty) continue;
         final migrated = rec.migrateIfNeeded();
         _records[rec.sessionId] = rec;
-        _persistedOnDisk.add(rec.sessionId);
         _rebuildEntryIndex(rec.sessionId, rec);
         if (migrated) {
           _markDirtyAndFlush(rec.sessionId, immediate: true);
+        } else {
+          _writeGenerationBySession[rec.sessionId] =
+              (_writeGenerationBySession[rec.sessionId] ?? 0) + 1;
+          _persistedOnDisk.add(rec.sessionId);
+          _persistedSeqBySession[rec.sessionId] = rec.seq;
         }
         loaded.add(rec);
       } catch (err) {
@@ -430,9 +442,16 @@ final class LocalSessionStore {
     final isQueuePaused = payload.containsKey('isQueuePaused')
         ? payload['isQueuePaused'] == true
         : (existing?.isQueuePaused ?? false);
-    final queuePauseReason = payload.containsKey('queuePauseReason')
+    final rawPauseReason = payload.containsKey('queuePauseReason')
         ? payload['queuePauseReason'] as String?
         : existing?.queuePauseReason;
+    final cleanPauseReason = rawPauseReason?.trim();
+    final queuePauseReason =
+        (isQueuePaused &&
+            cleanPauseReason != null &&
+            cleanPauseReason.isNotEmpty)
+        ? cleanPauseReason
+        : null;
 
     final hasEntriesField = payload.containsKey('entries');
     final rawEntries = hasEntriesField ? payload['entries'] : null;
@@ -483,6 +502,7 @@ final class LocalSessionStore {
         existing != null &&
         existing.schemaVersion == LocalSessionRecord.currentSchemaVersion &&
         _persistedOnDisk.contains(sessionId) &&
+        _persistedSeqBySession[sessionId] == seq &&
         !_dirtyIds.contains(sessionId) &&
         !_flushTimers.containsKey(sessionId);
 
@@ -516,7 +536,11 @@ final class LocalSessionStore {
 
     final entries = hasEntriesField
         ? _copyMapList(rawEntries)
-        : (existing?.entries ?? <Map<String, Object?>>[]);
+        : (existing != null
+              ? (isFailedHeaderStatus
+                    ? _copyMapList(existing.entries)
+                    : existing.entries)
+              : <Map<String, Object?>>[]);
     for (final entry in entries) {
       normalizeRawToolCallEntryInPlace(entry);
     }
@@ -1015,7 +1039,10 @@ final class LocalSessionStore {
     if (trimmed.isEmpty) return;
     _flushTimers.remove(trimmed)?.cancel();
     _dirtyIds.remove(trimmed);
+    _writeGenerationBySession[trimmed] =
+        (_writeGenerationBySession[trimmed] ?? 0) + 1;
     _persistedOnDisk.remove(trimmed);
+    _persistedSeqBySession.remove(trimmed);
     _records.remove(trimmed);
     _entryIndexBySession.remove(trimmed);
     if (_sessionsDir.isEmpty) return;
@@ -1049,6 +1076,9 @@ final class LocalSessionStore {
 
   void _markDirtyAndFlush(String sessionId, {required bool immediate}) {
     if (_disposed || _sessionsDir.isEmpty) return;
+    _writeGenerationBySession[sessionId] =
+        (_writeGenerationBySession[sessionId] ?? 0) + 1;
+    _persistedOnDisk.remove(sessionId);
     _dirtyIds.add(sessionId);
     if (immediate || flushDebounce <= Duration.zero) {
       _flushTimers.remove(sessionId)?.cancel();
@@ -1069,11 +1099,23 @@ final class LocalSessionStore {
   void _enqueueSessionWrite(String sessionId) {
     final rec = _records[sessionId];
     if (rec == null || _sessionsDir.isEmpty) return;
-    _persistedOnDisk.add(sessionId);
+    final gen = _writeGenerationBySession[sessionId] ?? 0;
+    final dirEpoch = _directoryEpoch;
+    final writtenSeq = rec.seq;
     _diskWriteEnqueueCount++;
     _writeQueue.enqueueWrite(
       p.join(_sessionsDir, safeFileNameForSession(sessionId)),
       jsonEncode(rec.toJson()),
+      onWritten: () {
+        if (_disposed || _directoryEpoch != dirEpoch) return;
+        if (_writeGenerationBySession[sessionId] == gen &&
+            !_dirtyIds.contains(sessionId) &&
+            !_flushTimers.containsKey(sessionId) &&
+            _records.containsKey(sessionId)) {
+          _persistedOnDisk.add(sessionId);
+          _persistedSeqBySession[sessionId] = writtenSeq;
+        }
+      },
     );
   }
 
@@ -1153,7 +1195,7 @@ bool _snapshotMatchesExistingRecord({
   final rawUsage = payload['usage'];
   if (rawUsage is Map) {
     final existingUsage = existing.usage;
-    if (existingUsage == null || !_jsonMapEquals(existingUsage, rawUsage)) {
+    if (existingUsage == null || !_usageEquals(existingUsage, rawUsage)) {
       return false;
     }
   }
@@ -1192,7 +1234,7 @@ bool _recordsStructurallyEqual(
   if (existing.usage == null) {
     if (next.usage != null) return false;
   } else if (next.usage == null ||
-      !_jsonMapEquals(existing.usage!, next.usage!)) {
+      !_usageEquals(existing.usage!, next.usage!)) {
     return false;
   }
   final len = existing.entries.length;
@@ -1200,7 +1242,7 @@ bool _recordsStructurallyEqual(
   if (!_jsonMapEquals(
     existing.entries[len - 1],
     next.entries[len - 1],
-    allowDefaultFalseEntryKeys: true,
+    defaultFalseKeys: _kDefaultFalseEntryKeys,
   )) {
     return false;
   }
@@ -1208,7 +1250,7 @@ bool _recordsStructurallyEqual(
     if (!_jsonMapEquals(
       existing.entries[i],
       next.entries[i],
-      allowDefaultFalseEntryKeys: true,
+      defaultFalseKeys: _kDefaultFalseEntryKeys,
     )) {
       return false;
     }
@@ -1249,13 +1291,13 @@ bool _rawEntryEqualsExisting(
     return _jsonMapEquals(
       existingEntry,
       normalized,
-      allowDefaultFalseEntryKeys: true,
+      defaultFalseKeys: _kDefaultFalseEntryKeys,
     );
   }
   return _jsonMapEquals(
     existingEntry,
     rawIncoming,
-    allowDefaultFalseEntryKeys: true,
+    defaultFalseKeys: _kDefaultFalseEntryKeys,
   );
 }
 
@@ -1294,27 +1336,45 @@ bool _jsonMapListEquals(
   return true;
 }
 
-bool _isBenignDefaultFalseEntryKey(Object? key) =>
-    key == 'isStreaming' || key == 'isRunning' || key == 'detached';
+const Set<String> _kDefaultFalseEntryKeys = <String>{
+  'isStreaming',
+  'isRunning',
+  'detached',
+};
 
-bool _isOmittedEquivalent(Object? key, Object? value, bool allowDefaultFalse) {
+const Set<String> _kDefaultFalseUsageKeys = <String>{
+  'compactionInProgress',
+  'compaction_in_progress',
+  'contextUsagePendingRefresh',
+  'context_usage_pending_refresh',
+};
+
+bool _usageEquals(Map<Object?, Object?> a, Map<Object?, Object?> b) =>
+    _jsonMapEquals(a, b, defaultFalseKeys: _kDefaultFalseUsageKeys);
+
+bool _isOmittedEquivalent(
+  Object? key,
+  Object? value,
+  Set<String>? defaultFalseKeys,
+) {
   if (value == null) return true;
-  return allowDefaultFalse &&
+  return defaultFalseKeys != null &&
       value == false &&
-      _isBenignDefaultFalseEntryKey(key);
+      key is String &&
+      defaultFalseKeys.contains(key);
 }
 
 bool _jsonMapEquals(
   Map<Object?, Object?> a,
   Map<Object?, Object?> b, {
-  bool allowDefaultFalseEntryKeys = false,
+  Set<String>? defaultFalseKeys,
 }) {
   if (identical(a, b)) return true;
   var aSignificant = 0;
   for (final entry in a.entries) {
     final key = entry.key;
     final aVal = entry.value;
-    if (_isOmittedEquivalent(key, aVal, allowDefaultFalseEntryKeys)) {
+    if (_isOmittedEquivalent(key, aVal, defaultFalseKeys)) {
       continue;
     }
     aSignificant++;
@@ -1325,11 +1385,7 @@ bool _jsonMapEquals(
   }
   var bSignificant = 0;
   for (final entry in b.entries) {
-    if (_isOmittedEquivalent(
-      entry.key,
-      entry.value,
-      allowDefaultFalseEntryKeys,
-    )) {
+    if (_isOmittedEquivalent(entry.key, entry.value, defaultFalseKeys)) {
       continue;
     }
     bSignificant++;

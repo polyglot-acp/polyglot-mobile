@@ -130,7 +130,7 @@ final class PdaSessionMirrorStore {
       <String, PdaRemoteSessionCatalogOverlay>{};
   final Map<String, Map<String, TextSliceReassembler>> _proseReassemblers =
       <String, Map<String, TextSliceReassembler>>{};
-  final Set<String> _activeSessionKeys = <String>{};
+  final Map<String, int> _activeSessionRefCounts = <String, int>{};
   final LinkedHashSet<String> _lruOrder = LinkedHashSet<String>();
 
   void _touchLru(String key) {
@@ -138,19 +138,28 @@ final class PdaSessionMirrorStore {
     _lruOrder.add(key);
   }
 
-  /// Marks `(nodeId, sessionId)` as actively open in the UI so LRU and memory
-  /// pressure eviction never reclaim it while displayed.
+  /// Increments the active-screen refcount for `(nodeId, sessionId)` so LRU
+  /// and memory pressure eviction never reclaim a session while at least one
+  /// mounted screen displays it.
   void markSessionActive(String nodeId, String sessionId) {
     final key = mirrorKey(nodeId, sessionId);
-    _activeSessionKeys.add(key);
+    _activeSessionRefCounts[key] = (_activeSessionRefCounts[key] ?? 0) + 1;
     _touchLru(key);
   }
 
-  /// Marks `(nodeId, sessionId)` inactive (closed/left) while refreshing its
-  /// recency in the LRU order if its mirror is still cached.
+  /// Decrements the active-screen refcount for `(nodeId, sessionId)` (removing
+  /// protection once it reaches `0`) while refreshing its recency in the LRU
+  /// order if its mirror is still cached.
   void markSessionInactive(String nodeId, String sessionId) {
     final key = mirrorKey(nodeId, sessionId);
-    _activeSessionKeys.remove(key);
+    final current = _activeSessionRefCounts[key];
+    if (current != null) {
+      if (current <= 1) {
+        _activeSessionRefCounts.remove(key);
+      } else {
+        _activeSessionRefCounts[key] = current - 1;
+      }
+    }
     if (_mirrors.containsKey(key)) {
       _touchLru(key);
     } else {
@@ -158,16 +167,21 @@ final class PdaSessionMirrorStore {
     }
   }
 
-  /// Returns `true` when `(nodeId, sessionId)` is currently marked open/active.
+  /// Returns `true` when `(nodeId, sessionId)` has at least one active screen
+  /// reference.
   bool isSessionActive(String nodeId, String sessionId) =>
-      _activeSessionKeys.contains(mirrorKey(nodeId, sessionId));
+      (_activeSessionRefCounts[mirrorKey(nodeId, sessionId)] ?? 0) > 0;
+
+  /// Returns the current active-screen refcount for `(nodeId, sessionId)`.
+  int activeSessionRefCount(String nodeId, String sessionId) =>
+      _activeSessionRefCounts[mirrorKey(nodeId, sessionId)] ?? 0;
 
   bool _isProtectedFromEviction(
     String key,
     RemoteSessionMirror mirror,
     PdaSessionRuntimeState rt,
   ) {
-    if (_activeSessionKeys.contains(key)) return true;
+    if ((_activeSessionRefCounts[key] ?? 0) > 0) return true;
 
     // Never evict sessions with pending approvals or user questions.
     if (mirror.pendingApprovals.isNotEmpty) return true;
@@ -896,7 +910,7 @@ final class PdaSessionMirrorStore {
     _branchEntryIndices.removeWhere((k, _) => isRemoteKey(k));
     _catalogOverlays.removeWhere((k, _) => isRemoteKey(k));
     _proseReassemblers.removeWhere((k, _) => isRemoteKey(k));
-    _activeSessionKeys.removeWhere(isRemoteKey);
+    _activeSessionRefCounts.removeWhere((k, _) => isRemoteKey(k));
     _lruOrder.removeWhere(isRemoteKey);
     _coalescer.flushStructural(preserveNodeId: identity.localEngineNodeId);
   }
@@ -951,7 +965,7 @@ final class PdaSessionMirrorStore {
     _branchEntryIndices.clear();
     _catalogOverlays.clear();
     _proseReassemblers.clear();
-    _activeSessionKeys.clear();
+    _activeSessionRefCounts.clear();
     _lruOrder.clear();
     _coalescer.flushStructural();
   }
@@ -978,7 +992,7 @@ final class PdaSessionMirrorStore {
     _branchEntryIndices.remove(key);
     _catalogOverlays.remove(key);
     _proseReassemblers.remove(key);
-    _activeSessionKeys.remove(key);
+    _activeSessionRefCounts.remove(key);
     _lruOrder.remove(key);
     if (removed) {
       _coalescer.flushStructural(nodeId: nodeId, sessionId: sessionId);

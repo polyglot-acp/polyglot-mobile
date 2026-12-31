@@ -118,6 +118,7 @@ final class _ChatScreenState extends State<ChatScreen>
   void initState() {
     super.initState();
     final (c, n, s) = (widget.controller, widget.nodeId, widget.sessionId);
+    c.enterSession(n, s);
     _config = ChatSessionConfigController(
       controller: c,
       nodeId: n,
@@ -185,6 +186,7 @@ final class _ChatScreenState extends State<ChatScreen>
       return;
     }
     _config.resetForSessionSwitch(controller: c, nodeId: n, sessionId: s);
+    c.enterSession(n, s);
     oldWidget.controller.leaveSession(oldWidget.nodeId, oldWidget.sessionId);
     _timeline.resetForSessionSwitch(controller: c, nodeId: n, sessionId: s);
     _composer.resetForSessionSwitch(

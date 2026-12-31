@@ -280,12 +280,7 @@ final class PdaController extends ChangeNotifier {
         resolveRunStatus: resolveRunStatus,
         sessionListenableFor: sessionListenableFor,
         subscribeSession: (nodeId, sessionId, {required trigger}) =>
-            subscribeSession(
-              nodeId,
-              sessionId,
-              trigger: trigger,
-              markActive: false,
-            ),
+            subscribeSession(nodeId, sessionId, trigger: trigger),
         setSessionConfig: setSessionConfig,
         addLocalProject: addLocalProject,
         createRemoteSession: ({
@@ -625,18 +620,7 @@ final class PdaController extends ChangeNotifier {
       getTransport: () => _transport,
       getDeviceName: () => _settingsController.settings.deviceName,
       syncKeepAliveWorkload: _syncKeepAliveWorkload,
-      subscribeSession: (
-        nodeId,
-        sessionId, {
-        required trigger,
-        forceFullSnapshot = false,
-      }) => subscribeSession(
-        nodeId,
-        sessionId,
-        trigger: trigger,
-        forceFullSnapshot: forceFullSnapshot,
-        markActive: false,
-      ),
+      subscribeSession: subscribeSession,
       beginConfigWrite: _configOverlay.beginWrite,
       finishConfigWrite: _configOverlay.finishWrite,
     );
@@ -1310,13 +1294,11 @@ final class PdaController extends ChangeNotifier {
     String sessionId, {
     required HubSubscribeTrigger trigger,
     bool forceFullSnapshot = false,
-    bool? markActive,
   }) => _sessionLifecycle.subscribeSession(
     nodeId,
     sessionId,
     trigger: trigger,
     forceFullSnapshot: forceFullSnapshot,
-    markActive: markActive,
   );
   void enterSession(String nodeId, String sessionId) =>
       _sessionLifecycle.enterSession(nodeId, sessionId);

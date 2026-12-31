@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -7,7 +8,10 @@ import 'package:polyglot_mobile/state/local_acpd_service.dart';
 import 'package:polyglot_mobile/state/pda_controller.dart';
 import 'package:polyglot_mobile/state/pda_session_mirror.dart';
 import 'package:polyglot_mobile/state/pda_settings_store.dart';
+import 'support/async_test_helpers.dart';
 import 'support/wire_fixtures.dart';
+
+final class _DirectHttpOverrides extends HttpOverrides {}
 
 void main() {
   group('PdaSessionMirrorStore', () {
@@ -1386,6 +1390,7 @@ void main() {
 
         // Open and leave 3 heavy idle sessions (15 entries each; entry budget = 20).
         for (final sid in <String>['heavy-1', 'heavy-2', 'heavy-3']) {
+          controller.enterSession(kLocalPhoneNodeId, sid);
           controller.subscribeSession(
             kLocalPhoneNodeId,
             sid,
@@ -1410,6 +1415,7 @@ void main() {
 
         // Re-opening evicted `heavy-1` MUST subscribe with `fromSeq == null` (no stale seq).
         sentEnvelopes.clear();
+        controller.enterSession(kLocalPhoneNodeId, 'heavy-1');
         controller.subscribeSession(
           kLocalPhoneNodeId,
           'heavy-1',
@@ -1422,7 +1428,25 @@ void main() {
         );
         expect(resub.payload.containsKey('fromSeq'), isFalse);
 
+        // SkyFleetDrawer-style subscribeSession WITHOUT enterSession MUST NOT
+        // pin the peeked session as permanently active.
+        controller.subscribeSession(
+          kLocalPhoneNodeId,
+          'peeked-1',
+          trigger: HubSubscribeTrigger.manual,
+        );
+        emitLocalSnapshot('peeked-1', entryCount: 2);
+        await pumpEventQueue();
+        expect(
+          controller.mirrorsForTesting.isSessionActive(
+            kLocalPhoneNodeId,
+            'peeked-1',
+          ),
+          isFalse,
+        );
+
         // Open `running-1` (running) and leave it; keep `heavy-1` active open.
+        controller.enterSession(kLocalPhoneNodeId, 'running-1');
         controller.subscribeSession(
           kLocalPhoneNodeId,
           'running-1',
@@ -1432,17 +1456,181 @@ void main() {
         await pumpEventQueue();
         controller.leaveSession(kLocalPhoneNodeId, 'running-1');
 
-        // Memory pressure evicts `heavy-3` (inactive idle) while keeping active
-        // `heavy-1` and running `running-1`.
+        // Memory pressure evicts `heavy-3` and `peeked-1` (inactive idle) while
+        // keeping active `heavy-1` and running `running-1`.
         final evictedOnPressure = controller.handleMemoryPressure();
-        expect(evictedOnPressure, 1);
+        expect(evictedOnPressure, 2);
         expect(controller.mirrorFor(kLocalPhoneNodeId, 'heavy-3'), isNull);
+        expect(controller.mirrorFor(kLocalPhoneNodeId, 'peeked-1'), isNull);
         expect(controller.mirrorFor(kLocalPhoneNodeId, 'heavy-1'), isNotNull);
         expect(controller.mirrorFor(kLocalPhoneNodeId, 'running-1'), isNotNull);
 
         controller.dispose();
         localAcpd.dispose();
         await events.close();
+      },
+    );
+
+    test(
+      'evicting a remote mirror sends session.unsubscribe over connected Relay transport',
+      () async {
+        TestWidgetsFlutterBinding.ensureInitialized();
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+
+        final received = <HubEnvelope>[];
+        final receivedSignal = TestSignal();
+        const remoteNodeId = 'node-cloud-evict';
+
+        server.listen((req) async {
+          if (req.uri.path == '/v1/nodes') {
+            req.response
+              ..statusCode = HttpStatus.ok
+              ..headers.contentType = ContentType.json
+              ..write(
+                jsonEncode(<String, Object?>{
+                  'nodes': <Map<String, Object?>>[
+                    <String, Object?>{
+                      'nodeId': remoteNodeId,
+                      'name': 'Cloud Lab',
+                      'kind': 'desktop',
+                      'online': true,
+                      'sessions': const <Object?>[],
+                    },
+                  ],
+                }),
+              );
+            await req.response.close();
+            return;
+          }
+          if (req.uri.path == '/v1/ws') {
+            final ws = await WebSocketTransformer.upgrade(req);
+            addTearDown(() => ws.close());
+            ws.listen((raw) {
+              if (raw is! String) return;
+              final env = HubEnvelope.fromJson(
+                (jsonDecode(raw) as Map<Object?, Object?>)
+                    .cast<String, Object?>(),
+              );
+              received.add(env);
+              if (env.type == HubMessageType.sessionSubscribe) {
+                final sid = (env.payload['sessionId'] as String?) ?? '';
+                ws.add(
+                  jsonEncode(
+                    HubEnvelope(
+                      type: HubMessageType.sessionSnapshot,
+                      nodeId: remoteNodeId,
+                      payload: <String, Object?>{
+                        'sessionId': sid,
+                        'seq': 4,
+                        'totalEntryCount': 1,
+                        'hasMoreBefore': false,
+                        'nextBeforeCursor': null,
+                        'pendingApprovalIds': const <String>[],
+                        'header': <String, Object?>{
+                          'id': sid,
+                          'nodeId': remoteNodeId,
+                          'title': 'Remote $sid',
+                          'agentId': 'agy',
+                          'status': 'idle',
+                          'entryCount': 1,
+                        },
+                        'entries': <Object?>[
+                          wireUserEntry(
+                            id: '$sid-u1',
+                            seq: 1,
+                            text: 'Hello $sid',
+                          ),
+                        ],
+                      },
+                    ).toJson(),
+                  ),
+                );
+              }
+              receivedSignal.emit();
+            });
+            return;
+          }
+          req.response.statusCode = HttpStatus.notFound;
+          await req.response.close();
+        });
+
+        final controller = PdaController(
+          settingsStore: MemoryPdaSettingsStore(
+            PdaSettings(
+              serverUrl: 'http://127.0.0.1:${server.port}',
+              token: 'tok_example0001',
+              deviceId: 'dev_01',
+              deviceName: 'Mobile Lab',
+            ),
+          ),
+          autoReconnect: false,
+          enableLocalAcpd: false,
+          maxInactiveMirrors: 1,
+          maxInactiveMirrorEntries: 100,
+        );
+        addTearDown(controller.dispose);
+
+        final prevOverrides = HttpOverrides.current;
+        HttpOverrides.global = _DirectHttpOverrides();
+        addTearDown(() => HttpOverrides.global = prevOverrides);
+
+        await controller.init(autoConnect: false);
+        await controller.connect();
+        expect(controller.isConnected, isTrue);
+
+        // Open & leave remote r1, then r2 -> budget=1 evicts r1 and sends
+        // `session.unsubscribe` for r1.
+        controller.enterSession(remoteNodeId, 'r1');
+        controller.subscribeSession(
+          remoteNodeId,
+          'r1',
+          trigger: HubSubscribeTrigger.manual,
+        );
+        await waitForListenable(
+          controller,
+          () => controller.mirrorFor(remoteNodeId, 'r1')?.lastSeq == 4,
+          reason: 'Timed out waiting for r1 snapshot',
+        );
+        controller.leaveSession(remoteNodeId, 'r1');
+
+        controller.enterSession(remoteNodeId, 'r2');
+        controller.subscribeSession(
+          remoteNodeId,
+          'r2',
+          trigger: HubSubscribeTrigger.manual,
+        );
+        await waitForListenable(
+          controller,
+          () => controller.mirrorFor(remoteNodeId, 'r2')?.lastSeq == 4,
+          reason: 'Timed out waiting for r2 snapshot',
+        );
+        controller.leaveSession(remoteNodeId, 'r2');
+
+        await waitForListenable(
+          receivedSignal,
+          () => received.any(
+            (e) =>
+                e.type == HubMessageType.sessionUnsubscribe &&
+                e.payload['sessionId'] == 'r1',
+          ),
+          reason: 'Timed out waiting for session.unsubscribe for r1',
+        );
+        expect(controller.mirrorFor(remoteNodeId, 'r1'), isNull);
+        expect(controller.mirrorFor(remoteNodeId, 'r2'), isNotNull);
+
+        // Memory pressure evicts r2 and sends `session.unsubscribe` for r2.
+        expect(controller.handleMemoryPressure(), 1);
+        await waitForListenable(
+          receivedSignal,
+          () => received.any(
+            (e) =>
+                e.type == HubMessageType.sessionUnsubscribe &&
+                e.payload['sessionId'] == 'r2',
+          ),
+          reason: 'Timed out waiting for session.unsubscribe for r2',
+        );
+        expect(controller.mirrorFor(remoteNodeId, 'r2'), isNull);
       },
     );
   });

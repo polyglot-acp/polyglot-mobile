@@ -81,21 +81,16 @@ final class PdaSessionLifecycleService {
 
   /// Subscribes to live snapshots/deltas for `(nodeId, sessionId)`.
   ///
-  /// Marks the session active by default for manual user navigation so LRU
-  /// eviction protects open chat screens, while allowing background/headless
-  /// callers (such as session creation or MCP dispatches) to pass
-  /// `markActive: false`.
+  /// Active-screen protection is owned strictly by [enterSession] /
+  /// [leaveSession] so non-screen callers (e.g. fleet peek, session creation,
+  /// MCP dispatch) never leak permanent active pins. The target session is
+  /// still excluded from eviction during this subscribe pass.
   void subscribeSession(
     String nodeId,
     String sessionId, {
     required HubSubscribeTrigger trigger,
     bool forceFullSnapshot = false,
-    bool? markActive,
   }) {
-    final shouldMarkActive = markActive ?? (trigger == HubSubscribeTrigger.manual);
-    if (shouldMarkActive) {
-      _mirrors.markSessionActive(nodeId, sessionId);
-    }
     final fromSeq = _mirrors.markSubscribed(nodeId, sessionId);
     _evictInactiveMirrors(
       excludeKey: PdaSessionMirrorStore.mirrorKey(nodeId, sessionId),
@@ -115,22 +110,22 @@ final class PdaSessionLifecycleService {
     );
   }
 
-  /// Marks `(nodeId, sessionId)` actively displayed without sending a wire
-  /// `session.subscribe`.
+  /// Marks `(nodeId, sessionId)` actively displayed (ref-counted; paired
+  /// symmetrically with [leaveSession]).
   void enterSession(String nodeId, String sessionId) {
     _mirrors.markSessionActive(nodeId, sessionId);
   }
 
-  /// Marks `(nodeId, sessionId)` inactive when leaving a chat screen, stops
-  /// running remote detail pulls, and runs bounded LRU eviction for inactive
-  /// idle mirrors.
+  /// Decrements the active-screen refcount for `(nodeId, sessionId)`, stops
+  /// running remote detail pulls once no active screen remains, and runs
+  /// bounded LRU eviction for inactive idle mirrors.
   void leaveSession(String nodeId, String sessionId) {
-    if (!_isLocalNode(nodeId)) {
+    _mirrors.markSessionInactive(nodeId, sessionId);
+    if (!_isLocalNode(nodeId) && !_mirrors.isSessionActive(nodeId, sessionId)) {
       _remoteDetailManager.leaveSession(
         PdaSessionMirrorStore.mirrorKey(nodeId, sessionId),
       );
     }
-    _mirrors.markSessionInactive(nodeId, sessionId);
     _evictInactiveMirrors();
   }
 
@@ -158,8 +153,12 @@ final class PdaSessionLifecycleService {
       maxEntries: maxEntries,
       excludeKey: excludeKey,
     );
+    final transport = _getTransport();
     for (final item in evicted) {
       _remoteDetailManager.clearSession(item.key);
+      if (!_isLocalNode(item.nodeId) && transport.isConnected) {
+        transport.unsubscribeRemoteSession(item.nodeId, item.sessionId);
+      }
     }
     return evicted.length;
   }
@@ -237,7 +236,6 @@ final class PdaSessionLifecycleService {
         nodeId,
         created.id,
         trigger: HubSubscribeTrigger.manual,
-        markActive: false,
       );
       if (hasInitialPrompt) {
         await _requireLocalAcpd().sendPrompt(
@@ -277,7 +275,6 @@ final class PdaSessionLifecycleService {
       nodeId,
       created.id,
       trigger: HubSubscribeTrigger.manual,
-      markActive: false,
     );
 
     if (hasInitialPrompt) {
