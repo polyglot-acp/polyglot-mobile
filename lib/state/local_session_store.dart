@@ -574,6 +574,7 @@ final class LocalSessionStore {
       // `queuedPrompts` (`#[serde(skip_serializing_if = "Vec::is_empty")]`),
       // so absence must reset to empty instead of retaining stale records.
       sideBranches: _copyMapList(payload['sideBranches']),
+      subagents: _copyMapList(payload['subagents']),
       queuedPrompts: _copyMapList(payload['queuedPrompts']),
       isQueuePaused: isQueuePaused,
       queuePauseReason: queuePauseReason,
@@ -1015,13 +1016,19 @@ final class LocalSessionStore {
               flushImmediately = true;
             }
           }
+        case HubDeltaOpKind.subagentsReplace:
+          final rawSubagents = op['subagents'];
+          if (rawSubagents == null || rawSubagents is List) {
+            rec.subagents = _copyMapList(rawSubagents);
+            changed = true;
+            bumpUpdatedAt = true;
+          }
         case HubDeltaOpKind.steerStateUpdate ||
             HubDeltaOpKind.backgroundTasksReplace ||
             HubDeltaOpKind.goalUpdate ||
             HubDeltaOpKind.mainlineReset ||
             HubDeltaOpKind.mainlineUndoReset ||
-            HubDeltaOpKind.branchHandlesReplace ||
-            HubDeltaOpKind.subagentsReplace:
+            HubDeltaOpKind.branchHandlesReplace:
           break;
       }
     }
@@ -1208,6 +1215,9 @@ bool _snapshotMatchesExistingRecord({
   if (!_rawMapListEquals(existing.sideBranches, payload['sideBranches'])) {
     return false;
   }
+  if (!_rawMapListEquals(existing.subagents, payload['subagents'])) {
+    return false;
+  }
   if (!_rawMapListEquals(existing.queuedPrompts, payload['queuedPrompts'])) {
     return false;
   }
@@ -1247,6 +1257,7 @@ bool _recordsStructurallyEqual(
       !_jsonMapListEquals(existing.availableCommands, next.availableCommands) ||
       !_jsonMapEquals(existing.providerAffinities, next.providerAffinities) ||
       !_jsonMapListEquals(existing.sideBranches, next.sideBranches) ||
+      !_jsonMapListEquals(existing.subagents, next.subagents) ||
       !_jsonMapListEquals(existing.queuedPrompts, next.queuedPrompts)) {
     return false;
   }

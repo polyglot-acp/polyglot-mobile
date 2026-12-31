@@ -429,6 +429,7 @@ final class PdaSessionRuntimeState {
     this.steerBufferedPrompts = const <PdaQueuedPrompt>[],
     this.plan = const <Map<String, Object?>>[],
     this.sideBranches = const <PdaSideBranch>[],
+    this.subagents = const <SubagentRecord>[],
     this.backgroundTasks = const <PdaBackgroundTask>[],
     this.childCompletions = const <PdaChildCompletionNotice>[],
     this.childCompletionPulseEpoch = 0,
@@ -446,6 +447,7 @@ final class PdaSessionRuntimeState {
   final List<PdaQueuedPrompt> steerBufferedPrompts;
   final List<Map<String, Object?>> plan;
   final List<PdaSideBranch> sideBranches;
+  final List<SubagentRecord> subagents;
   final List<PdaBackgroundTask> backgroundTasks;
   final List<PdaChildCompletionNotice> childCompletions;
   final int childCompletionPulseEpoch;
@@ -459,6 +461,7 @@ final class PdaSessionRuntimeState {
       isQueuePaused;
   bool get hasRunningBackgroundTasks =>
       backgroundTasks.any((task) => task.isRunning);
+  bool get hasRunningSubagents => subagents.any((s) => s.status.isRunning);
   List<PdaBackgroundTask> get runningBackgroundTasks =>
       backgroundTasks.where((task) => task.isRunning).toList(growable: false);
   int get runningBackgroundTaskCount =>
@@ -499,6 +502,7 @@ final class PdaSessionRuntimeState {
     List<PdaQueuedPrompt>? steerBufferedPrompts,
     List<Map<String, Object?>>? plan,
     List<PdaSideBranch>? sideBranches,
+    List<SubagentRecord>? subagents,
     List<PdaBackgroundTask>? backgroundTasks,
     List<PdaChildCompletionNotice>? childCompletions,
     int? childCompletionPulseEpoch,
@@ -519,6 +523,7 @@ final class PdaSessionRuntimeState {
     steerBufferedPrompts: steerBufferedPrompts ?? this.steerBufferedPrompts,
     plan: plan ?? this.plan,
     sideBranches: sideBranches ?? this.sideBranches,
+    subagents: subagents ?? this.subagents,
     backgroundTasks: backgroundTasks ?? this.backgroundTasks,
     childCompletions: childCompletions ?? this.childCompletions,
     childCompletionPulseEpoch:

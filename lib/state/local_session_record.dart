@@ -29,6 +29,7 @@ final class LocalSessionRecord {
     List<Map<String, Object?>>? availableCommands,
     Map<String, Object?>? providerAffinities,
     List<Map<String, Object?>>? sideBranches,
+    List<Map<String, Object?>>? subagents,
     List<Map<String, Object?>>? queuedPrompts,
     this.isQueuePaused = false,
     this.queuePauseReason,
@@ -41,6 +42,7 @@ final class LocalSessionRecord {
        availableCommands = availableCommands ?? <Map<String, Object?>>[],
        providerAffinities = providerAffinities ?? <String, Object?>{},
        sideBranches = sideBranches ?? <Map<String, Object?>>[],
+       subagents = subagents ?? <Map<String, Object?>>[],
        queuedPrompts = queuedPrompts ?? <Map<String, Object?>>[],
        cachedLatestPreview =
            cachedLatestPreview ??
@@ -68,6 +70,7 @@ final class LocalSessionRecord {
   List<Map<String, Object?>> availableCommands;
   Map<String, Object?> providerAffinities;
   List<Map<String, Object?>> sideBranches;
+  List<Map<String, Object?>> subagents;
   List<Map<String, Object?>> queuedPrompts;
   bool isQueuePaused;
   String? queuePauseReason;
@@ -212,6 +215,7 @@ final class LocalSessionRecord {
     'availableCommands': availableCommands,
     'providerAffinities': providerAffinities,
     if (sideBranches.isNotEmpty) 'sideBranches': sideBranches,
+    if (subagents.isNotEmpty) 'subagents': subagents,
     'queuedPrompts': queuedPrompts,
     'isQueuePaused': isQueuePaused,
     'queuePauseReason': ?queuePauseReason,
@@ -232,6 +236,16 @@ final class LocalSessionRecord {
               (copy['turnStatus'] as String?)?.trim().toLowerCase() ?? '';
           if (turnStatus == 'running') {
             copy['turnStatus'] = 'idle';
+          }
+          return copy;
+        })
+        .toList(growable: false);
+    final settledSubagents = subagents
+        .map((raw) {
+          final copy = deepCopyLocalSessionMap(raw);
+          final status = (copy['status'] as String?)?.trim().toLowerCase() ?? '';
+          if (status == 'running') {
+            copy['status'] = 'cancelled';
           }
           return copy;
         })
@@ -264,6 +278,7 @@ final class LocalSessionRecord {
       'availableCommands': availableCommands,
       'providerAffinities': providerAffinities,
       if (settledBranches.isNotEmpty) 'sideBranches': settledBranches,
+      if (settledSubagents.isNotEmpty) 'subagents': settledSubagents,
       'initialSeq': seq,
       'bypassPermissions': bypassPermissions,
       'queuedPrompts': queuedPrompts,
@@ -305,6 +320,7 @@ final class LocalSessionRecord {
       availableCommands: copyLocalSessionMapList(json['availableCommands']),
       providerAffinities: copyLocalSessionStringMap(json['providerAffinities']),
       sideBranches: copyLocalSessionMapList(json['sideBranches']),
+      subagents: copyLocalSessionMapList(json['subagents']),
       queuedPrompts: copyLocalSessionMapList(json['queuedPrompts']),
       isQueuePaused: json['isQueuePaused'] == true,
       queuePauseReason: json['queuePauseReason'] as String?,
