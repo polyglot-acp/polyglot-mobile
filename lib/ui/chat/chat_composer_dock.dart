@@ -9,6 +9,7 @@ import '../../state/pda_controller.dart';
 import '../../state/pda_session_mirror.dart';
 import '../../state/quoted_prompt_parser.dart';
 import '../sheets/branch_fanout_sheet.dart';
+import '../sheets/subagents_sheet.dart';
 import '../sky_islands/sky_island_solo_composer.dart';
 import '../widgets/approval_sheet_card.dart';
 import '../widgets/composer_attachments.dart';
@@ -464,6 +465,68 @@ final class ChatComposerDock extends StatelessWidget {
                       },
               );
             },
+          ),
+        ),
+      if (pendingApprovals.isEmpty && runtimeState.subagents.isNotEmpty)
+        Padding(
+          key: const ValueKey<String>('chat-subagents-pill-slot'),
+          padding: const EdgeInsets.fromLTRB(14, 0, 14, 6),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: InkWell(
+              onTap: () => unawaited(
+                SubagentsSheet.show(
+                  context,
+                  subagents: runtimeState.subagents,
+                  allEntries:
+                      mirror?.entries ?? const <HubRemoteTranscriptEntry>[],
+                ),
+              ),
+              borderRadius: BorderRadius.circular(999),
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 5,
+                ),
+                decoration: BoxDecoration(
+                  color: context.colors.bgElevated.withValues(alpha: 0.86),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: context.colors.borderSubtle.withValues(alpha: 0.48),
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 6,
+                      height: 6,
+                      decoration: BoxDecoration(
+                        color: runtimeState.hasRunningSubagents
+                            ? context.colors.accentPrimary
+                            : context.colors.statusOk,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      'Subagents (${runtimeState.subagents.length})',
+                      style: PolyglotTypography.uiLabel(
+                        context.colors.textSecondary,
+                        size: 11.5,
+                        weight: FontWeight.w500,
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      size: 14,
+                      color: context.colors.textMuted,
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ),
         ),
       if (pendingApprovals.isEmpty &&

@@ -470,6 +470,7 @@ HubNodeInfo? _projectDelta({
       case HubDeltaOpKind.mainlineReset:
       case HubDeltaOpKind.mainlineUndoReset:
       case HubDeltaOpKind.branchHandlesReplace:
+      case HubDeltaOpKind.subagentsReplace:
         // Pure streaming or non-inventory-header ops.
         break;
     }

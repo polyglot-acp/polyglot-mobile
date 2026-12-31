@@ -380,6 +380,7 @@ abstract final class PdaCatalogProjection {
           modelLabel: entry.modelLabel,
           durationMs: entry.turnDurationMs,
           branchId: entry.branchId,
+          subagentId: entry.subagentId,
           detached: entry.detached,
           detachedAtEpoch: entry.detachedAtEpoch,
           summaryOfBranchId: entry.summaryOfBranchId,
@@ -406,6 +407,7 @@ abstract final class PdaCatalogProjection {
           agentId: entry.agentId ?? fallbackAgentId,
           durationMs: entry.durationMs,
           branchId: entry.branchId,
+          subagentId: entry.subagentId,
           detached: entry.detached,
           detachedAtEpoch: entry.detachedAtEpoch,
         );
@@ -434,6 +436,7 @@ abstract final class PdaCatalogProjection {
           agentId: entry.agentId ?? fallbackAgentId,
           durationMs: entry.durationMs,
           branchId: entry.branchId,
+          subagentId: entry.subagentId,
           detached: entry.detached,
           detachedAtEpoch: entry.detachedAtEpoch,
         );
@@ -659,6 +662,7 @@ abstract final class PdaCatalogProjection {
     contextDelivered: base.contextDelivered,
     durationMs: durationMs ?? base.durationMs,
     branchId: base.branchId,
+    subagentId: base.subagentId,
     detached: base.detached,
     detachedAtEpoch: base.detachedAtEpoch,
     summaryOfBranchId: base.summaryOfBranchId,
