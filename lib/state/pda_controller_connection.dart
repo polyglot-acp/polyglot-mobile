@@ -127,9 +127,6 @@ extension PdaControllerConnection on PdaController {
   Future<bool> submitLocalProviderAuthInput(String providerId, String input) =>
       _requireLocalAcpd().submitProviderAuthInput(providerId, input);
 
-  Future<void> addLocalProject({required String rootPath, String? name}) =>
-      _requireLocalAcpd().addProject(rootPath: rootPath, name: name);
-
   RemoteSessionMirror? mirrorFor(String nodeId, String sessionId) =>
       _mirrors.mirrorFor(nodeId, sessionId);
 
@@ -395,7 +392,7 @@ extension PdaControllerConnection on PdaController {
     }
     for (final target in targets) {
       if (isLocalNode(target.nodeId)) continue;
-      _sendRemoteSubscribe(
+      _envelopeRouter.sendRemoteSubscribe(
         target.nodeId,
         target.sessionId,
         trigger: HubSubscribeTrigger.auto,
@@ -422,7 +419,7 @@ extension PdaControllerConnection on PdaController {
             );
           }
           for (final target in targets) {
-            _sendRemoteSubscribe(
+            _envelopeRouter.sendRemoteSubscribe(
               target.nodeId,
               target.sessionId,
               trigger: HubSubscribeTrigger.auto,
@@ -440,4 +437,9 @@ extension PdaControllerConnection on PdaController {
     _notifyNodesChanged();
   }
 
+  void clearActionError() {
+    if (_actionError == null) return;
+    _actionError = null;
+    _notifySettingsChanged();
+  }
 }

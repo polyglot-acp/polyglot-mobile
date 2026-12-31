@@ -10,7 +10,6 @@ import '../knowledge/hub_knowledge_sync_port.dart';
 import '../knowledge/mobile_context_radar_hook.dart';
 import '../knowledge/mobile_knowledge_service.dart';
 import '../knowledge/mobile_knowledge_store.dart';
-import 'auto_resubscribe_budget.dart';
 import 'local_acpd_service.dart';
 import 'local_linux_container.dart';
 import 'local_runtime_installer.dart';
@@ -19,16 +18,20 @@ import 'pda_attachments.dart';
 import 'pda_branches.dart';
 import 'pda_controller_slices.dart';
 import 'pda_diagnostics_log.dart';
+import 'pda_envelope_router.dart';
 import 'pda_keep_alive_coordinator.dart';
 import 'pda_keep_alive_workload_tracker.dart';
 import 'pda_mcp_server.dart';
 import 'pda_mcp_tool_result.dart';
+import 'pda_project_service.dart';
 import 'pda_relay_host_bridge.dart';
 import 'pda_remote_detail_manager.dart';
 import 'pda_remote_media_cache.dart';
 import 'pda_room_pack_loader.dart';
 import 'pda_self_updater.dart';
 import 'pda_session_config_overlay.dart';
+import 'pda_session_dispatcher.dart';
+import 'pda_session_lifecycle_service.dart';
 import 'pda_session_mirror.dart';
 import 'pda_settings_controller.dart';
 import 'pda_settings_store.dart';
@@ -43,11 +46,7 @@ import 'phone_use_service.dart';
 import 'singularity_workspace_controller.dart';
 
 part 'pda_controller_mcp_delegate.dart';
-part 'pda_controller_projects.dart';
-part 'pda_controller_session_actions.dart';
 part 'pda_controller_connection.dart';
-part 'pda_controller_prompts.dart';
-part 'pda_controller_sessions.dart';
 
 /// Top-level application state coordinator for Polyglot PDA Stage 1 (ADR 0011).
 ///
@@ -238,7 +237,7 @@ final class PdaController extends ChangeNotifier {
         _notifyNodesChanged();
       });
       _localEnvelopeSub = _localAcpd!.envelopeStream.listen(
-        _handleLocalEngineEnvelope,
+        (env) => _envelopeRouter.handleLocalEngineEnvelope(env),
       );
     }
     _knowledgeSyncPort = HubKnowledgeSyncPort(
@@ -314,7 +313,7 @@ final class PdaController extends ChangeNotifier {
           return;
         }
         if (_transport.isConnected) {
-          _sendRemoteSubscribe(
+          _envelopeRouter.sendRemoteSubscribe(
             nodeId,
             sessionId,
             trigger: HubSubscribeTrigger.auto,
@@ -351,7 +350,7 @@ final class PdaController extends ChangeNotifier {
         );
       },
       streamingCoalesceWindow: streamingCoalesceWindow,
-      onMirrorChanged: _handleMirrorChanged,
+      onMirrorChanged: (event) => _envelopeRouter.handleMirrorChanged(event),
     );
     _remoteDetailManager = PdaRemoteDetailManager(
       isConnected: () => _transport.isConnected,
@@ -359,6 +358,39 @@ final class PdaController extends ChangeNotifier {
       getOverlay: _mirrors.catalogOverlayByKey,
       applyUpdate: _mirrors.applyRemoteDetailUpdate,
       onFetchEntryDetail: fetchRemoteEntryDetail,
+    );
+    _envelopeRouter = PdaEnvelopeRouter(
+      mirrors: _mirrors,
+      diagnosticsLog: _diagnosticsLog,
+      slices: _slices,
+      isDisposed: () => _disposed,
+      notifyRootIfAlive: _notifyRootIfAlive,
+      getLocalNodeIdentity: () => localNodeIdentity,
+      isLocalNode: isLocalNode,
+      hasLocalAcpd: () => _localAcpd != null,
+      getLocalSessions: () =>
+          _localAcpd?.localNode?.sessions ?? const <HubRemoteSession>[],
+      isTransportConnected: () => _transport.isConnected,
+      subscribeRemoteTransport: (
+        nodeId,
+        sessionId, {
+        required trigger,
+        fromSeq,
+      }) => _transport.subscribeRemoteSession(
+        nodeId,
+        sessionId,
+        trigger: trigger,
+        fromSeq: fromSeq,
+      ),
+      forwardLocalEnvelopeToRelayHost: (env) =>
+          _relayHostBridge.handleLocalEngineEnvelope(env),
+      handleKnowledgeEnvelope: _knowledgeSyncPort.handleIncomingEnvelope,
+      handleRelayHostEnvelope: (env) =>
+          _relayHostBridge.handleIncomingEnvelope(env),
+      refreshRoomPack: refreshRoomPack,
+      cancelSettledWatchdogs: (event) =>
+          _sessionDispatcher.cancelSettledWatchdogs(event),
+      syncKeepAliveWorkload: _syncKeepAliveWorkload,
     );
     _transport = HubClientTransport(
       client: relayClient,
@@ -379,15 +411,8 @@ final class PdaController extends ChangeNotifier {
           unawaited(_relayHostBridge.registerWithHub());
         }
       },
-      onSubscribeUpToDate: (nodeId, sessionId) {
-        _refillAutoResubscribeBudget(nodeId, sessionId);
-        _mirrors.handleSubscribeUpToDate(nodeId, sessionId);
-        _diagnosticsLog.info(
-          'sync',
-          'Session up to date ($nodeId/$sessionId)',
-        );
-      },
-      onAutoResubscribePaused: _handleAutoResubscribePaused,
+      onSubscribeUpToDate: _envelopeRouter.handleSubscribeUpToDate,
+      onAutoResubscribePaused: _envelopeRouter.handleAutoResubscribePaused,
       onNodeInventorySessions: _mirrors.syncHeadersFromInventory,
       onTeardown: ({required preserveMirrors}) {
         _knownOnlineRemoteNodeIds.clear();
@@ -395,11 +420,11 @@ final class PdaController extends ChangeNotifier {
         _knowledgeService.handleHubDisconnected();
         if (preserveMirrors) {
           _remoteDetailManager.stopAllOnDisconnect();
-          _autoResubscribe.refundUnanswered();
+          _envelopeRouter.refundUnansweredResubscribes();
         } else {
           _remoteDetailManager.clearAll();
-          _autoResubscribe.clear();
-          _cancelRemoteWatchdogs();
+          _envelopeRouter.clearResubscribeBudget();
+          _sessionDispatcher.cancelRemoteWatchdogs();
           _mirrors.clearRemoteMirrors(localIdentity: localNodeIdentity);
         }
       },
@@ -409,8 +434,8 @@ final class PdaController extends ChangeNotifier {
           'Hub WebSocket disconnected unexpectedly; marking remote mirrors for resync',
         );
         _remoteDetailManager.stopAllOnDisconnect();
-        _autoResubscribe.refundUnanswered();
-        _cancelRemoteWatchdogs();
+        _envelopeRouter.refundUnansweredResubscribes();
+        _sessionDispatcher.cancelRemoteWatchdogs();
         _relayHostBridge.resetConnectionState();
         _knowledgeService.handleHubDisconnected();
         _mirrors.beginReconnectResyncAll(excludeIdentity: localNodeIdentity);
@@ -431,7 +456,7 @@ final class PdaController extends ChangeNotifier {
         for (final target in targets) {
           if (isLocalNode(target.nodeId)) continue;
           if (_transport.isConnected) {
-            _sendRemoteSubscribe(
+            _envelopeRouter.sendRemoteSubscribe(
               target.nodeId,
               target.sessionId,
               trigger: HubSubscribeTrigger.auto,
@@ -443,7 +468,7 @@ final class PdaController extends ChangeNotifier {
       },
       buildHeartbeatPayload: (nodeId) =>
           _relayHostBridge.buildHeartbeatPayload(nodeId),
-      onUnhandledEnvelope: _handleRemoteHubEnvelope,
+      onUnhandledEnvelope: _envelopeRouter.handleRemoteHubEnvelope,
     );
     _keepAliveTracker = PdaKeepAliveWorkloadTracker(
       keepAlive: _keepAlive,
@@ -481,6 +506,71 @@ final class PdaController extends ChangeNotifier {
           ),
       notifySessionChanged: _notifySessionChanged,
     );
+    _sessionDispatcher = PdaSessionDispatcher(
+      mirrors: _mirrors,
+      diagnosticsLog: _diagnosticsLog,
+      cancelRecoveryTimeout: cancelRecoveryTimeout,
+      remoteFileUploaderOverride: remoteFileUploaderOverride,
+      remoteFileAborterOverride: remoteFileAborterOverride,
+      fileBytesReaderOverride: fileBytesReaderOverride,
+      isDisposed: () => _disposed,
+      getLocalNodeIdentity: () => localNodeIdentity,
+      isLocalNode: isLocalNode,
+      getLocalAcpd: () => _localAcpd,
+      requireLocalAcpd: _requireLocalAcpd,
+      getTransport: () => _transport,
+      getDeviceName: () => _settings.deviceName,
+      syncKeepAliveWorkload: _syncKeepAliveWorkload,
+      subscribeSession: subscribeSession,
+      beginConfigWrite: _configOverlay.beginWrite,
+      finishConfigWrite: _configOverlay.finishWrite,
+    );
+    _sessionLifecycle = PdaSessionLifecycleService(
+      mirrors: _mirrors,
+      remoteDetailManager: _remoteDetailManager,
+      voiceStore: _voiceStore,
+      diagnosticsLog: _diagnosticsLog,
+      isLocalNode: isLocalNode,
+      getLocalAcpd: () => _localAcpd,
+      requireLocalAcpd: _requireLocalAcpd,
+      getTransport: () => _transport,
+      getDeviceName: () => _settings.deviceName,
+      nodeById: nodeById,
+      getNodesOverride: () => _nodesOverride,
+      setNodesOverride: (next) => _nodesOverride = next,
+      sendRemoteSubscribe: _envelopeRouter.sendRemoteSubscribe,
+      connect: ({preserveMirrors = true}) =>
+          connect(preserveMirrors: preserveMirrors),
+      refreshNodes: refreshNodes,
+      setSessionConfig: setSessionConfig,
+      callRemoteMcpTool: ({required nodeId, required toolName, required args}) =>
+          _mcpServer.delegate.callRemoteMcpTool(
+            nodeId: nodeId,
+            toolName: toolName,
+            args: args,
+          ),
+      clearConfigOverlayForSession: _configOverlay.clearForSession,
+      syncKeepAliveWorkload: _syncKeepAliveWorkload,
+      notifyNodesChanged: _notifyNodesChanged,
+      notifySessionChanged: _notifySessionChanged,
+    );
+    _projectService = PdaProjectService(
+      isLocalNode: isLocalNode,
+      getLocalAcpd: () => _localAcpd,
+      requireLocalAcpd: _requireLocalAcpd,
+      isTransportConnected: () => _transport.isConnected,
+      nodeById: nodeById,
+      getNodesOverride: () => _nodesOverride,
+      setNodesOverride: (next) => _nodesOverride = next,
+      callRemoteMcpTool: ({required nodeId, required toolName, required args}) =>
+          _mcpServer.delegate.callRemoteMcpTool(
+            nodeId: nodeId,
+            toolName: toolName,
+            args: args,
+          ),
+      refreshNodes: refreshNodes,
+      notifyNodesChanged: _notifyNodesChanged,
+    );
     _relayHostBridge = PdaRelayHostBridge(
       getLocalAcpd: () => _localAcpd,
       getMcpServer: () => _mcpServer,
@@ -516,7 +606,6 @@ final class PdaController extends ChangeNotifier {
   final Future<Directory> Function() _knowledgeSupportDirProvider;
   final Future<Directory> Function()? remoteMediaCacheDirProvider;
   final Duration cancelRecoveryTimeout;
-  final Map<String, Timer> _cancelWatchdogs = <String, Timer>{};
 
   /// Window during which non-forced `polyglot_set_ui_mode` MCP calls defer to
   /// a recent manual user mode toggle.
@@ -529,6 +618,10 @@ final class PdaController extends ChangeNotifier {
   late final PdaKeepAliveWorkloadTracker _keepAliveTracker;
   late final PdaSessionConfigOverlay _configOverlay;
   late final PdaWorkspaceCatalogService _workspaceCatalog;
+  late final PdaEnvelopeRouter _envelopeRouter;
+  late final PdaSessionDispatcher _sessionDispatcher;
+  late final PdaSessionLifecycleService _sessionLifecycle;
+  late final PdaProjectService _projectService;
   final RemoteFileUploader? remoteFileUploaderOverride;
   final RemoteFileTransferAborter? remoteFileAborterOverride;
   final RemoteFileBytesFetcher? remoteFileBytesFetcherOverride;
@@ -585,55 +678,10 @@ final class PdaController extends ChangeNotifier {
   List<HubNodeInfo>? _nodesOverride;
   final Set<String> _knownOnlineRemoteNodeIds = <String>{};
 
-  late final AutoResubscribeBudget _autoResubscribe = AutoResubscribeBudget(
-    onPauseChanged: _handleSyncPauseChanged,
-  );
-
-  void _handleSyncPauseChanged({
-    List<RemoteSessionRef> sessions = const <RemoteSessionRef>[],
-    String? nodeId,
-  }) {
-    if (nodeId != null) _slices.notifySessionsForNode(nodeId);
-    for (final ref in sessions) {
-      _slices.notifySession(ref.nodeId, ref.sessionId);
-    }
-    notifyListeners();
-  }
-
-  /// Returns a normalized reference, or `null` for local or incomplete IDs.
-  RemoteSessionRef? _remoteSessionRef(String nodeId, String sessionId) {
-    final ref = (nodeId: nodeId.trim(), sessionId: sessionId.trim());
-    if (ref.nodeId.isEmpty || ref.sessionId.isEmpty) return null;
-    return isLocalNode(ref.nodeId) ? null : ref;
-  }
-
   /// Returns `true` when automatic resubscribe for `(nodeId, sessionId)` is
   /// paused due to budget exhaustion or a Hub `auto_resubscribe_paused` error.
-  bool isSyncPaused(String nodeId, String sessionId) {
-    final ref = _remoteSessionRef(nodeId, sessionId);
-    return ref != null && _autoResubscribe.isPaused(ref);
-  }
-
-  void _refillAutoResubscribeBudget(
-    String nodeId,
-    String sessionId, {
-    bool clearNodePause = false,
-  }) {
-    final ref = _remoteSessionRef(nodeId, sessionId);
-    if (ref == null) return;
-    _autoResubscribe.refill(ref, clearNodePause: clearNodePause);
-  }
-
-  void _handleAutoResubscribePaused(String nodeId, String sessionId) {
-    final ref = _remoteSessionRef(nodeId, sessionId);
-    if (ref != null) {
-      _autoResubscribe.pauseSession(ref);
-      return;
-    }
-    final cleanNode = nodeId.trim();
-    if (cleanNode.isEmpty || isLocalNode(cleanNode)) return;
-    _autoResubscribe.pauseNode(cleanNode);
-  }
+  bool isSyncPaused(String nodeId, String sessionId) =>
+      _envelopeRouter.isSyncPaused(nodeId, sessionId);
 
   bool _initialized = false;
   bool _localOnlyMode = false;
@@ -814,6 +862,321 @@ final class PdaController extends ChangeNotifier {
     String nodeId,
     String sessionId,
   ) => _configOverlay.sessionConfigOptionsFor(nodeId, sessionId);
+
+  // --- Session dispatcher delegation ---
+
+  PdaSessionRuntimeState runtimeStateFor(String nodeId, String sessionId) =>
+      _sessionDispatcher.runtimeStateFor(nodeId, sessionId);
+  PdaResolvedRunStatus resolveRunStatus(String nodeId, String sessionId) =>
+      _sessionDispatcher.resolveRunStatus(nodeId, sessionId);
+  String? attachmentStagingDirFor(String nodeId, String sessionId) =>
+      _sessionDispatcher.attachmentStagingDirFor(nodeId, sessionId);
+  Future<HubFileTransferResultFile> uploadAttachmentToRemoteNode({
+    required String nodeId,
+    required String sessionId,
+    required String localPath,
+    required String filename,
+    String? mimeType,
+    String? transferId,
+    void Function(int percent)? onProgress,
+    HubRelayCancellationToken? cancelToken,
+  }) => _sessionDispatcher.uploadAttachmentToRemoteNode(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    localPath: localPath,
+    filename: filename,
+    mimeType: mimeType,
+    transferId: transferId,
+    onProgress: onProgress,
+    cancelToken: cancelToken,
+  );
+  Future<void> abortRemoteAttachmentUpload({
+    required String nodeId,
+    required String transferId,
+    String? reason,
+  }) => _sessionDispatcher.abortRemoteAttachmentUpload(
+    nodeId: nodeId,
+    transferId: transferId,
+    reason: reason,
+  );
+  List<PdaEntryAttachmentSummary> entryAttachments(
+    String nodeId,
+    String sessionId,
+    String entryId,
+  ) => _sessionDispatcher.entryAttachments(nodeId, sessionId, entryId);
+  PdaChildCompletionEntry? entryChildCompletion(
+    String nodeId,
+    String sessionId,
+    String entryId,
+  ) => _sessionDispatcher.entryChildCompletion(nodeId, sessionId, entryId);
+  Map<String, PdaChildCompletionEntry> entryChildCompletions(
+    String nodeId,
+    String sessionId,
+  ) => _sessionDispatcher.entryChildCompletions(nodeId, sessionId);
+  Future<void> sendMessage({
+    required String nodeId,
+    required String sessionId,
+    required String rawInput,
+    List<Map<String, Object?>> attachments = const <Map<String, Object?>>[],
+    String dispatchMode = 'normal',
+    bool forceInterrupt = false,
+    String? sourceNodeId,
+    String? sourceSessionId,
+    bool? notifyParentOnComplete,
+  }) => _sessionDispatcher.sendMessage(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    rawInput: rawInput,
+    attachments: attachments,
+    dispatchMode: dispatchMode,
+    forceInterrupt: forceInterrupt,
+    sourceNodeId: sourceNodeId,
+    sourceSessionId: sourceSessionId,
+    notifyParentOnComplete: notifyParentOnComplete,
+  );
+  Future<void> cancelBackgroundTask({
+    required String nodeId,
+    required String sessionId,
+    required String taskId,
+  }) => _sessionDispatcher.cancelBackgroundTask(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    taskId: taskId,
+  );
+  Future<void> controlPromptQueue({
+    required String nodeId,
+    required String sessionId,
+    required String action,
+    String? itemId,
+    String? text,
+    String? workflowModeName,
+    String? pauseReason,
+  }) => _sessionDispatcher.controlPromptQueue(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    action: action,
+    itemId: itemId,
+    text: text,
+    workflowModeName: workflowModeName,
+    pauseReason: pauseReason,
+  );
+  void cancelTurn(String nodeId, String sessionId) =>
+      _sessionDispatcher.cancelTurn(nodeId, sessionId);
+  String? decideApproval({
+    required HubRemoteApprovalRequest request,
+    required HubApprovalOutcome outcome,
+  }) => _sessionDispatcher.decideApproval(request: request, outcome: outcome);
+  Future<void> setSessionConfig({
+    required String nodeId,
+    required String sessionId,
+    required String configId,
+    required String value,
+  }) => _sessionDispatcher.setSessionConfig(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    configId: configId,
+    value: value,
+  );
+  Future<void> loadOlderEntries(
+    String nodeId,
+    String sessionId, {
+    int limit = 60,
+  }) => _sessionDispatcher.loadOlderEntries(nodeId, sessionId, limit: limit);
+  List<PdaSideBranch> sideBranchesFor(String nodeId, String sessionId) =>
+      _mirrors.sideBranchesFor(nodeId, sessionId);
+  Map<String, List<HubRemoteTranscriptEntry>> branchEntriesMapFor(
+    String nodeId,
+    String sessionId,
+  ) => _mirrors.branchEntriesMapFor(nodeId, sessionId);
+  List<HubRemoteTranscriptEntry> branchEntriesFor(
+    String nodeId,
+    String sessionId,
+    String branchId,
+  ) => _mirrors.branchEntriesFor(nodeId, sessionId, branchId);
+  Future<List<PdaSideBranch>> broadcastBranches({
+    required String nodeId,
+    required String sessionId,
+    required String prompt,
+    required List<PdaBranchTargetSpec> targets,
+    List<Map<String, Object?>> attachments = const <Map<String, Object?>>[],
+    String returnPolicy = 'manual',
+  }) => _sessionDispatcher.broadcastBranches(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    prompt: prompt,
+    targets: targets,
+    attachments: attachments,
+    returnPolicy: returnPolicy,
+  );
+  Future<void> sendBranchPrompt({
+    required String nodeId,
+    required String sessionId,
+    required String branchId,
+    required String prompt,
+    bool bypassPermissions = false,
+  }) => _sessionDispatcher.sendBranchPrompt(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    branchId: branchId,
+    prompt: prompt,
+    bypassPermissions: bypassPermissions,
+  );
+  Future<void> landBranch({
+    required String nodeId,
+    required String sessionId,
+    required String branchId,
+    bool switchAdopted = false,
+  }) => _sessionDispatcher.landBranch(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    branchId: branchId,
+    switchAdopted: switchAdopted,
+  );
+  Future<void> pruneBranch({
+    required String nodeId,
+    required String sessionId,
+    required String branchId,
+  }) => _sessionDispatcher.pruneBranch(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    branchId: branchId,
+  );
+  Future<void> cancelBranch({
+    required String nodeId,
+    required String sessionId,
+    required String branchId,
+  }) => _sessionDispatcher.cancelBranch(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    branchId: branchId,
+  );
+
+  // --- Session lifecycle & actions delegation ---
+
+  void subscribeSession(
+    String nodeId,
+    String sessionId, {
+    required HubSubscribeTrigger trigger,
+    bool forceFullSnapshot = false,
+  }) => _sessionLifecycle.subscribeSession(
+    nodeId,
+    sessionId,
+    trigger: trigger,
+    forceFullSnapshot: forceFullSnapshot,
+  );
+  Future<void> forceResyncSession(String nodeId, String sessionId) =>
+      _sessionLifecycle.forceResyncSession(nodeId, sessionId);
+  Future<HubRemoteSession> createRemoteSession({
+    required String nodeId,
+    String? agentId,
+    String? projectId,
+    String? workspacePath,
+    String? title,
+    String? modelId,
+    String? thoughtLevel,
+    String? initialPrompt,
+    String? reasoningEffort,
+    bool bypassPermissions = false,
+    String? parentSessionId,
+    String? parentNodeId,
+    bool notifyParentOnComplete = false,
+  }) => _sessionLifecycle.createRemoteSession(
+    nodeId: nodeId,
+    agentId: agentId,
+    projectId: projectId,
+    workspacePath: workspacePath,
+    title: title,
+    modelId: modelId,
+    thoughtLevel: thoughtLevel,
+    initialPrompt: initialPrompt,
+    reasoningEffort: reasoningEffort,
+    bypassPermissions: bypassPermissions,
+    parentSessionId: parentSessionId,
+    parentNodeId: parentNodeId,
+    notifyParentOnComplete: notifyParentOnComplete,
+  );
+  List<HubRemoteAgent> agentsForNode(String nodeId) =>
+      _sessionLifecycle.agentsForNode(nodeId);
+  List<HubRemoteConfigOption> cachedConfigOptionsForAgent(
+    String nodeId,
+    String agentId,
+  ) => _sessionLifecycle.cachedConfigOptionsForAgent(nodeId, agentId);
+  Future<void> switchSessionProvider({
+    required String nodeId,
+    required String sessionId,
+    required String targetAgentId,
+    String? targetAgentName,
+    String? targetModelId,
+    String? targetModelLabel,
+    String? summaryNote,
+  }) => _sessionLifecycle.switchSessionProvider(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    targetAgentId: targetAgentId,
+    targetAgentName: targetAgentName,
+    targetModelId: targetModelId,
+    targetModelLabel: targetModelLabel,
+    summaryNote: summaryNote,
+  );
+  bool canManageSession(String nodeId) =>
+      _sessionLifecycle.canManageSession(nodeId);
+  Future<void> renameSession({
+    required String nodeId,
+    required String sessionId,
+    required String title,
+  }) => _sessionLifecycle.renameSession(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    title: title,
+  );
+  String? latestSessionPreview(String nodeId, String sessionId) =>
+      _sessionLifecycle.latestSessionPreview(nodeId, sessionId);
+  Future<void> togglePinSession({
+    required String nodeId,
+    required String sessionId,
+    required bool pinned,
+  }) => _sessionLifecycle.togglePinSession(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    pinned: pinned,
+  );
+  Future<void> deleteSession({
+    required String nodeId,
+    required String sessionId,
+  }) => _sessionLifecycle.deleteSession(nodeId: nodeId, sessionId: sessionId);
+
+  // --- Project service delegation ---
+
+  String get localWorkspacesRootPath => _projectService.localWorkspacesRootPath;
+  Future<void> addLocalProject({required String rootPath, String? name}) =>
+      _projectService.addLocalProject(rootPath: rootPath, name: name);
+  bool canAddProject(String nodeId) => _projectService.canAddProject(nodeId);
+  bool supportsProjectRenameOrRemove(String nodeId) =>
+      _projectService.supportsProjectRenameOrRemove(nodeId);
+  Future<void> addProjectForNode({
+    required String nodeId,
+    required String rootPath,
+    String? name,
+    bool createIfMissing = false,
+  }) => _projectService.addProjectForNode(
+    nodeId: nodeId,
+    rootPath: rootPath,
+    name: name,
+    createIfMissing: createIfMissing,
+  );
+  Future<void> renameProject({
+    required String nodeId,
+    required String projectId,
+    required String name,
+  }) => _projectService.renameProject(
+    nodeId: nodeId,
+    projectId: projectId,
+    name: name,
+  );
+  Future<void> removeProject({
+    required String nodeId,
+    required String projectId,
+  }) => _projectService.removeProject(nodeId: nodeId, projectId: projectId);
 
   /// Returns true when [nodeId] explicitly refers to this local device (either
   /// `android-local` or its paired Relay Hub `deviceId`).
@@ -1057,261 +1420,6 @@ final class PdaController extends ChangeNotifier {
       _localAcpd?.openUrlRequests ?? const Stream<String>.empty();
   PdaSessionMirrorStore get mirrorStore => _mirrors;
 
-  void _handleLocalEngineEnvelope(HubEnvelope env) {
-    _handleEnvelope(env);
-    _relayHostBridge.handleLocalEngineEnvelope(env);
-  }
-
-  void _handleRemoteHubEnvelope(HubEnvelope env) {
-    if (_knowledgeSyncPort.handleIncomingEnvelope(env)) {
-      return;
-    }
-    final isChildCompleted =
-        env.type == HubMessageType.orchestrationChildCompleted;
-    if (_relayHostBridge.handleIncomingEnvelope(env)) {
-      if (isChildCompleted) {
-        _handleEnvelope(env);
-      }
-      return;
-    }
-    if (!isChildCompleted &&
-        _localAcpd != null &&
-        localNodeIdentity.matchesExplicit(env.nodeId)) {
-      return;
-    }
-    _handleEnvelope(env);
-  }
-
-  String? _resolveSessionTitleForNotice(String nodeId, String sessionId) {
-    final cleanNode = nodeId.trim();
-    final cleanSession = sessionId.trim();
-    if (cleanSession.isEmpty) return null;
-    final fromMirror = _mirrors.mirrorFor(cleanNode, cleanSession)?.header?.title;
-    if (fromMirror != null && fromMirror.trim().isNotEmpty) {
-      return fromMirror.trim();
-    }
-    final fromInventory = _mirrors.findKnownSessionHeader
-        ?.call(cleanNode, cleanSession)
-        ?.title;
-    if (fromInventory != null && fromInventory.trim().isNotEmpty) {
-      return fromInventory.trim();
-    }
-    return null;
-  }
-
-  void _handleEnvelope(HubEnvelope env) {
-    switch (env.type) {
-      case HubMessageType.ack:
-        if (env.payload['detail'] == 'up_to_date') {
-          final nodeId = env.nodeId ?? '';
-          final sessionId = (env.payload['sessionId'] as String?) ?? '';
-          if (nodeId.isNotEmpty) {
-            _refillAutoResubscribeBudget(nodeId, sessionId);
-            _mirrors.handleSubscribeUpToDate(nodeId, sessionId);
-          }
-        }
-      case HubMessageType.nodeInventory:
-        if (localNodeIdentity.matchesExplicit(env.nodeId)) {
-          final sessions =
-              _localAcpd?.localNode?.sessions ?? const <HubRemoteSession>[];
-          _mirrors.syncHeadersFromInventory(kLocalPhoneNodeId, sessions);
-        }
-      case HubMessageType.sessionSnapshot:
-        final snapHeader = env.payload['header'];
-        final snapNodeId =
-            (env.nodeId ??
-                    (snapHeader is Map ? snapHeader['nodeId'] as String? : null) ??
-                    '')
-                .trim();
-        final snapSessionId =
-            ((snapHeader is Map ? snapHeader['id'] as String? : null) ??
-                    (env.payload['sessionId'] as String?) ??
-                    '')
-                .trim();
-        if (_mirrors.handleSessionSnapshot(env)) {
-          _refillAutoResubscribeBudget(
-            snapNodeId,
-            snapSessionId,
-            clearNodePause: true,
-          );
-          unawaited(refreshRoomPack());
-        }
-      case HubMessageType.sessionDelta:
-        final deltaNodeId = (env.nodeId ?? '').trim();
-        final deltaSessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
-        _logSessionDeltaErrors(env);
-        if (_mirrors.handleSessionDelta(env)) {
-          _refillAutoResubscribeBudget(deltaNodeId, deltaSessionId);
-          if (_shouldRefreshRoomPackForDelta(env)) {
-            unawaited(refreshRoomPack());
-          }
-        }
-      case HubMessageType.error:
-        final code = (env.payload['code'] as String?)?.trim() ?? '';
-        final message = (env.payload['message'] as String?)?.trim() ?? '';
-        if (message.isNotEmpty || code.isNotEmpty) {
-          final scope = isLocalNode(env.nodeId ?? '') ? 'local' : 'sync';
-          final prefix = code.isNotEmpty ? '[$code] ' : '';
-          _diagnosticsLog.error(scope, 'Hub error: $prefix$message');
-        }
-      case HubMessageType.approvalRequested:
-      case HubMessageType.approvalRequestAlias:
-        _mirrors.handleApprovalRequested(env);
-      case HubMessageType.approvalResolved:
-        _mirrors.handleApprovalResolved(env);
-      case HubMessageType.sessionBranchDisposed:
-        _mirrors.handleBranchDisposed(env);
-      case HubMessageType.orchestrationChildCompleted:
-        _mirrors.handleChildCompleted(
-          env,
-          localIdentity: localNodeIdentity,
-          resolveChildTitle: _resolveSessionTitleForNotice,
-        );
-      default:
-        break;
-    }
-  }
-
-  void _logSessionDeltaErrors(HubEnvelope env) {
-    final ops = env.payload['ops'];
-    if (ops is! List || ops.isEmpty) return;
-    final nodeId = (env.nodeId ?? '').trim();
-    final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
-    final scope = isLocalNode(nodeId) ? 'local' : 'sync';
-    for (final rawOp in ops) {
-      if (rawOp is! Map) continue;
-      if (HubDeltaOpKind.tryParse(rawOp['op'] as String?) !=
-          HubDeltaOpKind.statusUpdate) {
-        continue;
-      }
-      final status = (rawOp['status'] as String?)?.trim().toLowerCase() ?? '';
-      if (status != 'error') continue;
-      final detail = (rawOp['detail'] as String?)?.trim() ?? '';
-      final sidLabel = sessionId.isNotEmpty ? ' ($sessionId)' : '';
-      _diagnosticsLog.error(
-        scope,
-        'Session error$sidLabel: ${detail.isNotEmpty ? detail : 'unknown error'}',
-      );
-    }
-  }
-
-  /// Returns `true` when [env] represents a turn/tool completion or session
-  /// return to `idle`, triggering a zero-polling event-driven `room_pack.json`
-  /// mtime check without touching hot streaming text deltas.
-  static bool _shouldRefreshRoomPackForDelta(HubEnvelope env) {
-    final ops = env.payload['ops'];
-    if (ops is! List || ops.isEmpty) return false;
-    for (final rawOp in ops) {
-      if (rawOp is! Map) continue;
-      final kind = HubDeltaOpKind.tryParse(rawOp['op'] as String?);
-      if (kind == null) continue;
-      switch (kind) {
-        case HubDeltaOpKind.entryFinalize:
-          return true;
-        case HubDeltaOpKind.statusUpdate:
-          final status =
-              (rawOp['status'] as String?)?.trim().toLowerCase() ?? '';
-          final activity =
-              (rawOp['activityState'] as String?)?.trim().toLowerCase() ?? '';
-          if (status == 'idle' ||
-              status == 'done' ||
-              status == 'completed' ||
-              activity == 'idle' ||
-              activity == 'done') {
-            return true;
-          }
-        case HubDeltaOpKind.toolCallPatch:
-          final status =
-              (rawOp['status'] as String?)?.trim().toLowerCase() ?? '';
-          if (status == 'completed' ||
-              status == 'failed' ||
-              status == 'done' ||
-              status == 'succeeded') {
-            return true;
-          }
-        case HubDeltaOpKind.entryUpdate:
-        case HubDeltaOpKind.entryAppend:
-          final entry = rawOp['entry'];
-          if (entry is Map) {
-            final type = (entry['type'] as String?)?.trim();
-            if ((type == 'local_shell' || type == 'shell_command') &&
-                entry['isRunning'] == false) {
-              return true;
-            }
-            if (type == 'tool_call') {
-              final status =
-                  (entry['status'] as String?)?.trim().toLowerCase() ?? '';
-              if (status == 'completed' ||
-                  status == 'failed' ||
-                  status == 'done' ||
-                  status == 'succeeded') {
-                return true;
-              }
-            }
-          }
-        default:
-          break;
-      }
-    }
-    return false;
-  }
-
-  void _cancelRemoteWatchdogs() {
-    if (_cancelWatchdogs.isEmpty) return;
-    final identity = localNodeIdentity;
-    for (final key in _cancelWatchdogs.keys.toList(growable: false)) {
-      final sep = key.indexOf('::');
-      final nId = sep > 0 ? key.substring(0, sep) : '';
-      if (!identity.matchesExplicit(nId)) {
-        _cancelWatchdogs.remove(key)?.cancel();
-      }
-    }
-  }
-
-  void _handleMirrorChanged(PdaMirrorChangeEvent event) {
-    if (_disposed) return;
-    if (_cancelWatchdogs.isNotEmpty) {
-      if (event.nodeId != null && event.sessionId != null) {
-        if (!resolveRunStatus(event.nodeId!, event.sessionId!).isActive) {
-          _cancelWatchdogs
-              .remove(
-                PdaSessionMirrorStore.mirrorKey(event.nodeId!, event.sessionId!),
-              )
-              ?.cancel();
-        }
-      } else {
-        final prefix = event.nodeId != null ? '${event.nodeId!}::' : null;
-        for (final key in _cancelWatchdogs.keys.toList(growable: false)) {
-          if (prefix != null && !key.startsWith(prefix)) continue;
-          final sep = key.indexOf('::');
-          if (sep <= 0) continue;
-          final nId = key.substring(0, sep);
-          final sId = key.substring(sep + 2);
-          if (!resolveRunStatus(nId, sId).isActive) {
-            _cancelWatchdogs.remove(key)?.cancel();
-          }
-        }
-      }
-    }
-    if (!event.isStructural &&
-        event.nodeId != null &&
-        event.sessionId != null) {
-      _slices.notifySession(event.nodeId!, event.sessionId!);
-      _notifyRootIfAlive();
-      return;
-    }
-    _syncKeepAliveWorkload();
-    _slices.notifyNodes();
-    if (event.nodeId != null && event.sessionId != null) {
-      _slices.notifySession(event.nodeId!, event.sessionId!);
-    } else if (event.nodeId != null) {
-      _slices.notifySessionsForNode(event.nodeId!);
-    } else {
-      _slices.notifyAllSessions();
-    }
-    _notifyRootIfAlive();
-  }
-
   void _notifyNodesChanged({bool includeSettings = false}) {
     if (_disposed) return;
     _slices.notifyNodes();
@@ -1342,10 +1450,7 @@ final class PdaController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
-    for (final timer in _cancelWatchdogs.values) {
-      timer.cancel();
-    }
-    _cancelWatchdogs.clear();
+    _sessionDispatcher.cancelAllWatchdogs();
     _voiceCoordinator.dispose();
     _voiceStore.removeListener(_notifySettingsChanged);
     if (_ownsVoiceStore) _voiceStore.dispose();

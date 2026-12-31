@@ -1,8 +1,79 @@
-part of 'pda_controller.dart';
+import 'dart:async';
+import 'dart:io';
 
-/// Prompt dispatch, attachments, approvals, compaction, and settings
-/// mutations for [PdaController].
-extension PdaControllerPrompts on PdaController {
+import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
+import 'package:polyglot_core/polyglot_core.dart';
+
+import 'local_acpd_service.dart';
+import 'pda_attachments.dart';
+import 'pda_branches.dart';
+import 'pda_diagnostics_log.dart';
+import 'pda_session_mirror.dart';
+
+/// Dispatches prompts, `/compact`, inline `!` / `!!` shell commands, queue
+/// controls, background-task cancellations, approvals, session config writes,
+/// attachments, pagination, side-branch RPCs, and cancel recovery watchdogs.
+final class PdaSessionDispatcher {
+  PdaSessionDispatcher({
+    required this._mirrors,
+    required this._diagnosticsLog,
+    required this.cancelRecoveryTimeout,
+    required this.remoteFileUploaderOverride,
+    required this.remoteFileAborterOverride,
+    required this.fileBytesReaderOverride,
+    required this._isDisposed,
+    required this._getLocalNodeIdentity,
+    required this._isLocalNode,
+    required this._getLocalAcpd,
+    required this._requireLocalAcpd,
+    required this._getTransport,
+    required this._getDeviceName,
+    required this._syncKeepAliveWorkload,
+    required this._subscribeSession,
+    required this._beginConfigWrite,
+    required this._finishConfigWrite,
+  });
+
+  final PdaSessionMirrorStore _mirrors;
+  final PdaDiagnosticsLog _diagnosticsLog;
+  final Duration cancelRecoveryTimeout;
+  final RemoteFileUploader? remoteFileUploaderOverride;
+  final RemoteFileTransferAborter? remoteFileAborterOverride;
+  final Future<List<int>> Function(String path)? fileBytesReaderOverride;
+  final bool Function() _isDisposed;
+  final LocalNodeIdentity Function() _getLocalNodeIdentity;
+  final bool Function(String nodeId) _isLocalNode;
+  final LocalAcpdService? Function() _getLocalAcpd;
+  final LocalAcpdService Function() _requireLocalAcpd;
+  final HubClientTransport Function() _getTransport;
+  final String Function() _getDeviceName;
+  final VoidCallback _syncKeepAliveWorkload;
+  final void Function(
+    String nodeId,
+    String sessionId, {
+    required HubSubscribeTrigger trigger,
+    bool forceFullSnapshot,
+  })
+  _subscribeSession;
+  final ({List<HubRemoteConfigOption>? mirrorOpts, int generation}) Function({
+    required String nodeId,
+    required String sessionId,
+    required String configId,
+  })
+  _beginConfigWrite;
+  final void Function({
+    required String nodeId,
+    required String sessionId,
+    required String configId,
+    required String value,
+    required List<HubRemoteConfigOption>? preMirrorOpts,
+    required int generation,
+  })
+  _finishConfigWrite;
+
+  final Map<String, Timer> _cancelWatchdogs = <String, Timer>{};
+
   /// Returns the live queue, steer, and activity state for `(nodeId, sessionId)`.
   PdaSessionRuntimeState runtimeStateFor(String nodeId, String sessionId) =>
       _mirrors.runtimeStateFor(nodeId, sessionId);
@@ -12,16 +83,16 @@ extension PdaControllerPrompts on PdaController {
       _mirrors.resolveRunStatus(
         nodeId,
         sessionId,
-        isLocal: isLocalNode(nodeId),
-        isConnected: isConnected,
+        isLocal: _isLocalNode(nodeId),
+        isConnected: _getTransport().isConnected,
       );
 
   /// Returns the staging directory for attachments picked inside
   /// `(nodeId, sessionId)`: local sessions stage into `<workspace>/.attachments`
-  /// so on-device agents (`acpd-ffi` / Ubuntu PRoot) can directly read the
-  /// files, while remote sessions stage into the OS app cache (`null`).
+  /// so on-device agents can directly read the files, while remote sessions
+  /// stage into the OS app cache (`null`).
   String? attachmentStagingDirFor(String nodeId, String sessionId) {
-    if (!isLocalNode(nodeId)) return null;
+    if (!_isLocalNode(nodeId)) return null;
     final workspace = _mirrors
         .mirrorFor(nodeId, sessionId)
         ?.header
@@ -30,7 +101,7 @@ extension PdaControllerPrompts on PdaController {
     if (workspace != null && workspace.isNotEmpty) {
       return p.join(workspace, '.attachments');
     }
-    final defaultWorkspaces = _localAcpd?.diagnostics.workspacesDir.trim();
+    final defaultWorkspaces = _getLocalAcpd()?.diagnostics.workspacesDir.trim();
     if (defaultWorkspaces != null && defaultWorkspaces.isNotEmpty) {
       return p.join(defaultWorkspaces, '.attachments');
     }
@@ -71,7 +142,7 @@ extension PdaControllerPrompts on PdaController {
         ?.header
         ?.workspacePath
         .trim();
-    return _transport.uploadFileToRemoteNode(
+    return _getTransport().uploadFileToRemoteNode(
       nodeId: nodeId,
       filename: filename,
       bytes: bytes,
@@ -97,31 +168,25 @@ extension PdaControllerPrompts on PdaController {
     if (aborter != null) {
       return aborter(transferId, reason: reason);
     }
-    return _transport.abortRemoteFileTransfer(
+    return _getTransport().abortRemoteFileTransfer(
       nodeId: nodeId,
       transferId: transferId,
       reason: reason,
     );
   }
 
-  /// Returns attachment summaries attached to transcript entry [entryId] inside
-  /// `(nodeId, sessionId)`.
   List<PdaEntryAttachmentSummary> entryAttachments(
     String nodeId,
     String sessionId,
     String entryId,
   ) => _mirrors.attachmentsForEntry(nodeId, sessionId, entryId);
 
-  /// Returns the persisted structured `child_completion` record associated with
-  /// transcript entry [entryId] inside `(nodeId, sessionId)`, if any.
   PdaChildCompletionEntry? entryChildCompletion(
     String nodeId,
     String sessionId,
     String entryId,
   ) => _mirrors.childCompletionForEntry(nodeId, sessionId, entryId);
 
-  /// Returns an immutable map of persisted `child_completion` records keyed by
-  /// transcript entry ID for `(nodeId, sessionId)`.
   Map<String, PdaChildCompletionEntry> entryChildCompletions(
     String nodeId,
     String sessionId,
@@ -146,19 +211,20 @@ extension PdaControllerPrompts on PdaController {
         .remove(PdaSessionMirrorStore.mirrorKey(nodeId, sessionId))
         ?.cancel();
 
+    final transport = _getTransport();
     if (attachments.isEmpty &&
         (trimmed == '/compact' || trimmed.startsWith('/compact '))) {
       final instructions = trimmed.length > '/compact'.length
           ? trimmed.substring('/compact'.length).trim()
           : null;
-      if (isLocalNode(nodeId)) {
+      if (_isLocalNode(nodeId)) {
         await _requireLocalAcpd().compactSession(
           sessionId: sessionId,
           instructions: instructions,
         );
         return;
       }
-      await _transport.compactRemoteSession(
+      await transport.compactRemoteSession(
         nodeId: nodeId,
         sessionId: sessionId,
         instructions: instructions,
@@ -174,7 +240,7 @@ extension PdaControllerPrompts on PdaController {
           .mirrorFor(nodeId, sessionId)
           ?.header
           ?.workspacePath;
-      if (isLocalNode(nodeId)) {
+      if (_isLocalNode(nodeId)) {
         await _requireLocalAcpd().runLocalShellCommand(
           sessionId: sessionId,
           command: cmd,
@@ -185,7 +251,7 @@ extension PdaControllerPrompts on PdaController {
         );
         return;
       }
-      await _transport.runRemoteShellCommand(
+      await transport.runRemoteShellCommand(
         nodeId: nodeId,
         sessionId: sessionId,
         command: cmd,
@@ -197,12 +263,12 @@ extension PdaControllerPrompts on PdaController {
       return;
     }
 
-    if (isLocalNode(nodeId)) {
+    if (_isLocalNode(nodeId)) {
       await _requireLocalAcpd().sendPrompt(
         sessionId: sessionId,
         prompt: trimmed,
         attachments: attachments,
-        senderDeviceName: _settings.deviceName,
+        senderDeviceName: _getDeviceName(),
         dispatchMode: dispatchMode,
         forceInterrupt: forceInterrupt,
         sourceNodeId: sourceNodeId,
@@ -213,12 +279,9 @@ extension PdaControllerPrompts on PdaController {
       return;
     }
 
-    // Re-assert subscription right before sending a remote prompt so even if
-    // the Hub cleared `h.subs` during a brief peer-node restart or a stalled
-    // resync, live `session.delta` frames stream back immediately.
-    if (_transport.isConnected) {
+    if (transport.isConnected) {
       final stuck = _mirrors.isAwaitingResync(nodeId, sessionId);
-      subscribeSession(
+      _subscribeSession(
         nodeId,
         sessionId,
         trigger: HubSubscribeTrigger.manual,
@@ -226,20 +289,19 @@ extension PdaControllerPrompts on PdaController {
       );
     }
 
-    _transport.sendRemotePrompt(
+    transport.sendRemotePrompt(
       nodeId: nodeId,
       sessionId: sessionId,
       prompt: trimmed,
       dispatchMode: dispatchMode,
       attachments: attachments,
-      senderDeviceName: _settings.deviceName,
+      senderDeviceName: _getDeviceName(),
       forceInterrupt: forceInterrupt,
     );
   }
 
   /// Cancels a single detached background task (`session.background_task.cancel`)
-  /// symmetrically across both local `acpd-ffi` and remote Relay nodes without
-  /// cancelling the foreground session or sibling background tasks.
+  /// symmetrically across both local `acpd-ffi` and remote Relay nodes.
   Future<void> cancelBackgroundTask({
     required String nodeId,
     required String sessionId,
@@ -251,13 +313,13 @@ extension PdaControllerPrompts on PdaController {
     if (cleanNodeId.isEmpty || cleanSessionId.isEmpty || cleanTaskId.isEmpty) {
       return;
     }
-    if (isLocalNode(cleanNodeId)) {
+    if (_isLocalNode(cleanNodeId)) {
       await _requireLocalAcpd().cancelBackgroundTask(
         sessionId: cleanSessionId,
         taskId: cleanTaskId,
       );
     } else {
-      await _transport.sendCorrelatedRpc(
+      await _getTransport().sendCorrelatedRpc(
         HubEnvelope(
           type: LocalHubMessageType.sessionBackgroundTaskCancel,
           nodeId: cleanNodeId,
@@ -271,7 +333,7 @@ extension PdaControllerPrompts on PdaController {
         timeoutMessage: 'Timed out waiting for background task cancel.',
       );
     }
-    if (_disposed) return;
+    if (_isDisposed()) return;
     _mirrors.markBackgroundTaskStopped(
       cleanNodeId,
       cleanSessionId,
@@ -280,9 +342,7 @@ extension PdaControllerPrompts on PdaController {
     _syncKeepAliveWorkload();
   }
 
-  /// Controls the FIFO prompt queue on `(nodeId, sessionId)` (`remove`,
-  /// `clear`, `pause`, `resume`, `update`) symmetrically across both local
-  /// `acpd-ffi` and remote Relay nodes.
+  /// Controls the FIFO prompt queue on `(nodeId, sessionId)`.
   Future<void> controlPromptQueue({
     required String nodeId,
     required String sessionId,
@@ -292,7 +352,7 @@ extension PdaControllerPrompts on PdaController {
     String? workflowModeName,
     String? pauseReason,
   }) async {
-    if (isLocalNode(nodeId)) {
+    if (_isLocalNode(nodeId)) {
       await _requireLocalAcpd().controlPromptQueue(
         sessionId: sessionId,
         action: action,
@@ -305,16 +365,17 @@ extension PdaControllerPrompts on PdaController {
       return;
     }
 
-    if (_transport.isConnected) {
+    final transport = _getTransport();
+    if (transport.isConnected) {
       final stuck = _mirrors.isAwaitingResync(nodeId, sessionId);
-      subscribeSession(
+      _subscribeSession(
         nodeId,
         sessionId,
         trigger: HubSubscribeTrigger.manual,
         forceFullSnapshot: stuck,
       );
     }
-    await _transport.controlRemoteQueue(
+    await transport.controlRemoteQueue(
       nodeId: nodeId,
       sessionId: sessionId,
       action: action,
@@ -326,10 +387,10 @@ extension PdaControllerPrompts on PdaController {
   }
 
   void cancelTurn(String nodeId, String sessionId) {
-    if (isLocalNode(nodeId)) {
-      _localAcpd?.cancelTurn(sessionId);
+    if (_isLocalNode(nodeId)) {
+      _getLocalAcpd()?.cancelTurn(sessionId);
     } else {
-      _transport.cancelRemoteTurn(nodeId: nodeId, sessionId: sessionId);
+      _getTransport().cancelRemoteTurn(nodeId: nodeId, sessionId: sessionId);
     }
     _armCancelRecoveryWatchdog(nodeId, sessionId);
   }
@@ -337,18 +398,18 @@ extension PdaControllerPrompts on PdaController {
   void _armCancelRecoveryWatchdog(String nodeId, String sessionId) {
     final key = PdaSessionMirrorStore.mirrorKey(nodeId, sessionId);
     _cancelWatchdogs.remove(key)?.cancel();
-    if (_disposed) return;
+    if (_isDisposed()) return;
     _cancelWatchdogs[key] = Timer(cancelRecoveryTimeout, () {
       _cancelWatchdogs.remove(key);
-      if (_disposed) return;
+      if (_isDisposed()) return;
       if (!resolveRunStatus(nodeId, sessionId).isActive) return;
       _diagnosticsLog.warn(
         'sync',
         'Cancel recovery watchdog triggered for $nodeId/$sessionId after '
             '${cancelRecoveryTimeout.inMilliseconds}ms; force-settling active state',
       );
-      if (isLocalNode(nodeId)) {
-        final local = _localAcpd;
+      if (_isLocalNode(nodeId)) {
+        final local = _getLocalAcpd();
         if (local != null && local.isAvailable) {
           local.disconnectSession(sessionId, evict: false);
         } else {
@@ -361,8 +422,8 @@ extension PdaControllerPrompts on PdaController {
         );
       } else {
         _mirrors.forceSettleCancelled(nodeId, sessionId);
-        if (_transport.isConnected) {
-          subscribeSession(
+        if (_getTransport().isConnected) {
+          _subscribeSession(
             nodeId,
             sessionId,
             trigger: HubSubscribeTrigger.auto,
@@ -373,14 +434,58 @@ extension PdaControllerPrompts on PdaController {
     });
   }
 
+  void cancelRemoteWatchdogs() {
+    if (_cancelWatchdogs.isEmpty) return;
+    final identity = _getLocalNodeIdentity();
+    for (final key in _cancelWatchdogs.keys.toList(growable: false)) {
+      final sep = key.indexOf('::');
+      final nId = sep > 0 ? key.substring(0, sep) : '';
+      if (!identity.matchesExplicit(nId)) {
+        _cancelWatchdogs.remove(key)?.cancel();
+      }
+    }
+  }
+
+  void cancelSettledWatchdogs(PdaMirrorChangeEvent event) {
+    if (_cancelWatchdogs.isEmpty) return;
+    if (event.nodeId != null && event.sessionId != null) {
+      if (!resolveRunStatus(event.nodeId!, event.sessionId!).isActive) {
+        _cancelWatchdogs
+            .remove(
+              PdaSessionMirrorStore.mirrorKey(event.nodeId!, event.sessionId!),
+            )
+            ?.cancel();
+      }
+    } else {
+      final prefix = event.nodeId != null ? '${event.nodeId!}::' : null;
+      for (final key in _cancelWatchdogs.keys.toList(growable: false)) {
+        if (prefix != null && !key.startsWith(prefix)) continue;
+        final sep = key.indexOf('::');
+        if (sep <= 0) continue;
+        final nId = key.substring(0, sep);
+        final sId = key.substring(sep + 2);
+        if (!resolveRunStatus(nId, sId).isActive) {
+          _cancelWatchdogs.remove(key)?.cancel();
+        }
+      }
+    }
+  }
+
+  void cancelAllWatchdogs() {
+    for (final timer in _cancelWatchdogs.values) {
+      timer.cancel();
+    }
+    _cancelWatchdogs.clear();
+  }
+
   /// Submits an approval decision, returning an error message if disconnected
   /// or unavailable instead of throwing an uncaught exception.
   String? decideApproval({
     required HubRemoteApprovalRequest request,
     required HubApprovalOutcome outcome,
   }) {
-    if (isLocalNode(request.nodeId)) {
-      final local = _localAcpd;
+    if (_isLocalNode(request.nodeId)) {
+      final local = _getLocalAcpd();
       if (local == null || !local.isAvailable) {
         return 'On-device acpd-ffi engine is not available.';
       }
@@ -398,7 +503,7 @@ extension PdaControllerPrompts on PdaController {
       return null;
     }
     try {
-      _transport.decideRemoteApproval(
+      _getTransport().decideRemoteApproval(
         approvalId: request.approvalId,
         nodeId: request.nodeId,
         sessionId: request.sessionId,
@@ -421,26 +526,26 @@ extension PdaControllerPrompts on PdaController {
     final cleanNodeId = nodeId.trim();
     final cleanSessionId = sessionId.trim();
     final cleanConfigId = configId.trim();
-    final writeEpoch = _configOverlay.beginWrite(
+    final writeEpoch = _beginConfigWrite(
       nodeId: cleanNodeId,
       sessionId: cleanSessionId,
       configId: cleanConfigId,
     );
-    if (isLocalNode(cleanNodeId)) {
+    if (_isLocalNode(cleanNodeId)) {
       await _requireLocalAcpd().setSessionConfig(
         sessionId: cleanSessionId,
         configId: cleanConfigId,
         value: value,
       );
     } else {
-      await _transport.setRemoteSessionConfig(
+      await _getTransport().setRemoteSessionConfig(
         nodeId: cleanNodeId,
         sessionId: cleanSessionId,
         configId: cleanConfigId,
         value: value,
       );
     }
-    _configOverlay.finishWrite(
+    _finishConfigWrite(
       nodeId: cleanNodeId,
       sessionId: cleanSessionId,
       configId: cleanConfigId,
@@ -455,10 +560,11 @@ extension PdaControllerPrompts on PdaController {
     String sessionId, {
     int limit = 60,
   }) async {
-    if (isLocalNode(nodeId)) return;
+    if (_isLocalNode(nodeId)) return;
     final cur = _mirrors.mirrorFor(nodeId, sessionId);
     if (cur == null || !cur.hasMoreBefore || cur.loadingMoreBefore) return;
-    if (!_transport.isConnected) return;
+    final transport = _getTransport();
+    if (!transport.isConnected) return;
     final beforeCursor = cur.nextBeforeCursor;
     if (beforeCursor == null) {
       _mirrors.setLoadingMoreBefore(
@@ -472,7 +578,7 @@ extension PdaControllerPrompts on PdaController {
 
     _mirrors.setLoadingMoreBefore(nodeId, sessionId, loading: true);
     try {
-      final page = await _transport.fetchRemoteSessionEntriesPage(
+      final page = await transport.fetchRemoteSessionEntriesPage(
         nodeId: nodeId,
         sessionId: sessionId,
         beforeCursor: beforeCursor,
@@ -489,9 +595,196 @@ extension PdaControllerPrompts on PdaController {
     }
   }
 
-  void clearActionError() {
-    if (_actionError == null) return;
-    _actionError = null;
-    _notifySettingsChanged();
+  /// Spawns parallel ADR 0007 side branches (`session.branch.broadcast`) for
+  /// `(nodeId, sessionId)` on either the local FFI engine or a remote Node.
+  Future<List<PdaSideBranch>> broadcastBranches({
+    required String nodeId,
+    required String sessionId,
+    required String prompt,
+    required List<PdaBranchTargetSpec> targets,
+    List<Map<String, Object?>> attachments = const <Map<String, Object?>>[],
+    String returnPolicy = 'manual',
+  }) async {
+    if (targets.isEmpty) return const <PdaSideBranch>[];
+    if (_isLocalNode(nodeId)) {
+      final created = await _requireLocalAcpd().broadcastBranches(
+        sessionId: sessionId,
+        prompt: prompt,
+        targets: targets,
+        attachments: attachments,
+        returnPolicy: returnPolicy,
+      );
+      _mirrors.mergeSideBranches(nodeId, sessionId, created);
+      _syncKeepAliveWorkload();
+      return created;
+    }
+    final transport = _getTransport();
+    if (transport.isConnected) {
+      final stuck = _mirrors.isAwaitingResync(nodeId, sessionId);
+      _subscribeSession(
+        nodeId,
+        sessionId,
+        trigger: HubSubscribeTrigger.manual,
+        forceFullSnapshot: stuck,
+      );
+    }
+    final env = HubEnvelope(
+      type: HubMessageType.sessionBranchBroadcast,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'sessionId': sessionId,
+        'prompt': prompt.trim(),
+        'targets': targets.map((t) => t.toJson()).toList(growable: false),
+        'returnPolicy': returnPolicy,
+        if (attachments.isNotEmpty) 'attachments': attachments,
+      },
+    );
+    final result = await transport.sendCorrelatedRpc(
+      env,
+      timeoutMessage: 'Timed out broadcasting side branches.',
+    );
+    final created = PdaSideBranch.listFromJson(result['branches']);
+    _mirrors.mergeSideBranches(nodeId, sessionId, created);
+    return created;
+  }
+
+  /// Sends a follow-up prompt directly inside an ADR 0007 side branch
+  /// (`session.branch.send`).
+  Future<void> sendBranchPrompt({
+    required String nodeId,
+    required String sessionId,
+    required String branchId,
+    required String prompt,
+    bool bypassPermissions = false,
+  }) async {
+    final trimmed = prompt.trim();
+    if (trimmed.isEmpty) return;
+    if (_isLocalNode(nodeId)) {
+      await _requireLocalAcpd().sendBranchPrompt(
+        sessionId: sessionId,
+        branchId: branchId,
+        prompt: trimmed,
+        bypassPermissions: bypassPermissions,
+      );
+      _syncKeepAliveWorkload();
+      return;
+    }
+    final transport = _getTransport();
+    if (transport.isConnected) {
+      final stuck = _mirrors.isAwaitingResync(nodeId, sessionId);
+      _subscribeSession(
+        nodeId,
+        sessionId,
+        trigger: HubSubscribeTrigger.manual,
+        forceFullSnapshot: stuck,
+      );
+    }
+    final env = HubEnvelope(
+      type: HubMessageType.sessionBranchSend,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'sessionId': sessionId,
+        'branchId': branchId,
+        'prompt': trimmed,
+        if (bypassPermissions) 'bypassPermissions': true,
+      },
+    );
+    await transport.sendCorrelatedRpc(
+      env,
+      timeoutMessage: 'Timed out sending branch prompt.',
+    );
+  }
+
+  /// Lands an ADR 0007 side branch onto the mainline (`session.branch.land`).
+  Future<void> landBranch({
+    required String nodeId,
+    required String sessionId,
+    required String branchId,
+    bool switchAdopted = false,
+  }) async {
+    if (_isLocalNode(nodeId)) {
+      await _requireLocalAcpd().landBranch(
+        sessionId: sessionId,
+        branchId: branchId,
+        switchAdopted: switchAdopted,
+      );
+      return;
+    }
+    final env = HubEnvelope(
+      type: HubMessageType.sessionBranchLand,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'sessionId': sessionId,
+        'branchId': branchId,
+        'disposeUpstream': true,
+        if (switchAdopted) 'switchAdopted': true,
+        'landedBy': 'user',
+      },
+    );
+    await _getTransport().sendCorrelatedRpc(
+      env,
+      timeoutMessage: 'Timed out landing side branch.',
+    );
+  }
+
+  /// Prunes and disposes an ADR 0007 side branch (`session.branch.prune`).
+  Future<void> pruneBranch({
+    required String nodeId,
+    required String sessionId,
+    required String branchId,
+  }) async {
+    if (_isLocalNode(nodeId)) {
+      await _requireLocalAcpd().pruneBranch(
+        sessionId: sessionId,
+        branchId: branchId,
+      );
+      return;
+    }
+    final env = HubEnvelope(
+      type: HubMessageType.sessionBranchPrune,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'sessionId': sessionId,
+        'branchId': branchId,
+        'reason': 'pruned',
+      },
+    );
+    await _getTransport().sendCorrelatedRpc(
+      env,
+      timeoutMessage: 'Timed out pruning side branch.',
+    );
+  }
+
+  /// Cancels an active turn inside an ADR 0007 side branch
+  /// (`session.branch.cancel`).
+  Future<void> cancelBranch({
+    required String nodeId,
+    required String sessionId,
+    required String branchId,
+  }) async {
+    if (_isLocalNode(nodeId)) {
+      await _requireLocalAcpd().cancelBranch(
+        sessionId: sessionId,
+        branchId: branchId,
+      );
+      return;
+    }
+    final env = HubEnvelope(
+      type: HubMessageType.sessionBranchCancel,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'sessionId': sessionId,
+        'branchId': branchId,
+      },
+    );
+    await _getTransport().sendCorrelatedRpc(
+      env,
+      timeoutMessage: 'Timed out cancelling side branch.',
+    );
   }
 }
