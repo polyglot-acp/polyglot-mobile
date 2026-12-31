@@ -10,6 +10,7 @@ import 'package:polyglot_mobile/state/pda_branches.dart';
 import 'package:polyglot_mobile/state/pda_controller.dart';
 import 'package:polyglot_mobile/state/pda_session_mirror.dart';
 import 'package:polyglot_mobile/state/pda_settings_store.dart';
+import 'package:polyglot_mobile/ui/chat/chat_timeline_incremental_builder.dart';
 import 'package:polyglot_mobile/ui/chat_screen.dart';
 import 'package:polyglot_mobile/ui/widgets/transcript_entry_card.dart';
 
