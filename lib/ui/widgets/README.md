@@ -15,4 +15,4 @@ Reusable Aerospace and Archipelago UI components for transcript cards, rich Mark
 
 ## Upstream / Downstream Map
 - **Upstream callers:** `lib/ui/`, `lib/ui/home/`, `lib/ui/knowledge/`, `lib/ui/settings/`, `lib/ui/sheets/`, `lib/ui/sky_islands/`, `lib/ui/workspace/`.
-- **Downstream callees:** `lib/state/`, `lib/ui/` (`chat_timeline_stability.dart`), `lib/ui/sky_islands/`, `lib/ui/sheets/`, `lib/ui/knowledge/`, `package:polyglot_core`, `package:polyglot_ui_kit`, `package:acp`, `package:gpt_markdown`.
+- **Downstream callees:** `lib/state/`, `lib/ui/` (`chat_timeline_stability.dart`), `lib/ui/chat/` (`chat_session_host_scope.dart`), `lib/ui/sky_islands/`, `lib/ui/sheets/`, `lib/ui/knowledge/`, `package:polyglot_core`, `package:polyglot_ui_kit`, `package:acp`, `package:gpt_markdown`.

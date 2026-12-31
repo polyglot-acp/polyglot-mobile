@@ -7,7 +7,7 @@ import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 import '../../state/local_acpd_service.dart';
 import '../../state/pda_controller.dart';
 import '../../state/pda_session_mirror.dart';
-import '../chat_screen.dart';
+import '../chat/chat_session_host_scope.dart';
 import '../knowledge/knowledge_jump_breadcrumb.dart';
 
 /// Resolved mobile destination `(nodeId, sessionId)` for a tapped
@@ -193,7 +193,7 @@ String resolveMobileReturnOriginTitle(
 /// Returns the enclosing [ChatScreen]'s [PdaController], or `null` when called
 /// outside a [ChatScreen] subtree.
 PdaController? resolveHostChatController(BuildContext context) =>
-    context.findAncestorWidgetOfExactType<ChatScreen>()?.controller;
+    ChatSessionHostScope.maybeOf(context)?.controller;
 
 /// Resolves the enclosing [ChatScreen] host context and any persisted
 /// [PdaChildCompletionEntry] sidecar metadata for [entryId].
@@ -204,7 +204,7 @@ PdaController? resolveHostChatController(BuildContext context) =>
   PdaChildCompletionEntry? entry,
 })?
 resolveHostChatChildCompletion(BuildContext context, String entryId) {
-  final chat = context.findAncestorWidgetOfExactType<ChatScreen>();
+  final chat = ChatSessionHostScope.maybeOf(context);
   if (chat == null) return null;
   return (
     controller: chat.controller,
@@ -273,7 +273,7 @@ PolyglotToolPresentation? presentHubTranscriptToolCallInContext(
   String? Function(String sessionId)? sessionTitleResolver,
   String? Function(String nodeId)? nodeNameResolver,
 }) {
-  final hostChat = context.findAncestorWidgetOfExactType<ChatScreen>();
+  final hostChat = ChatSessionHostScope.maybeOf(context);
   final effectiveController = controller ?? hostChat?.controller;
   final effectiveCatalogMeta =
       catalogMeta ??
@@ -421,7 +421,7 @@ MobileSessionPortalDestination? resolveMobileSessionPortalForController({
 );
 
 MobileSessionPortalDestination? _resolveDestinationForChat(
-  ChatScreen chat,
+  ChatSessionHostScope chat,
   PolyglotSessionPortalTarget target,
 ) => resolveMobileSessionPortalForController(
   controller: chat.controller,
@@ -445,7 +445,7 @@ ValueChanged<PolyglotSessionPortalTarget>? resolveMobileSessionPortalCallback(
   if (!presentation.hasNavigablePortal || target == null) return null;
   if (override != null) return override;
   if (!target.hasSession) return null;
-  final hostChat = context.findAncestorWidgetOfExactType<ChatScreen>();
+  final hostChat = ChatSessionHostScope.maybeOf(context);
   if (hostChat == null || _resolveDestinationForChat(hostChat, target) == null) {
     return null;
   }
@@ -486,7 +486,7 @@ ResolvedMobileSessionPortal? resolveLatestMobileSessionPortal(
 bool openMobileSessionPortal(
   BuildContext context, {
   required PolyglotSessionPortalTarget target,
-  ChatScreen? hostChat,
+  ChatSessionHostScope? hostChat,
   String? sourceTitle,
   double? sourceScrollOffset,
   String? sourceEntryId,
@@ -494,7 +494,7 @@ bool openMobileSessionPortal(
   KnowledgeJumpReturnStack? returnStack,
 }) {
   if (!context.mounted) return false;
-  final chat = hostChat ?? context.findAncestorWidgetOfExactType<ChatScreen>();
+  final chat = hostChat ?? ChatSessionHostScope.maybeOf(context);
   if (chat == null) return false;
 
   final destination = _resolveDestinationForChat(chat, target);
@@ -504,7 +504,7 @@ bool openMobileSessionPortal(
   if (navigator == null) return false;
 
   final controller = chat.controller;
-  final jumpContext = readChatScreenJumpContext(context);
+  final jumpContext = chat.readJumpContext();
   final ownsTempStack =
       returnStack == null &&
       jumpContext == null &&
@@ -543,21 +543,18 @@ bool openMobileSessionPortal(
   unawaited(
     navigator
         .push(
-          MaterialPageRoute<void>(
-            builder: (_) => ChatScreen(
-              controller: controller,
-              nodeId: destination.nodeId,
-              sessionId: destination.sessionId,
-              jumpReturnStack: effectiveStack,
-            ),
+          chat.buildSessionRoute(
+            controller: controller,
+            nodeId: destination.nodeId,
+            sessionId: destination.sessionId,
+            jumpReturnStack: effectiveStack,
           ),
         )
         .whenComplete(() {
           effectiveStack.unwindToToken(token);
           if (context.mounted &&
               (sourceEntryId != null || sourceScrollOffset != null)) {
-            restoreChatScreenJumpOrigin(
-              context,
+            chat.restoreJumpOrigin(
               scrollOffset: sourceScrollOffset,
               entryId: sourceEntryId,
             );
