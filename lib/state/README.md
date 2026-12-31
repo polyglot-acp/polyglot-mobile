@@ -26,6 +26,8 @@ Headless application state, session mirror, in-process `libacpd_ffi.so` engine a
 - `pda_session_mirror_reducer.dart` — `part` of `pda_session_mirror.dart`: authoritative `session.snapshot` and `session.delta` envelope reducer.
 - `pda_session_mirror_background.dart` — `part` of `pda_session_mirror.dart`: detached background-task lifecycle and `orchestration.child_completed` reconciliation.
 - `pda_session_mirror_models.dart` — Immutable queued-prompt, background-task, child-completion, runtime-state, and run-phase mirror models.
+- `pda_remote_catalog_state.dart` — Immutable ADR 0007 remote catalog overlay, image-asset refs, approval pagination state, and strict catalog-to-mirror projection helpers.
+- `pda_remote_detail_manager.dart` — On-demand remote entry detail fetcher, running-entry `detailTag` pull scheduler, approval detail pager, and disconnect/resync stale retention manager.
 - `pda_branches.dart` — Immutable ADR 0007 `PdaSideBranch` / `PdaBranchTargetSpec` models and anchor-strip filtering helpers.
 - `branch_entry_index.dart` — Incremental per-`branchId` entry index preserving unchanged list references across streaming deltas.
 - `auto_resubscribe_budget.dart` — Per-session rate-limit budget bounding automatic `session.subscribe` retries and surfacing sync-paused state.
@@ -52,6 +54,7 @@ Headless application state, session mirror, in-process `libacpd_ffi.so` engine a
 ### Relay Host Bridge & Loopback MCP Server
 - `pda_relay_host_bridge.dart` — Dual-role Relay Hub host bridge registering the phone as a controllable `mobile` node and publishing inventory.
 - `pda_relay_host_bridge_rpc.dart` — `part` of `pda_relay_host_bridge.dart`: inbound peer C2C session, prompt, branch, and file RPC handlers.
+- `pda_relay_host_catalog_bridge.dart` — Mobile-as-host ADR 0007 adapter around `HubWireSessionBridge` & `HubOutboundFrameScheduler` (256 KiB catalog/detail pagination, 250 ms running-entry throttle, and 64 MiB `entry_asset` streaming).
 - `pda_mcp_server.dart` — Loopback HTTP JSON-RPC MCP server mounting `polyglot_app`, knowledge/taxonomy, and `polyglot_phone_use` tools for local agents.
 - `pda_mcp_app_dispatch.dart` — `part` of `pda_mcp_server.dart`: `polyglot_app` JSON-RPC routing, node/project listing, and remote forwarding.
 - `pda_mcp_session_handlers.dart` — `part` of `pda_mcp_server.dart`: local session CRUD, transcript reading/search/diff, and prompt dispatch handlers.

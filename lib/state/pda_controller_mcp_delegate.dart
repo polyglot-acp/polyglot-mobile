@@ -312,7 +312,7 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
   }
 
   @override
-  Future<RemoteSessionEntriesPage?> fetchRemoteEntriesFallback({
+  Future<SessionEntriesPageResult?> fetchRemoteEntriesFallback({
     required String nodeId,
     required String sessionId,
     int limit = 80,
@@ -322,7 +322,7 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
       return await _controller._transport.fetchRemoteSessionEntriesPage(
         nodeId: nodeId,
         sessionId: sessionId,
-        limit: limit,
+        maxEntries: limit,
       );
     } catch (_) {
       return null;

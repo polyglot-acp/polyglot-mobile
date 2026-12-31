@@ -6,6 +6,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
+import '../../state/pda_remote_catalog_state.dart';
+import 'aerospace_controls.dart';
 import 'approval_question_body.dart';
 
 /// Closed local visual/motion constants for the Altitude-2 Interruption Island
@@ -36,6 +38,8 @@ final class ApprovalSheetCard extends StatelessWidget {
     required this.request,
     required this.onDecide,
     this.onEnableBypassAndDecide,
+    this.detailState,
+    this.onLoadMoreDetail,
     this.pendingCount = 1,
     this.maxHeight,
   });
@@ -47,6 +51,15 @@ final class ApprovalSheetCard extends StatelessWidget {
   /// primary `Allow Always` hero control into `Enable Bypass`. When `null`
   /// (e.g., session is already in bypass mode), the hero stays single-action.
   final void Function(HubApprovalOutcome outcome)? onEnableBypassAndDecide;
+
+  /// Optional paginated detail overlay for oversized remote approvals
+  /// (`ADR 0007 §4.7`). Decision actions remain immediately clickable even
+  /// while additional detail pages remain unloaded.
+  final PdaRemoteApprovalDetailState? detailState;
+
+  /// Optional callback invoked when the user taps **Load more** or **Retry**
+  /// on an oversized remote approval card.
+  final VoidCallback? onLoadMoreDetail;
   final int pendingCount;
 
   /// Optional viewport-aware maximum height supplied by hosts mounted inside
@@ -124,7 +137,25 @@ final class ApprovalSheetCard extends StatelessWidget {
   Widget _buildPermissionBody(BuildContext context, PolyglotColors colors) {
     final perm = request.permission;
     final title = perm?.title ?? perm?.toolName ?? 'Tool execution';
-    final preview = perm?.commandPreview?.trim();
+    final detail = detailState;
+    final rawPreview = perm?.commandPreview?.trim();
+    final preview = (rawPreview != null && rawPreview.isNotEmpty)
+        ? rawPreview
+        : detail?.commandPreview?.trim();
+    final changedFiles = detail?.changedFiles ?? const <ToolFileChangeSummary>[];
+    final loadedInlineParts = <String>[
+      if (detail != null && detail.loadedText.trim().isNotEmpty)
+        detail.loadedText.trim(),
+      if (detail != null && detail.loadedTerminalOutput.trim().isNotEmpty)
+        detail.loadedTerminalOutput.trim(),
+    ];
+    final loadedBody = loadedInlineParts.join('\n\n');
+    final loadedDiffs = detail?.loadedDiffs ?? const <HubRemoteDiff>[];
+    final showPartialBanner =
+        detail != null &&
+        (detail.hasMoreDetail ||
+            detail.isLoadingMore ||
+            (detail.loadMoreError?.trim().isNotEmpty ?? false));
     final options = perm?.options ?? const <HubRemotePermissionOption>[];
 
     final heroOption = _pickHeroAllowOption(options);
@@ -151,6 +182,20 @@ final class ApprovalSheetCard extends StatelessWidget {
                     weight: FontWeight.w600,
                   ),
                 ),
+                if (changedFiles.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 5,
+                    runSpacing: 4,
+                    children: [
+                      for (final file in changedFiles)
+                        if (file.path.trim().isNotEmpty)
+                          KbdBadge(
+                            label: formatCrossPlatformWorkspaceName(file.path),
+                          ),
+                    ],
+                  ),
+                ],
                 if (preview != null && preview.isNotEmpty) ...[
                   const SizedBox(height: 6),
                   Container(
@@ -178,10 +223,90 @@ final class ApprovalSheetCard extends StatelessWidget {
                     ),
                   ),
                 ],
+                if (loadedBody.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Container(
+                    key: ValueKey<String>(
+                      'approval-inline-detail-${request.approvalId}',
+                    ),
+                    width: double.infinity,
+                    constraints: const BoxConstraints(maxHeight: 110),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 7,
+                    ),
+                    decoration: BoxDecoration(
+                      color: PolyglotTypography.codeBlockCanvas(
+                        isDark: context.isDark,
+                      ),
+                      borderRadius: BorderRadius.circular(kApprovalInnerRadius),
+                      border: Border.all(color: colors.borderSubtle),
+                    ),
+                    child: SingleChildScrollView(
+                      child: SelectableText(
+                        loadedBody,
+                        style: PolyglotTypography.mono(
+                          colors.textSecondary,
+                          size: 11,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+                if (loadedDiffs.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  for (final diff in loadedDiffs)
+                    Container(
+                      width: double.infinity,
+                      margin: const EdgeInsets.only(bottom: 5),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 9,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: PolyglotTypography.codeBlockCanvas(
+                          isDark: context.isDark,
+                        ),
+                        borderRadius: BorderRadius.circular(
+                          kApprovalInnerRadius,
+                        ),
+                        border: Border.all(color: colors.borderSubtle),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            formatCrossPlatformWorkspaceName(diff.path),
+                            style: PolyglotTypography.monoBadge(
+                              colors.accentPrimary,
+                              size: 10.5,
+                            ),
+                          ),
+                          if (diff.newText.trim().isNotEmpty) ...[
+                            const SizedBox(height: 3),
+                            Text(
+                              diff.newText.trim(),
+                              maxLines: 4,
+                              overflow: TextOverflow.ellipsis,
+                              style: PolyglotTypography.mono(
+                                colors.textSecondary,
+                                size: 10.5,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                ],
               ],
             ),
           ),
         ),
+        if (showPartialBanner) ...[
+          const SizedBox(height: 6),
+          _buildPartialDetailBanner(colors, detail),
+        ],
         const SizedBox(height: 8),
         if (heroOption != null) ...[
           _BypassEscalationHeroButton(
@@ -226,6 +351,74 @@ final class ApprovalSheetCard extends StatelessWidget {
           ],
         ),
       ],
+    );
+  }
+
+  Widget _buildPartialDetailBanner(
+    PolyglotColors colors,
+    PdaRemoteApprovalDetailState detail,
+  ) {
+    final err = detail.loadMoreError?.trim();
+    final hasErr = err != null && err.isNotEmpty;
+    final tint = hasErr ? colors.statusDanger : colors.accentSecondary;
+    final label = hasErr ? err : 'Content partially shown';
+    return Container(
+      key: ValueKey<String>('approval-partial-banner-${request.approvalId}'),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+      decoration: BoxDecoration(
+        color: tint.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(kApprovalInnerRadius),
+        border: Border.all(color: tint.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        children: [
+          if (detail.isLoadingMore)
+            SizedBox(
+              width: 12,
+              height: 12,
+              child: CircularProgressIndicator(
+                strokeWidth: 1.8,
+                color: colors.accentPrimary,
+              ),
+            )
+          else
+            Icon(
+              hasErr ? Icons.error_outline_rounded : Icons.info_outline_rounded,
+              size: 14,
+              color: tint,
+            ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              detail.isLoadingMore ? 'Loading more details…' : label,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: PolyglotTypography.uiLabel(colors.textSecondary, size: 11),
+            ),
+          ),
+          if (!detail.isLoadingMore && onLoadMoreDetail != null) ...[
+            const SizedBox(width: 6),
+            InkWell(
+              key: ValueKey<String>(
+                'approval-load-more-${request.approvalId}',
+              ),
+              borderRadius: BorderRadius.circular(5),
+              onTap: onLoadMoreDetail,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                child: Text(
+                  hasErr ? 'Retry' : 'Load more',
+                  style: PolyglotTypography.monoBadge(
+                    colors.accentPrimary,
+                    size: 10.5,
+                    weight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 

@@ -162,6 +162,7 @@ extension _ChatScreenWorkspace on _ChatScreenState {
     required bool isRoomMode,
     required RoomStyle roomStyle,
     required PolyglotSurfaceTheme surface,
+    PdaRemoteSessionCatalogOverlay? catalogOverlay,
   }) {
     final stage = _workspaceStage;
     final isRemoteNode = !widget.controller.isLocalNode(widget.nodeId);
@@ -276,6 +277,34 @@ extension _ChatScreenWorkspace on _ChatScreenState {
       speakerHeaderWrapper: speakerHeaderWrapper,
       onTapLink: (url, _) => unawaited(_openExternalUrl(url)),
       remoteMediaContext: remoteMediaContext,
+      isRemoteSession: isRemoteNode,
+      catalogMeta: catalogOverlay?.entryMeta(entry.id),
+      onRequestEntryDetail: isRemoteNode
+          ? () => unawaited(
+              widget.controller.requestEntryDetail(
+                nodeId: widget.nodeId,
+                sessionId: widget.sessionId,
+                entryId: entry.id,
+              ),
+            )
+          : null,
+      onCollapseEntryDetail: isRemoteNode
+          ? () => widget.controller.collapseEntryDetail(
+              nodeId: widget.nodeId,
+              sessionId: widget.sessionId,
+              entryId: entry.id,
+            )
+          : null,
+      onRetryEntryDetail: isRemoteNode
+          ? () => unawaited(
+              widget.controller.requestEntryDetail(
+                nodeId: widget.nodeId,
+                sessionId: widget.sessionId,
+                entryId: entry.id,
+                forceRetry: true,
+              ),
+            )
+          : null,
     );
 
     final annotatedCard = _wrapEntryWithKnowledgeAnchorDot(

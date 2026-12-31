@@ -229,6 +229,7 @@ resolveHostChatChildCompletion(BuildContext context, String entryId) {
 PolyglotToolPresentation? presentHubTranscriptToolCall(
   HubRemoteTranscriptEntry entry, {
   PdaController? controller,
+  PdaRemoteCatalogEntryMeta? catalogMeta,
   String? Function(String sessionId)? sessionTitleResolver,
   String? Function(String nodeId)? nodeNameResolver,
 }) {
@@ -246,9 +247,14 @@ PolyglotToolPresentation? presentHubTranscriptToolCall(
   return PolyglotToolPresenter.present(
     title: entry.title ?? '',
     kind: entry.kind,
+    toolName: catalogMeta?.toolName,
+    portal: catalogMeta?.portal,
     rawInput: entry.rawInput,
     outputText: entry.output,
-    hasDiffs: entry.diffs.isNotEmpty || entry.diffFiles.isNotEmpty,
+    hasDiffs:
+        entry.diffs.isNotEmpty ||
+        entry.diffFiles.isNotEmpty ||
+        (catalogMeta?.changedFiles.isNotEmpty ?? false),
     hasCommand: entry.command != null && entry.command!.trim().isNotEmpty,
     isFailed: isHubToolErrorStatus(entry.status),
     sessionTitleResolver: effectiveTitleResolver,
@@ -257,19 +263,31 @@ PolyglotToolPresentation? presentHubTranscriptToolCall(
 }
 
 /// Convenience wrapper around [presentHubTranscriptToolCall] that discovers
-/// the enclosing [ChatScreen]'s [PdaController] from [context].
+/// the enclosing [ChatScreen]'s [PdaController] and catalog metadata from
+/// [context].
 PolyglotToolPresentation? presentHubTranscriptToolCallInContext(
   BuildContext context,
   HubRemoteTranscriptEntry entry, {
   PdaController? controller,
+  PdaRemoteCatalogEntryMeta? catalogMeta,
   String? Function(String sessionId)? sessionTitleResolver,
   String? Function(String nodeId)? nodeNameResolver,
-}) => presentHubTranscriptToolCall(
-  entry,
-  controller: controller ?? resolveHostChatController(context),
-  sessionTitleResolver: sessionTitleResolver,
-  nodeNameResolver: nodeNameResolver,
-);
+}) {
+  final hostChat = context.findAncestorWidgetOfExactType<ChatScreen>();
+  final effectiveController = controller ?? hostChat?.controller;
+  final effectiveCatalogMeta =
+      catalogMeta ??
+      hostChat?.controller
+          .catalogOverlayFor(hostChat.nodeId, hostChat.sessionId)
+          ?.entryMeta(entry.id);
+  return presentHubTranscriptToolCall(
+    entry,
+    controller: effectiveController,
+    catalogMeta: effectiveCatalogMeta,
+    sessionTitleResolver: sessionTitleResolver,
+    nodeNameResolver: nodeNameResolver,
+  );
+}
 
 /// Routes a tapped [PolyglotSessionPortalTarget] across on-device local
 /// sessions and connected Relay Hub remote desktop nodes on mobile.

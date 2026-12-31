@@ -16,6 +16,7 @@ import 'assistant_markdown_blocks.dart';
 import 'child_completion_portal_chip.dart';
 import 'polyglot_session_portal.dart';
 import 'quoted_context_pill.dart';
+import 'remote_entry_detail_widgets.dart';
 import 'remote_media_image.dart';
 import 'room_style.dart';
 import 'voice_message_bubble.dart';
@@ -47,6 +48,11 @@ final class TranscriptEntryCard extends StatefulWidget {
     this.onExpandedChanged,
     this.onThoughtEngaged,
     this.remoteMediaContext,
+    this.isRemoteSession = false,
+    this.catalogMeta,
+    this.onRequestEntryDetail,
+    this.onCollapseEntryDetail,
+    this.onRetryEntryDetail,
   });
 
   final HubRemoteTranscriptEntry entry;
@@ -103,6 +109,26 @@ final class TranscriptEntryCard extends StatefulWidget {
   /// Optional remote node media context for streaming Desktop images & GIFs.
   final PdaRemoteMediaContext? remoteMediaContext;
 
+  /// Whether this entry belongs to a remote catalog session (`ADR 0007`).
+  ///
+  /// Remote streaming thoughts start collapsed with zero automatic detail
+  /// requests, and shell/thought/tool rows load detail strictly on expand.
+  final bool isRemoteSession;
+
+  /// Optional ADR 0007 catalog metadata and on-demand detail load state for
+  /// this entry.
+  final PdaRemoteCatalogEntryMeta? catalogMeta;
+
+  /// Invoked when the user expands a remote entry card to load its detail.
+  final VoidCallback? onRequestEntryDetail;
+
+  /// Invoked when the user collapses a remote entry card to stop running pulls.
+  final VoidCallback? onCollapseEntryDetail;
+
+  /// Invoked when the user taps manual Retry inside a remote entry detail
+  /// banner (`ADR 0007 §4.5`).
+  final VoidCallback? onRetryEntryDetail;
+
   @override
   State<TranscriptEntryCard> createState() => _TranscriptEntryCardState();
 }
@@ -149,6 +175,13 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
         _expanded = next;
       });
     }
+    if (widget.isRemoteSession) {
+      if (next) {
+        widget.onRequestEntryDetail?.call();
+      } else {
+        widget.onCollapseEntryDetail?.call();
+      }
+    }
   }
 
   void _handleThoughtEngaged() {
@@ -166,9 +199,9 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
   void initState() {
     super.initState();
     if (_isThoughtEntry) {
-      // Streaming thoughts stay visible live in Studio; settled thoughts
-      // auto-collapse to a compact 1-line pill so long turns never flood 360dp.
-      _expanded = widget.entry.isStreaming;
+      // Local streaming thoughts stay visible live in Studio; remote streaming
+      // thoughts start collapsed with zero automatic detail fetches (ADR 0007).
+      _expanded = !widget.isRemoteSession && widget.entry.isStreaming;
     }
   }
 
@@ -211,6 +244,7 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
         }
       } else if (!oldWidget.entry.isStreaming &&
           widget.entry.isStreaming &&
+          !widget.isRemoteSession &&
           !_userToggledThought) {
         _expanded = true;
       }
@@ -453,6 +487,8 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
                   ],
                 ];
               }(),
+              if (widget.catalogMeta?.isTextIncomplete ?? false)
+                RemoteProseIncompleteBanner(entryId: entry.id),
             ],
           ),
         ),
@@ -593,6 +629,8 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
                 widget.isRoomMode ? style.inkMuted : colors.textMuted,
               ),
             ),
+          if (widget.catalogMeta?.isTextIncomplete ?? false)
+            RemoteProseIncompleteBanner(entryId: entry.id),
         ],
       ),
     );
@@ -605,8 +643,18 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
     // ROOM mode never renders chain-of-thought (TD-006).
     if (widget.isRoomMode) return const SizedBox.shrink();
     final colors = context.colors;
+    final meta = widget.catalogMeta;
     final trimmed = entry.text.trim();
     final hasBody = trimmed.isNotEmpty;
+    final hasRemoteDetail =
+        widget.isRemoteSession &&
+        meta != null &&
+        (meta.hasDetailContent ||
+            meta.isDetailLoading ||
+            meta.isDetailStale ||
+            meta.isDetailIncomplete ||
+            (meta.detailError?.trim().isNotEmpty ?? false));
+    final canExpand = hasBody || hasRemoteDetail;
     final singleLinePreview = hasBody
         ? trimmed.replaceAll(RegExp(r'\s+'), ' ')
         : '';
@@ -623,13 +671,13 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
         children: [
           if (widget.showSpeakerHeader) _buildTurnHeader(context, entry),
           Semantics(
-            button: hasBody,
+            button: canExpand,
             expanded: isExpanded,
             label: entry.isStreaming ? 'Thinking' : 'Thought',
             child: InkWell(
               key: ValueKey<String>('thought-pill-${entry.id}'),
               borderRadius: BorderRadius.circular(999),
-              onTap: hasBody ? _toggleExpanded : null,
+              onTap: canExpand ? _toggleExpanded : null,
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
                 decoration: BoxDecoration(
@@ -663,8 +711,17 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
                           style: PolyglotTypography.uiLabel(colors.textSecondary, size: 11.5),
                         ),
                       ),
+                    ] else if (!isExpanded &&
+                        meta != null &&
+                        meta.totalDetailBytes > 0) ...[
+                      const SizedBox(width: 6),
+                      RemoteCatalogCompactBadges(
+                        meta: meta,
+                        showDiffCounts: false,
+                        showByteSize: true,
+                      ),
                     ],
-                    if (hasBody) ...[
+                    if (canExpand) ...[
                       const SizedBox(width: 4),
                       Icon(
                         isExpanded
@@ -679,7 +736,7 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
               ),
             ),
           ),
-          if (isExpanded && hasBody)
+          if (isExpanded && canExpand)
             Listener(
               behavior: HitTestBehavior.translucent,
               onPointerDown: (_) => _handleThoughtEngaged(),
@@ -695,11 +752,28 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
                     ),
                   ),
                 ),
-                child: PolyglotSimpleMarkdown(
-                  data: entry.text,
-                  isStreaming: entry.isStreaming,
-                  onTapLink: widget.onTapLink,
-                  baseTextStyle: PolyglotTypography.body(colors.textSecondary, size: 12.5),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (meta != null)
+                      RemoteEntryDetailStatusBanner(
+                        entryId: entry.id,
+                        meta: meta,
+                        hasRenderedBody: hasBody,
+                        onRetry: widget.onRetryEntryDetail,
+                      ),
+                    if (hasBody)
+                      PolyglotSimpleMarkdown(
+                        data: entry.text,
+                        isStreaming: entry.isStreaming,
+                        onTapLink: widget.onTapLink,
+                        baseTextStyle: PolyglotTypography.body(
+                          colors.textSecondary,
+                          size: 12.5,
+                        ),
+                      ),
+                  ],
                 ),
               ),
             ),
@@ -710,9 +784,14 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
 
   Widget _buildToolCard(BuildContext context, HubRemoteTranscriptEntry entry) {
     final colors = context.colors;
+    final meta = widget.catalogMeta;
     final isFailed = isHubToolErrorStatus(entry.status);
     final isRunning = isHubToolRunning(entry);
-    final presentation = presentHubTranscriptToolCallInContext(context, entry);
+    final presentation = presentHubTranscriptToolCallInContext(
+      context,
+      entry,
+      catalogMeta: meta,
+    );
     final isSemanticError = isFailed || (presentation?.isError ?? false);
     final dotColor = isSemanticError
         ? colors.statusDanger
@@ -760,8 +839,27 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
         ((presentation.summary?.trim().isNotEmpty ?? false) ||
             presentation.metadataChips.isNotEmpty ||
             (presentation.hasNavigablePortal && portalCallback != null));
+    final hasImageAssets = meta != null && meta.imageAssets.isNotEmpty;
+    final hasRemoteDetail =
+        widget.isRemoteSession &&
+        meta != null &&
+        (meta.hasDetailContent ||
+            meta.isDetailLoading ||
+            meta.isDetailStale ||
+            meta.isDetailIncomplete ||
+            (meta.detailError?.trim().isNotEmpty ?? false) ||
+            hasImageAssets);
     final hasDetails =
-        showSummaryCard || hasCommand || hasVisibleOutput || hasDiffContent;
+        showSummaryCard ||
+        hasCommand ||
+        hasVisibleOutput ||
+        hasDiffContent ||
+        hasRemoteDetail;
+    final hasRenderedDetailBody =
+        hasVisibleOutput ||
+        entry.diffs.isNotEmpty ||
+        hasCommand ||
+        hasImageAssets;
     final isExpanded = _effectiveExpanded;
 
     return Padding(
@@ -836,6 +934,16 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
                               '${entry.diffFiles.length} file${entry.diffFiles.length == 1 ? '' : 's'}',
                         ),
                       ],
+                      if (meta != null &&
+                          (meta.totalAddedLines > 0 ||
+                              meta.totalRemovedLines > 0)) ...[
+                        const SizedBox(width: 6),
+                        RemoteCatalogCompactBadges(
+                          meta: meta,
+                          showDiffCounts: true,
+                          showByteSize: false,
+                        ),
+                      ],
                       if (hasDetails) ...[
                         const SizedBox(width: 4),
                         Icon(
@@ -869,6 +977,13 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (meta != null)
+                    RemoteEntryDetailStatusBanner(
+                      entryId: entry.id,
+                      meta: meta,
+                      hasRenderedBody: hasRenderedDetailBody,
+                      onRetry: widget.onRetryEntryDetail,
+                    ),
                   if (showSummaryCard)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 8),
@@ -976,6 +1091,12 @@ final class _TranscriptEntryCardState extends State<TranscriptEntryCard> {
                           ),
                         ),
                       ),
+                    ),
+                  if (hasImageAssets)
+                    RemoteEntryImageAssetsStrip(
+                      entryId: entry.id,
+                      assets: meta.imageAssets,
+                      remoteMediaContext: widget.remoteMediaContext,
                     ),
                 ],
               ),

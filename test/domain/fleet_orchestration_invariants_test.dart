@@ -51,9 +51,10 @@ void main() {
       final tmp = Directory.systemTemp.createTempSync('domain_fleet_');
       final harness = FakeLocalEngineHarness(supportDir: tmp);
       final audioBridge = FakeVoiceAudioBridge();
-      addTearDown(() {
+      addTearDown(() async {
         audioBridge.dispose();
         harness.dispose();
+        await harness.service.flushPersistedSessions();
         if (tmp.existsSync()) tmp.deleteSync(recursive: true);
       });
       final controller = PdaController(
@@ -66,7 +67,10 @@ void main() {
         autoReconnect: false,
         enableLocalAcpd: true,
       );
-      addTearDown(controller.dispose);
+      addTearDown(() async {
+        controller.dispose();
+        await controller.knowledgeService.flush();
+      });
       await controller.init(autoConnect: false);
 
       harness.emitSnapshot(
@@ -223,8 +227,9 @@ void main() {
 
       final tmp = Directory.systemTemp.createTempSync('domain_fleet_bridge_');
       final harness = FakeLocalEngineHarness(supportDir: tmp);
-      addTearDown(() {
+      addTearDown(() async {
         harness.dispose();
+        await harness.service.flushPersistedSessions();
         if (tmp.existsSync()) tmp.deleteSync(recursive: true);
       });
       final controller = PdaController(
@@ -235,7 +240,10 @@ void main() {
         autoReconnect: false,
         enableLocalAcpd: true,
       );
-      addTearDown(controller.dispose);
+      addTearDown(() async {
+        controller.dispose();
+        await controller.knowledgeService.flush();
+      });
       await controller.init(autoConnect: false);
 
       final outbound = <HubEnvelope>[];
@@ -453,7 +461,12 @@ void main() {
             },
             <String, Object?>{'op': 'entry_append', 'entry': wireToolCallEntry(id: 'tc-fg', title: 'FG', status: 'in_progress')},
             <String, Object?>{'op': 'entry_append', 'entry': wireToolCallEntry(id: childSid, title: 'BG', status: 'in_progress')},
-            const <String, Object?>{'op': 'status_update', 'status': 'error', 'detail': 'API 500'},
+            const <String, Object?>{
+              'op': 'status_update',
+              'status': 'error',
+              'activityState': 'error',
+              'detail': 'API 500',
+            },
           ],
         ),
       );

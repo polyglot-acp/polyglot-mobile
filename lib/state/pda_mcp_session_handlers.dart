@@ -327,17 +327,16 @@ extension _PdaMcpSessionHandlers on PdaMcpServer {
       );
     }
 
-    // Prefer live mirror entries when populated (captures in-flight streaming);
-    // fall back to persisted LocalSessionRecord entries when unsubscribed.
+    // Prefer authoritative persisted LocalSessionRecord entries (which retain
+    // full tool inputs/outputs, thoughts, and shell streams per ADR 0007 §3.1)
+    // and fall back to live mirror entries only when no local record exists yet.
     final List<Map<String, Object?>> rawEntries;
-    if (mirror != null &&
-        mirror.entries.isNotEmpty &&
-        (record == null || mirror.entries.length >= record.entries.length)) {
+    if (record != null && record.entries.isNotEmpty) {
+      rawEntries = record.entries;
+    } else if (mirror != null && mirror.entries.isNotEmpty) {
       rawEntries = mirror.entries
           .map(_mirrorEntryToRawMap)
           .toList(growable: false);
-    } else if (record != null) {
-      rawEntries = record.entries;
     } else {
       rawEntries = const <Map<String, Object?>>[];
     }

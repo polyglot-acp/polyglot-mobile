@@ -22,6 +22,7 @@ import 'pda_diagnostics_log.dart';
 import 'pda_keep_alive_coordinator.dart';
 import 'pda_mcp_server.dart';
 import 'pda_relay_host_bridge.dart';
+import 'pda_remote_detail_manager.dart';
 import 'pda_remote_media_cache.dart';
 import 'pda_room_pack_loader.dart';
 import 'pda_self_updater.dart';
@@ -79,6 +80,8 @@ final class PdaController extends ChangeNotifier {
     this.remoteFileUploaderOverride,
     this.remoteFileAborterOverride,
     this.remoteFileBytesFetcherOverride,
+    this.remoteEntryAssetBytesFetcherOverride,
+    this.remoteEntryDetailFetcherOverride,
     this.remoteMediaCacheDirProvider,
     this.fileBytesReaderOverride,
     this.voiceSttConnectorOverride,
@@ -218,6 +221,7 @@ final class PdaController extends ChangeNotifier {
         );
     _lastNotifiedRoomPack = _roomPackLoader.currentPack;
     _mirrors = PdaSessionMirrorStore(
+      isLocalNode: isLocalNode,
       findKnownSessionHeader: (nodeId, sessionId) {
         if (isLocalNode(nodeId)) {
           final sessions = _localAcpd?.localNode?.sessions;
@@ -248,8 +252,42 @@ final class PdaController extends ChangeNotifier {
           );
         }
       },
+      onRemoteSnapshotSynced: (sessionKey, nodeId, sessionId, overlay) {
+        _remoteDetailManager.onSnapshotSynced(
+          sessionKey: sessionKey,
+          nodeId: nodeId,
+          sessionId: sessionId,
+          overlay: overlay,
+        );
+      },
+      onRunningDetailSignal: (sessionKey, signal) {
+        _remoteDetailManager.onRunningDetailSignal(
+          sessionKey: sessionKey,
+          signal: signal,
+        );
+      },
+      onApprovalReassemblerSeeded: (sessionKey, approvalId, reassembler) {
+        _remoteDetailManager.seedApprovalReassembler(
+          sessionKey: sessionKey,
+          approvalId: approvalId,
+          reassembler: reassembler,
+        );
+      },
+      onApprovalResolved: (sessionKey, approvalId) {
+        _remoteDetailManager.clearApproval(
+          sessionKey: sessionKey,
+          approvalId: approvalId,
+        );
+      },
       streamingCoalesceWindow: streamingCoalesceWindow,
       onMirrorChanged: _handleMirrorChanged,
+    );
+    _remoteDetailManager = PdaRemoteDetailManager(
+      isConnected: () => _transport.isConnected,
+      getEntries: _mirrors.entriesByKey,
+      getOverlay: _mirrors.catalogOverlayByKey,
+      applyUpdate: _mirrors.applyRemoteDetailUpdate,
+      onFetchEntryDetail: fetchRemoteEntryDetail,
     );
     _transport = HubClientTransport(
       client: relayClient,
@@ -273,6 +311,10 @@ final class PdaController extends ChangeNotifier {
       onSubscribeUpToDate: (nodeId, sessionId) {
         _refillAutoResubscribeBudget(nodeId, sessionId);
         _mirrors.handleSubscribeUpToDate(nodeId, sessionId);
+        _diagnosticsLog.info(
+          'sync',
+          'Session up to date ($nodeId/$sessionId)',
+        );
       },
       onAutoResubscribePaused: _handleAutoResubscribePaused,
       onNodeInventorySessions: _mirrors.syncHeadersFromInventory,
@@ -281,8 +323,10 @@ final class PdaController extends ChangeNotifier {
         _relayHostBridge.resetConnectionState();
         _knowledgeService.handleHubDisconnected();
         if (preserveMirrors) {
+          _remoteDetailManager.stopAllOnDisconnect();
           _autoResubscribe.refundUnanswered();
         } else {
+          _remoteDetailManager.clearAll();
           _autoResubscribe.clear();
           _cancelRemoteWatchdogs();
           _mirrors.clearRemoteMirrors(localIdentity: localNodeIdentity);
@@ -293,6 +337,7 @@ final class PdaController extends ChangeNotifier {
           'sync',
           'Hub WebSocket disconnected unexpectedly; marking remote mirrors for resync',
         );
+        _remoteDetailManager.stopAllOnDisconnect();
         _autoResubscribe.refundUnanswered();
         _cancelRemoteWatchdogs();
         _relayHostBridge.resetConnectionState();
@@ -354,6 +399,7 @@ final class PdaController extends ChangeNotifier {
     );
     _remoteMediaCache = PdaRemoteMediaCache(
       fetcher: fetchRemoteFileBytes,
+      entryAssetFetcher: fetchRemoteEntryAssetBytes,
       cacheDirProvider: remoteMediaCacheDirProvider,
     );
   }
@@ -384,6 +430,8 @@ final class PdaController extends ChangeNotifier {
   final RemoteFileUploader? remoteFileUploaderOverride;
   final RemoteFileTransferAborter? remoteFileAborterOverride;
   final RemoteFileBytesFetcher? remoteFileBytesFetcherOverride;
+  final RemoteEntryAssetBytesFetcher? remoteEntryAssetBytesFetcherOverride;
+  final PdaEntryDetailFetcher? remoteEntryDetailFetcherOverride;
   final Future<List<int>> Function(String path)? fileBytesReaderOverride;
   final VoiceWebSocketConnector? voiceSttConnectorOverride;
   LocalAcpdService? _localAcpd;
@@ -416,12 +464,16 @@ final class PdaController extends ChangeNotifier {
   HubKnowledgeSyncPort get knowledgeSyncPortForTesting => _knowledgeSyncPort;
   @visibleForTesting
   PdaSessionMirrorStore get mirrorsForTesting => _mirrors;
+  @visibleForTesting
+  PdaRemoteDetailManager get remoteDetailManagerForTesting =>
+      _remoteDetailManager;
   StreamSubscription<void>? _localChangeSub;
   StreamSubscription<HubEnvelope>? _localEnvelopeSub;
   late final HubClientTransport _transport;
   late final PdaRelayHostBridge _relayHostBridge;
   late final PdaRemoteMediaCache _remoteMediaCache;
   late final PdaSessionMirrorStore _mirrors;
+  late final PdaRemoteDetailManager _remoteDetailManager;
   final PdaControllerSlices _slices = PdaControllerSlices();
   final SingularityWorkspaceController _singularityWorkspace =
       SingularityWorkspaceController();
@@ -602,6 +654,139 @@ final class PdaController extends ChangeNotifier {
     );
   }
 
+  /// Streams an expanded entry image asset from a remote node over HTTP
+  /// (`GET /v1/nodes/{nodeId}/files/raw?sourceKind=entry_asset&...`).
+  Future<HubRemoteFileBytesResult> fetchRemoteEntryAssetBytes({
+    required String nodeId,
+    required String sessionId,
+    required String entryId,
+    required String assetId,
+    String? traceEntryId,
+    int? maxWidth,
+    String? ifNoneMatch,
+  }) {
+    final override = remoteEntryAssetBytesFetcherOverride;
+    if (override != null) {
+      return override(
+        nodeId: nodeId,
+        sessionId: sessionId,
+        entryId: entryId,
+        assetId: assetId,
+        traceEntryId: traceEntryId,
+        maxWidth: maxWidth,
+        ifNoneMatch: ifNoneMatch,
+      );
+    }
+    return _transport.fetchRemoteEntryAssetBytes(
+      nodeId: nodeId,
+      sessionId: sessionId,
+      entryId: entryId,
+      assetId: assetId,
+      traceEntryId: traceEntryId,
+      maxWidth: maxWidth,
+      ifNoneMatch: ifNoneMatch,
+    );
+  }
+
+  /// Fetches a single paginated detail slice (`session.entry.detail.get`) for
+  /// a remote entry or approval through the single-flight page scheduler.
+  Future<SessionEntryDetailResult> fetchRemoteEntryDetail({
+    required String nodeId,
+    required String sessionId,
+    required DetailTarget target,
+    List<DetailKind>? kinds,
+    DetailPageCursor? cursor,
+    String? ifNoneMatchTag,
+    HubRelayCancellationToken? cancelToken,
+  }) {
+    final override = remoteEntryDetailFetcherOverride;
+    if (override != null) {
+      return override(
+        nodeId: nodeId,
+        sessionId: sessionId,
+        target: target,
+        kinds: kinds,
+        cursor: cursor,
+        ifNoneMatchTag: ifNoneMatchTag,
+        cancelToken: cancelToken,
+      );
+    }
+    return _transport.fetchRemoteSessionEntryDetail(
+      nodeId: nodeId,
+      sessionId: sessionId,
+      target: target,
+      kinds: kinds,
+      cursor: cursor,
+      ifNoneMatchTag: ifNoneMatchTag,
+      cancelToken: cancelToken,
+    );
+  }
+
+  /// Returns the remote ADR 0007 catalog/detail overlay for `(nodeId, sessionId)`.
+  PdaRemoteSessionCatalogOverlay? catalogOverlayFor(
+    String nodeId,
+    String sessionId,
+  ) => _mirrors.catalogOverlayFor(nodeId, sessionId);
+
+  /// Requests on-demand detail loading when the user expands a remote card
+  /// (`tool_call`, `thought`, `local_shell`, or `landedTrace` item) or taps
+  /// manual Retry. No-ops on local `acpd-ffi` sessions.
+  Future<void> requestEntryDetail({
+    required String nodeId,
+    required String sessionId,
+    required String entryId,
+    String? traceEntryId,
+    bool forceRetry = false,
+  }) {
+    if (isLocalNode(nodeId)) return Future<void>.value();
+    return _remoteDetailManager.requestEntryDetail(
+      sessionKey: PdaSessionMirrorStore.mirrorKey(nodeId, sessionId),
+      nodeId: nodeId,
+      sessionId: sessionId,
+      entryId: entryId,
+      traceEntryId: traceEntryId,
+      forceRetry: forceRetry,
+    );
+  }
+
+  /// Stops running detail pulls when the user collapses a remote card.
+  void collapseEntryDetail({
+    required String nodeId,
+    required String sessionId,
+    required String entryId,
+    String? traceEntryId,
+  }) {
+    if (isLocalNode(nodeId)) return;
+    _remoteDetailManager.collapseEntryDetail(
+      sessionKey: PdaSessionMirrorStore.mirrorKey(nodeId, sessionId),
+      entryId: entryId,
+      traceEntryId: traceEntryId,
+    );
+  }
+
+  /// Loads the next detail page for an oversized pending remote approval.
+  Future<void> loadMoreApprovalDetail({
+    required String nodeId,
+    required String sessionId,
+    required String approvalId,
+  }) {
+    if (isLocalNode(nodeId)) return Future<void>.value();
+    return _remoteDetailManager.loadMoreApprovalDetail(
+      sessionKey: PdaSessionMirrorStore.mirrorKey(nodeId, sessionId),
+      nodeId: nodeId,
+      sessionId: sessionId,
+      approvalId: approvalId,
+    );
+  }
+
+  /// Stops active running detail pulls when leaving a remote session screen.
+  void leaveSession(String nodeId, String sessionId) {
+    if (isLocalNode(nodeId)) return;
+    _remoteDetailManager.leaveSession(
+      PdaSessionMirrorStore.mirrorKey(nodeId, sessionId),
+    );
+  }
+
   String? get connectionError => _transport.lastError;
   HubHealthInfo? get lastHealth => _transport.lastHealth;
 
@@ -727,21 +912,23 @@ final class PdaController extends ChangeNotifier {
                     (env.payload['sessionId'] as String?) ??
                     '')
                 .trim();
-        _refillAutoResubscribeBudget(
-          snapNodeId,
-          snapSessionId,
-          clearNodePause: true,
-        );
-        _mirrors.handleSessionSnapshot(env);
-        unawaited(refreshRoomPack());
+        if (_mirrors.handleSessionSnapshot(env)) {
+          _refillAutoResubscribeBudget(
+            snapNodeId,
+            snapSessionId,
+            clearNodePause: true,
+          );
+          unawaited(refreshRoomPack());
+        }
       case HubMessageType.sessionDelta:
         final deltaNodeId = (env.nodeId ?? '').trim();
         final deltaSessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
-        _refillAutoResubscribeBudget(deltaNodeId, deltaSessionId);
         _logSessionDeltaErrors(env);
-        _mirrors.handleSessionDelta(env);
-        if (_shouldRefreshRoomPackForDelta(env)) {
-          unawaited(refreshRoomPack());
+        if (_mirrors.handleSessionDelta(env)) {
+          _refillAutoResubscribeBudget(deltaNodeId, deltaSessionId);
+          if (_shouldRefreshRoomPackForDelta(env)) {
+            unawaited(refreshRoomPack());
+          }
         }
       case HubMessageType.error:
         final code = (env.payload['code'] as String?)?.trim() ?? '';
@@ -961,6 +1148,7 @@ final class PdaController extends ChangeNotifier {
     _knowledgeSyncPort.dispose();
     unawaited(_localChangeSub?.cancel());
     unawaited(_localEnvelopeSub?.cancel());
+    _remoteDetailManager.clearAll();
     _mirrors.dispose();
     _slices.dispose();
     _singularityWorkspace.dispose();

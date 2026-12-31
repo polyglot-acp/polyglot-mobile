@@ -16,6 +16,12 @@ final class ActivityStepGroupCard extends StatefulWidget {
     this.isStepExpanded,
     this.onStepExpandedChanged,
     this.onThoughtEngaged,
+    this.isRemoteSession = false,
+    this.catalogOverlay,
+    this.remoteMediaContext,
+    this.onRequestEntryDetail,
+    this.onCollapseEntryDetail,
+    this.onRetryEntryDetail,
   });
 
   final List<HubRemoteTranscriptEntry> entries;
@@ -41,6 +47,24 @@ final class ActivityStepGroupCard extends StatefulWidget {
   /// body inside this group.
   final ValueChanged<HubRemoteTranscriptEntry>? onThoughtEngaged;
 
+  /// Whether this activity group belongs to a remote catalog session.
+  final bool isRemoteSession;
+
+  /// Optional ADR 0007 catalog overlay for member entries.
+  final PdaRemoteSessionCatalogOverlay? catalogOverlay;
+
+  /// Optional remote node media context for lazy HTTP tool image assets.
+  final PdaRemoteMediaContext? remoteMediaContext;
+
+  /// Invoked when the user expands a remote member entry.
+  final ValueChanged<HubRemoteTranscriptEntry>? onRequestEntryDetail;
+
+  /// Invoked when a remote member entry (or the whole group) collapses.
+  final ValueChanged<HubRemoteTranscriptEntry>? onCollapseEntryDetail;
+
+  /// Invoked when the user taps manual Retry on a remote member entry.
+  final ValueChanged<HubRemoteTranscriptEntry>? onRetryEntryDetail;
+
   @override
   State<ActivityStepGroupCard> createState() => _ActivityStepGroupCardState();
 }
@@ -56,6 +80,19 @@ final class _ActivityStepGroupCardState extends State<ActivityStepGroupCard> {
     if (widget.isExpanded == null) {
       setState(() => _expanded = next);
     }
+    if (widget.isRemoteSession) {
+      if (!next) {
+        for (final entry in widget.entries) {
+          widget.onCollapseEntryDetail?.call(entry);
+        }
+      } else {
+        for (final entry in widget.entries) {
+          if (widget.isStepExpanded?.call(entry) ?? false) {
+            widget.onRequestEntryDetail?.call(entry);
+          }
+        }
+      }
+    }
   }
 
   @override
@@ -64,7 +101,12 @@ final class _ActivityStepGroupCardState extends State<ActivityStepGroupCard> {
     final entries = widget.entries;
     final anyRunning = entries.any(isHubToolRunning);
     final presentations = <PolyglotToolPresentation?>[
-      for (final e in entries) presentHubTranscriptToolCallInContext(context, e),
+      for (final e in entries)
+        presentHubTranscriptToolCallInContext(
+          context,
+          e,
+          catalogMeta: widget.catalogOverlay?.entryMeta(e.id),
+        ),
     ];
     final anyFailed =
         entries.any((e) => isHubToolErrorStatus(e.status)) ||
@@ -259,6 +301,23 @@ final class _ActivityStepGroupCardState extends State<ActivityStepGroupCard> {
                             onThoughtEngaged: widget.onThoughtEngaged == null
                                 ? null
                                 : () => widget.onThoughtEngaged!(entry),
+                            isRemoteSession: widget.isRemoteSession,
+                            catalogMeta: widget.catalogOverlay?.entryMeta(
+                              entry.id,
+                            ),
+                            remoteMediaContext: widget.remoteMediaContext,
+                            onRequestEntryDetail:
+                                widget.onRequestEntryDetail == null
+                                ? null
+                                : () => widget.onRequestEntryDetail!(entry),
+                            onCollapseEntryDetail:
+                                widget.onCollapseEntryDetail == null
+                                ? null
+                                : () => widget.onCollapseEntryDetail!(entry),
+                            onRetryEntryDetail:
+                                widget.onRetryEntryDetail == null
+                                ? null
+                                : () => widget.onRetryEntryDetail!(entry),
                           ),
                       ],
                     ),

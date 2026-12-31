@@ -4,11 +4,13 @@ import 'branch_entry_index.dart';
 import 'pda_attachments.dart';
 import 'pda_branches.dart';
 import 'pda_diagnostics_log.dart';
+import 'pda_remote_catalog_state.dart';
 import 'pda_session_mirror_models.dart';
 import 'streaming_delta_coalescer.dart';
 import 'tool_call_normalizer.dart';
 import 'transcript_entry_lifecycle.dart';
 
+export 'pda_remote_catalog_state.dart';
 export 'pda_session_mirror_models.dart';
 export 'streaming_delta_coalescer.dart'
     show PdaMirrorChangeEvent, kDefaultStreamingCoalesceWindow;
@@ -26,9 +28,14 @@ part 'pda_session_mirror_reducer.dart';
 final class PdaSessionMirrorStore {
   PdaSessionMirrorStore({
     this.findKnownSessionHeader,
+    this.isLocalNode,
     this.onRequestResync,
     this.onChanged,
     this.onMirrorChanged,
+    this.onRemoteSnapshotSynced,
+    this.onRunningDetailSignal,
+    this.onApprovalReassemblerSeeded,
+    this.onApprovalResolved,
     Duration streamingCoalesceWindow = kDefaultStreamingCoalesceWindow,
     DateTime Function()? clock,
     this.resyncStallTimeout = const Duration(seconds: 3),
@@ -41,12 +48,35 @@ final class PdaSessionMirrorStore {
 
   final HubRemoteSession? Function(String nodeId, String sessionId)?
   findKnownSessionHeader;
+  final bool Function(String nodeId)? isLocalNode;
   final void Function(String nodeId, String sessionId, int fromSeq)?
   onRequestResync;
   final void Function()? onChanged;
   final void Function(PdaMirrorChangeEvent event)? onMirrorChanged;
+  final void Function(
+    String sessionKey,
+    String nodeId,
+    String sessionId,
+    PdaRemoteSessionCatalogOverlay overlay,
+  )?
+  onRemoteSnapshotSynced;
+  final void Function(String sessionKey, PdaRunningDetailSignal signal)?
+  onRunningDetailSignal;
+  final void Function(
+    String sessionKey,
+    String approvalId,
+    EntryDetailReassembler reassembler,
+  )?
+  onApprovalReassemblerSeeded;
+  final void Function(String sessionKey, String approvalId)? onApprovalResolved;
   final DateTime Function() _clock;
   late final StreamingDeltaCoalescer _coalescer;
+
+  bool _isLocalEngineNode(String nodeId) {
+    final check = isLocalNode;
+    if (check != null) return check(nodeId);
+    return nodeId == 'android-local';
+  }
 
   void _emitChange(PdaMirrorChangeEvent event) {
     onMirrorChanged?.call(event);
@@ -74,6 +104,10 @@ final class PdaSessionMirrorStore {
   _entryChildCompletions = <String, Map<String, PdaChildCompletionEntry>>{};
   final Map<String, BranchEntryIndex> _branchEntryIndices =
       <String, BranchEntryIndex>{};
+  final Map<String, PdaRemoteSessionCatalogOverlay> _catalogOverlays =
+      <String, PdaRemoteSessionCatalogOverlay>{};
+  final Map<String, Map<String, TextSliceReassembler>> _proseReassemblers =
+      <String, Map<String, TextSliceReassembler>>{};
 
   static String mirrorKey(String nodeId, String sessionId) =>
       '$nodeId::$sessionId';
@@ -171,6 +205,53 @@ final class PdaSessionMirrorStore {
   PdaSessionRuntimeState runtimeStateFor(String nodeId, String sessionId) =>
       _runtimeStates[mirrorKey(nodeId, sessionId)] ??
       const PdaSessionRuntimeState();
+
+  /// Returns the ADR 0007 remote catalog overlay for `(nodeId, sessionId)`, or
+  /// `null` for local sessions and unpopulated mirrors.
+  PdaRemoteSessionCatalogOverlay? catalogOverlayFor(
+    String nodeId,
+    String sessionId,
+  ) => _catalogOverlays[mirrorKey(nodeId, sessionId)];
+
+  /// Returns the ADR 0007 catalog overlay keyed by `mirrorKey(nodeId, sessionId)`.
+  PdaRemoteSessionCatalogOverlay? catalogOverlayByKey(String sessionKey) =>
+      _catalogOverlays[sessionKey];
+
+  /// Returns current transcript entries keyed by `mirrorKey(nodeId, sessionId)`.
+  List<HubRemoteTranscriptEntry>? entriesByKey(String sessionKey) =>
+      _mirrors[sessionKey]?.entries;
+
+  /// Applies an updated transcript entry list + remote catalog overlay produced
+  /// by [PdaRemoteDetailManager] (on-demand detail load, stale/error mark, or
+  /// approval detail pagination).
+  void applyRemoteDetailUpdate(
+    String sessionKey,
+    List<HubRemoteTranscriptEntry> entries,
+    PdaRemoteSessionCatalogOverlay overlay,
+  ) {
+    final cur = _mirrors[sessionKey];
+    if (cur == null) return;
+    _catalogOverlays[sessionKey] = overlay;
+    final entriesChanged = !identical(entries, cur.entries);
+    if (entriesChanged) {
+      _mirrors[sessionKey] = cur.copyWith(entries: entries);
+      _rebuildBranchIndex(sessionKey, entries);
+    }
+    _coalescer.flushStructural(
+      nodeId: cur.nodeId,
+      sessionId: cur.sessionId,
+    );
+  }
+
+  /// Records a single-flight `session.subscribe` deadline/protocol error
+  /// without automatic retries (`ADR 0007 §4.3`).
+  void handleSubscribeFailure(String nodeId, String sessionId, String error) {
+    final key = mirrorKey(nodeId, sessionId);
+    final prevOverlay =
+        _catalogOverlays[key] ?? const PdaRemoteSessionCatalogOverlay();
+    _catalogOverlays[key] = prevOverlay.copyWith(subscribeError: error);
+    _coalescer.flushStructural(nodeId: nodeId, sessionId: sessionId);
+  }
 
   /// Returns tracked ADR 0007 side branches for `(nodeId, sessionId)`.
   List<PdaSideBranch> sideBranchesFor(String nodeId, String sessionId) =>
@@ -637,6 +718,8 @@ final class PdaSessionMirrorStore {
     _entryAttachments.removeWhere((k, _) => isRemoteKey(k));
     _entryChildCompletions.removeWhere((k, _) => isRemoteKey(k));
     _branchEntryIndices.removeWhere((k, _) => isRemoteKey(k));
+    _catalogOverlays.removeWhere((k, _) => isRemoteKey(k));
+    _proseReassemblers.removeWhere((k, _) => isRemoteKey(k));
     _coalescer.flushStructural(preserveNodeId: identity.localEngineNodeId);
   }
 
@@ -688,6 +771,8 @@ final class PdaSessionMirrorStore {
     _entryAttachments.clear();
     _entryChildCompletions.clear();
     _branchEntryIndices.clear();
+    _catalogOverlays.clear();
+    _proseReassemblers.clear();
     _coalescer.flushStructural();
   }
 
@@ -711,6 +796,8 @@ final class PdaSessionMirrorStore {
     _entryAttachments.removeWhere((k, _) => k.startsWith('$key::'));
     _entryChildCompletions.remove(key);
     _branchEntryIndices.remove(key);
+    _catalogOverlays.remove(key);
+    _proseReassemblers.remove(key);
     if (removed) {
       _coalescer.flushStructural(nodeId: nodeId, sessionId: sessionId);
     }
@@ -953,10 +1040,14 @@ final class PdaSessionMirrorStore {
   ) => _applyMarkBackgroundTaskStopped(nodeId, sessionId, taskId);
 
   /// Applies an authoritative `session.snapshot` envelope.
-  void handleSessionSnapshot(HubEnvelope env) => _applySessionSnapshot(env);
+  ///
+  /// Returns `true` only when the snapshot passed validation and was applied.
+  bool handleSessionSnapshot(HubEnvelope env) => _applySessionSnapshot(env);
 
   /// Applies an incremental `session.delta` envelope with `seq` gap detection.
-  void handleSessionDelta(HubEnvelope env) => _applySessionDelta(env);
+  ///
+  /// Returns `true` only when the delta passed validation and was applied.
+  bool handleSessionDelta(HubEnvelope env) => _applySessionDelta(env);
 
   /// Handles `approval.requested` / `approval.request`.
   void handleApprovalRequested(HubEnvelope env) => _applyApprovalRequested(env);
@@ -982,6 +1073,6 @@ final class PdaSessionMirrorStore {
   void prependOlderPage(
     String nodeId,
     String sessionId,
-    RemoteSessionEntriesPage page,
+    SessionEntriesPageResult page,
   ) => _applyPrependOlderPage(nodeId, sessionId, page);
 }

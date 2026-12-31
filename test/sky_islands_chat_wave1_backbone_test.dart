@@ -162,6 +162,10 @@ final class _Wave1LoopbackHub {
               'nodeId': nodeId,
               'sessionId': sid,
               'seq': _seq,
+              'totalEntryCount': 2,
+              'hasMoreBefore': false,
+              'nextBeforeCursor': null,
+              'pendingApprovalIds': const <String>[],
               'header': <String, Object?>{
                 'id': sid,
                 'nodeId': nodeId,
@@ -171,8 +175,8 @@ final class _Wave1LoopbackHub {
                 'workspacePath': '/workspace/example',
               },
               'entries': <Map<String, Object?>>[
-                wireUserEntry(id: 'u-1', text: 'Initial prompt'),
-                wireAssistantEntry(id: 'a-1', text: 'Standing by.'),
+                wireUserEntry(id: 'u-1', seq: 1, text: 'Initial prompt'),
+                wireAssistantEntry(id: 'a-1', seq: 2, text: 'Standing by.'),
               ],
               'queuedPrompts': List<Map<String, Object?>>.from(_queue),
               'isQueuePaused': _isPaused,

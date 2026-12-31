@@ -9,6 +9,7 @@ import 'local_acpd_service.dart';
 import 'local_session_inventory_projector.dart';
 import 'pda_diagnostics_log.dart';
 import 'pda_mcp_server.dart';
+import 'pda_relay_host_catalog_bridge.dart';
 import 'pda_remote_media_cache.dart';
 
 part 'pda_relay_host_bridge_rpc.dart';
@@ -40,12 +41,18 @@ final class PdaRelayHostBridge {
     required this.onStateChanged,
     this.uploadNodeFileStream,
     this.inventoryDebounceDuration = const Duration(milliseconds: 150),
-  });
+    DateTime Function()? clock,
+  }) {
+    _catalogBridge = PdaRelayHostCatalogBridge(
+      getLocalAcpd: getLocalAcpd,
+      getLocalIdentity: () => localIdentity,
+      isConnected: () => isConnected() && isShareEnabled(),
+      sendEnvelope: sendEnvelope,
+      clock: clock,
+    );
+  }
 
   static const int defaultInventorySessionLimit = 50;
-  static const int defaultSnapshotTailLimit = 80;
-  static const int maxSnapshotTailLimit = 200;
-  static const int maxSnapshotEntryFieldChars = 64 * 1024;
   static const int hardMaxRemoteFileReadBytes = 8 * 1024 * 1024;
 
   static const Set<String> _kInventoryMutatingMcpTools = <String>{
@@ -100,9 +107,12 @@ final class PdaRelayHostBridge {
   final Duration inventoryDebounceDuration;
 
   final Set<String> _relayedSessions = <String>{};
-  final Map<String, int> _requestedTailLimits = <String, int>{};
   final Map<String, String> _pendingApprovals = <String, String>{};
   final Set<String> _forwardedCorrelationIds = <String>{};
+  late final PdaRelayHostCatalogBridge _catalogBridge;
+
+  @visibleForTesting
+  PdaRelayHostCatalogBridge get catalogBridgeForTesting => _catalogBridge;
 
   Timer? _inventoryDebounce;
   bool _registering = false;
@@ -124,9 +134,9 @@ final class PdaRelayHostBridge {
     _inventoryDebounce?.cancel();
     _inventoryDebounce = null;
     _relayedSessions.clear();
-    _requestedTailLimits.clear();
     _pendingApprovals.clear();
     _forwardedCorrelationIds.clear();
+    _catalogBridge.resetConnection();
     _registering = false;
     if (clearRoleError) {
       _roleUpgradeRequired = false;
@@ -136,6 +146,7 @@ final class PdaRelayHostBridge {
 
   void dispose() {
     _disposed = true;
+    _catalogBridge.dispose();
     resetConnectionState();
   }
 
@@ -369,6 +380,9 @@ final class PdaRelayHostBridge {
       }
     } else if (typeStr == HubMessageType.approvalResolved) {
       final trackedSid = _pendingApprovals.remove(approvalId);
+      if (approvalId.isNotEmpty) {
+        _catalogBridge.untrackApproval(approvalId);
+      }
       if (isRegisteredAsNode() &&
           (trackedSid != null ||
               approvalId.isNotEmpty ||
@@ -422,16 +436,25 @@ final class PdaRelayHostBridge {
     if (!shouldForward) return;
     if (localNodeId.isEmpty) return;
 
-    final rewrittenPayload = Map<String, Object?>.of(payload);
     if (typeStr == HubMessageType.sessionSnapshot) {
-      _applySnapshotWireBudget(
-        rewrittenPayload,
-        tailLimit: _requestedTailLimits[sessionId] ?? defaultSnapshotTailLimit,
-      );
+      _catalogBridge.emitSnapshot(env);
+      return;
     }
+    if (typeStr == HubMessageType.sessionDelta) {
+      _catalogBridge.emitDelta(env);
+      return;
+    }
+    if (typeStr == HubMessageType.approvalRequested) {
+      _catalogBridge.emitApprovalRequested(env);
+      return;
+    }
+    if (typeStr == HubMessageType.sessionBranchPeekResult) {
+      _catalogBridge.emitBranchPeekResult(env);
+      return;
+    }
+
+    final rewrittenPayload = Map<String, Object?>.of(payload);
     if (rewrittenPayload.containsKey('nodeId') ||
-        typeStr == HubMessageType.sessionDelta ||
-        typeStr == HubMessageType.approvalRequested ||
         typeStr == HubMessageType.approvalResolved ||
         typeStr == HubMessageType.sessionBranchDisposed) {
       rewrittenPayload['nodeId'] = localNodeId;
@@ -483,6 +506,12 @@ final class PdaRelayHostBridge {
         return true;
       case HubMessageType.sessionEntriesPage:
         _handleSessionEntriesPage(env);
+        return true;
+      case HubMessageType.sessionEntryDetailGet:
+        _handleSessionEntryDetailGet(env);
+        return true;
+      case HubMessageType.sessionDiffsRead:
+        _handleSessionDiffsRead(env);
         return true;
       case HubMessageType.promptSend || HubMessageType.sessionPromptAlias:
         PdaDiagnosticsLog.instance.debug(
@@ -697,45 +726,4 @@ final class PdaRelayHostBridge {
     'activeBranchCount': s.activeBranchCount,
     if (s.updatedAt != null) 'updatedAt': s.updatedAt!.toUtc().toIso8601String(),
   };
-
-  static void _applySnapshotWireBudget(
-    Map<String, Object?> payload, {
-    required int tailLimit,
-  }) {
-    final rawEntries = payload['entries'];
-    if (rawEntries is! List) return;
-    final total = rawEntries.length;
-    final start = total > tailLimit ? total - tailLimit : 0;
-    final sliced = <Map<String, Object?>>[];
-    for (var i = start; i < total; i++) {
-      final item = rawEntries[i];
-      if (item is Map) {
-        sliced.add(
-          _capWireEntry(item.map((k, v) => MapEntry(k.toString(), v))),
-        );
-      }
-    }
-    payload['entries'] = sliced;
-    payload['totalEntryCount'] = total;
-    payload['hasMoreBefore'] = start > 0;
-    payload['oldestSeq'] = start < total ? start : null;
-  }
-
-  static Map<String, Object?> _capWireEntry(Map<String, Object?> entry) {
-    final out = Map<String, Object?>.of(entry);
-    for (final field in const <String>[
-      'text',
-      'stdout',
-      'stderr',
-      'output',
-      'content',
-    ]) {
-      final v = out[field];
-      if (v is String && v.length > maxSnapshotEntryFieldChars) {
-        out[field] =
-            '${v.substring(0, maxSnapshotEntryFieldChars)}\n…[truncated]';
-      }
-    }
-    return out;
-  }
 }

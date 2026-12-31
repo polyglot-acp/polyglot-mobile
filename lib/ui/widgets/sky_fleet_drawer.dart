@@ -200,6 +200,7 @@ final class _SkyFleetDrawerOverlayState extends State<SkyFleetDrawerOverlay>
   };
 
   String? _resolveInlineToolSnippet(PdaBackgroundTask task) {
+    String? catalogFallback;
     for (var i = widget.parentEntries.length - 1; i >= 0; i--) {
       final entry = widget.parentEntries[i];
       if (entry.type != 'tool_call') continue;
@@ -211,9 +212,19 @@ final class _SkyFleetDrawerOverlayState extends State<SkyFleetDrawerOverlay>
       if (!matches) continue;
       final out = (entry.output ?? entry.text).trim();
       if (out.isNotEmpty) return out;
+      // Remote catalog entries intentionally omit raw output until expanded;
+      // synthesize a concise catalog snippet without triggering a detail fetch.
+      final title = (entry.title ?? '').trim();
+      final status = (entry.status ?? '').trim();
+      if (title.isNotEmpty || status.isNotEmpty) {
+        catalogFallback ??= status.isNotEmpty && title.isNotEmpty
+            ? '$title · $status'
+            : (title.isNotEmpty ? title : status);
+      }
     }
     final detail = task.detail?.trim() ?? '';
-    return detail.isNotEmpty ? detail : null;
+    if (detail.isNotEmpty) return detail;
+    return catalogFallback;
   }
 
   @override

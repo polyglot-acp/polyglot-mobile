@@ -148,7 +148,7 @@ abstract interface class PdaMcpDelegate {
 
   /// Fallback transcript page fetch for headless remote nodes that do not
   /// expose Desktop's `PolyglotLocalApiService`.
-  Future<RemoteSessionEntriesPage?> fetchRemoteEntriesFallback({
+  Future<SessionEntriesPageResult?> fetchRemoteEntriesFallback({
     required String nodeId,
     required String sessionId,
     int limit = 80,

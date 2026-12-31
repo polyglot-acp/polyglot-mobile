@@ -105,20 +105,26 @@ extension _PdaRelayHostBridgeRpc on PdaRelayHostBridge {
       _sendError(corr, 'invalid_payload', 'session.subscribe requires sessionId.');
       return;
     }
-    final rawTail = env.payload['tailLimit'];
-    final tailLimit = rawTail is num
-        ? rawTail.toInt().clamp(1, PdaRelayHostBridge.maxSnapshotTailLimit)
-        : PdaRelayHostBridge.defaultSnapshotTailLimit;
-    _requestedTailLimits[sessionId] = tailLimit;
     _relayedSessions.add(sessionId);
-    _forwardDirectToLocal(env, trackCorrelation: true);
+    if (_catalogBridge.tryHandleSubscribeReplay(env)) {
+      return;
+    }
+    final forwardPayload = Map<String, Object?>.of(env.payload)
+      ..remove('fromSeq');
+    _forwardPayloadToLocal(
+      localAcpd: localAcpd,
+      type: env.type,
+      corr: corr,
+      payload: forwardPayload,
+      trackCorrelation: true,
+    );
   }
 
   void _handleSessionUnsubscribe(HubEnvelope env) {
     final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
     if (sessionId.isNotEmpty) {
       _relayedSessions.remove(sessionId);
-      _requestedTailLimits.remove(sessionId);
+      _catalogBridge.evictSession(sessionId);
     }
     _forwardDirectToLocal(env, trackCorrelation: false);
   }
@@ -127,44 +133,21 @@ extension _PdaRelayHostBridgeRpc on PdaRelayHostBridge {
     final corr = env.correlationId ?? env.id;
     final localAcpd = _requireReadyLocal(corr);
     if (localAcpd == null) return;
-    final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
-    if (sessionId.isEmpty) {
-      _sendError(
-        corr,
-        'invalid_payload',
-        'session.entries.page requires sessionId.',
-      );
-      return;
-    }
-    final rec = localAcpd.sessionStore.records[sessionId];
-    if (rec == null) {
-      _sendError(corr, 'session_not_found', 'Session "$sessionId" not found.');
-      return;
-    }
-    final rawLimit = env.payload['limit'];
-    final limit = rawLimit is num
-        ? rawLimit.toInt().clamp(1, PdaRelayHostBridge.maxSnapshotTailLimit)
-        : 50;
-    final rawBefore = env.payload['beforeSeq'];
-    final beforeSeq = rawBefore is num ? rawBefore.toInt() : null;
+    _catalogBridge.handleEntriesPage(env);
+  }
 
-    final all = rec.entries;
-    final total = all.length;
-    final end = beforeSeq == null ? total : beforeSeq.clamp(0, total);
-    final start = (end - limit).clamp(0, end);
-    final page = <Map<String, Object?>>[
-      for (var i = start; i < end; i++)
-        PdaRelayHostBridge._capWireEntry(<String, Object?>{...all[i], 'index': i}),
-    ];
-    _sendAck(corr, <String, Object?>{
-      'ok': true,
-      'sessionId': sessionId,
-      'entries': page,
-      'totalEntryCount': total,
-      'hasMoreBefore': start > 0,
-      'oldestSeq': start < end ? start : null,
-      'limit': limit,
-    });
+  void _handleSessionEntryDetailGet(HubEnvelope env) {
+    final corr = env.correlationId ?? env.id;
+    final localAcpd = _requireReadyLocal(corr);
+    if (localAcpd == null) return;
+    _catalogBridge.handleEntryDetailGet(env);
+  }
+
+  void _handleSessionDiffsRead(HubEnvelope env) {
+    final corr = env.correlationId ?? env.id;
+    final localAcpd = _requireReadyLocal(corr);
+    if (localAcpd == null) return;
+    _catalogBridge.handleSessionDiffsRead(env);
   }
 
   Future<void> _handlePromptSend(HubEnvelope env) async {
@@ -448,13 +431,11 @@ extension _PdaRelayHostBridgeRpc on PdaRelayHostBridge {
   }
 
   /// Handles a Hub `node.file.stream.pull` trigger by streaming raw file bytes
-  /// directly to the Hub HTTP producer endpoint without Base64 encoding.
+  /// (`path` or `entry_asset` up to `kMaxFileStreamBytes` = `64 MiB`) directly
+  /// to the Hub HTTP producer endpoint without Base64-over-WS encoding.
   Future<void> _handleNodeFileStreamPull(HubEnvelope env) async {
-    final streamId = (env.payload['streamId'] as String?)?.trim() ?? '';
-    final rawPath = (env.payload['path'] as String?)?.trim() ?? '';
-    final workspacePath = (env.payload['workspacePath'] as String?)?.trim();
-    final ifNoneMatch = (env.payload['ifNoneMatch'] as String?)?.trim();
-    if (streamId.isEmpty) return;
+    final rawStreamId = (env.payload['streamId'] as String?)?.trim() ?? '';
+    if (rawStreamId.isEmpty) return;
 
     void reportStreamError(
       String code,
@@ -467,7 +448,7 @@ extension _PdaRelayHostBridgeRpc on PdaRelayHostBridge {
           type: HubMessageType.nodeFileStreamError,
           nodeId: getLocalNodeId().trim(),
           payload: <String, Object?>{
-            'streamId': streamId,
+            'streamId': rawStreamId,
             'code': code,
             'message': message,
             'statusCode': statusCode,
@@ -475,6 +456,18 @@ extension _PdaRelayHostBridgeRpc on PdaRelayHostBridge {
           },
         ),
       );
+    }
+
+    late final NodeFileStreamPullRequest req;
+    try {
+      req = NodeFileStreamPullRequest.fromJson(env.payload);
+    } on FormatException catch (err) {
+      reportStreamError(
+        'invalid_payload',
+        'Invalid node.file.stream.pull payload: ${err.message}',
+        400,
+      );
+      return;
     }
 
     final localAcpd = getLocalAcpd();
@@ -488,83 +481,90 @@ extension _PdaRelayHostBridgeRpc on PdaRelayHostBridge {
       );
       return;
     }
-    if (rawPath.isEmpty) {
-      reportStreamError(
-        'invalid_payload',
-        'node.file.stream.pull requires path.',
-        400,
-      );
-      return;
-    }
 
-    try {
-      final resolved = _resolveSafeWorkspacePath(
-        localAcpd: localAcpd,
-        rawPath: rawPath,
-        workspacePath: workspacePath,
-      );
-      if (resolved == null) {
-        reportStreamError(
-          'forbidden_path',
-          'Requested file path is outside this phone node workspace boundary.',
-          403,
+    switch (req.source) {
+      case EntryAssetFileStreamSource():
+        await _catalogBridge.handleEntryAssetStreamPull(
+          source: req.source as EntryAssetFileStreamSource,
+          streamId: req.streamId,
+          ifNoneMatch: req.ifNoneMatch,
+          uploader: uploader,
+          reportError: reportStreamError,
         );
         return;
-      }
-      final file = File(resolved);
-      if (!file.existsSync()) {
-        reportStreamError(
-          'not_found',
-          'File not found on mobile node: $resolved',
-          404,
-        );
-        return;
-      }
-      final stat = file.statSync();
-      if (stat.size > PdaRelayHostBridge.hardMaxRemoteFileReadBytes) {
-        reportStreamError(
-          'file_too_large',
-          'Remote file exceeds transfer limit.',
-          413,
-        );
-        return;
-      }
+      case PathFileStreamSource(:final path, :final workspacePath):
+        try {
+          final resolved = _resolveSafeWorkspacePath(
+            localAcpd: localAcpd,
+            rawPath: path,
+            workspacePath: workspacePath,
+          );
+          if (resolved == null) {
+            reportStreamError(
+              'forbidden_path',
+              'Requested file path is outside this phone node workspace boundary.',
+              403,
+            );
+            return;
+          }
+          final file = File(resolved);
+          if (!file.existsSync()) {
+            reportStreamError(
+              'not_found',
+              'File not found on mobile node: $resolved',
+              404,
+            );
+            return;
+          }
+          final stat = file.statSync();
+          if (stat.size > kMaxFileStreamBytes) {
+            reportStreamError(
+              'file_too_large',
+              'Remote file exceeds 64 MiB stream limit.',
+              413,
+            );
+            return;
+          }
 
-      final etag = '"${stat.size}-${stat.modified.millisecondsSinceEpoch}"';
-      if (ifNoneMatch != null &&
-          ifNoneMatch.isNotEmpty &&
-          PdaRemoteMediaCache.etagMatchesIfNoneMatch(ifNoneMatch, etag)) {
-        reportStreamError(
-          'not_modified',
-          'Not Modified',
-          HttpStatus.notModified,
-          etag: etag,
-        );
-        return;
-      }
+          final etag = '"${stat.size}-${stat.modified.millisecondsSinceEpoch}"';
+          if (req.ifNoneMatch != null &&
+              req.ifNoneMatch!.isNotEmpty &&
+              PdaRemoteMediaCache.etagMatchesIfNoneMatch(
+                req.ifNoneMatch!,
+                etag,
+              )) {
+            reportStreamError(
+              'not_modified',
+              'Not Modified',
+              HttpStatus.notModified,
+              etag: etag,
+            );
+            return;
+          }
 
-      RandomAccessFile? raf;
-      var headerBytes = const <int>[];
-      try {
-        raf = await file.open();
-        headerBytes = await raf.read(16);
-      } finally {
-        await raf?.close();
-      }
-      final contentType = PdaRemoteMediaCache.sniffImageMimeType(
-        headerBytes,
-        fallbackPath: resolved,
-      );
-      await uploader(
-        nodeId: nodeId,
-        streamId: streamId,
-        body: file.openRead(),
-        contentType: contentType,
-        contentLength: stat.size,
-        etag: etag,
-      );
-    } catch (err) {
-      reportStreamError('stream_failed', err.toString(), 502);
+          RandomAccessFile? raf;
+          var headerBytes = const <int>[];
+          try {
+            raf = await file.open();
+            headerBytes = await raf.read(16);
+          } finally {
+            await raf?.close();
+          }
+          final contentType = PdaRemoteMediaCache.sniffImageMimeType(
+            headerBytes,
+            fallbackPath: resolved,
+          );
+          await uploader(
+            nodeId: nodeId,
+            streamId: req.streamId,
+            body: file.openRead(),
+            contentType: contentType,
+            contentLength: stat.size,
+            etag: etag,
+          );
+        } catch (err) {
+          reportStreamError('stream_failed', err.toString(), 502);
+        }
     }
   }
 

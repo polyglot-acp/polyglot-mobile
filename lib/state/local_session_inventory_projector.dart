@@ -456,6 +456,8 @@ HubNodeInfo? _projectDelta({
       case HubDeltaOpKind.textAppend:
       case HubDeltaOpKind.entryFinalize:
       case HubDeltaOpKind.toolCallPatch:
+      case HubDeltaOpKind.thoughtPatch:
+      case HubDeltaOpKind.localShellPatch:
       case HubDeltaOpKind.planReplace:
       case HubDeltaOpKind.goalUpdate:
       case HubDeltaOpKind.usageUpdate:

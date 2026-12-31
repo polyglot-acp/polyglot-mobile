@@ -639,16 +639,27 @@ void main() {
               );
           delegate.remoteEntriesFallbackHandler = (nodeId, sid, limit) async {
             fallbackCalls++;
-            return const RemoteSessionEntriesPage(
-              entries: <HubRemoteTranscriptEntry>[],
-              rawEntries: <Map<String, Object?>>[
-                <String, Object?>{
-                  'id': 'e-1',
-                  'type': 'assistant_message',
-                  'text': 'Recovered via headless fallback',
-                },
+            const msg = 'Recovered via headless fallback';
+            return SessionEntriesPageResult(
+              sessionId: sid,
+              entries: <CatalogEntry>[
+                AssistantMessageCatalogEntry(
+                  id: 'e-1',
+                  seq: 1,
+                  timestamp: '2026-12-20T12:00:00Z',
+                  text: msg,
+                  textSlice: const TextByteSlice(
+                    offsetBytes: 0,
+                    lengthBytes: 31,
+                    totalBytes: 31,
+                    isComplete: true,
+                  ),
+                  isStreaming: false,
+                ),
               ],
+              totalEntryCount: 1,
               hasMoreBefore: false,
+              nextBeforeCursor: null,
             );
           };
 
@@ -732,7 +743,10 @@ void main() {
           localNodeIdProvider: () => kLocalPhoneNodeId,
           localHubDeviceIdProvider: () => 'dev_phone_paired_99',
         );
-        addTearDown(kbService.dispose);
+        addTearDown(() async {
+          await kbService.flush();
+          kbService.dispose();
+        });
         await kbService.configureTenant(
           storageRootDir: tmp.path,
           tenant: const KnowledgeTenantScope(),

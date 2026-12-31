@@ -63,6 +63,7 @@ final class _TimelineSnapshotKey {
   const _TimelineSnapshotKey({
     required this.mirrorExists,
     required this.allEntries,
+    required this.catalogOverlay,
     required this.pendingApprovals,
     required this.sideBranches,
     required this.childCompletions,
@@ -74,6 +75,7 @@ final class _TimelineSnapshotKey {
     required this.hasLoadMore,
     required this.loadingMoreBefore,
     required this.loadMoreError,
+    required this.subscribeError,
     required this.isSubscribed,
     required this.isLoadingEmpty,
     required this.title,
@@ -88,6 +90,7 @@ final class _TimelineSnapshotKey {
 
   final bool mirrorExists;
   final List<HubRemoteTranscriptEntry> allEntries;
+  final PdaRemoteSessionCatalogOverlay? catalogOverlay;
   final List<HubRemoteApprovalRequest> pendingApprovals;
   final List<PdaSideBranch> sideBranches;
   final List<PdaChildCompletionNotice> childCompletions;
@@ -99,6 +102,7 @@ final class _TimelineSnapshotKey {
   final bool hasLoadMore;
   final bool loadingMoreBefore;
   final String? loadMoreError;
+  final String? subscribeError;
   final bool isSubscribed;
   final bool isLoadingEmpty;
   final String title;
@@ -116,6 +120,7 @@ final class _TimelineSnapshotKey {
     return other is _TimelineSnapshotKey &&
         mirrorExists == other.mirrorExists &&
         identical(allEntries, other.allEntries) &&
+        identical(catalogOverlay, other.catalogOverlay) &&
         identical(pendingApprovals, other.pendingApprovals) &&
         identical(sideBranches, other.sideBranches) &&
         identical(childCompletions, other.childCompletions) &&
@@ -127,6 +132,7 @@ final class _TimelineSnapshotKey {
         hasLoadMore == other.hasLoadMore &&
         loadingMoreBefore == other.loadingMoreBefore &&
         loadMoreError == other.loadMoreError &&
+        subscribeError == other.subscribeError &&
         isSubscribed == other.isSubscribed &&
         isLoadingEmpty == other.isLoadingEmpty &&
         title == other.title &&
@@ -162,6 +168,8 @@ final class _TimelineSnapshotKey {
     topClearance,
     Object.hash(
       identityHashCode(persistedChildCompletions),
+      identityHashCode(catalogOverlay),
+      subscribeError,
       bottomClearance,
       identityHashCode(workspaceStage),
       voiceStoreEpoch,

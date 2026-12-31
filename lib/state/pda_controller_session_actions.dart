@@ -195,6 +195,9 @@ extension PdaControllerSessionActions on PdaController {
         }),
       );
     }
+    _remoteDetailManager.clearSession(
+      PdaSessionMirrorStore.mirrorKey(nodeId, sessionId),
+    );
     _mirrors.removeMirror(nodeId, sessionId);
     _clearAckedConfigOverridesForSession(nodeId, sessionId);
     unawaited(_voiceStore.deleteForSession(sessionId));

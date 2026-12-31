@@ -122,6 +122,10 @@ final class _QueueControlLoopbackHub {
               'nodeId': remoteNodeId,
               'sessionId': sid,
               'seq': _seq,
+              'totalEntryCount': 2,
+              'hasMoreBefore': false,
+              'nextBeforeCursor': null,
+              'pendingApprovalIds': const <String>[],
               'header': <String, Object?>{
                 'id': sid,
                 'nodeId': remoteNodeId,
@@ -131,8 +135,8 @@ final class _QueueControlLoopbackHub {
                 'workspacePath': '/home/dev/project',
               },
               'entries': <Map<String, Object?>>[
-                wireUserEntry(id: 'u-1', text: 'Initial prompt'),
-                wireAssistantEntry(id: 'a-1', text: 'Stopped mid-turn.'),
+                wireUserEntry(id: 'u-1', seq: 1, text: 'Initial prompt'),
+                wireAssistantEntry(id: 'a-1', seq: 2, text: 'Stopped mid-turn.'),
               ],
               'queuedPrompts': List<Map<String, Object?>>.from(_queue),
               'isQueuePaused': _isPaused,
@@ -521,8 +525,10 @@ void main() {
         });
 
         final harness = FakeLocalEngineHarness(supportDir: tmpDir);
-        addTearDown(harness.dispose);
-        addTearDown(harness.service.flushPersistedSessions);
+        addTearDown(() async {
+          harness.dispose();
+          await harness.service.flushPersistedSessions();
+        });
         await harness.service.init();
 
         final mcp = PdaMcpServer(delegate: FakeMcpDelegate());

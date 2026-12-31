@@ -31,7 +31,12 @@ HubEnvelope _textAppendDelta({
   sessionId: sessionId,
   seq: seq,
   ops: <Map<String, Object?>>[
-    <String, Object?>{'op': 'text_append', 'entryId': entryId, 'delta': delta},
+    <String, Object?>{
+      'op': 'text_append',
+      'entryId': entryId,
+      'field': 'text',
+      'delta': delta,
+    },
   ],
 );
 
@@ -71,7 +76,12 @@ void main() {
             seq: 1,
             status: 'running',
             entries: <Map<String, Object?>>[
-              <String, Object?>{'id': 'a1', 'type': kWireAssistantMessage, 'text': '', 'isStreaming': true},
+              wireAssistantEntry(
+                id: 'a1',
+                seq: 1,
+                text: '',
+                isStreaming: true,
+              ),
             ],
           ),
         );
