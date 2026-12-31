@@ -176,6 +176,7 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
     final parsedSideBranches = PdaSideBranch.listFromJson(
       env.payload['sideBranches'],
     );
+    final rawSubagents = _parseSubagentsList(env.payload['subagents']);
     final parsedBackgroundTasks =
         _PdaSessionMirrorBackground.reconcileBackgroundTasksWithCompletions(
           PdaBackgroundTask.listFromJson(env.payload['backgroundTasks']),
@@ -218,6 +219,10 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
         ? const <PdaQueuedPrompt>[]
         : steerBuffered;
 
+    final parsedSubagents = isFailedTerminalSnapshot
+        ? _settleRunningSubagents(rawSubagents, SubagentStatus.failed)
+        : rawSubagents;
+
     _runtimeStates[key] = PdaSessionRuntimeState(
       activityState: effectiveActivity,
       detail: snapshotDetail,
@@ -229,6 +234,7 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
       steerBufferedPrompts: effectiveSteerBuffered,
       plan: List<Map<String, Object?>>.unmodifiable(parsedPlan),
       sideBranches: parsedSideBranches,
+      subagents: parsedSubagents,
       backgroundTasks: parsedBackgroundTasks,
       childCompletions: prevCompletions,
       childCompletionPulseEpoch: prevRt?.childCompletionPulseEpoch ?? 0,
@@ -243,6 +249,7 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
             .copyWith(
               header: header,
               entries: unmodifiableEntries,
+              subagents: parsedSubagents,
               configOptions: configOptions,
               pendingApprovals: parsedApprovals,
               lastSeq: seq,
@@ -499,6 +506,10 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
         ? const <PdaQueuedPrompt>[]
         : steerBuffered;
 
+    final parsedCatalogSubagents = isFailedTerminalSnapshot
+        ? _settleRunningSubagents(snap.subagents, SubagentStatus.failed)
+        : snap.subagents;
+
     _runtimeStates[key] = PdaSessionRuntimeState(
       activityState: effectiveActivity,
       detail: snapshotDetail,
@@ -510,6 +521,7 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
       steerBufferedPrompts: effectiveSteerBuffered,
       plan: List<Map<String, Object?>>.unmodifiable(parsedPlan),
       sideBranches: parsedSideBranches,
+      subagents: parsedCatalogSubagents,
       backgroundTasks: parsedBackgroundTasks,
       childCompletions: prevCompletions,
       childCompletionPulseEpoch: prevRt?.childCompletionPulseEpoch ?? 0,
@@ -537,6 +549,7 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
             .copyWith(
               header: header,
               entries: unmodifiableEntries,
+              subagents: parsedCatalogSubagents,
               configOptions: List<HubRemoteConfigOption>.unmodifiable(
                 configOptions,
               ),
@@ -890,6 +903,13 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
             sideBranches: PdaSideBranch.listFromJson(rawBranches),
           );
         }
+      case HubDeltaOpKind.subagentsReplace:
+        final rawSubagents = op['subagents'];
+        if (rawSubagents == null || rawSubagents is List) {
+          state.runtimeState = state.runtimeState.copyWith(
+            subagents: _parseSubagentsList(rawSubagents),
+          );
+        }
       case HubDeltaOpKind.backgroundTasksReplace:
         final reconciled = preParsedBgTasks[opIndex];
         if (reconciled != null) {
@@ -950,6 +970,7 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
     _mirrors[key] = existing.copyWith(
       header: header,
       entries: nextEntries,
+      subagents: state.runtimeState.subagents,
       configOptions: state.configOptions,
       lastSeq: seq > existing.lastSeq ? seq : existing.lastSeq,
       totalEntryCount: effectiveTotal,
@@ -1975,5 +1996,55 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
     );
     _rebuildBranchIndex(key, nextEntries);
     _coalescer.flushStructural(nodeId: nodeId, sessionId: sessionId);
+  }
+
+  static List<SubagentRecord> _parseSubagentsList(Object? raw) {
+    if (raw is! List) return const <SubagentRecord>[];
+    final out = <SubagentRecord>[];
+    for (final item in raw) {
+      if (item is! Map) continue;
+      final map = item.map((k, v) => MapEntry(k.toString(), v));
+      final id = (map['id'] as String?)?.trim() ?? '';
+      if (id.isEmpty) continue;
+      out.add(
+        SubagentRecord(
+          id: id,
+          title: (map['title'] as String?)?.trim().isNotEmpty == true
+              ? (map['title'] as String).trim()
+              : null,
+          description:
+              (map['description'] as String?)?.trim().isNotEmpty == true
+              ? (map['description'] as String).trim()
+              : null,
+          status: SubagentStatus.fromWire(map['status'] as String?),
+          parentToolCallId:
+              (map['parentToolCallId'] as String?)?.trim().isNotEmpty == true
+              ? (map['parentToolCallId'] as String).trim()
+              : null,
+          cwd: (map['cwd'] as String?)?.trim().isNotEmpty == true
+              ? (map['cwd'] as String).trim()
+              : null,
+          startedAt: map['startedAt'] as String?,
+          completedAt: map['completedAt'] as String?,
+          entryCount: map['entryCount'] is num
+              ? (map['entryCount']! as num).toInt().clamp(0, 1 << 30)
+              : 0,
+        ),
+      );
+    }
+    return List<SubagentRecord>.unmodifiable(out);
+  }
+
+  static List<SubagentRecord> _settleRunningSubagents(
+    List<SubagentRecord> subagents,
+    SubagentStatus terminal,
+  ) {
+    if (subagents.isEmpty || !subagents.any((s) => s.status.isRunning)) {
+      return subagents;
+    }
+    return List<SubagentRecord>.unmodifiable(<SubagentRecord>[
+      for (final s in subagents)
+        s.status.isRunning ? s.copyWith(status: terminal) : s,
+    ]);
   }
 }

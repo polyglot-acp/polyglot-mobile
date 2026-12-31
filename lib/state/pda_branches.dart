@@ -203,12 +203,32 @@ List<HubRemoteTranscriptEntry> filterEntriesForBranch(
   if (target == null) {
     return entries
         .where(
-          (e) => !e.detached && normalizeBranchId(e.branchId) == null,
+          (e) =>
+              !e.detached &&
+              normalizeBranchId(e.branchId) == null &&
+              normalizeBranchId(e.subagentId) == null,
         )
         .toList(growable: false);
   }
   return entries
-      .where((e) => !e.detached && normalizeBranchId(e.branchId) == target)
+      .where(
+        (e) =>
+            !e.detached &&
+            normalizeBranchId(e.branchId) == target &&
+            normalizeBranchId(e.subagentId) == null,
+      )
+      .toList(growable: false);
+}
+
+/// Filters non-detached transcript entries attributed to [subagentId].
+List<HubRemoteTranscriptEntry> filterEntriesForSubagent(
+  List<HubRemoteTranscriptEntry> entries,
+  String subagentId,
+) {
+  final target = normalizeBranchId(subagentId);
+  if (target == null) return const <HubRemoteTranscriptEntry>[];
+  return entries
+      .where((e) => !e.detached && normalizeBranchId(e.subagentId) == target)
       .toList(growable: false);
 }
 
