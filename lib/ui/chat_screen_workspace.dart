@@ -46,21 +46,6 @@ extension _ChatScreenWorkspace on _ChatScreenState {
     _refreshPopScopeListenable();
   }
 
-  void _appendQuotedSnippetToComposer(String snippet) {
-    _settingsOpenNotifier.value = false;
-    _updateState(() {
-      final existing = _quotedSnippet?.trim() ?? '';
-      if (existing.isEmpty) {
-        _quotedSnippet = snippet;
-        _composerSwallowEpoch++;
-      } else if (!existing.contains(snippet)) {
-        _quotedSnippet = '$existing\n\n$snippet';
-        _composerSwallowEpoch++;
-      }
-    });
-    _composerFocusNode.requestFocus();
-  }
-
   void _handleLiftComposerDraftToStage({
     required Offset globalPos,
     required int pointerId,
@@ -68,14 +53,15 @@ extension _ChatScreenWorkspace on _ChatScreenState {
   }) {
     final stage = _workspaceStage;
     if (stage == null) return;
-    final draftText = _composerController.text.trim();
+    final draftText = _composer.textController.text.trim();
     if (draftText.isEmpty) return;
 
     final draftCard = WorkspaceCardItem.fromComposerDraft(
       nodeId: widget.nodeId,
       sessionId: widget.sessionId,
       sessionTitle: sessionTitle,
-      draftId: 'draft_${DateTime.now().microsecondsSinceEpoch}_${++_draftLiftSeq}',
+      draftId:
+          'draft_${DateTime.now().microsecondsSinceEpoch}_${++_draftLiftSeq}',
       text: draftText,
     );
     if (draftCard == null) return;
@@ -85,7 +71,7 @@ extension _ChatScreenWorkspace on _ChatScreenState {
 
     _settingsOpenNotifier.value = false;
     _fleetDrawerOpenNotifier.value = false;
-    _composerController.clear();
+    _composer.textController.clear();
     unawaited(HapticFeedback.mediumImpact());
   }
 
@@ -95,7 +81,7 @@ extension _ChatScreenWorkspace on _ChatScreenState {
   }) {
     if (cards.length == 1 &&
         cards.first.isComposerDraft &&
-        _composerController.text.trim().isEmpty) {
+        _composer.textController.text.trim().isEmpty) {
       final restored = cards.first.fullText.trim();
       if (restored.isNotEmpty) {
         if (consumeFromSingularity) {
@@ -104,13 +90,7 @@ extension _ChatScreenWorkspace on _ChatScreenState {
           );
         }
         _workspaceStage?.collapseOverlays();
-        _settingsOpenNotifier.value = false;
-        _composerController.value = TextEditingValue(
-          text: restored,
-          selection: TextSelection.collapsed(offset: restored.length),
-        );
-        _updateState(() => _composerSwallowEpoch++);
-        _composerFocusNode.requestFocus();
+        _composer.restoreDraftText(restored);
         return;
       }
     }
@@ -125,7 +105,7 @@ extension _ChatScreenWorkspace on _ChatScreenState {
       );
     }
     _workspaceStage?.collapseOverlays();
-    _appendQuotedSnippetToComposer(snippet);
+    _composer.appendQuotedSnippet(snippet);
   }
 
   Widget _wrapSingleCardPeel({

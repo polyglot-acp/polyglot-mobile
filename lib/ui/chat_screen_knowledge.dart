@@ -574,7 +574,7 @@ extension _ChatScreenKnowledge on _ChatScreenState {
         isDark: isDark,
         currentSessionId: widget.sessionId,
         stageSize: stageSize,
-        bottomClearance: _dockHeight,
+        bottomClearance: _composer.dockHeight,
         onQuoteCards: (cards) =>
             _handleWorkspaceQuoteCards(cards, consumeFromSingularity: true),
         knowledgeService: widget.controller.knowledgeService,

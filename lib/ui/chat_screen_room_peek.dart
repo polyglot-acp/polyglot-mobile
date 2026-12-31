@@ -11,6 +11,32 @@ extension _ChatScreenRoomPeek on _ChatScreenState {
     return _cachedTimelineItems[len - 1 - reverseIndex].stableId;
   }
 
+  void _onScroll() {
+    if (!_scrollController.hasClients) return;
+    _composer.closeAttachConstellationImmediate();
+    // ListView is reverse: true, so offset 0 is the latest message at bottom.
+    final nearBottom = _scrollController.offset < 72;
+    if (nearBottom != _atBottomNotifier.value) {
+      _atBottomNotifier.value = nearBottom;
+    }
+  }
+
+  void _scrollToBottom({bool animated = true}) {
+    _scrollController.resetAnchor(suppressExpandedAnchor: true);
+    if (!_scrollController.hasClients) return;
+    if (animated) {
+      unawaited(
+        _scrollController.animateTo(
+          0,
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOutCubic,
+        ),
+      );
+    } else {
+      _scrollController.jumpTo(0);
+    }
+  }
+
   AnchoredReverseScrollController _createAnchoredScrollController() {
     return AnchoredReverseScrollController(
       reverseIndexToStableId: _timelineStableIdAtReverseIndex,
@@ -278,7 +304,7 @@ extension _ChatScreenRoomPeek on _ChatScreenState {
                       branches: groupedBranches[anchorEntryId] ?? branches,
                       branchEntriesById: branchEntriesById,
                       replyTargetBranchId: replyBranch?.branchId,
-                      busy: _branchActionInFlight,
+                      busy: _composer.branchActionInFlight,
                       isOrphan: isOrphan,
                       showChainOfThought: showChainOfThought,
                       liveListenable: _chatListenable,
@@ -314,20 +340,13 @@ extension _ChatScreenRoomPeek on _ChatScreenState {
                                   ?.workspacePath,
                               cache: widget.controller.remoteMediaCache,
                             ),
-                      onToggleReplyTarget: (branch) {
-                        _updateState(() {
-                          _replyBranchId = branch?.branchId;
-                          if (branch != null) {
-                            _armedFanout = null;
-                          }
-                        });
-                        if (branch != null) {
-                          _composerFocusNode.requestFocus();
-                        }
-                      },
-                      onLandBranch: (b) => unawaited(_handleLandBranch(b)),
-                      onPruneBranch: (b) => unawaited(_handlePruneBranch(b)),
-                      onCancelBranch: (b) => unawaited(_handleCancelBranch(b)),
+                      onToggleReplyTarget: _composer.toggleReplyBranch,
+                      onLandBranch: (b) =>
+                          unawaited(_composer.handleLandBranch(b)),
+                      onPruneBranch: (b) =>
+                          unawaited(_composer.handlePruneBranch(b)),
+                      onCancelBranch: (b) =>
+                          unawaited(_composer.handleCancelBranch(b)),
                       onTapLink: (url, _) =>
                           unawaited(openChatExternalUrl(context, url)),
                     ),

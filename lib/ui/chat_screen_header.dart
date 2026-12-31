@@ -135,4 +135,140 @@ extension _ChatScreenHeader on _ChatScreenState {
       ),
     ),
   ];
+
+  Widget _buildSettingsOverlay(
+    BuildContext context, {
+    required bool isRoomMode,
+    required bool isBypassPermissions,
+    required bool isRunning,
+    required bool isLocal,
+    required HubRemoteConfigOption? modelOption,
+    required HubRemoteConfigOption? effortOption,
+    required HubRemoteConfigOption? modeOption,
+    required List<HubRemoteConfigOption> extraConfigOptions,
+    required bool hasNodeAgents,
+    required String currentAgentId,
+    required String currentAgentLabel,
+    required String title,
+    required String nodeName,
+    required String workspacePath,
+    required int entryCount,
+    required String? fallbackSpeakerLabel,
+    required List<HubRemoteTranscriptEntry> mainlineEntries,
+    required String statusLabel,
+  }) {
+    final sessionOverlay = widget.controller.knowledgeService
+        .findOverlayForSessionId(
+          widget.sessionId,
+          preferredNodeId: widget.nodeId,
+        );
+    final sessionFolder =
+        (sessionOverlay?.folderId != null &&
+            sessionOverlay!.folderId!.trim().isNotEmpty)
+        ? widget.controller.knowledgeService.getFolder(
+            sessionOverlay.folderId!.trim(),
+          )
+        : null;
+    final organizeLabel = sessionFolder?.name ?? 'Organize';
+    return ChatSettingsConstellationOverlay(
+      isRoomMode: isRoomMode,
+      isBypassPermissions: isBypassPermissions,
+      canToggleBypassPermissions: modeOption != null,
+      modelOption: modelOption,
+      effortOption: effortOption,
+      onApplyConfigOption: _applyConfigOption,
+      onSelectUiMode: (studio) =>
+          unawaited(widget.controller.setUiMode(studio ? 'studio' : 'room')),
+      onToggleBypassPermissions: (bypass) {
+        if (modeOption == null) return;
+        final fallbackNonBypass = modeOption.options
+            .where(
+              (c) =>
+                  c.value != ChatSessionConfigController.bypassPermissionsValue,
+            )
+            .firstOrNull;
+        final targetValue = bypass
+            ? ChatSessionConfigController.bypassPermissionsValue
+            : (fallbackNonBypass?.value ?? 'default');
+        unawaited(
+          _applyConfigOption(
+            modeOption,
+            targetValue,
+            deferDispatch: const Duration(milliseconds: 260),
+          ),
+        );
+      },
+      onCompact: () {
+        _settingsOpenNotifier.value = false;
+        unawaited(_composer.handleCompact());
+      },
+      onDeleteSession: () => unawaited(_composer.handleDeleteCurrentSession()),
+      canDeleteSession: widget.controller.canManageSession(widget.nodeId),
+      hasNodeAgents: hasNodeAgents,
+      currentAgentLabel: currentAgentLabel,
+      onSwitchProvider: () =>
+          unawaited(_composer.handleSwitchProvider(context, currentAgentId)),
+      onConfigureFanout: () =>
+          unawaited(_composer.handleConfigureFanout(context, currentAgentId)),
+      armedFanoutCount: _composer.armedFanout?.targets.length ?? 0,
+      showDispatchToggle: isRunning && isLocal && !isRoomMode,
+      isSteerMode: _composer.dispatchMode == 'steer',
+      onToggleDispatchMode: _composer.toggleDispatchMode,
+      organizeLabel: organizeLabel,
+      onOrganizeSession: () => unawaited(
+        showSessionCurationSheet(
+          context,
+          knowledgeService: widget.controller.knowledgeService,
+          nodeId: widget.nodeId,
+          sessionId: widget.sessionId,
+          sessionTitle: title,
+        ),
+      ),
+      onResync: () => unawaited(
+        widget.controller.forceResyncSession(widget.nodeId, widget.sessionId),
+      ),
+      onOpenMoreActions: () => unawaited(
+        showChatSessionActionsSheet(
+          context,
+          controller: widget.controller,
+          nodeId: widget.nodeId,
+          sessionId: widget.sessionId,
+          title: title,
+          nodeName: nodeName,
+          workspacePath: workspacePath,
+          modelLabel: fallbackSpeakerLabel,
+          entryCount: entryCount,
+          statusLabel: statusLabel,
+          entries: mainlineEntries,
+          onCompact: _composer.handleCompact,
+          onDeleted: () {
+            if (mounted) Navigator.of(context).pop();
+          },
+          advancedOptions: extraConfigOptions,
+          onApplyConfigOption: _applyConfigOption,
+        ),
+      ),
+      originOffset: _settingsOriginOffset,
+      onClose: () => _settingsOpenNotifier.value = false,
+    );
+  }
+
+  Widget _buildFleetDrawerOverlay({
+    required List<PdaBackgroundTask> runningTasks,
+    required List<HubRemoteTranscriptEntry> parentEntries,
+    required double bottomClearance,
+  }) => SkyFleetDrawerOverlay(
+    controller: widget.controller,
+    nodeId: widget.nodeId,
+    sessionId: widget.sessionId,
+    tasks: runningTasks,
+    parentEntries: parentEntries,
+    bottomClearance: bottomClearance,
+    onCancelTask: (task) => widget.controller.cancelBackgroundTask(
+      nodeId: widget.nodeId,
+      sessionId: widget.sessionId,
+      taskId: task.id,
+    ),
+    onClose: () => _fleetDrawerOpenNotifier.value = false,
+  );
 }

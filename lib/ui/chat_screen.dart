@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 import 'package:flutter/services.dart' show HapticFeedback;
@@ -12,10 +11,8 @@ import '../state/pda_attachments.dart';
 import '../state/pda_branches.dart';
 import '../state/pda_controller.dart';
 import '../state/pda_session_mirror.dart';
-import '../state/pda_voice_audio_bridge.dart';
-import '../state/pda_voice_models.dart';
-import '../state/pda_voice_stt.dart';
-import '../state/quoted_prompt_parser.dart';
+import 'chat/chat_composer_controller.dart';
+import 'chat/chat_composer_dock.dart';
 import 'chat/chat_room_whisper_peek.dart';
 import 'chat/chat_session_config_controller.dart';
 import 'chat/chat_session_host_scope.dart';
@@ -29,27 +26,19 @@ import 'knowledge/knowledge_card_sheet.dart';
 import 'knowledge/knowledge_jump_breadcrumb.dart';
 import 'knowledge/knowledge_semantic_scrubber.dart';
 import 'knowledge/session_curation_sheet.dart';
-import 'sheets/branch_fanout_sheet.dart';
-import 'sheets/switch_provider_sheet.dart';
 import 'sky_islands/sky_island_arc_dial.dart';
-import 'sky_islands/sky_island_solo_composer.dart';
 import 'sky_islands/sky_island_tokens.dart';
-import 'widgets/approval_sheet_card.dart';
 import 'widgets/assistant_markdown_blocks.dart';
 import 'widgets/chat_floating_header.dart';
 import 'widgets/chat_session_actions_sheet.dart';
 import 'widgets/chat_settings_constellation_overlay.dart';
 import 'widgets/child_completion_portal_chip.dart';
-import 'widgets/composer_attachments.dart';
-import 'widgets/composer_intellisense.dart';
 import 'widgets/inline_anchor_branch_strip.dart';
 import 'widgets/polyglot_surface_theme.dart';
-import 'widgets/quoted_context_pill.dart';
 import 'widgets/remote_media_image.dart';
 import 'widgets/room_action_whitelist.dart';
 import 'widgets/room_style.dart';
 import 'widgets/sky_fleet_drawer.dart';
-import 'widgets/sky_queue_rail_island.dart';
 import 'widgets/transcript_entry_card.dart';
 import 'workspace/peelable_message_wrapper.dart';
 import 'workspace/singularity_mass_slot.dart';
@@ -57,12 +46,9 @@ import 'workspace/sky_islands_models.dart';
 import 'workspace/sky_islands_overlay_layers.dart';
 import 'workspace/sky_islands_stage_controller.dart';
 
-part 'chat_screen_actions.dart';
-part 'chat_screen_composer.dart';
 part 'chat_screen_header.dart';
 part 'chat_screen_knowledge.dart';
 part 'chat_screen_room_peek.dart';
-part 'chat_screen_voice.dart';
 part 'chat_screen_workspace.dart';
 
 /// Full-screen Aerospace streaming session screen for Polyglot PDA.
@@ -93,16 +79,12 @@ final class ChatScreen extends StatefulWidget {
 
 final class _ChatScreenState extends State<ChatScreen>
     with TickerProviderStateMixin {
-  final TextEditingController _composerController = TextEditingController();
   late final AnchoredReverseScrollController _scrollController;
   final ChatTimelineExpansionController _expansionController =
       ChatTimelineExpansionController();
   final IncrementalTimelineBuilder _timelineBuilder =
       IncrementalTimelineBuilder();
-  final FocusNode _composerFocusNode = FocusNode();
   final GlobalKey _stackKey = GlobalKey();
-  final GlobalKey<SkyIslandSoloComposerState> _composerKey = GlobalKey();
-  final ValueNotifier<bool> _queueDropArmed = ValueNotifier<bool>(false);
   final ValueNotifier<bool> _settingsOpenNotifier = ValueNotifier<bool>(false);
   final ValueNotifier<bool> _fleetDrawerOpenNotifier = ValueNotifier<bool>(
     false,
@@ -111,62 +93,23 @@ final class _ChatScreenState extends State<ChatScreen>
   late final Listenable _overlayRecedeListenable;
   late final Listenable _altitude2OverlayListenable;
   late final Listenable _headerCrownListenable;
+  late final Listenable _settingsOverlayListenable;
   late Listenable _popScopeListenable;
 
   final ValueNotifier<bool> _atBottomNotifier = ValueNotifier<bool>(true);
   final ChatRoomWhisperPeekController _roomWhisperPeek =
       ChatRoomWhisperPeekController();
   late final ChatSessionConfigController _configController;
+  late final ChatComposerController _composer;
   int _voiceStoreEpoch = 0;
   ChatTimelineSnapshotKey? _cachedTimelineKey;
   List<HubRemoteTranscriptEntry> _cachedMainlineEntries =
       const <HubRemoteTranscriptEntry>[];
   List<ChatTimelineItem> _cachedTimelineItems = const <ChatTimelineItem>[];
   Widget? _cachedTimelineViewport;
-  double _dockHeight = 96.0;
-  bool _sending = false;
-  bool _pickingAttachment = false;
-  bool _composerFocused = false;
-  bool _switchingProvider = false;
-  bool _branchActionInFlight = false;
-  bool _queueSwapInFlight = false;
   bool _wasKeyboardOpen = false;
   Offset _settingsOriginOffset = Offset.zero;
-  String _dispatchMode = 'normal';
-  String? _replyBranchId;
-  String? _quotedSnippet;
-  PdaFanoutConfig? _armedFanout;
-  PdaComposerShellMode _shellMode = PdaComposerShellMode.none;
-  ComposerTrigger? _activeTrigger;
-  bool _popoverDismissed = false;
-  String _dismissedTriggerKey = '';
-  List<String> _workspaceFiles = const <String>[];
-  bool _loadingSuggestions = false;
-  final List<PdaPendingAttachment> _pendingAttachments =
-      <PdaPendingAttachment>[];
-  final Map<String, HubRelayCancellationToken> _uploadCancelTokens =
-      <String, HubRelayCancellationToken>{};
-  final ValueNotifier<PdaVoiceRecordingSnapshot> _voiceSnapshotNotifier =
-      ValueNotifier<PdaVoiceRecordingSnapshot>(
-        PdaVoiceRecordingSnapshot.inactive,
-      );
-  PdaVoiceRecordingSnapshot get _voiceSnapshot => _voiceSnapshotNotifier.value;
-  set _voiceSnapshot(PdaVoiceRecordingSnapshot value) {
-    if (_voiceSnapshotNotifier.value != value) {
-      _voiceSnapshotNotifier.value = value;
-    }
-  }
-  PdaStagedVoiceClip? _stagedVoiceClip;
-  PdaVoiceSttSession? _voiceSttSession;
-  StreamSubscription<VoicePcmFrame>? _voicePcmSub;
-  StreamSubscription<PdaVoiceSttUpdate>? _voiceSttSub;
-  Offset? _voiceHoldOrigin;
-  int _voiceGestureSeq = 0;
-  int? _voiceActiveStartSeq;
-  bool _voicePointerDown = false;
-  bool _voiceStarting = false;
   int _draftLiftSeq = 0;
-  int _composerSwallowEpoch = 0;
   SkyIslandsStageController? _workspaceStage;
   late ChatKnowledgeUiController _knowledgeUi;
   String? _pendingInitialAnchorEntryId;
@@ -177,19 +120,44 @@ final class _ChatScreenState extends State<ChatScreen>
     widget.controller.sessionListenableFor(widget.nodeId, widget.sessionId),
     widget.controller.settingsListenable,
     widget.controller.voiceStore,
+    _composer.dockHeightListenable,
+    _composer.replyBranchIdListenable,
+    _composer.branchActionInFlightListenable,
   ]);
+
+  void _showSnackMessage(String message, {Duration? duration}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      duration == null
+          ? SnackBar(content: Text(message))
+          : SnackBar(content: Text(message), duration: duration),
+    );
+  }
 
   @override
   void initState() {
     super.initState();
-    final initialQuote = widget.initialQuotedSnippet?.trim() ?? '';
-    if (initialQuote.isNotEmpty) {
-      _quotedSnippet = initialQuote;
-    }
     _configController = ChatSessionConfigController(
       controller: widget.controller,
       nodeId: widget.nodeId,
       sessionId: widget.sessionId,
+    );
+    _composer = ChatComposerController(
+      controller: widget.controller,
+      nodeId: widget.nodeId,
+      sessionId: widget.sessionId,
+      configController: _configController,
+      initialQuotedSnippet: widget.initialQuotedSnippet,
+      onScrollToBottom: _scrollToBottom,
+      onDismissSettingsOverlay: () {
+        if (_settingsOpenNotifier.value) {
+          _settingsOpenNotifier.value = false;
+        }
+      },
+      onSessionDeleted: () {
+        if (mounted) Navigator.of(context).pop();
+      },
+      onShowMessage: _showSnackMessage,
     );
     _scrollController = _createAnchoredScrollController();
     _expansionController.autoExpandStreamingThoughts = widget.controller
@@ -209,16 +177,17 @@ final class _ChatScreenState extends State<ChatScreen>
       _configController.optimisticConfigListenable,
       _settingsOpenNotifier,
     ]);
+    _settingsOverlayListenable = Listenable.merge(<Listenable>[
+      _configController.optimisticConfigListenable,
+      _composer,
+    ]);
     _syncWorkspaceController();
     _initKnowledgeUi();
     widget.controller.settingsListenable.addListener(
       _onWorkspaceSettingChanged,
     );
     widget.controller.voiceStore.addListener(_onVoiceStoreChanged);
-    widget.controller.voiceCancelEpoch.addListener(_onVoiceBackgroundCancel);
     _scrollController.addListener(_onScroll);
-    _composerFocusNode.addListener(_onFocusChanged);
-    _composerController.addListener(_onComposerChanged);
   }
 
   void _onVoiceStoreChanged() => _voiceStoreEpoch++;
@@ -256,10 +225,6 @@ final class _ChatScreenState extends State<ChatScreen>
       );
       oldWidget.controller.voiceStore.removeListener(_onVoiceStoreChanged);
       widget.controller.voiceStore.addListener(_onVoiceStoreChanged);
-      oldWidget.controller.voiceCancelEpoch.removeListener(
-        _onVoiceBackgroundCancel,
-      );
-      widget.controller.voiceCancelEpoch.addListener(_onVoiceBackgroundCancel);
     }
     if (!identical(oldWidget.controller, widget.controller) ||
         oldWidget.nodeId != widget.nodeId ||
@@ -281,30 +246,17 @@ final class _ChatScreenState extends State<ChatScreen>
         nodeId: widget.nodeId,
         sessionId: widget.sessionId,
       );
-      _voiceGestureSeq++;
-      _voicePointerDown = false;
-      _voiceHoldOrigin = null;
-      final hadActiveVoice = _voiceSnapshot.isRecording || _voiceStarting;
-      _voiceStarting = false;
-      _voiceActiveStartSeq = null;
-      unawaited(oldWidget.controller.stopVoicePlayback());
-      if (hadActiveVoice) {
-        unawaited(_cleanupVoiceCapture(cancelNative: true));
-      }
-      final prevStagedVoice = _stagedVoiceClip;
-      _stagedVoiceClip = null;
-      if (prevStagedVoice != null && !_sending) {
-        _deleteOrphanVoiceFileQuietly(prevStagedVoice.artifact.localPath);
-      }
+      _composer.resetForSessionSwitch(
+        controller: widget.controller,
+        nodeId: widget.nodeId,
+        sessionId: widget.sessionId,
+        initialQuotedSnippet: widget.initialQuotedSnippet,
+      );
       _chatListenable = _createChatListenable();
-      final nextInitialQuote = widget.initialQuotedSnippet?.trim() ?? '';
-      _quotedSnippet = nextInitialQuote.isNotEmpty ? nextInitialQuote : null;
       _setNotifier(_settingsOpenNotifier, false);
       _setNotifier(_fleetDrawerOpenNotifier, false);
       _setNotifier(_arcRecedeCanvas, false);
       _setNotifier(_atBottomNotifier, true);
-      _dismissComposerAttach();
-      _setQueueDropArmed(false);
       if (!identical(oldWidget.controller, widget.controller)) {
         _disposeWorkspaceController();
         _syncWorkspaceController();
@@ -328,43 +280,7 @@ final class _ChatScreenState extends State<ChatScreen>
       _onWorkspaceSettingChanged,
     );
     widget.controller.voiceStore.removeListener(_onVoiceStoreChanged);
-    widget.controller.voiceCancelEpoch.removeListener(_onVoiceBackgroundCancel);
-    _voiceGestureSeq++;
-    _voicePointerDown = false;
-    _voiceHoldOrigin = null;
-    final hadActiveVoice = _voiceSnapshot.isRecording || _voiceStarting;
-    _voiceStarting = false;
-    _voiceActiveStartSeq = null;
-    unawaited(_voicePcmSub?.cancel());
-    unawaited(_voiceSttSub?.cancel());
-    unawaited(_voiceSttSession?.close());
-    if (hadActiveVoice) {
-      unawaited(widget.controller.voiceAudioBridge.cancelRecording());
-    }
-    final orphanStaged = _stagedVoiceClip;
-    _stagedVoiceClip = null;
-    if (orphanStaged != null) {
-      _deleteOrphanVoiceFileQuietly(orphanStaged.artifact.localPath);
-    }
-    unawaited(widget.controller.stopVoicePlayback());
-    for (final token in _uploadCancelTokens.values) {
-      token.cancel();
-    }
-    _uploadCancelTokens.clear();
-    for (final item in _pendingAttachments) {
-      final transferId = item.transferId;
-      if (item.isUploading && transferId != null && transferId.isNotEmpty) {
-        unawaited(
-          widget.controller.abortRemoteAttachmentUpload(
-            nodeId: widget.nodeId,
-            transferId: transferId,
-            reason: 'chat_screen_disposed',
-          ),
-        );
-      }
-    }
-    _composerController.removeListener(_onComposerChanged);
-    _composerFocusNode.removeListener(_onFocusChanged);
+    _composer.dispose();
     _scrollController.removeListener(_onScroll);
     _expansionController.removeListener(_onExpansionStateChanged);
     _disposeWorkspaceController();
@@ -375,11 +291,7 @@ final class _ChatScreenState extends State<ChatScreen>
     _arcRecedeCanvas.dispose();
     _atBottomNotifier.dispose();
     _roomWhisperPeek.dispose();
-    _queueDropArmed.dispose();
-    _voiceSnapshotNotifier.dispose();
     _scrollController.dispose();
-    _composerController.dispose();
-    _composerFocusNode.dispose();
     super.dispose();
   }
 
@@ -401,12 +313,7 @@ final class _ChatScreenState extends State<ChatScreen>
     notifier.value = value;
   }
 
-  void _setQueueDropArmed(bool armed) =>
-      _setNotifier(_queueDropArmed, armed);
-
   void _updateState(VoidCallback fn) => setState(fn);
-
-  void _onVoiceBackgroundCancel() => _handleVoiceBackgroundCancel();
 
   @override
   Widget build(BuildContext context) {
@@ -458,11 +365,12 @@ final class _ChatScreenState extends State<ChatScreen>
           widget.sessionId,
         );
         final groupedBranches = groupSideBranchesByAnchor(sideBranches);
+        final replyBranchId = _composer.replyBranchId;
         PdaSideBranch? replyBranch;
-        if (_replyBranchId != null) {
+        if (replyBranchId != null) {
           for (final group in groupedBranches.values) {
             for (final b in group) {
-              if (b.branchId == _replyBranchId) {
+              if (b.branchId == replyBranchId) {
                 replyBranch = b;
                 break;
               }
@@ -523,7 +431,8 @@ final class _ChatScreenState extends State<ChatScreen>
         // Leave a 28dp open-sky skylight cushion above the slim solo island so
         // floating compass cues (top: -20dp) never crowd the latest message and
         // horizontal peels of the bottom-most message stay clear of the Black Hole.
-        final bottomClearance = _dockHeight + 28.0;
+        final dockHeight = _composer.dockHeight;
+        final bottomClearance = dockHeight + 28.0;
         final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 80;
         final overlaysAllowed = !keyboardOpen && pendingApprovals.isEmpty;
         final timelineTopClearance = topClearance;
@@ -553,7 +462,7 @@ final class _ChatScreenState extends State<ChatScreen>
           title: title,
           fallbackSpeakerLabel: fallbackSpeakerLabel,
           replyBranchId: replyBranch?.branchId,
-          branchActionInFlight: _branchActionInFlight,
+          branchActionInFlight: _composer.branchActionInFlight,
           topClearance: timelineTopClearance,
           bottomClearance: bottomClearance,
           workspaceStage: workspaceStage,
@@ -621,37 +530,6 @@ final class _ChatScreenState extends State<ChatScreen>
         final nextPeekEnabled = showRoomFooter && timelineItems.isNotEmpty;
         _roomWhisperPeek.syncEnabled(nextPeekEnabled);
 
-        final showCompletionPopover =
-            replyBranch == null &&
-            _activeTrigger != null &&
-            !_popoverDismissed;
-        final slashSuggestions =
-            showCompletionPopover &&
-                _activeTrigger!.kind == ComposerTriggerKind.slash
-            ? buildSlashSuggestions(
-                query: _activeTrigger!.query,
-                availableCommands: widget.controller.availableCommandsFor(
-                  widget.nodeId,
-                  widget.sessionId,
-                ),
-                skills: widget.controller.availableSkillsFor(
-                  widget.nodeId,
-                  widget.sessionId,
-                ),
-              )
-            : const <PdaSlashSuggestion>[];
-        final atSuggestions =
-            showCompletionPopover &&
-                _activeTrigger!.kind == ComposerTriggerKind.at
-            ? buildAtSuggestions(
-                query: _activeTrigger!.query,
-                workspaceFiles: _workspaceFiles,
-                sessions: widget.controller.mentionableSessionsFor(
-                  widget.nodeId,
-                  widget.sessionId,
-                ),
-              )
-            : const <PdaAtSuggestion>[];
         // ADR 0014 §6.2 & Altitude-2 Priority: soft keyboard rising or a
         // high-priority Approval card immediately auto-collapses Altitude-2 overlays.
         if ((_settingsOpenNotifier.value || _fleetDrawerOpenNotifier.value) &&
@@ -693,23 +571,6 @@ final class _ChatScreenState extends State<ChatScreen>
           return err == null;
         }
 
-        final topAccessorySlots = _buildTopAccessorySlots(
-          context,
-          mirror: mirror,
-          catalogOverlay: catalogOverlay,
-          isLocal: isLocal,
-          pendingApprovals: pendingApprovals,
-          approvalMaxHeight: approvalMaxHeight,
-          submitApproval: submitApproval,
-          resolvedStatus: resolvedStatus,
-          runtimeState: runtimeState,
-          overlaysAllowed: overlaysAllowed,
-          showCompletionPopover: showCompletionPopover,
-          slashSuggestions: slashSuggestions,
-          atSuggestions: atSuggestions,
-          workspaceStage: workspaceStage,
-        );
-
         return ListenableBuilder(
           listenable: _popScopeListenable,
           builder: (context, child) {
@@ -748,7 +609,7 @@ final class _ChatScreenState extends State<ChatScreen>
                   workspaceStage?.updateViewport(
                     size: stageSize,
                     padding: MediaQuery.paddingOf(context),
-                    bottomDockHeight: _dockHeight,
+                    bottomDockHeight: dockHeight,
                     keyboardOpen: keyboardOpen,
                     nextWarmAccent: surface.accent,
                     nextFocusAccent: surface.accentSecondary,
@@ -807,7 +668,7 @@ final class _ChatScreenState extends State<ChatScreen>
                   Positioned(
                     left: 16.0,
                     right: 16.0,
-                    bottom: _dockHeight + 6.0,
+                    bottom: dockHeight + 6.0,
                     child: ChatRoomWhisperPeekHost(
                       controller: _roomWhisperPeek,
                       roomStyle: roomStyle,
@@ -862,20 +723,43 @@ final class _ChatScreenState extends State<ChatScreen>
                   left: 0,
                   right: 0,
                   bottom: 0,
-                  child: _buildComposer(
-                    context,
+                  child: ChatComposerDock(
+                    controller: widget.controller,
+                    nodeId: widget.nodeId,
+                    sessionId: widget.sessionId,
+                    composerController: _composer,
+                    configController: _configController,
+                    mirror: mirror,
+                    catalogOverlay: catalogOverlay,
                     sessionTitle: title,
                     isRunning: replyBranch != null
                         ? replyBranch.isRunning
                         : isRunning,
                     resolvedStatus: resolvedStatus,
+                    runtimeState: runtimeState,
                     isLocal: isLocal,
                     remoteNodeName: isLocal ? null : node?.name,
                     currentAgentId: currentAgentId,
                     replyBranch: replyBranch,
                     isRoomMode: isRoomMode,
                     roomStyle: roomStyle,
-                    topAccessorySlots: topAccessorySlots,
+                    surface: surface,
+                    overlaysAllowed: overlaysAllowed,
+                    pendingApprovals: pendingApprovals,
+                    approvalMaxHeight: approvalMaxHeight,
+                    submitApproval: submitApproval,
+                    settingsOpenNotifier: _settingsOpenNotifier,
+                    fleetDrawerOpenNotifier: _fleetDrawerOpenNotifier,
+                    workspaceStage: workspaceStage,
+                    onApplyConfigOption: _applyConfigOption,
+                    onLiftDraftToStage: workspaceStage == null
+                        ? null
+                        : (globalPos, pointerId) =>
+                            _handleLiftComposerDraftToStage(
+                              globalPos: globalPos,
+                              pointerId: pointerId,
+                              sessionTitle: title,
+                            ),
                     singularitySlot: _buildSingularitySlot(
                       surface: surface,
                       isDark: isDark,
@@ -940,13 +824,12 @@ final class _ChatScreenState extends State<ChatScreen>
                                 runningTasks:
                                     runtimeState.runningBackgroundTasks,
                                 parentEntries: allEntries,
-                                bottomClearance: _dockHeight + 8.0,
+                                bottomClearance: dockHeight + 8.0,
                               ),
                             if (settingsOpen)
-                              ValueListenableBuilder<Map<String, String>>(
-                                valueListenable:
-                                    _configController.optimisticConfigListenable,
-                                builder: (context, _, _) {
+                              ListenableBuilder(
+                                listenable: _settingsOverlayListenable,
+                                builder: (context, _) {
                                   final resolvedConfig = _configController
                                       .resolveSettingsConfig(mirror);
                                   return _buildSettingsOverlay(
