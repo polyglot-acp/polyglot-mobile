@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
 import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
@@ -346,6 +347,8 @@ final class ChatTimelineController {
       ChatRoomWhisperPeekController();
 
   int _voiceStoreEpoch = 0;
+  int _entryJumpEpoch = 0;
+  static const int _kMaxEntryJumpPasses = 8;
   ChatTimelineSnapshotKey? _cachedTimelineKey;
   List<HubRemoteTranscriptEntry> _cachedMainlineEntries =
       const <HubRemoteTranscriptEntry>[];
@@ -419,6 +422,7 @@ final class ChatTimelineController {
   }
 
   void scrollToBottom({bool animated = true}) {
+    _entryJumpEpoch++;
     scrollController.resetAnchor(suppressExpandedAnchor: true);
     if (!scrollController.hasClients) return;
     if (animated) {
@@ -440,6 +444,7 @@ final class ChatTimelineController {
   }
 
   void restoreScrollOffset(double scrollOffset) {
+    _entryJumpEpoch++;
     if (!scrollController.hasClients) return;
     final maxExtent = scrollController.position.maxScrollExtent;
     final target = scrollOffset.clamp(0.0, maxExtent).toDouble();
@@ -449,6 +454,7 @@ final class ChatTimelineController {
   }
 
   void scrubToFraction(double fraction) {
+    _entryJumpEpoch++;
     if (!scrollController.hasClients) return;
     final pos = scrollController.position;
     final maxExtent = pos.maxScrollExtent;
@@ -474,9 +480,198 @@ final class ChatTimelineController {
       (item) => timelineItemMatchesEntry(item, clean),
     );
     if (idx < 0) return false;
-    final fraction = items.length <= 1 ? 1.0 : idx / (items.length - 1);
-    scrubToFraction(fraction);
+    final targetReverseIndex = items.length - 1 - idx;
+    final epoch = ++_entryJumpEpoch;
+
+    // Fast path: if the target item is already laid out in the sliver, center
+    // or verify it directly without a blind fractional jump.
+    final initialWindow = scrollController.measureReverseSliverWindow(
+      targetReverseIndex: targetReverseIndex,
+    );
+    if (initialWindow != null && initialWindow.hasTargetBounds) {
+      if (!_isTargetComfortablyVisible(initialWindow)) {
+        final desired = _desiredOffsetForLaidOutTarget(initialWindow);
+        if ((scrollController.offset - desired).abs() > 0.5) {
+          scrollController.jumpTo(desired);
+        }
+      }
+      _scheduleEntryJumpConvergence(
+        epoch: epoch,
+        targetReverseIndex: targetReverseIndex,
+        pass: 1,
+      );
+      return true;
+    }
+
+    final maxExtent = scrollController.position.maxScrollExtent;
+    if (maxExtent > 0.0) {
+      final fraction = items.length <= 1 ? 1.0 : idx / (items.length - 1);
+      final targetOffset = ((1.0 - fraction.clamp(0.0, 1.0)) * maxExtent)
+          .clamp(0.0, maxExtent)
+          .toDouble();
+      scrollController.jumpTo(targetOffset);
+    }
+    _scheduleEntryJumpConvergence(
+      epoch: epoch,
+      targetReverseIndex: targetReverseIndex,
+      pass: 1,
+    );
     return true;
+  }
+
+  static bool _isTargetComfortablyVisible(ReverseSliverWindowSnapshot window) {
+    final targetBottom = window.targetBottomOffset!;
+    final targetTop = window.targetTopOffset!;
+    final visibleStart = window.scrollOffset;
+    final visibleEnd = visibleStart + window.viewportExtent;
+    final targetHeight = math.max(0.0, targetTop - targetBottom);
+    if (targetHeight >= window.viewportExtent - 24.0) {
+      // Tall entry: ensure its top edge (start of message) is visible inside
+      // the viewport rather than clipped far above or below.
+      return targetTop >= visibleStart + 24.0 &&
+          targetTop <= visibleEnd + 16.0;
+    }
+    return targetBottom >= visibleStart + 12.0 &&
+        targetTop <= visibleEnd - 12.0;
+  }
+
+  static double _desiredOffsetForLaidOutTarget(
+    ReverseSliverWindowSnapshot window,
+  ) {
+    final targetBottom = window.targetBottomOffset!;
+    final targetTop = window.targetTopOffset!;
+    final targetHeight = math.max(0.0, targetTop - targetBottom);
+    final double rawTarget;
+    if (targetHeight >= window.viewportExtent - 24.0) {
+      // Align top of tall entry comfortably below the top clearance.
+      rawTarget = targetTop - window.viewportExtent * 0.85;
+    } else {
+      rawTarget = targetBottom + (targetHeight - window.viewportExtent) * 0.5;
+    }
+    return rawTarget.clamp(0.0, window.maxScrollExtent).toDouble();
+  }
+
+  void _scheduleEntryJumpConvergence({
+    required int epoch,
+    required int targetReverseIndex,
+    required int pass,
+  }) {
+    if (pass > _kMaxEntryJumpPasses) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_disposed ||
+          epoch != _entryJumpEpoch ||
+          !scrollController.hasClients ||
+          scrollController.isUserDragging) {
+        return;
+      }
+      final pos = scrollController.position;
+      if (pos.pixels > pos.maxScrollExtent + 0.5) {
+        scrollController.jumpTo(pos.maxScrollExtent);
+        if (pass < _kMaxEntryJumpPasses) {
+          _scheduleEntryJumpConvergence(
+            epoch: epoch,
+            targetReverseIndex: targetReverseIndex,
+            pass: pass + 1,
+          );
+        }
+        return;
+      }
+      if (pos.pixels < pos.minScrollExtent - 0.5) {
+        scrollController.jumpTo(pos.minScrollExtent);
+        if (pass < _kMaxEntryJumpPasses) {
+          _scheduleEntryJumpConvergence(
+            epoch: epoch,
+            targetReverseIndex: targetReverseIndex,
+            pass: pass + 1,
+          );
+        }
+        return;
+      }
+
+      final window = scrollController.measureReverseSliverWindow(
+        targetReverseIndex: targetReverseIndex,
+      );
+      if (window == null) {
+        if (pass < _kMaxEntryJumpPasses) {
+          _scheduleEntryJumpConvergence(
+            epoch: epoch,
+            targetReverseIndex: targetReverseIndex,
+            pass: pass + 1,
+          );
+        }
+        return;
+      }
+
+      if (window.hasTargetBounds) {
+        if (_isTargetComfortablyVisible(window)) {
+          return;
+        }
+        final desired = _desiredOffsetForLaidOutTarget(window);
+        if ((scrollController.offset - desired).abs() <= 1.0) {
+          return;
+        }
+        scrollController.jumpTo(desired);
+        if (pass < _kMaxEntryJumpPasses) {
+          _scheduleEntryJumpConvergence(
+            epoch: epoch,
+            targetReverseIndex: targetReverseIndex,
+            pass: pass + 1,
+          );
+        }
+        return;
+      }
+
+      // Target reverseIndex is not yet laid out: estimate exact jump delta from
+      // measured heights in the active sliver window without overshooting when
+      // the target is only a few items away.
+      final laidOutCount = math.max(1, window.maxIndex - window.minIndex + 1);
+      final avgExtent = math.max(
+        24.0,
+        (window.maxIndexTopOffset - window.minIndexBottomOffset) / laidOutCount,
+      );
+      final double nextOffset;
+      if (targetReverseIndex > window.maxIndex) {
+        final remaining = targetReverseIndex - window.maxIndex;
+        final estimated =
+            window.maxIndexTopOffset +
+            remaining * avgExtent -
+            window.viewportExtent * 0.5;
+        final fallbackStep = math.max(
+          48.0,
+          math.min(remaining * avgExtent, window.viewportExtent * 0.5),
+        );
+        final rawNext = estimated > window.scrollOffset + 24.0
+            ? estimated
+            : window.scrollOffset + fallbackStep;
+        nextOffset = rawNext.clamp(0.0, window.maxScrollExtent).toDouble();
+      } else {
+        final remaining = window.minIndex - targetReverseIndex;
+        final estimated =
+            window.minIndexBottomOffset -
+            remaining * avgExtent -
+            window.viewportExtent * 0.5;
+        final fallbackStep = math.max(
+          48.0,
+          math.min(remaining * avgExtent, window.viewportExtent * 0.5),
+        );
+        final rawNext = estimated < window.scrollOffset - 24.0
+            ? estimated
+            : window.scrollOffset - fallbackStep;
+        nextOffset = rawNext.clamp(0.0, window.maxScrollExtent).toDouble();
+      }
+
+      if ((nextOffset - window.scrollOffset).abs() <= 1.0) {
+        return;
+      }
+      scrollController.jumpTo(nextOffset);
+      if (pass < _kMaxEntryJumpPasses) {
+        _scheduleEntryJumpConvergence(
+          epoch: epoch,
+          targetReverseIndex: targetReverseIndex,
+          pass: pass + 1,
+        );
+      }
+    });
   }
 
   static bool timelineItemMatchesEntry(ChatTimelineItem item, String entryId) =>
@@ -539,6 +734,7 @@ final class ChatTimelineController {
     }
     _nodeId = nodeId;
     _sessionId = sessionId;
+    _entryJumpEpoch++;
     _cachedTimelineKey = null;
     _cachedTimelineViewport = null;
     timelineBuilder.reset();
@@ -552,6 +748,7 @@ final class ChatTimelineController {
   }
 
   void dispose() {
+    _entryJumpEpoch++;
     _controller.voiceStore.removeListener(_onVoiceStoreChanged);
     scrollController.removeListener(_onScroll);
     expansionController.removeListener(_onExpansionStateChanged);

@@ -549,18 +549,34 @@ void main() {
           findsNothing,
         );
 
-        // Drag on the right-edge hit zone toward the top (older entries).
+        // Scroll timeline slightly to reveal the scrubber rail before scrubbing.
+        await tester.drag(find.byType(ListView).first, const Offset(0, 120));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 180));
+        expect(scrubberState.visibilityForTesting, greaterThan(0.5));
+        expect(scrubberState.isInteractiveForTesting, isTrue);
+
+        // Drag on the now-visible right-edge rail toward the gold KB tick.
         final hitZone = find.byKey(
           const ValueKey<String>('knowledge-semantic-scrubber-hit-zone'),
         );
         expect(hitZone, findsOneWidget);
         final zoneRect = tester.getRect(hitZone);
+        final geometry = SemanticScrubberTrackGeometry(
+          railHeight: zoneRect.height,
+        );
+        final goldTick = scrubberState.renderedTicksForTesting.firstWhere(
+          (l) => l.kind == SemanticScrubberLandmarkKind.knowledgeCard,
+        );
         final gesture = await tester.startGesture(
-          Offset(zoneRect.center.dx, zoneRect.bottom - 20.0),
+          Offset(zoneRect.center.dx, zoneRect.top + geometry.fractionToDy(0.9)),
         );
         await tester.pump(const Duration(milliseconds: 80));
         await gesture.moveTo(
-          Offset(zoneRect.center.dx, zoneRect.top + 24.0),
+          Offset(
+            zoneRect.center.dx,
+            zoneRect.top + geometry.fractionToDy(goldTick.fraction),
+          ),
         );
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 180));

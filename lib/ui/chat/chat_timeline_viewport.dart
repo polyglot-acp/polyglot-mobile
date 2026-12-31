@@ -427,10 +427,10 @@ final class ChatTimelineViewport extends StatelessWidget {
     required PdaRemoteMediaContext? remoteMediaContext,
   }) {
     final expansion = timelineController.expansionController;
+    final anchorId = entries.first.id;
     return ListenableBuilder(
-      listenable: expansion,
+      listenable: expansion.listenableForGroup(anchorId),
       builder: (context, _) {
-        final anchorId = entries.first.id;
         return ActivityStepGroupCard(
           key: ValueKey<String>('activity-group-$anchorId'),
           entries: entries,

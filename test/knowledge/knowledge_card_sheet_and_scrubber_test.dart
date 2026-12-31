@@ -566,6 +566,7 @@ void main() {
 
         // Invisible at rest, strictly 0 active tickers and 0 timers.
         expect(scrubberState.visibilityForTesting, 0.0);
+        expect(scrubberState.isInteractiveForTesting, isFalse);
         expect(scrubberState.isTickerActiveForTesting, isFalse);
         expect(scrubberState.hasPendingIdleTimerForTesting, isFalse);
         expect(scrubberState.hasPendingThrottleTimerForTesting, isFalse);
@@ -574,13 +575,21 @@ void main() {
           findsNothing,
         );
 
-        // Perform 16 rapid micro-drags from bottom to the gold KB card (~0.12).
+        // Reveal the scrubber naturally by scrolling the timeline slightly.
+        scrollController.jumpTo(40.0);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 180));
+        expect(scrubberState.visibilityForTesting, greaterThan(0.5));
+        expect(scrubberState.isInteractiveForTesting, isTrue);
+
+        // Perform 16 rapid micro-drags along the visible rail to the gold KB card (~0.12).
         final hitZone = find.byKey(
           const ValueKey<String>('knowledge-semantic-scrubber-hit-zone'),
         );
         final rect = tester.getRect(hitZone);
-        final startY = rect.bottom - 20.0;
-        final endY = rect.top + rect.height * 0.12;
+        final geometry = SemanticScrubberTrackGeometry(railHeight: rect.height);
+        final startY = rect.top + geometry.fractionToDy(0.95);
+        final endY = rect.top + geometry.fractionToDy(0.12);
         final gesture = await tester.startGesture(
           Offset(rect.center.dx, startY),
         );
@@ -715,16 +724,22 @@ void main() {
         );
         await tester.pumpAndSettle();
 
+        // Reveal scrubber by scrolling slightly before scrubbing the visible rail.
+        scrollController.jumpTo(40.0);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 180));
+
         final hitZone = find.byKey(
           const ValueKey<String>('knowledge-semantic-scrubber-hit-zone'),
         );
         final rect = tester.getRect(hitZone);
+        final geometry = SemanticScrubberTrackGeometry(railHeight: rect.height);
         final gesture = await tester.startGesture(
-          Offset(rect.center.dx, rect.bottom - 20.0),
+          Offset(rect.center.dx, rect.top + geometry.fractionToDy(0.95)),
         );
         await tester.pump(const Duration(milliseconds: 20));
         await gesture.moveTo(
-          Offset(rect.center.dx, rect.top + rect.height * 0.25),
+          Offset(rect.center.dx, rect.top + geometry.fractionToDy(0.25)),
         );
         await tester.pump(const Duration(milliseconds: 100));
 
@@ -757,7 +772,7 @@ void main() {
     );
 
     testWidgets(
-      'R3: releasing drag far from sparse landmarks lands at release fraction without snapping to a distant fallback landmark',
+      'R3: releasing drag far from sparse landmarks does NOT jump to an arbitrary un-snapped fraction, while releasing near a landmark commits that exact previewed landmark',
       (tester) async {
         useNarrowPhoneViewport(tester);
         final scrollController = ScrollController();
@@ -813,41 +828,56 @@ void main() {
         );
         await tester.pumpAndSettle();
 
+        // Reveal scrubber by scrolling slightly first.
+        scrollController.jumpTo(40.0);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 180));
+
         final hitZone = find.byKey(
           const ValueKey<String>('knowledge-semantic-scrubber-hit-zone'),
         );
         final rect = tester.getRect(hitZone);
+        final geometry = SemanticScrubberTrackGeometry(railHeight: rect.height);
 
-        // Drag and release at ~0.72 (far outside snap radius of 0.08).
+        // Drag and release at ~0.72 (far outside snap radius of 0.08) ->
+        // no preview pill shown and releasing does NOT jump!
         final gesture = await tester.startGesture(
-          Offset(rect.center.dx, rect.top + rect.height * 0.50),
+          Offset(rect.center.dx, rect.top + geometry.fractionToDy(0.50)),
         );
         await tester.pump(const Duration(milliseconds: 16));
         await gesture.moveTo(
-          Offset(rect.center.dx, rect.top + rect.height * 0.72),
+          Offset(rect.center.dx, rect.top + geometry.fractionToDy(0.72)),
         );
         await tester.pump(const Duration(milliseconds: 16));
+        expect(
+          find.byKey(
+            const ValueKey<String>('knowledge-semantic-scrubber-callout'),
+          ),
+          findsNothing,
+        );
         await gesture.up();
-        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 32));
 
-        expect(committedFractions, hasLength(1));
-        expect(committedFractions.single, closeTo(0.72, 0.03));
+        expect(committedFractions, isEmpty);
         expect(selectedLandmarks, isEmpty);
 
-        // Now drag and release within gold snap radius of 0.08 (~0.10) ->
-        // snaps cleanly to 0.08 and delivers the gold landmark!
+        // Now drag and release within gold snap tolerance of 0.08 (~0.10) ->
+        // previews 'Top Early Note' and commits that exact landmark!
         final snapGesture = await tester.startGesture(
-          Offset(rect.center.dx, rect.top + rect.height * 0.30),
+          Offset(rect.center.dx, rect.top + geometry.fractionToDy(0.30)),
         );
         await tester.pump(const Duration(milliseconds: 16));
         await snapGesture.moveTo(
-          Offset(rect.center.dx, rect.top + rect.height * 0.10),
+          Offset(rect.center.dx, rect.top + geometry.fractionToDy(0.10)),
         );
         await tester.pump(const Duration(milliseconds: 16));
+        expect(find.text('Top Early Note'), findsOneWidget);
         await snapGesture.up();
+        await tester.pump(const Duration(milliseconds: 1200));
         await tester.pumpAndSettle();
 
-        expect(committedFractions.last, closeTo(0.08, 0.001));
+        expect(committedFractions, hasLength(1));
+        expect(committedFractions.single, closeTo(0.08, 0.001));
         expect(selectedLandmarks, hasLength(1));
         expect(selectedLandmarks.single.cardId, equals('card-top'));
       },

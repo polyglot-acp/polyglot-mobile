@@ -43,6 +43,39 @@ final class SemanticScrubberLandmark {
   final String? timestampLabel;
 }
 
+/// Shared vertical track coordinate converter for [KnowledgeSemanticScrubber].
+///
+/// Guarantees that landmark aggregation, painted rail/tick/thumb geometry,
+/// preview callout placement, and tap/drag hit-testing all share the exact
+/// same top/bottom [verticalPaddingDp] inset.
+@immutable
+final class SemanticScrubberTrackGeometry {
+  const SemanticScrubberTrackGeometry({
+    required this.railHeight,
+    this.verticalPaddingDp = defaultVerticalPaddingDp,
+  });
+
+  static const double defaultVerticalPaddingDp = 8.0;
+
+  final double railHeight;
+  final double verticalPaddingDp;
+
+  double get usableHeight =>
+      math.max(1.0, railHeight - verticalPaddingDp * 2.0);
+
+  double get trackTop => verticalPaddingDp;
+
+  double get trackBottom => railHeight - verticalPaddingDp;
+
+  /// Converts a normalized fraction in `[0.0, 1.0]` to local vertical `dy`.
+  double fractionToDy(double fraction) =>
+      verticalPaddingDp + fraction.clamp(0.0, 1.0).toDouble() * usableHeight;
+
+  /// Converts a local vertical `dy` to a normalized fraction in `[0.0, 1.0]`.
+  double dyToFraction(double localY) =>
+      ((localY - verticalPaddingDp) / usableHeight).clamp(0.0, 1.0).toDouble();
+}
+
 /// Deterministically denoises and aggregates raw timeline [landmarks] into
 /// pixel-spaced rail ticks for a rail of height [railHeight].
 ///
@@ -61,13 +94,18 @@ List<SemanticScrubberLandmark> aggregateSemanticScrubberLandmarks(
   required double railHeight,
   double minBucketSpacingDp = 12.0,
   int maxUserTurnDividers = 16,
-  double verticalPaddingDp = 8.0,
+  double verticalPaddingDp =
+      SemanticScrubberTrackGeometry.defaultVerticalPaddingDp,
 }) {
   if (landmarks.isEmpty || railHeight <= 0.0 || minBucketSpacingDp <= 0.0) {
     return const <SemanticScrubberLandmark>[];
   }
 
-  final usableHeight = math.max(1.0, railHeight - verticalPaddingDp * 2.0);
+  final geometry = SemanticScrubberTrackGeometry(
+    railHeight: railHeight,
+    verticalPaddingDp: verticalPaddingDp,
+  );
+  final usableHeight = geometry.usableHeight;
   final bucketCount = math.max(1, (usableHeight / minBucketSpacingDp).floor());
 
   final goldCandidates = <SemanticScrubberLandmark>[];
@@ -93,7 +131,7 @@ List<SemanticScrubberLandmark> aggregateSemanticScrubberLandmarks(
     final f = item.fraction.clamp(0.0, 1.0).toDouble();
     final bucket = bucketCount <= 1 ? 0 : (f * (bucketCount - 1)).round();
     if (goldByBucket.containsKey(bucket)) continue;
-    final y = verticalPaddingDp + f * usableHeight;
+    final y = geometry.fractionToDy(f);
     final collidesWithGold = placedGoldYs.any(
       (existingY) => (existingY - y).abs() < minBucketSpacingDp * 0.85,
     );
@@ -117,7 +155,7 @@ List<SemanticScrubberLandmark> aggregateSemanticScrubberLandmarks(
       final f = item.fraction.clamp(0.0, 1.0).toDouble();
       final fineBucket = bucketCount <= 1 ? 0 : (f * (bucketCount - 1)).round();
       if (goldByBucket.containsKey(fineBucket)) continue;
-      final y = verticalPaddingDp + f * usableHeight;
+      final y = geometry.fractionToDy(f);
       final nearGold = placedGoldYs.any(
         (goldY) => (goldY - y).abs() < minBucketSpacingDp,
       );
@@ -163,6 +201,7 @@ final class KnowledgeSemanticScrubber extends StatefulWidget {
     required this.surface,
     required this.isDark,
     required this.onScrubToFraction,
+    this.onJumpToLandmark,
     this.onSelectLandmark,
     this.onCommitScrub,
     this.idleFadeDelay = const Duration(milliseconds: 1100),
@@ -178,6 +217,11 @@ final class KnowledgeSemanticScrubber extends StatefulWidget {
   final PolyglotSurfaceTheme surface;
   final bool isDark;
   final ValueChanged<double> onScrubToFraction;
+
+  /// Optional exact landmark jump handler (e.g. viewport-verified `entryId`
+  /// scroll convergence). When it returns `true`, the scrubber delegates final
+  /// jump convergence to it instead of issuing a blind fractional jump.
+  final bool Function(SemanticScrubberLandmark landmark)? onJumpToLandmark;
   final ValueChanged<SemanticScrubberLandmark>? onSelectLandmark;
   final ValueChanged<double>? onCommitScrub;
   final Duration idleFadeDelay;
@@ -196,8 +240,11 @@ final class KnowledgeSemanticScrubber extends StatefulWidget {
 final class KnowledgeSemanticScrubberState
     extends State<KnowledgeSemanticScrubber>
     with SingleTickerProviderStateMixin {
-  static const double _kGoldSnapRadius = 0.045;
-  static const double _kLandmarkSnapRadius = 0.10;
+  static const double _kInteractiveOpacityThreshold = 0.004;
+  static const double _kTickTapToleranceDp = 14.0;
+  static const double _kGoldSnapToleranceDp = 24.0;
+  static const double _kTickSnapToleranceDp = 36.0;
+  static const double _kTrackDragSlopDp = 12.0;
   static const int _kMaxConvergencePasses = 2;
 
   late final AnimationController _fadeController;
@@ -210,13 +257,12 @@ final class KnowledgeSemanticScrubberState
   double? _lastDispatchedFraction;
   double? _pendingThrottledFraction;
   bool _isDragging = false;
+  bool _isInteractive = false;
   SemanticScrubberLandmark? _highlightedLandmark;
   int _convergenceEpoch = 0;
 
   List<SemanticScrubberLandmark>? _cachedSourceLandmarks;
   double? _cachedRailHeight;
-  List<SemanticScrubberLandmark> _cachedEligibleLandmarks =
-      const <SemanticScrubberLandmark>[];
   List<SemanticScrubberLandmark> _cachedAggregatedTicks =
       const <SemanticScrubberLandmark>[];
 
@@ -225,6 +271,9 @@ final class KnowledgeSemanticScrubberState
 
   @visibleForTesting
   double get visibilityForTesting => _fadeController.value;
+
+  @visibleForTesting
+  bool get isInteractiveForTesting => _isInteractive;
 
   @visibleForTesting
   double get activeFractionForTesting => _activeFractionNotifier.value;
@@ -249,6 +298,7 @@ final class KnowledgeSemanticScrubberState
       duration: const Duration(milliseconds: 160),
       reverseDuration: const Duration(milliseconds: 220),
     );
+    _fadeController.addListener(_onFadeVisibilityChanged);
     widget.scrollController.addListener(_onScrollChanged);
   }
 
@@ -275,10 +325,19 @@ final class KnowledgeSemanticScrubberState
     _idleTimer = null;
     _scrubThrottleTimer?.cancel();
     _scrubThrottleTimer = null;
+    _fadeController.removeListener(_onFadeVisibilityChanged);
     widget.scrollController.removeListener(_onScrollChanged);
     _activeFractionNotifier.dispose();
     _fadeController.dispose();
     super.dispose();
+  }
+
+  void _onFadeVisibilityChanged() {
+    final nextInteractive =
+        _isDragging || _fadeController.value > _kInteractiveOpacityThreshold;
+    if (nextInteractive != _isInteractive && mounted) {
+      setState(() => _isInteractive = nextInteractive);
+    }
   }
 
   void _ensureAggregatedCache(double railHeight) {
@@ -293,15 +352,22 @@ final class KnowledgeSemanticScrubberState
 
     _cachedSourceLandmarks = widget.landmarks;
     _cachedRailHeight = railHeight;
-    _cachedEligibleLandmarks = widget.landmarks
-        .where((l) => l.kind != SemanticScrubberLandmarkKind.toolOrBranch)
-        .toList(growable: false);
     _cachedAggregatedTicks = aggregateSemanticScrubberLandmarks(
       widget.landmarks,
       railHeight: railHeight,
       minBucketSpacingDp: widget.minBucketSpacingDp,
       maxUserTurnDividers: widget.maxUserTurnDividers,
     );
+  }
+
+  double _currentScrollReadingFraction() {
+    if (!widget.scrollController.hasClients) {
+      return _activeFractionNotifier.value;
+    }
+    final pos = widget.scrollController.position;
+    final maxExtent = pos.maxScrollExtent;
+    if (maxExtent <= 0.0) return 1.0;
+    return (1.0 - (pos.pixels / maxExtent)).clamp(0.0, 1.0).toDouble();
   }
 
   void _onScrollChanged() {
@@ -311,12 +377,7 @@ final class KnowledgeSemanticScrubberState
     final baseline = _lastObservedScrollOffset ?? 0.0;
     _lastObservedScrollOffset = offset;
     if ((offset - baseline).abs() < 1.5) return;
-    final maxExtent = pos.maxScrollExtent;
-    // ChatScreen ListView has reverse: true -> offset 0 is bottom (1.0),
-    // maxScrollExtent is top (0.0).
-    final readingFraction = maxExtent <= 0.0
-        ? 1.0
-        : (1.0 - (offset / maxExtent)).clamp(0.0, 1.0).toDouble();
+    final readingFraction = _currentScrollReadingFraction();
     if (!_isDragging) {
       _activeFractionNotifier.value = readingFraction;
       _reveal(scheduleAutoHide: true);
@@ -353,38 +414,46 @@ final class KnowledgeSemanticScrubberState
     });
   }
 
-  SemanticScrubberLandmark? _findNearestLandmark(
-    double fraction, {
-    required bool allowFallbackOutsideRadius,
+  /// Finds the nearest **visible aggregated tick** to [localY] within pixel
+  /// tolerances, giving priority to gold knowledge-card ticks.
+  ///
+  /// Never returns an un-aggregated/suppressed landmark or an out-of-range
+  /// fallback.
+  SemanticScrubberLandmark? _findNearestVisibleTick(
+    double localY,
+    SemanticScrubberTrackGeometry geometry, {
+    required double goldToleranceDp,
+    required double generalToleranceDp,
   }) {
-    final eligible = _cachedEligibleLandmarks;
-    if (eligible.isEmpty) return null;
+    final ticks = _cachedAggregatedTicks;
+    if (ticks.isEmpty) return null;
 
     SemanticScrubberLandmark? bestGold;
-    var bestGoldDist = double.infinity;
+    var bestGoldDistDp = double.infinity;
     SemanticScrubberLandmark? bestAny;
-    var bestAnyDist = double.infinity;
+    var bestAnyDistDp = double.infinity;
 
-    for (final item in eligible) {
-      final dist = (item.fraction - fraction).abs();
-      if (item.kind == SemanticScrubberLandmarkKind.knowledgeCard &&
-          dist < bestGoldDist) {
-        bestGoldDist = dist;
-        bestGold = item;
+    for (final tick in ticks) {
+      final tickY = geometry.fractionToDy(tick.fraction);
+      final distDp = (tickY - localY).abs();
+      if (tick.kind == SemanticScrubberLandmarkKind.knowledgeCard &&
+          distDp < bestGoldDistDp) {
+        bestGoldDistDp = distDp;
+        bestGold = tick;
       }
-      if (dist < bestAnyDist) {
-        bestAnyDist = dist;
-        bestAny = item;
+      if (distDp < bestAnyDistDp) {
+        bestAnyDistDp = distDp;
+        bestAny = tick;
       }
     }
 
-    if (bestGold != null && bestGoldDist <= _kGoldSnapRadius) {
+    if (bestGold != null && bestGoldDistDp <= goldToleranceDp) {
       return bestGold;
     }
-    if (bestAny != null && bestAnyDist <= _kLandmarkSnapRadius) {
+    if (bestAny != null && bestAnyDistDp <= generalToleranceDp) {
       return bestAny;
     }
-    return allowFallbackOutsideRadius ? bestAny : null;
+    return null;
   }
 
   void _scheduleOrDispatchThrottledScrub(double fraction) {
@@ -427,23 +496,26 @@ final class KnowledgeSemanticScrubberState
 
   void _commitScrubJump(
     double targetFraction, {
-    SemanticScrubberLandmark? selected,
+    required SemanticScrubberLandmark selected,
   }) {
     final initialMaxExtent = widget.scrollController.hasClients
         ? widget.scrollController.position.maxScrollExtent
         : null;
-    widget.onScrubToFraction(targetFraction);
-    widget.onCommitScrub?.call(targetFraction);
-    if (selected != null) {
-      widget.onSelectLandmark?.call(selected);
+    final handledByLandmarkJump = widget.onJumpToLandmark?.call(selected) ?? false;
+    if (!handledByLandmarkJump) {
+      widget.onScrubToFraction(targetFraction);
     }
-    final epoch = ++_convergenceEpoch;
-    _scheduleConvergencePass(
-      epoch: epoch,
-      pass: 1,
-      targetFraction: targetFraction,
-      previousMaxExtent: initialMaxExtent,
-    );
+    widget.onCommitScrub?.call(targetFraction);
+    widget.onSelectLandmark?.call(selected);
+    if (!handledByLandmarkJump) {
+      final epoch = ++_convergenceEpoch;
+      _scheduleConvergencePass(
+        epoch: epoch,
+        pass: 1,
+        targetFraction: targetFraction,
+        previousMaxExtent: initialMaxExtent,
+      );
+    }
   }
 
   void _scheduleConvergencePass({
@@ -479,51 +551,64 @@ final class KnowledgeSemanticScrubberState
   }
 
   void _handleTapAtLocalY(double localY, double railHeight) {
-    if (railHeight <= 1.0) return;
+    if (!_isInteractive || railHeight <= 1.0) return;
     _ensureAggregatedCache(railHeight);
-    final fraction = (localY / railHeight).clamp(0.0, 1.0).toDouble();
-    final nearest = _findNearestLandmark(
-      fraction,
-      allowFallbackOutsideRadius: false,
+    final geometry = SemanticScrubberTrackGeometry(railHeight: railHeight);
+    final tappedTick = _findNearestVisibleTick(
+      localY,
+      geometry,
+      goldToleranceDp: _kTickTapToleranceDp,
+      generalToleranceDp: _kTickTapToleranceDp,
     );
-    final targetFraction = nearest != null ? nearest.fraction : fraction;
-    _activeFractionNotifier.value = targetFraction;
     _reveal(scheduleAutoHide: true);
-    if (nearest != null) {
-      unawaited(HapticFeedback.selectionClick());
-    }
-    _commitScrubJump(targetFraction, selected: nearest);
+    if (tappedTick == null) return;
+    final targetFraction = tappedTick.fraction;
+    _activeFractionNotifier.value = targetFraction;
+    unawaited(HapticFeedback.selectionClick());
+    _commitScrubJump(targetFraction, selected: tappedTick);
   }
 
   void _handleDragStart(double localY, double railHeight) {
-    if (railHeight <= 1.0) return;
+    if (!_isInteractive || railHeight <= 1.0) return;
+    final geometry = SemanticScrubberTrackGeometry(railHeight: railHeight);
+    if (localY < geometry.trackTop - _kTrackDragSlopDp ||
+        localY > geometry.trackBottom + _kTrackDragSlopDp) {
+      return;
+    }
     _ensureAggregatedCache(railHeight);
     _convergenceEpoch++;
     _scrubThrottleTimer?.cancel();
     _scrubThrottleTimer = null;
     _pendingThrottledFraction = null;
 
-    final fraction = (localY / railHeight).clamp(0.0, 1.0).toDouble();
-    final nearest = _findNearestLandmark(
-      fraction,
-      allowFallbackOutsideRadius: true,
+    final fraction = geometry.dyToFraction(localY);
+    final nearest = _findNearestVisibleTick(
+      localY,
+      geometry,
+      goldToleranceDp: _kGoldSnapToleranceDp,
+      generalToleranceDp: _kTickSnapToleranceDp,
     );
-    _lastDispatchedFraction = fraction;
+    _lastDispatchedFraction =
+        nearest?.fraction ?? _currentScrollReadingFraction();
     _activeFractionNotifier.value = fraction;
     setState(() {
       _isDragging = true;
+      _isInteractive = true;
       _highlightedLandmark = nearest;
     });
     _reveal(scheduleAutoHide: false);
   }
 
   void _handleDragUpdate(double localY, double railHeight) {
-    if (railHeight <= 1.0) return;
+    if (!_isDragging || railHeight <= 1.0) return;
     _ensureAggregatedCache(railHeight);
-    final fraction = (localY / railHeight).clamp(0.0, 1.0).toDouble();
-    final nearest = _findNearestLandmark(
-      fraction,
-      allowFallbackOutsideRadius: true,
+    final geometry = SemanticScrubberTrackGeometry(railHeight: railHeight);
+    final fraction = geometry.dyToFraction(localY);
+    final nearest = _findNearestVisibleTick(
+      localY,
+      geometry,
+      goldToleranceDp: _kGoldSnapToleranceDp,
+      generalToleranceDp: _kTickSnapToleranceDp,
     );
     final changedLandmark =
         nearest != null &&
@@ -535,15 +620,14 @@ final class KnowledgeSemanticScrubberState
       unawaited(HapticFeedback.selectionClick());
     }
     _activeFractionNotifier.value = fraction;
-    if (!_isDragging || changedLandmark || nearest != _highlightedLandmark) {
+    if (changedLandmark || nearest != _highlightedLandmark) {
       setState(() {
-        _isDragging = true;
         _highlightedLandmark = nearest;
       });
     }
     _reveal(scheduleAutoHide: false);
-    if (!widget.scrubOnlyOnRelease) {
-      _scheduleOrDispatchThrottledScrub(fraction);
+    if (!widget.scrubOnlyOnRelease && nearest != null) {
+      _scheduleOrDispatchThrottledScrub(nearest.fraction);
     }
   }
 
@@ -551,22 +635,23 @@ final class KnowledgeSemanticScrubberState
     _scrubThrottleTimer?.cancel();
     _scrubThrottleTimer = null;
     _pendingThrottledFraction = null;
+    if (!_isDragging) return;
 
-    final finalFraction = _activeFractionNotifier.value;
-    final snapped = commitSelection
-        ? _findNearestLandmark(
-            finalFraction,
-            allowFallbackOutsideRadius: false,
-          )
-        : null;
-    if (_isDragging) {
-      setState(() => _isDragging = false);
-    }
-    if (commitSelection) {
-      final targetFraction = snapped != null ? snapped.fraction : finalFraction;
+    final selected = commitSelection ? _highlightedLandmark : null;
+    setState(() {
+      _isDragging = false;
+      _highlightedLandmark = null;
+      _isInteractive = _fadeController.value > _kInteractiveOpacityThreshold;
+    });
+    if (selected != null) {
+      final targetFraction = selected.fraction;
       _activeFractionNotifier.value = targetFraction;
       _lastDispatchedFraction = targetFraction;
-      _commitScrubJump(targetFraction, selected: snapped);
+      _commitScrubJump(targetFraction, selected: selected);
+    } else {
+      // Nothing was selected/snapped (or drag was cancelled): do not jump to
+      // an arbitrary un-snapped fraction; restore thumb to live scroll offset.
+      _activeFractionNotifier.value = _currentScrollReadingFraction();
     }
     _scheduleIdleHide();
   }
@@ -591,6 +676,7 @@ final class KnowledgeSemanticScrubberState
           return const SizedBox.shrink();
         }
         _ensureAggregatedCache(railHeight);
+        final geometry = SemanticScrubberTrackGeometry(railHeight: railHeight);
 
         return Row(
           mainAxisSize: MainAxisSize.min,
@@ -602,7 +688,8 @@ final class KnowledgeSemanticScrubberState
                 child: ValueListenableBuilder<double>(
                   valueListenable: _activeFractionNotifier,
                   builder: (context, fraction, child) {
-                    final calloutTop = (fraction * (railHeight - 36.0))
+                    final anchorY = geometry.fractionToDy(fraction);
+                    final calloutTop = (anchorY - 18.0)
                         .clamp(0.0, math.max(0.0, railHeight - 36.0))
                         .toDouble();
                     return Stack(
@@ -623,54 +710,65 @@ final class KnowledgeSemanticScrubberState
                   ),
                 ),
               ),
-            GestureDetector(
-              key: const ValueKey<String>(
-                'knowledge-semantic-scrubber-hit-zone',
-              ),
-              behavior: HitTestBehavior.opaque,
-              onTapUp: (details) =>
-                  _handleTapAtLocalY(details.localPosition.dy, railHeight),
-              onVerticalDragStart: (details) =>
-                  _handleDragStart(details.localPosition.dy, railHeight),
-              onVerticalDragUpdate: (details) =>
-                  _handleDragUpdate(details.localPosition.dy, railHeight),
-              onVerticalDragEnd: (_) => _handleDragEnd(commitSelection: true),
-              onVerticalDragCancel: () =>
-                  _handleDragEnd(commitSelection: false),
-              child: SizedBox(
-                width: 26.0,
-                height: railHeight,
-                child: AnimatedBuilder(
-                  animation: Listenable.merge(<Listenable>[
-                    _fadeController,
-                    _activeFractionNotifier,
-                  ]),
-                  builder: (context, _) {
-                    final opacity = _fadeController.value.clamp(0.0, 1.0);
-                    if (opacity <= 0.004 && !_isDragging) {
-                      return const SizedBox.shrink();
-                    }
-                    return Opacity(
-                      key: const ValueKey<String>(
-                        'knowledge-semantic-scrubber-rail',
-                      ),
-                      opacity: _isDragging ? 1.0 : opacity,
-                      child: CustomPaint(
-                        painter: _SemanticScrubberPainter(
-                          ticks: _cachedAggregatedTicks,
-                          activeFraction: _activeFractionNotifier.value,
-                          isDragging: _isDragging,
-                          highlightGoldThumb:
-                              _isDragging &&
-                              _highlightedLandmark?.kind ==
-                                  SemanticScrubberLandmarkKind.knowledgeCard,
-                          trackColor: palette.hairline,
-                          goldColor: goldColor,
-                          neutralColor: neutralColor,
-                        ),
-                      ),
-                    );
-                  },
+            IgnorePointer(
+              ignoring: !_isInteractive,
+              child: GestureDetector(
+                key: const ValueKey<String>(
+                  'knowledge-semantic-scrubber-hit-zone',
+                ),
+                behavior: HitTestBehavior.opaque,
+                onTapUp: (details) =>
+                    _handleTapAtLocalY(details.localPosition.dy, railHeight),
+                onVerticalDragStart: (details) =>
+                    _handleDragStart(details.localPosition.dy, railHeight),
+                onVerticalDragUpdate: (details) =>
+                    _handleDragUpdate(details.localPosition.dy, railHeight),
+                onVerticalDragEnd: (_) =>
+                    _handleDragEnd(commitSelection: true),
+                onVerticalDragCancel: () =>
+                    _handleDragEnd(commitSelection: false),
+                child: SizedBox(
+                  width: 26.0,
+                  height: railHeight,
+                  child: RepaintBoundary(
+                    key: const ValueKey<String>(
+                      'knowledge-semantic-scrubber-repaint-boundary',
+                    ),
+                    child: AnimatedBuilder(
+                      animation: Listenable.merge(<Listenable>[
+                        _fadeController,
+                        _activeFractionNotifier,
+                      ]),
+                      builder: (context, _) {
+                        final opacity = _fadeController.value.clamp(0.0, 1.0);
+                        if (opacity <= _kInteractiveOpacityThreshold &&
+                            !_isDragging) {
+                          return const SizedBox.shrink();
+                        }
+                        return Opacity(
+                          key: const ValueKey<String>(
+                            'knowledge-semantic-scrubber-rail',
+                          ),
+                          opacity: _isDragging ? 1.0 : opacity,
+                          child: CustomPaint(
+                            painter: _SemanticScrubberPainter(
+                              ticks: _cachedAggregatedTicks,
+                              activeFraction: _activeFractionNotifier.value,
+                              isDragging: _isDragging,
+                              highlightGoldThumb:
+                                  _isDragging &&
+                                  _highlightedLandmark?.kind ==
+                                      SemanticScrubberLandmarkKind
+                                          .knowledgeCard,
+                              trackColor: palette.hairline,
+                              goldColor: goldColor,
+                              neutralColor: neutralColor,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -801,16 +899,15 @@ final class _SemanticScrubberPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
     final railX = size.width - 7.0;
-    const padY = 8.0;
-    final usableH = (size.height - padY * 2.0).clamp(1.0, double.infinity);
+    final geometry = SemanticScrubberTrackGeometry(railHeight: size.height);
 
     final trackPaint = Paint()
       ..color = trackColor.withValues(alpha: isDragging ? 0.50 : 0.24)
       ..strokeWidth = 1.25
       ..strokeCap = StrokeCap.round;
     canvas.drawLine(
-      Offset(railX, padY),
-      Offset(railX, size.height - padY),
+      Offset(railX, geometry.trackTop),
+      Offset(railX, geometry.trackBottom),
       trackPaint,
     );
 
@@ -818,7 +915,7 @@ final class _SemanticScrubberPainter extends CustomPainter {
       if (tick.kind == SemanticScrubberLandmarkKind.toolOrBranch) {
         continue;
       }
-      final y = padY + tick.fraction.clamp(0.0, 1.0) * usableH;
+      final y = geometry.fractionToDy(tick.fraction);
       final isGold = tick.kind == SemanticScrubberLandmarkKind.knowledgeCard;
       final color = isGold
           ? goldColor
@@ -837,7 +934,7 @@ final class _SemanticScrubberPainter extends CustomPainter {
       canvas.drawRRect(rect, paint);
     }
 
-    final thumbY = padY + activeFraction.clamp(0.0, 1.0) * usableH;
+    final thumbY = geometry.fractionToDy(activeFraction);
     final thumbColor = highlightGoldThumb
         ? goldColor
         : (isDragging ? goldColor : neutralColor.withValues(alpha: 0.80));

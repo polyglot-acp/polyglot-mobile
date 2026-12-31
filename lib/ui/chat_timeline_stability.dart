@@ -12,11 +12,23 @@ import '../state/pda_session_mirror.dart' show isThoughtTranscriptEntryType;
 /// so expansion survives offscreen `ListView` recycling, streaming group
 /// growth, and `isStreaming: true -> false` settlement whenever the user has
 /// explicitly interacted with a thought or tool step.
+///
+/// Supports O(1) per-key listeners ([addEntryListener]/[listenableForEntry] and
+/// [addGroupListener]/[listenableForGroup]) so mounting/unmounting hundreds of
+/// timeline cards during fast jumps never incurs O(N^2) flat-list closure
+/// scans, while preserving global [ChangeNotifier] listeners for scroll anchor
+/// coordination.
 final class ChatTimelineExpansionController extends ChangeNotifier {
   final Set<String> _expandedGroupIds = <String>{};
   final Set<String> _collapsedGroupIds = <String>{};
   final Set<String> _expandedStepIds = <String>{};
   final Set<String> _userCollapsedThoughtIds = <String>{};
+  final Map<String, Set<VoidCallback>> _entryListeners =
+      <String, Set<VoidCallback>>{};
+  final Map<String, Set<VoidCallback>> _groupListeners =
+      <String, Set<VoidCallback>>{};
+  final Map<String, Set<String>> _stepToGroupAnchors = <String, Set<String>>{};
+  bool _hasUnmappedExpandedStep = false;
 
   /// Whether streaming thoughts auto-expand without an explicit user tap.
   ///
@@ -41,6 +53,93 @@ final class ChatTimelineExpansionController extends ChangeNotifier {
 
   @visibleForTesting
   Set<String> get expandedStepIds => Set<String>.unmodifiable(_expandedStepIds);
+
+  @visibleForTesting
+  int get entryListenerKeyCountForTesting => _entryListeners.length;
+
+  @visibleForTesting
+  int get groupListenerKeyCountForTesting => _groupListeners.length;
+
+  /// Registers an O(1) listener scoped to a single transcript [entryId].
+  void addEntryListener(String entryId, VoidCallback listener) {
+    final bucket = _entryListeners.putIfAbsent(entryId, () => <VoidCallback>{});
+    bucket.add(listener);
+  }
+
+  /// Removes an O(1) listener scoped to [entryId] and cleans up empty buckets.
+  void removeEntryListener(String entryId, VoidCallback listener) {
+    final bucket = _entryListeners[entryId];
+    if (bucket == null) return;
+    bucket.remove(listener);
+    if (bucket.isEmpty) {
+      _entryListeners.remove(entryId);
+    }
+  }
+
+  /// Registers an O(1) listener scoped to a single activity [groupAnchorId].
+  void addGroupListener(String groupAnchorId, VoidCallback listener) {
+    final bucket = _groupListeners.putIfAbsent(
+      groupAnchorId,
+      () => <VoidCallback>{},
+    );
+    bucket.add(listener);
+  }
+
+  /// Removes an O(1) listener scoped to [groupAnchorId] and cleans up empty
+  /// buckets.
+  void removeGroupListener(String groupAnchorId, VoidCallback listener) {
+    final bucket = _groupListeners[groupAnchorId];
+    if (bucket == null) return;
+    bucket.remove(listener);
+    if (bucket.isEmpty) {
+      _groupListeners.remove(groupAnchorId);
+    }
+  }
+
+  /// Returns a lightweight value-equal O(1) [Listenable] scoped to [entryId].
+  Listenable listenableForEntry(String entryId) => _KeyedExpansionListenable(
+    controller: this,
+    key: entryId,
+    isGroup: false,
+  );
+
+  /// Returns a lightweight value-equal O(1) [Listenable] scoped to
+  /// [groupAnchorId].
+  Listenable listenableForGroup(String groupAnchorId) =>
+      _KeyedExpansionListenable(
+        controller: this,
+        key: groupAnchorId,
+        isGroup: true,
+      );
+
+  static void _notifyListenerBucket(Set<VoidCallback>? listeners) {
+    if (listeners == null || listeners.isEmpty) return;
+    if (listeners.length == 1) {
+      listeners.first();
+      return;
+    }
+    for (final listener in List<VoidCallback>.of(listeners)) {
+      if (listeners.contains(listener)) {
+        listener();
+      }
+    }
+  }
+
+  void _notifyEntryKey(String entryId) =>
+      _notifyListenerBucket(_entryListeners[entryId]);
+
+  void _notifyGroupKey(String groupAnchorId) =>
+      _notifyListenerBucket(_groupListeners[groupAnchorId]);
+
+  void _recordStepGroupAssociation(String entryId, String? owningGroupAnchorId) {
+    if (owningGroupAnchorId != null) {
+      _stepToGroupAnchors
+          .putIfAbsent(entryId, () => <String>{})
+          .add(owningGroupAnchorId);
+    } else {
+      _hasUnmappedExpandedStep = true;
+    }
+  }
 
   /// Returns `true` when [groupAnchorId] is explicitly expanded or auto-inherits
   /// expansion because one of its member entries is expanded or user-pinned.
@@ -75,6 +174,7 @@ final class ChatTimelineExpansionController extends ChangeNotifier {
     }
     if (changed) {
       _lastChangeExpanded = expanded;
+      _notifyGroupKey(groupAnchorId);
       notifyListeners();
     }
   }
@@ -107,6 +207,7 @@ final class ChatTimelineExpansionController extends ChangeNotifier {
       if (expanded) {
         changed = _userCollapsedThoughtIds.remove(id) || changed;
         changed = _expandedStepIds.add(id) || changed;
+        _recordStepGroupAssociation(id, owningGroupAnchorId);
         if (owningGroupAnchorId != null) {
           changed = _collapsedGroupIds.remove(owningGroupAnchorId) || changed;
           _lastUserExpandedAnchorId = 'group:$owningGroupAnchorId';
@@ -123,6 +224,7 @@ final class ChatTimelineExpansionController extends ChangeNotifier {
     } else {
       if (expanded) {
         changed = _expandedStepIds.add(id) || changed;
+        _recordStepGroupAssociation(id, owningGroupAnchorId);
         if (owningGroupAnchorId != null) {
           changed = _collapsedGroupIds.remove(owningGroupAnchorId) || changed;
           _lastUserExpandedAnchorId = 'group:$owningGroupAnchorId';
@@ -138,6 +240,17 @@ final class ChatTimelineExpansionController extends ChangeNotifier {
     }
     if (changed) {
       _lastChangeExpanded = expanded;
+      _notifyEntryKey(id);
+      if (owningGroupAnchorId != null) {
+        _notifyGroupKey(owningGroupAnchorId);
+      } else {
+        final associatedGroups = _stepToGroupAnchors[id];
+        if (associatedGroups != null) {
+          for (final groupId in List<String>.of(associatedGroups)) {
+            _notifyGroupKey(groupId);
+          }
+        }
+      }
       notifyListeners();
     }
   }
@@ -147,6 +260,7 @@ final class ChatTimelineExpansionController extends ChangeNotifier {
   void pinThoughtOnEngagement(String entryId, {String? owningGroupAnchorId}) {
     if (_userCollapsedThoughtIds.contains(entryId)) return;
     var changed = _expandedStepIds.add(entryId);
+    _recordStepGroupAssociation(entryId, owningGroupAnchorId);
     if (owningGroupAnchorId != null) {
       changed = _collapsedGroupIds.remove(owningGroupAnchorId) || changed;
       _lastUserExpandedAnchorId = 'group:$owningGroupAnchorId';
@@ -155,6 +269,10 @@ final class ChatTimelineExpansionController extends ChangeNotifier {
     }
     if (changed) {
       _lastChangeExpanded = true;
+      _notifyEntryKey(entryId);
+      if (owningGroupAnchorId != null) {
+        _notifyGroupKey(owningGroupAnchorId);
+      }
       notifyListeners();
     }
   }
@@ -172,14 +290,107 @@ final class ChatTimelineExpansionController extends ChangeNotifier {
         _expandedStepIds.isNotEmpty ||
         _userCollapsedThoughtIds.isNotEmpty ||
         _lastUserExpandedAnchorId != null;
+
+    Set<String>? affectedEntryIds;
+    Set<String>? affectedGroupIds;
+    var notifyAllGroups = false;
+    if (hadAny && notify) {
+      if (_entryListeners.isNotEmpty) {
+        affectedEntryIds = <String>{
+          ..._expandedStepIds,
+          ..._userCollapsedThoughtIds,
+        };
+      }
+      if (_groupListeners.isNotEmpty) {
+        if (_hasUnmappedExpandedStep) {
+          notifyAllGroups = true;
+        } else {
+          affectedGroupIds = <String>{
+            ..._expandedGroupIds,
+            ..._collapsedGroupIds,
+            for (final stepId in _expandedStepIds)
+              ...?_stepToGroupAnchors[stepId],
+          };
+        }
+      }
+    }
+
     _expandedGroupIds.clear();
     _collapsedGroupIds.clear();
     _expandedStepIds.clear();
     _userCollapsedThoughtIds.clear();
+    _stepToGroupAnchors.clear();
+    _hasUnmappedExpandedStep = false;
     _lastUserExpandedAnchorId = null;
     _lastChangeExpanded = false;
-    if (hadAny && notify) notifyListeners();
+
+    if (hadAny && notify) {
+      if (affectedEntryIds != null) {
+        for (final entryId in affectedEntryIds) {
+          _notifyEntryKey(entryId);
+        }
+      }
+      if (notifyAllGroups) {
+        for (final groupId in List<String>.of(_groupListeners.keys)) {
+          _notifyGroupKey(groupId);
+        }
+      } else if (affectedGroupIds != null) {
+        for (final groupId in affectedGroupIds) {
+          _notifyGroupKey(groupId);
+        }
+      }
+      notifyListeners();
+    }
   }
+
+  @override
+  void dispose() {
+    _entryListeners.clear();
+    _groupListeners.clear();
+    _stepToGroupAnchors.clear();
+    super.dispose();
+  }
+}
+
+final class _KeyedExpansionListenable implements Listenable {
+  const _KeyedExpansionListenable({
+    required this.controller,
+    required this.key,
+    required this.isGroup,
+  });
+
+  final ChatTimelineExpansionController controller;
+  final String key;
+  final bool isGroup;
+
+  @override
+  void addListener(VoidCallback listener) {
+    if (isGroup) {
+      controller.addGroupListener(key, listener);
+    } else {
+      controller.addEntryListener(key, listener);
+    }
+  }
+
+  @override
+  void removeListener(VoidCallback listener) {
+    if (isGroup) {
+      controller.removeGroupListener(key, listener);
+    } else {
+      controller.removeEntryListener(key, listener);
+    }
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is _KeyedExpansionListenable &&
+          identical(other.controller, controller) &&
+          other.key == key &&
+          other.isGroup == isGroup);
+
+  @override
+  int get hashCode => Object.hash(identityHashCode(controller), key, isGroup);
 }
 
 /// Inherited scope exposing [ChatTimelineExpansionController] to timeline rows
@@ -202,6 +413,36 @@ final class ChatTimelineExpansionScope extends InheritedWidget {
   @override
   bool updateShouldNotify(covariant ChatTimelineExpansionScope oldWidget) =>
       !identical(oldWidget.controller, controller);
+}
+
+/// Snapshot of laid-out reverse-list sliver geometry used for viewport-verified
+/// target entry jumps on variable-height timelines.
+@immutable
+final class ReverseSliverWindowSnapshot {
+  const ReverseSliverWindowSnapshot({
+    required this.minIndex,
+    required this.maxIndex,
+    required this.minIndexBottomOffset,
+    required this.maxIndexTopOffset,
+    required this.scrollOffset,
+    required this.viewportExtent,
+    required this.maxScrollExtent,
+    this.targetBottomOffset,
+    this.targetTopOffset,
+  });
+
+  final int minIndex;
+  final int maxIndex;
+  final double minIndexBottomOffset;
+  final double maxIndexTopOffset;
+  final double scrollOffset;
+  final double viewportExtent;
+  final double maxScrollExtent;
+  final double? targetBottomOffset;
+  final double? targetTopOffset;
+
+  bool get hasTargetBounds =>
+      targetBottomOffset != null && targetTopOffset != null;
 }
 
 /// Anti-drift `reverse: true` [ScrollController] for streaming chat timelines.
@@ -270,6 +511,37 @@ final class AnchoredReverseScrollController extends ScrollController {
     }
   }
 
+  /// Whether any attached scroll position is currently driven by a live user
+  /// drag gesture.
+  ///
+  /// Deliberately excludes [BallisticScrollActivity] because overshooting an
+  /// estimated `maxScrollExtent` during programmatic jumps on bouncing physics
+  /// automatically creates a ballistic spring-back activity.
+  bool get isUserDragging {
+    for (final pos in positions) {
+      if (pos is _AnchoredReverseScrollPosition && pos.isUserDragging) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Inspects currently laid-out children of the attached reverse sliver list
+  /// without forcing a layout pass. Returns `null` when no sliver is laid out.
+  ReverseSliverWindowSnapshot? measureReverseSliverWindow({
+    int? targetReverseIndex,
+  }) {
+    for (final pos in positions) {
+      if (pos is _AnchoredReverseScrollPosition) {
+        final snapshot = pos.measureSliverWindow(
+          targetReverseIndex: targetReverseIndex,
+        );
+        if (snapshot != null) return snapshot;
+      }
+    }
+    return null;
+  }
+
   @override
   ScrollPosition createScrollPosition(
     ScrollPhysics physics,
@@ -310,10 +582,82 @@ final class _AnchoredReverseScrollPosition
   bool _needsRecapture = true;
   int _consecutiveCorrections = 0;
 
+  bool get isUserDragging => activity is DragScrollActivity;
+
   bool get _isActiveUserOrProgrammaticScroll =>
       activity is DragScrollActivity ||
       activity is BallisticScrollActivity ||
       activity is DrivenScrollActivity;
+
+  ReverseSliverWindowSnapshot? measureSliverWindow({int? targetReverseIndex}) {
+    if (!hasPixels || !hasContentDimensions) return null;
+    final sliver = _findSliverList(context.notificationContext?.findRenderObject());
+    if (sliver == null || sliver.debugNeedsLayout) return null;
+
+    int? minIndex;
+    int? maxIndex;
+    double? minIndexBottom;
+    double? maxIndexTop;
+    double? targetBottom;
+    double? targetTop;
+    final totalScrollExtent = sliver.geometry?.scrollExtent;
+
+    RenderBox? child = sliver.firstChild;
+    while (child != null) {
+      final next = sliver.childAfter(child);
+      final pd = child.parentData;
+      if (pd is SliverMultiBoxAdaptorParentData &&
+          pd.index != null &&
+          pd.layoutOffset != null) {
+        final idx = pd.index!;
+        final bottom = pd.layoutOffset!;
+        double? top;
+        if (next != null) {
+          final nextPd = next.parentData;
+          if (nextPd is SliverMultiBoxAdaptorParentData &&
+              nextPd.layoutOffset != null) {
+            top = nextPd.layoutOffset!;
+          }
+        } else if (totalScrollExtent != null &&
+            totalScrollExtent >= bottom &&
+            controller.isLastReverseIndex(idx)) {
+          top = totalScrollExtent;
+        }
+        final resolvedTop = top ?? (bottom + (child.hasSize ? child.size.height : 0.0));
+        if (minIndex == null || idx < minIndex) {
+          minIndex = idx;
+          minIndexBottom = bottom;
+        }
+        if (maxIndex == null || idx > maxIndex) {
+          maxIndex = idx;
+          maxIndexTop = resolvedTop;
+        }
+        if (targetReverseIndex != null && idx == targetReverseIndex) {
+          targetBottom = bottom;
+          targetTop = resolvedTop;
+        }
+      }
+      child = next;
+    }
+
+    if (minIndex == null ||
+        maxIndex == null ||
+        minIndexBottom == null ||
+        maxIndexTop == null) {
+      return null;
+    }
+    return ReverseSliverWindowSnapshot(
+      minIndex: minIndex,
+      maxIndex: maxIndex,
+      minIndexBottomOffset: minIndexBottom,
+      maxIndexTopOffset: maxIndexTop,
+      scrollOffset: pixels,
+      viewportExtent: sliver.constraints.remainingPaintExtent,
+      maxScrollExtent: maxScrollExtent,
+      targetBottomOffset: targetBottom,
+      targetTopOffset: targetTop,
+    );
+  }
 
   void clearAnchor({required bool recapture}) {
     _anchorStableId = null;
