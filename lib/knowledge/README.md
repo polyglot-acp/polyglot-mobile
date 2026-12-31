@@ -17,4 +17,4 @@ Widget-free knowledge layer owning tenant-scoped local persistence, Stage 2 card
 
 ## Upstream / Downstream Map
 - **Upstream callers:** `lib/state/` (`PdaController`, `PdaMcpServer`), `lib/ui/` (`chat_screen.dart`, `nodes_sessions_screen.dart`), `lib/ui/home/`, `lib/ui/knowledge/`, `lib/ui/workspace/`.
-- **Downstream callees:** `package:polyglot_core`, `lib/state/` (async write queue and secret/store helpers), `lib/state/hooks/`.
+- **Downstream callees:** `package:polyglot_core`, `lib/state/` (leaf `pda_mcp_tool_result.dart`, async write queue, and secret/store helpers), `lib/state/hooks/`.

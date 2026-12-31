@@ -10,14 +10,18 @@ Headless application state, session mirror, in-process `libacpd_ffi.so` engine a
 ## File Responsibility Index
 
 ### App Controller & Workspace State
-- `pda_controller.dart` — Top-level `ChangeNotifier` coordinating Relay Hub transport, `LocalAcpdService`, session mirrors, settings, voice, Phone Use, and knowledge sync.
-- `pda_controller_connection.dart` — `part` of `pda_controller.dart`: Local Mode entry/exit, Hub pairing/reconnection, and app lifecycle hooks.
-- `pda_controller_sessions.dart` — `part` of `pda_controller.dart`: session subscription, creation, provider switching, skills/files, and side-branch orchestration.
-- `pda_controller_session_actions.dart` — `part` of `pda_controller.dart`: local/remote session rename, pin toggle, delete, and config-option queries.
-- `pda_controller_prompts.dart` — `part` of `pda_controller.dart`: prompt/queue/steer dispatch, attachment uploads, approvals, compaction, and settings mutations.
-- `pda_controller_projects.dart` — `part` of `pda_controller.dart`: capability-checked project add, rename, and remove across local and remote nodes.
-- `pda_controller_voice.dart` — `part` of `pda_controller.dart`: voice settings, BYOK STT secret key lifecycle, audio playback, and multimodal voice dispatch.
-- `pda_controller_mcp_delegate.dart` — `part` of `pda_controller.dart`: `PdaMcpDelegate` adapter bridging controller state and mutations to `PdaMcpServer`.
+- `pda_controller.dart` — Top-level `ChangeNotifier` composition root wiring Relay Hub transport, `LocalAcpdService`, session mirrors, settings, voice, Phone Use, knowledge sync, and acyclic state collaborators with unified disposal ownership.
+- `pda_connection_coordinator.dart` — Relay Hub pairing/reconnection, Local Mode entry/exit, local runtime/provider proxy actions, node inventory visibility, knowledge tenant binding, and app background/resume lifecycle hooks.
+- `pda_envelope_router.dart` — Routes local engine and remote Hub envelopes, manages auto-resubscribe budgets, triggers room-pack refresh on delta, and projects mirror change events onto granular slices.
+- `pda_session_dispatcher.dart` — Dispatches prompts, `/compact`, inline `!`/`!!` shell commands, prompt-queue controls, approvals, config writes, attachments, history pagination, side-branch RPCs, and cancel recovery watchdogs.
+- `pda_session_lifecycle_service.dart` — Session subscription, forced resync, session creation, provider switching, rename/pin mutations, and coordinated local/remote session deletion.
+- `pda_project_service.dart` — Capability-checked project add, rename, and remove across local and remote nodes.
+- `pda_settings_controller.dart` — Persisted settings mutations, Room/Studio UI mode transitions (including MCP manual-respect window), room-pack loading, sleep-tier/Phone Use/compaction policies, and per-node preferred agent state.
+- `pda_voice_coordinator.dart` — Voice settings, BYOK STT API key lifecycle, audio playback controls, live STT session creation, and multimodal voice message dispatch.
+- `pda_keep_alive_workload_tracker.dart` — Tracks active local turns, terminal busy state, container installs, and provider auth flows to synchronize `PdaKeepAliveCoordinator` workloads.
+- `pda_session_config_overlay.dart` — Per-controller-instance optimistic session config option overlay with monotonic generation LWW reconciliation (replaces static `Expando` tables).
+- `pda_workspace_catalog_service.dart` — Slash commands, local/remote skill scanning, workspace file listing, and mentionable session discovery.
+- `pda_controller_mcp_delegate.dart` — Standalone `PdaMcpDelegate` adapter bridging narrow composition-root callbacks to `PdaMcpServer` without importing `pda_controller.dart`.
 - `pda_controller_slices.dart` — Granular `Listenable` slices (`nodes`, `settings`, per-session) isolating streaming deltas from backgrounded screens.
 - `singularity_workspace_controller.dart` — Durable collection, card-kind, and fusion-group state for the isomorphic `Black Hole <-> KB` spatial workspace deck.
 
@@ -43,7 +47,7 @@ Headless application state, session mirror, in-process `libacpd_ffi.so` engine a
 - `local_acpd_sessions.dart` — `part` of `local_acpd_service.dart`: local session lifecycle, prompt/queue control, approvals, config options, and branches.
 - `local_acpd_auth.dart` — `part` of `local_acpd_service.dart`: CLI OAuth authentication bridges (`agy`, PRoot `claude`) and sandbox `open_url` IPC watcher.
 - `local_acpd_models.dart` — `part` of `local_acpd_service.dart`: local node constants, runtime diagnostics, provider configs, and compaction policy resolver types.
-- `local_linux_container.dart` — Canonical Ubuntu 24.04 ARM64 PRoot rootfs installer, status probe, and launch-spec builder.
+- `local_linux_container.dart` — Canonical Ubuntu 24.04 ARM64 PRoot rootfs installer, status probe, launch-spec builder, and leaf `LocalProcessRunner` typedef.
 - `local_runtime_installer.dart` — Relocatable ARM64 Bionic runtime tarball downloader, native binary agent installer, and npm ACP agent catalog installer.
 - `local_runtime_installer_proot.dart` — `part` of `local_runtime_installer.dart`: PRoot `.tar.gz` agent installation and tar path-safety validation.
 - `local_session_store.dart` — Debounced event-driven atomic JSON persistence store for on-device local sessions.
@@ -61,6 +65,7 @@ Headless application state, session mirror, in-process `libacpd_ffi.so` engine a
 - `pda_mcp_reasoning_effort.dart` — `part` of `pda_mcp_server.dart`: session-scoped `polyglot_set_reasoning_effort` resolution and lower-bound enforcement.
 - `pda_mcp_phone_use.dart` — `part` of `pda_mcp_server.dart`: `/pu` JSON-RPC dispatch and tool schemas for on-device Phone Use.
 - `pda_mcp_tool_definitions.dart` — Declarative `tools/list` JSON schemas for `polyglot_app` MCP tools.
+- `pda_mcp_tool_result.dart` — Leaf HTTP status + JSON body result model shared by `PdaMcpServer` and `lib/knowledge/` MCP handlers.
 - `mcp_http_security.dart` — Loopback `Host`/`Origin` validation, bounded UTF-8 body reader (2 MiB cap), and constant-time comparison.
 
 ### Voice Capture, BYOK STT & Audio Storage
@@ -84,6 +89,7 @@ Headless application state, session mirror, in-process `libacpd_ffi.so` engine a
 - `pda_secret_store.dart` — `AndroidKeyStore` AES-256-GCM platform-channel cipher and in-memory test cipher for encrypted secrets.
 - `pda_keep_alive_coordinator.dart` — Android foreground-service / wake-lock sleep-tier coordinator with post-turn cooldown.
 - `pda_self_updater.dart` — Installed APK version inspection and GitHub Releases manifest self-update checker/installer.
+- `pda_app_version_info.dart` — Leaf installed-APK version value object shared by `PdaSelfUpdater` and `PdaDiagnosticsLog`.
 - `pda_attachments.dart` — Android media/file picker bridge, pending-attachment lifecycle models, and upload preparation.
 - `pda_remote_media_cache.dart` — Async disk cache with revalidation and LRU eviction for remote Relay Hub media assets.
 - `pda_image_magic_sniffer.dart` — Magic-byte image MIME validation and animated GIF detection for remote media payloads.
