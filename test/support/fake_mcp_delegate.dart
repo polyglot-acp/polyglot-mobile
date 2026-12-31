@@ -5,6 +5,7 @@ import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_mobile/state/local_acpd_service.dart';
 import 'package:polyglot_mobile/state/local_session_store.dart';
 import 'package:polyglot_mobile/state/pda_mcp_server.dart';
+import 'package:polyglot_mobile/state/pda_mcp_tool_result.dart';
 
 /// Shared boundary fake for [PdaMcpDelegate].
 final class FakeMcpDelegate implements PdaMcpDelegate {

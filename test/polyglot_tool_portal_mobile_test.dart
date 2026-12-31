@@ -7,6 +7,7 @@ import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_mobile/state/local_acpd_service.dart';
 import 'package:polyglot_mobile/state/pda_controller.dart';
 import 'package:polyglot_mobile/state/pda_mcp_server.dart';
+import 'package:polyglot_mobile/state/pda_mcp_tool_result.dart';
 import 'package:polyglot_mobile/state/pda_settings_store.dart';
 import 'package:polyglot_mobile/ui/chat_screen.dart';
 import 'package:polyglot_mobile/ui/widgets/polyglot_session_portal.dart';

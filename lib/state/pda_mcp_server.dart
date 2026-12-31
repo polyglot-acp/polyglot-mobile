@@ -15,6 +15,7 @@ import 'local_session_store.dart';
 import 'mcp_http_security.dart';
 import 'pda_diagnostics_log.dart';
 import 'pda_mcp_tool_definitions.dart';
+import 'pda_mcp_tool_result.dart';
 import 'phone_use_service.dart';
 import 'rich_inline_capabilities.dart';
 
@@ -22,39 +23,6 @@ part 'pda_mcp_app_dispatch.dart';
 part 'pda_mcp_phone_use.dart';
 part 'pda_mcp_reasoning_effort.dart';
 part 'pda_mcp_session_handlers.dart';
-
-/// Structured response returned by [PdaMcpDelegate] handlers and serialized
-/// into MCP JSON-RPC `tools/call` text payloads.
-@immutable
-final class PdaMcpToolResult {
-  const PdaMcpToolResult({required this.statusCode, required this.body});
-
-  const PdaMcpToolResult.ok(Map<String, Object?> payload)
-    : statusCode = HttpStatus.ok,
-      body = payload;
-
-  const PdaMcpToolResult.created(Map<String, Object?> payload)
-    : statusCode = HttpStatus.created,
-      body = payload;
-
-  factory PdaMcpToolResult.error(
-    int statusCode,
-    String message, {
-    String? code,
-  }) => PdaMcpToolResult(
-    statusCode: statusCode,
-    body: <String, Object?>{
-      'ok': false,
-      'error': message,
-      if (code != null && code.trim().isNotEmpty) 'code': code.trim(),
-    },
-  );
-
-  final int statusCode;
-  final Map<String, Object?> body;
-
-  bool get isSuccess => statusCode >= 200 && statusCode < 300;
-}
 
 /// Callback interface bridging [PdaMcpServer] to `PdaController`,
 /// `LocalAcpdService`, and `HubClientTransport` without circular dependencies.

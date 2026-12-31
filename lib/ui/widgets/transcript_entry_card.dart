@@ -6,8 +6,8 @@ import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../../state/pda_attachments.dart';
-import '../../state/pda_controller.dart';
 import '../../state/pda_session_mirror.dart';
+import '../../state/pda_voice_coordinator.dart';
 import '../../state/pda_voice_models.dart';
 import '../../state/quoted_prompt_parser.dart';
 import '../chat_timeline_stability.dart';

@@ -8,6 +8,7 @@ import 'package:polyglot_mobile/state/local_acpd_service.dart';
 import 'package:polyglot_mobile/state/local_session_store.dart';
 import 'package:polyglot_mobile/state/pda_controller.dart';
 import 'package:polyglot_mobile/state/pda_mcp_server.dart';
+import 'package:polyglot_mobile/state/pda_mcp_tool_result.dart';
 import 'package:polyglot_mobile/state/pda_settings_store.dart';
 import 'support/fake_mcp_delegate.dart';
 

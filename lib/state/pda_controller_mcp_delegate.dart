@@ -1,60 +1,151 @@
-part of 'pda_controller.dart';
+import 'dart:async';
+import 'dart:io';
 
-final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
-  const _PdaControllerMcpDelegate(this._controller);
+import 'package:flutter/foundation.dart';
+import 'package:polyglot_core/polyglot_core.dart';
 
-  final PdaController _controller;
+import 'local_acpd_service.dart';
+import 'local_session_record.dart';
+import 'pda_mcp_server.dart';
+import 'pda_mcp_tool_result.dart';
+import 'pda_session_mirror.dart';
+
+/// Standalone [PdaMcpDelegate] adapter bridging [PdaMcpServer] tool calls to
+/// narrow callbacks owned by the `PdaController` composition root.
+final class PdaControllerMcpDelegate implements PdaMcpDelegate {
+  const PdaControllerMcpDelegate({
+    required this._localAcpd,
+    required this._requireLocalAcpd,
+    required this._getMirrors,
+    required this._getTransport,
+    required this._isDisposed,
+    required this._getAppVersion,
+    required this._getLocalNodeIdentity,
+    required this._getLocalDeviceName,
+    required this._getUiMode,
+    required this._getAllNodes,
+    required this._sessionConfigOptionsFor,
+    required this._runtimeStateFor,
+    required this._resolveRunStatus,
+    required this._sessionListenableFor,
+    required this._subscribeSession,
+    required this._setSessionConfig,
+    required this._addLocalProject,
+    required this._createRemoteSession,
+    required this._deleteLocalSession,
+    required this._setUiModeFromMcp,
+    required this._sendMessage,
+  });
+
+  final LocalAcpdService? _localAcpd;
+  final LocalAcpdService Function() _requireLocalAcpd;
+  final PdaSessionMirrorStore Function() _getMirrors;
+  final HubClientTransport Function() _getTransport;
+  final bool Function() _isDisposed;
+  final String Function() _getAppVersion;
+  final LocalNodeIdentity Function() _getLocalNodeIdentity;
+  final String Function() _getLocalDeviceName;
+  final String Function() _getUiMode;
+  final List<HubNodeInfo> Function() _getAllNodes;
+  final List<HubRemoteConfigOption> Function(String nodeId, String sessionId)
+  _sessionConfigOptionsFor;
+  final PdaSessionRuntimeState Function(String nodeId, String sessionId)
+  _runtimeStateFor;
+  final PdaResolvedRunStatus Function(String nodeId, String sessionId)
+  _resolveRunStatus;
+  final Listenable Function(String nodeId, String sessionId)
+  _sessionListenableFor;
+  final void Function(
+    String nodeId,
+    String sessionId, {
+    required HubSubscribeTrigger trigger,
+  })
+  _subscribeSession;
+  final Future<void> Function({
+    required String nodeId,
+    required String sessionId,
+    required String configId,
+    required String value,
+  })
+  _setSessionConfig;
+  final Future<void> Function({required String rootPath, String? name})
+  _addLocalProject;
+  final Future<HubRemoteSession> Function({
+    required String nodeId,
+    String? agentId,
+    String? projectId,
+    String? workspacePath,
+    String? title,
+    String? initialPrompt,
+    String? reasoningEffort,
+    bool bypassPermissions,
+    String? parentSessionId,
+    String? parentNodeId,
+    bool notifyParentOnComplete,
+  })
+  _createRemoteSession;
+  final Future<void> Function(String sessionId) _deleteLocalSession;
+  final Future<Map<String, Object?>> Function({
+    required String mode,
+    bool force,
+  })
+  _setUiModeFromMcp;
+  final Future<void> Function({
+    required String nodeId,
+    required String sessionId,
+    required String rawInput,
+    String? sourceNodeId,
+    String? sourceSessionId,
+    bool? notifyParentOnComplete,
+  })
+  _sendMessage;
 
   @override
-  String get appVersion {
-    final v = _controller.selfUpdater.localVersion.versionName.trim();
-    return v.isNotEmpty ? v : '0.1.0';
-  }
+  String get appVersion => _getAppVersion();
 
   @override
-  bool get isHubConnected => _controller.isConnected;
+  bool get isHubConnected => _getTransport().isConnected;
 
   @override
-  LocalNodeIdentity get localNodeIdentity => _controller.localNodeIdentity;
+  LocalNodeIdentity get localNodeIdentity => _getLocalNodeIdentity();
 
   @override
-  String get localDeviceName => _controller.settings.deviceName;
+  String get localDeviceName => _getLocalDeviceName();
 
   @override
-  String get localWorkspacesDir => _controller._localAcpd?.workspacesDir ?? '';
+  String get localWorkspacesDir => _localAcpd?.workspacesDir ?? '';
 
   @override
-  String get uiMode => _controller.uiMode;
+  String get uiMode => _getUiMode();
 
   @override
-  List<HubNodeInfo> get allNodes => _controller.nodes;
+  List<HubNodeInfo> get allNodes => _getAllNodes();
 
   @override
-  HubNodeInfo? get localNode => _controller.localNode;
+  HubNodeInfo? get localNode => _localAcpd?.localNode;
 
   @override
   Map<String, LocalSessionRecord> get localSessionRecords =>
-      _controller._localAcpd?.sessionStore.records ??
-      const <String, LocalSessionRecord>{};
+      _localAcpd?.sessionStore.records ?? const <String, LocalSessionRecord>{};
 
   @override
   RemoteSessionMirror? mirrorFor(String nodeId, String sessionId) =>
-      _controller.mirrorFor(nodeId, sessionId);
+      _getMirrors().mirrorFor(nodeId, sessionId);
 
   @override
   List<HubRemoteConfigOption> sessionConfigOptionsFor(
     String nodeId,
     String sessionId,
-  ) => _controller.sessionConfigOptionsFor(nodeId, sessionId);
+  ) => _sessionConfigOptionsFor(nodeId, sessionId);
 
   @override
   List<Map<String, Object?>> planFor(String nodeId, String sessionId) =>
-      _controller.runtimeStateFor(nodeId, sessionId).plan;
+      _runtimeStateFor(nodeId, sessionId).plan;
 
   @override
   void updateLocalPlan(String sessionId, List<Map<String, Object?>> steps) {
-    _controller._mirrors.updatePlan(kLocalPhoneNodeId, sessionId, steps);
-    _controller._localAcpd?.sessionStore.recordPlanUpdate(sessionId, steps);
+    _getMirrors().updatePlan(kLocalPhoneNodeId, sessionId, steps);
+    _localAcpd?.sessionStore.recordPlanUpdate(sessionId, steps);
   }
 
   @override
@@ -63,7 +154,7 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
     required String sessionId,
     required String configId,
     required String value,
-  }) => _controller.setSessionConfig(
+  }) => _setSessionConfig(
     nodeId: nodeId,
     sessionId: sessionId,
     configId: configId,
@@ -72,7 +163,7 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
 
   @override
   Future<void> addLocalProject({required String rootPath, String? name}) =>
-      _controller.addLocalProject(rootPath: rootPath, name: name);
+      _addLocalProject(rootPath: rootPath, name: name);
 
   @override
   Future<HubRemoteSession> createSession({
@@ -87,7 +178,7 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
     String? parentSessionId,
     String? parentNodeId,
     bool notifyParentOnComplete = false,
-  }) => _controller.createRemoteSession(
+  }) => _createRemoteSession(
     nodeId: nodeId,
     agentId: agentId,
     projectId: projectId,
@@ -102,22 +193,15 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
   );
 
   @override
-  Future<void> deleteLocalSession(String sessionId) async {
-    await _controller._requireLocalAcpd().deleteSession(sessionId);
-    _controller._mirrors.removeMirror(kLocalPhoneNodeId, sessionId);
-    _controller._clearAckedConfigOverridesForSession(
-      kLocalPhoneNodeId,
-      sessionId,
-    );
-    _controller._syncKeepAliveWorkload();
-  }
+  Future<void> deleteLocalSession(String sessionId) =>
+      _deleteLocalSession(sessionId);
 
   @override
   Future<void> updateLocalSessionMetadata({
     required String sessionId,
     String? title,
     bool? pinned,
-  }) => _controller._requireLocalAcpd().updateSessionMetadata(
+  }) => _requireLocalAcpd().updateSessionMetadata(
     sessionId: sessionId,
     title: title,
     pinned: pinned,
@@ -127,10 +211,7 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
   Future<Map<String, Object?>> setUiModeFromMcp({
     required String mode,
     bool force = false,
-  }) => _controller.setUiModeFromMcp(
-    mode: mode,
-    force: force,
-  );
+  }) => _setUiModeFromMcp(mode: mode, force: force);
 
   @override
   Future<void> sendLocalPrompt({
@@ -139,7 +220,7 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
     String? sourceNodeId,
     String? sourceSessionId,
     bool? notifyParentOnComplete,
-  }) => _controller.sendMessage(
+  }) => _sendMessage(
     nodeId: kLocalPhoneNodeId,
     sessionId: sessionId,
     rawInput: prompt,
@@ -153,19 +234,15 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
     required String nodeId,
     required String sessionId,
     required String prompt,
-  }) => _controller.sendMessage(
-    nodeId: nodeId,
-    sessionId: sessionId,
-    rawInput: prompt,
-  );
+  }) => _sendMessage(nodeId: nodeId, sessionId: sessionId, rawInput: prompt);
 
   @override
   Future<String?> waitForLocalTurnCompletion({
     required String sessionId,
     required Duration timeout,
   }) async {
-    if (_controller._disposed) return null;
-    _controller.subscribeSession(
+    if (_isDisposed()) return null;
+    _subscribeSession(
       kLocalPhoneNodeId,
       sessionId,
       trigger: HubSubscribeTrigger.auto,
@@ -174,10 +251,7 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
     var sawActive = false;
 
     String? extractLastReply() {
-      final mirror = _controller._mirrors.mirrorFor(
-        kLocalPhoneNodeId,
-        sessionId,
-      );
+      final mirror = _getMirrors().mirrorFor(kLocalPhoneNodeId, sessionId);
       if (mirror != null) {
         for (var i = mirror.entries.length - 1; i >= 0; i--) {
           final e = mirror.entries[i];
@@ -189,7 +263,7 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
           }
         }
       }
-      final rec = _controller._localAcpd?.sessionStore.records[sessionId];
+      final rec = _localAcpd?.sessionStore.records[sessionId];
       if (rec != null) {
         for (var i = rec.entries.length - 1; i >= 0; i--) {
           final e = rec.entries[i];
@@ -209,11 +283,8 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
 
     late final VoidCallback listener;
     listener = () {
-      if (completer.isCompleted || _controller._disposed) return;
-      final resolved = _controller.resolveRunStatus(
-        kLocalPhoneNodeId,
-        sessionId,
-      );
+      if (completer.isCompleted || _isDisposed()) return;
+      final resolved = _resolveRunStatus(kLocalPhoneNodeId, sessionId);
       if (resolved.isActive) {
         sawActive = true;
         return;
@@ -225,10 +296,7 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
       }
     };
 
-    final slice = _controller.sessionListenableFor(
-      kLocalPhoneNodeId,
-      sessionId,
-    );
+    final slice = _sessionListenableFor(kLocalPhoneNodeId, sessionId);
     slice.addListener(listener);
     try {
       return await completer.future.timeout(timeout, onTimeout: () => null);
@@ -245,13 +313,14 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
     String? callerSessionId,
     List<String> delegationChain = const <String>[],
   }) async {
-    if (!_controller._transport.isConnected) {
+    final transport = _getTransport();
+    if (!transport.isConnected) {
       return PdaMcpToolResult.error(
         HttpStatus.serviceUnavailable,
         'Not connected to Relay Hub.',
       );
     }
-    final effectiveCallerNodeId = _controller.localNodeIdentity.effectiveNodeId;
+    final effectiveCallerNodeId = _getLocalNodeIdentity().effectiveNodeId;
     final nextChain = <String>[
       ...delegationChain,
       if (!delegationChain.contains(effectiveCallerNodeId))
@@ -280,7 +349,7 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
       },
     );
     try {
-      final ack = await _controller._transport.sendCorrelatedRpc(
+      final ack = await transport.sendCorrelatedRpc(
         env,
         timeout: timeout,
         timeoutMessage:
@@ -317,9 +386,10 @@ final class _PdaControllerMcpDelegate implements PdaMcpDelegate {
     required String sessionId,
     int limit = 80,
   }) async {
-    if (!_controller._transport.isConnected) return null;
+    final transport = _getTransport();
+    if (!transport.isConnected) return null;
     try {
-      return await _controller._transport.fetchRemoteSessionEntriesPage(
+      return await transport.fetchRemoteSessionEntriesPage(
         nodeId: nodeId,
         sessionId: sessionId,
         maxEntries: limit,

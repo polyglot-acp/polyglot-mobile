@@ -9,57 +9,48 @@ import 'package:polyglot_core/polyglot_core.dart';
 import '../knowledge/hub_knowledge_sync_port.dart';
 import '../knowledge/mobile_context_radar_hook.dart';
 import '../knowledge/mobile_knowledge_service.dart';
-import '../knowledge/mobile_knowledge_store.dart';
-import 'auto_resubscribe_budget.dart';
 import 'local_acpd_service.dart';
 import 'local_linux_container.dart';
 import 'local_runtime_installer.dart';
-import 'local_session_record.dart';
 import 'pda_attachments.dart';
 import 'pda_branches.dart';
+import 'pda_connection_coordinator.dart';
+import 'pda_controller_mcp_delegate.dart';
 import 'pda_controller_slices.dart';
 import 'pda_diagnostics_log.dart';
+import 'pda_envelope_router.dart';
 import 'pda_keep_alive_coordinator.dart';
+import 'pda_keep_alive_workload_tracker.dart';
 import 'pda_mcp_server.dart';
+import 'pda_project_service.dart';
 import 'pda_relay_host_bridge.dart';
 import 'pda_remote_detail_manager.dart';
 import 'pda_remote_media_cache.dart';
 import 'pda_room_pack_loader.dart';
 import 'pda_self_updater.dart';
+import 'pda_session_config_overlay.dart';
+import 'pda_session_dispatcher.dart';
+import 'pda_session_lifecycle_service.dart';
 import 'pda_session_mirror.dart';
+import 'pda_settings_controller.dart';
 import 'pda_settings_store.dart';
 import 'pda_voice_audio_bridge.dart';
-import 'pda_voice_context_extractor.dart';
+import 'pda_voice_coordinator.dart';
 import 'pda_voice_models.dart';
 import 'pda_voice_secret_store.dart';
 import 'pda_voice_store.dart';
 import 'pda_voice_stt.dart';
+import 'pda_workspace_catalog_service.dart';
 import 'phone_use_service.dart';
 import 'singularity_workspace_controller.dart';
 
-part 'pda_controller_mcp_delegate.dart';
-part 'pda_controller_projects.dart';
-part 'pda_controller_session_actions.dart';
-part 'pda_controller_connection.dart';
-part 'pda_controller_prompts.dart';
-part 'pda_controller_sessions.dart';
-part 'pda_controller_voice.dart';
-
-/// Discovered local `(agentId, modelId)` choice presented in Auto-Compact
-/// settings (`ADR 0009 v2`).
-typedef LocalCompactionModelOption = ({
-  String agentId,
-  String agentName,
-  String modelId,
-  String modelLabel,
-});
-
-/// Top-level application state coordinator for Polyglot PDA Stage 1 (ADR 0011).
+/// Top-level application state composition root for Polyglot PDA Stage 1
+/// (ADR 0011).
 ///
-/// Connects [HubClientTransport] (pure-Dart WebSocket + REST Relay client),
-/// [LocalAcpdService] (in-process Rust `acpd-ffi` on-device engine),
-/// [PdaSessionMirrorStore] (sequenced session mirrors & approvals), and
-/// [PdaSettingsStore] (persisted pairing credentials & Aerospace theme prefs).
+/// Wires [HubClientTransport], [LocalAcpdService], [PdaSessionMirrorStore],
+/// [PdaSettingsController], and focused state collaborators without circular
+/// dependencies, while preserving slice-level listener isolation and unified
+/// disposal ownership.
 final class PdaController extends ChangeNotifier {
   PdaController({
     PdaSettingsStore? settingsStore,
@@ -90,14 +81,16 @@ final class PdaController extends ChangeNotifier {
     bool enableLocalAcpd = true,
     Duration streamingCoalesceWindow = kDefaultStreamingCoalesceWindow,
     this.cancelRecoveryTimeout = const Duration(seconds: 4),
-  }) : _settingsStore = settingsStore ?? FilePdaSettingsStore(),
-       _diagnosticsLog = diagnosticsLog ?? PdaDiagnosticsLog.instance,
+  }) : _diagnosticsLog = diagnosticsLog ?? PdaDiagnosticsLog.instance,
        _attachmentPicker = attachmentPicker ?? AndroidPdaAttachmentPicker(),
-       _voiceSecretStore = voiceSecretStore ?? KeystorePdaVoiceSecretStore(),
-       _voiceAudioBridge = voiceAudioBridge ?? AndroidPdaVoiceAudioBridge(),
        _knowledgeSupportDirProvider =
-           knowledgeSupportDirProvider ?? getApplicationSupportDirectory,
-       _clock = clock ?? DateTime.now {
+           knowledgeSupportDirProvider ?? getApplicationSupportDirectory {
+    final resolvedSettingsStore = settingsStore ?? FilePdaSettingsStore();
+    final resolvedVoiceSecretStore =
+        voiceSecretStore ?? KeystorePdaVoiceSecretStore();
+    final resolvedVoiceAudioBridge =
+        voiceAudioBridge ?? AndroidPdaVoiceAudioBridge();
+    final resolvedClock = clock ?? DateTime.now;
     if (voiceStore != null) {
       _voiceStore = voiceStore;
       _ownsVoiceStore = false;
@@ -106,16 +99,6 @@ final class PdaController extends ChangeNotifier {
       _ownsVoiceStore = true;
     }
     _voiceStore.addListener(_notifySettingsChanged);
-    _voicePlaybackSub = _voiceAudioBridge.playbackStates.listen((state) {
-      if (_disposed) return;
-      if (state.status == 'completed' ||
-          state.status == 'stopped' ||
-          state.status == 'error') {
-        _voicePlaybackNotifier.value = PdaVoicePlaybackState.idle;
-      } else {
-        _voicePlaybackNotifier.value = state;
-      }
-    });
     if (phoneUseService != null) {
       _phoneUse = phoneUseService;
       _ownsPhoneUse = false;
@@ -142,11 +125,104 @@ final class PdaController extends ChangeNotifier {
       _ownsSelfUpdater = true;
     }
     _selfUpdater.addListener(_notifySettingsChanged);
-    if (enableLocalAcpd || localAcpdService != null) {
-      _localAcpd = localAcpdService ?? LocalAcpdService();
-      _localChangeSub = _localAcpd!.changeStream.listen((_) {
+    _localAcpd = (enableLocalAcpd || localAcpdService != null)
+        ? (localAcpdService ?? LocalAcpdService())
+        : null;
+    final resolvedRoomPackLoader =
+        roomPackLoader ??
+        PdaRoomPackLoader(
+          runtimeHomeDirProvider: () {
+            final rt = _localAcpd?.runtimeDir.trim() ?? '';
+            return rt.isEmpty ? null : p.join(rt, 'home');
+          },
+        );
+    _settingsController = PdaSettingsController(
+      settingsStore: resolvedSettingsStore,
+      roomPackLoader: resolvedRoomPackLoader,
+      clock: resolvedClock,
+      isDisposed: () => _disposed,
+      notifySettingsChanged: _notifySettingsChanged,
+      onSleepTierChanged: (tier) {
+        _keepAlive.setTier(tier);
         _syncKeepAliveWorkload();
-        if (_settings.shareAsRelayNode &&
+      },
+      onPhoneUseWillApply: _phoneUse.setEnabled,
+      onPhoneUseSaved: (enabled) {
+        if (enabled) {
+          unawaited(_phoneUse.refreshStatus());
+        }
+        if (_settingsController.settings.shareAsRelayNode &&
+            _transport.isConnected &&
+            _transport.isRegisteredAsNode) {
+          unawaited(_relayHostBridge.registerWithHub());
+        }
+      },
+      onCompactionPolicyChanged: (agentId, modelId) {
+        _localAcpd?.syncCompactionPolicies(agentId: agentId, modelId: modelId);
+      },
+      onShareAsRelayNodeDisabled: () {
+        _relayHostBridge.resetConnectionState(clearRoleError: true);
+      },
+      onShareAsRelayNodeSaved: (enabled) async {
+        if (enabled) {
+          if (_transport.isConnected) {
+            await _relayHostBridge.registerWithHub();
+          } else {
+            await connect(preserveMirrors: true);
+          }
+        } else if (_transport.isConnected && _transport.isRegisteredAsNode) {
+          await _transport.disconnect(clearError: true);
+          await connect(preserveMirrors: true);
+        }
+      },
+      isLocalNode: isLocalNode,
+      agentsForNode: agentsForNode,
+      cachedConfigOptionsForAgent: cachedConfigOptionsForAgent,
+      mirrors: () => _mirrors.mirrors.values,
+    );
+    _voiceCoordinator = PdaVoiceCoordinator(
+      voiceStore: _voiceStore,
+      voiceSecretStore: resolvedVoiceSecretStore,
+      voiceAudioBridge: resolvedVoiceAudioBridge,
+      voiceSttConnectorOverride: voiceSttConnectorOverride,
+      isDisposed: () => _disposed,
+      getSettings: () => _settingsController.settings,
+      setSettings: _settingsController.replaceSettings,
+      saveSettings: (next) => _settingsController.saveSettings(next),
+      notifySettingsChanged: _notifySettingsChanged,
+      isLocalNode: isLocalNode,
+      mirrorFor: (nodeId, sessionId) => _mirrors.mirrorFor(nodeId, sessionId),
+      uploadAttachmentToRemoteNode: ({
+        required nodeId,
+        required sessionId,
+        required localPath,
+        required filename,
+        mimeType,
+      }) => uploadAttachmentToRemoteNode(
+        nodeId: nodeId,
+        sessionId: sessionId,
+        localPath: localPath,
+        filename: filename,
+        mimeType: mimeType,
+      ),
+      sendMessage: ({
+        required nodeId,
+        required sessionId,
+        required rawInput,
+        attachments = const <Map<String, Object?>>[],
+        dispatchMode = 'normal',
+      }) => sendMessage(
+        nodeId: nodeId,
+        sessionId: sessionId,
+        rawInput: rawInput,
+        attachments: attachments,
+        dispatchMode: dispatchMode,
+      ),
+    );
+    if (_localAcpd != null) {
+      _localChangeSub = _localAcpd.changeStream.listen((_) {
+        _syncKeepAliveWorkload();
+        if (_settingsController.settings.shareAsRelayNode &&
             _transport.isConnected &&
             !_transport.isRegisteredAsNode &&
             !_relayHostBridge.roleUpgradeRequired &&
@@ -157,9 +233,12 @@ final class PdaController extends ChangeNotifier {
         }
         _notifyNodesChanged();
       });
-      _localEnvelopeSub = _localAcpd!.envelopeStream.listen(
-        _handleLocalEngineEnvelope,
+      _localEnvelopeSub = _localAcpd.envelopeStream.listen(
+        (env) => _envelopeRouter.handleLocalEngineEnvelope(env),
       );
+    } else {
+      _localChangeSub = null;
+      _localEnvelopeSub = null;
     }
     _knowledgeSyncPort = HubKnowledgeSyncPort(
       isConnected: () => _transport.isConnected,
@@ -174,32 +253,97 @@ final class PdaController extends ChangeNotifier {
         isHubConnectedProvider: () => _transport.isConnected,
         nodesProvider: () => nodes,
         localNodeIdProvider: () => kLocalPhoneNodeId,
-        localHubDeviceIdProvider: () => _settings.deviceId,
+        localHubDeviceIdProvider: () => _settingsController.settings.deviceId,
       );
       _ownsKnowledgeService = true;
     }
     _knowledgeService.addListener(_notifySettingsChanged);
     _mcpServer = PdaMcpServer(
-      delegate: _PdaControllerMcpDelegate(this),
+      delegate: PdaControllerMcpDelegate(
+        localAcpd: _localAcpd,
+        requireLocalAcpd: () => _connectionCoordinator.requireLocalAcpd(),
+        getMirrors: () => _mirrors,
+        getTransport: () => _transport,
+        isDisposed: () => _disposed,
+        getAppVersion: () {
+          final v = _selfUpdater.localVersion.versionName.trim();
+          return v.isNotEmpty ? v : '0.1.0';
+        },
+        getLocalNodeIdentity: () => localNodeIdentity,
+        getLocalDeviceName: () => _settingsController.settings.deviceName,
+        getUiMode: () => uiMode,
+        getAllNodes: () => nodes,
+        sessionConfigOptionsFor: sessionConfigOptionsFor,
+        runtimeStateFor: runtimeStateFor,
+        resolveRunStatus: resolveRunStatus,
+        sessionListenableFor: sessionListenableFor,
+        subscribeSession: (nodeId, sessionId, {required trigger}) =>
+            subscribeSession(nodeId, sessionId, trigger: trigger),
+        setSessionConfig: setSessionConfig,
+        addLocalProject: addLocalProject,
+        createRemoteSession: ({
+          required nodeId,
+          agentId,
+          projectId,
+          workspacePath,
+          title,
+          initialPrompt,
+          reasoningEffort,
+          bypassPermissions = false,
+          parentSessionId,
+          parentNodeId,
+          notifyParentOnComplete = false,
+        }) => createRemoteSession(
+          nodeId: nodeId,
+          agentId: agentId,
+          projectId: projectId,
+          workspacePath: workspacePath,
+          title: title,
+          initialPrompt: initialPrompt,
+          reasoningEffort: reasoningEffort,
+          bypassPermissions: bypassPermissions,
+          parentSessionId: parentSessionId,
+          parentNodeId: parentNodeId,
+          notifyParentOnComplete: notifyParentOnComplete,
+        ),
+        deleteLocalSession: (sessionId) =>
+            _sessionLifecycle.deleteLocalSessionForMcp(sessionId),
+        setUiModeFromMcp: setUiModeFromMcp,
+        sendMessage: ({
+          required nodeId,
+          required sessionId,
+          required rawInput,
+          sourceNodeId,
+          sourceSessionId,
+          notifyParentOnComplete,
+        }) => sendMessage(
+          nodeId: nodeId,
+          sessionId: sessionId,
+          rawInput: rawInput,
+          sourceNodeId: sourceNodeId,
+          sourceSessionId: sourceSessionId,
+          notifyParentOnComplete: notifyParentOnComplete,
+        ),
+      ),
       phoneUseService: _phoneUse,
       knowledgeService: _knowledgeService,
     );
     if (_localAcpd != null) {
-      _localAcpd!.hookPipeline.addRunner(
+      _localAcpd.hookPipeline.addRunner(
         MobileContextRadarHook(
           knowledgeService: _knowledgeService,
           hasExistingTranscriptProvider: (sessionId) {
-            final rec = _localAcpd?.sessionStore.records[sessionId];
+            final rec = _localAcpd.sessionStore.records[sessionId];
             return rec != null && rec.entries.isNotEmpty;
           },
         ),
       );
-      _localAcpd!.setMcpServersProvider((sessionId) async {
+      _localAcpd.setMcpServersProvider((sessionId) async {
         if (_disposed) return const <Map<String, Object?>>[];
         await _mcpServer.ensureStarted();
         return _mcpServer.mcpServersForSession(sessionId);
       });
-      _localAcpd!.setMountedMcpServerNamesProvider(
+      _localAcpd.setMountedMcpServerNamesProvider(
         () => _mcpServer.mountedServerNames,
       );
     }
@@ -211,15 +355,6 @@ final class PdaController extends ChangeNotifier {
       _ownsLocalRuntimeInstaller = true;
     }
     _localRuntimeInstaller.addListener(_notifyRuntimeAndSettingsChanged);
-    _roomPackLoader =
-        roomPackLoader ??
-        PdaRoomPackLoader(
-          runtimeHomeDirProvider: () {
-            final rt = _localAcpd?.runtimeDir.trim() ?? '';
-            return rt.isEmpty ? null : p.join(rt, 'home');
-          },
-        );
-    _lastNotifiedRoomPack = _roomPackLoader.currentPack;
     _mirrors = PdaSessionMirrorStore(
       isLocalNode: isLocalNode,
       findKnownSessionHeader: (nodeId, sessionId) {
@@ -243,7 +378,7 @@ final class PdaController extends ChangeNotifier {
           return;
         }
         if (_transport.isConnected) {
-          _sendRemoteSubscribe(
+          _envelopeRouter.sendRemoteSubscribe(
             nodeId,
             sessionId,
             trigger: HubSubscribeTrigger.auto,
@@ -280,7 +415,7 @@ final class PdaController extends ChangeNotifier {
         );
       },
       streamingCoalesceWindow: streamingCoalesceWindow,
-      onMirrorChanged: _handleMirrorChanged,
+      onMirrorChanged: (event) => _envelopeRouter.handleMirrorChanged(event),
     );
     _remoteDetailManager = PdaRemoteDetailManager(
       isConnected: () => _transport.isConnected,
@@ -289,12 +424,75 @@ final class PdaController extends ChangeNotifier {
       applyUpdate: _mirrors.applyRemoteDetailUpdate,
       onFetchEntryDetail: fetchRemoteEntryDetail,
     );
+    _envelopeRouter = PdaEnvelopeRouter(
+      mirrors: _mirrors,
+      diagnosticsLog: _diagnosticsLog,
+      slices: _slices,
+      isDisposed: () => _disposed,
+      notifyRootIfAlive: _notifyRootIfAlive,
+      getLocalNodeIdentity: () => localNodeIdentity,
+      isLocalNode: isLocalNode,
+      hasLocalAcpd: () => _localAcpd != null,
+      getLocalSessions: () =>
+          _localAcpd?.localNode?.sessions ?? const <HubRemoteSession>[],
+      isTransportConnected: () => _transport.isConnected,
+      subscribeRemoteTransport: (
+        nodeId,
+        sessionId, {
+        required trigger,
+        fromSeq,
+      }) => _transport.subscribeRemoteSession(
+        nodeId,
+        sessionId,
+        trigger: trigger,
+        fromSeq: fromSeq,
+      ),
+      forwardLocalEnvelopeToRelayHost: (env) =>
+          _relayHostBridge.handleLocalEngineEnvelope(env),
+      handleKnowledgeEnvelope: _knowledgeSyncPort.handleIncomingEnvelope,
+      handleRelayHostEnvelope: (env) =>
+          _relayHostBridge.handleIncomingEnvelope(env),
+      refreshRoomPack: refreshRoomPack,
+      cancelSettledWatchdogs: (event) =>
+          _sessionDispatcher.cancelSettledWatchdogs(event),
+      syncKeepAliveWorkload: _syncKeepAliveWorkload,
+    );
+    _connectionCoordinator = PdaConnectionCoordinator(
+      localAcpd: _localAcpd,
+      mirrors: _mirrors,
+      knowledgeService: _knowledgeService,
+      ownsKnowledgeService: _ownsKnowledgeService,
+      knowledgeSupportDirProvider: _knowledgeSupportDirProvider,
+      diagnosticsLog: _diagnosticsLog,
+      keepAlive: _keepAlive,
+      phoneUse: _phoneUse,
+      selfUpdater: _selfUpdater,
+      isDisposed: () => _disposed,
+      getSettings: () => _settingsController.settings,
+      replaceSettings: _settingsController.replaceSettings,
+      saveSettings: _settingsController.saveSettings,
+      getLocalNodeIdentity: () => localNodeIdentity,
+      isLocalNode: isLocalNode,
+      getTransport: () => _transport,
+      resetRelayHostConnectionState: ({clearRoleError = false}) =>
+          _relayHostBridge.resetConnectionState(clearRoleError: clearRoleError),
+      sendRemoteSubscribe: _envelopeRouter.sendRemoteSubscribe,
+      syncKeepAliveWorkload: _syncKeepAliveWorkload,
+      trackContainerInstall: (action) =>
+          _keepAliveTracker.trackContainerInstall(action),
+      trackProviderAuth: (providerId, action) =>
+          _keepAliveTracker.trackProviderAuth(providerId, action),
+      refreshRoomPack: refreshRoomPack,
+      handleVoiceBackgrounded: _voiceCoordinator.handleAppBackgrounded,
+      notifyNodesChanged: _notifyNodesChanged,
+      notifySettingsChanged: _notifySettingsChanged,
+    );
     _transport = HubClientTransport(
       client: relayClient,
       autoReconnect: autoReconnect,
-      configProvider: _currentConnectionConfig,
-      shouldReconnect: () => _settings.isPaired && !_disposed,
-      onStateChanged: _handleTransportStateChanged,
+      configProvider: _connectionCoordinator.currentConnectionConfig,
+      shouldReconnect: () => _settingsController.settings.isPaired && !_disposed,
+      onStateChanged: _connectionCoordinator.handleTransportStateChanged,
       onConnected: ({
         required config,
         required isAutoReconnect,
@@ -308,27 +506,20 @@ final class PdaController extends ChangeNotifier {
           unawaited(_relayHostBridge.registerWithHub());
         }
       },
-      onSubscribeUpToDate: (nodeId, sessionId) {
-        _refillAutoResubscribeBudget(nodeId, sessionId);
-        _mirrors.handleSubscribeUpToDate(nodeId, sessionId);
-        _diagnosticsLog.info(
-          'sync',
-          'Session up to date ($nodeId/$sessionId)',
-        );
-      },
-      onAutoResubscribePaused: _handleAutoResubscribePaused,
+      onSubscribeUpToDate: _envelopeRouter.handleSubscribeUpToDate,
+      onAutoResubscribePaused: _envelopeRouter.handleAutoResubscribePaused,
       onNodeInventorySessions: _mirrors.syncHeadersFromInventory,
       onTeardown: ({required preserveMirrors}) {
-        _knownOnlineRemoteNodeIds.clear();
+        _connectionCoordinator.clearKnownOnlineRemoteNodes();
         _relayHostBridge.resetConnectionState();
         _knowledgeService.handleHubDisconnected();
         if (preserveMirrors) {
           _remoteDetailManager.stopAllOnDisconnect();
-          _autoResubscribe.refundUnanswered();
+          _envelopeRouter.refundUnansweredResubscribes();
         } else {
           _remoteDetailManager.clearAll();
-          _autoResubscribe.clear();
-          _cancelRemoteWatchdogs();
+          _envelopeRouter.clearResubscribeBudget();
+          _sessionDispatcher.cancelRemoteWatchdogs();
           _mirrors.clearRemoteMirrors(localIdentity: localNodeIdentity);
         }
       },
@@ -338,8 +529,8 @@ final class PdaController extends ChangeNotifier {
           'Hub WebSocket disconnected unexpectedly; marking remote mirrors for resync',
         );
         _remoteDetailManager.stopAllOnDisconnect();
-        _autoResubscribe.refundUnanswered();
-        _cancelRemoteWatchdogs();
+        _envelopeRouter.refundUnansweredResubscribes();
+        _sessionDispatcher.cancelRemoteWatchdogs();
         _relayHostBridge.resetConnectionState();
         _knowledgeService.handleHubDisconnected();
         _mirrors.beginReconnectResyncAll(excludeIdentity: localNodeIdentity);
@@ -360,7 +551,7 @@ final class PdaController extends ChangeNotifier {
         for (final target in targets) {
           if (isLocalNode(target.nodeId)) continue;
           if (_transport.isConnected) {
-            _sendRemoteSubscribe(
+            _envelopeRouter.sendRemoteSubscribe(
               target.nodeId,
               target.sessionId,
               trigger: HubSubscribeTrigger.auto,
@@ -372,16 +563,118 @@ final class PdaController extends ChangeNotifier {
       },
       buildHeartbeatPayload: (nodeId) =>
           _relayHostBridge.buildHeartbeatPayload(nodeId),
-      onUnhandledEnvelope: _handleRemoteHubEnvelope,
+      onUnhandledEnvelope: _envelopeRouter.handleRemoteHubEnvelope,
+    );
+    _keepAliveTracker = PdaKeepAliveWorkloadTracker(
+      keepAlive: _keepAlive,
+      mirrors: _mirrors,
+      isDisposed: () => _disposed,
+      isLocalNode: isLocalNode,
+      getLocalSessions: () =>
+          _localAcpd?.localNode?.sessions ?? const <HubRemoteSession>[],
+      resolveRunStatus: resolveRunStatus,
+    );
+    _configOverlay = PdaSessionConfigOverlay(
+      mirrors: _mirrors,
+      isLocalNode: isLocalNode,
+      localSessionRecordFor: (sessionId) =>
+          _localAcpd?.sessionStore.records[sessionId],
+      nodeById: nodeById,
+      cachedConfigOptionsForAgent: cachedConfigOptionsForAgent,
+    );
+    _workspaceCatalog = PdaWorkspaceCatalogService(
+      mirrors: _mirrors,
+      isLocalNode: isLocalNode,
+      isTransportConnected: () => _transport.isConnected,
+      getLocalRuntimeDir: () => _localAcpd?.runtimeDir ?? '',
+      getNodes: () => nodes,
+      agentsForNode: agentsForNode,
+      getLocalAgents: () =>
+          _localAcpd?.localNode?.agents ?? const <HubRemoteAgent>[],
+      localSessionRecordFor: (sessionId) =>
+          _localAcpd?.sessionStore.records[sessionId],
+      listRemoteSkillsRaw: ({required nodeId, workspacePath, agentId}) =>
+          _transport.listRemoteSkillsRaw(
+            nodeId: nodeId,
+            workspacePath: workspacePath,
+            agentId: agentId,
+          ),
+      notifySessionChanged: _notifySessionChanged,
+    );
+    _sessionDispatcher = PdaSessionDispatcher(
+      mirrors: _mirrors,
+      diagnosticsLog: _diagnosticsLog,
+      cancelRecoveryTimeout: cancelRecoveryTimeout,
+      remoteFileUploaderOverride: remoteFileUploaderOverride,
+      remoteFileAborterOverride: remoteFileAborterOverride,
+      fileBytesReaderOverride: fileBytesReaderOverride,
+      isDisposed: () => _disposed,
+      getLocalNodeIdentity: () => localNodeIdentity,
+      isLocalNode: isLocalNode,
+      getLocalAcpd: () => _localAcpd,
+      requireLocalAcpd: _connectionCoordinator.requireLocalAcpd,
+      getTransport: () => _transport,
+      getDeviceName: () => _settingsController.settings.deviceName,
+      syncKeepAliveWorkload: _syncKeepAliveWorkload,
+      subscribeSession: subscribeSession,
+      beginConfigWrite: _configOverlay.beginWrite,
+      finishConfigWrite: _configOverlay.finishWrite,
+    );
+    _sessionLifecycle = PdaSessionLifecycleService(
+      mirrors: _mirrors,
+      remoteDetailManager: _remoteDetailManager,
+      voiceStore: _voiceStore,
+      diagnosticsLog: _diagnosticsLog,
+      isLocalNode: isLocalNode,
+      getLocalAcpd: () => _localAcpd,
+      requireLocalAcpd: _connectionCoordinator.requireLocalAcpd,
+      getTransport: () => _transport,
+      getDeviceName: () => _settingsController.settings.deviceName,
+      nodeById: nodeById,
+      getNodesOverride: () => _connectionCoordinator.nodesOverride,
+      setNodesOverride: (next) => _connectionCoordinator.nodesOverride = next,
+      sendRemoteSubscribe: _envelopeRouter.sendRemoteSubscribe,
+      connect: ({preserveMirrors = true}) =>
+          connect(preserveMirrors: preserveMirrors),
+      refreshNodes: refreshNodes,
+      setSessionConfig: setSessionConfig,
+      callRemoteMcpTool: ({required nodeId, required toolName, required args}) =>
+          _mcpServer.delegate.callRemoteMcpTool(
+            nodeId: nodeId,
+            toolName: toolName,
+            args: args,
+          ),
+      clearConfigOverlayForSession: _configOverlay.clearForSession,
+      syncKeepAliveWorkload: _syncKeepAliveWorkload,
+      notifyNodesChanged: _notifyNodesChanged,
+      notifySessionChanged: _notifySessionChanged,
+    );
+    _projectService = PdaProjectService(
+      isLocalNode: isLocalNode,
+      getLocalAcpd: () => _localAcpd,
+      requireLocalAcpd: _connectionCoordinator.requireLocalAcpd,
+      isTransportConnected: () => _transport.isConnected,
+      nodeById: nodeById,
+      getNodesOverride: () => _connectionCoordinator.nodesOverride,
+      setNodesOverride: (next) => _connectionCoordinator.nodesOverride = next,
+      callRemoteMcpTool: ({required nodeId, required toolName, required args}) =>
+          _mcpServer.delegate.callRemoteMcpTool(
+            nodeId: nodeId,
+            toolName: toolName,
+            args: args,
+          ),
+      refreshNodes: refreshNodes,
+      notifyNodesChanged: _notifyNodesChanged,
     );
     _relayHostBridge = PdaRelayHostBridge(
       getLocalAcpd: () => _localAcpd,
       getMcpServer: () => _mcpServer,
       isConnected: () => _transport.isConnected,
       isRegisteredAsNode: () => _transport.isRegisteredAsNode,
-      isShareEnabled: () => _settings.shareAsRelayNode && _localAcpd != null,
-      getLocalNodeId: () => _settings.deviceId,
-      getLocalDeviceName: () => _settings.deviceName,
+      isShareEnabled: () =>
+          _settingsController.settings.shareAsRelayNode && _localAcpd != null,
+      getLocalNodeId: () => _settingsController.settings.deviceId,
+      getLocalDeviceName: () => _settingsController.settings.deviceName,
       getAppVersion: () {
         final v = _selfUpdater.localVersion.versionName.trim();
         return v.isNotEmpty ? v : '0.1.0';
@@ -391,9 +684,9 @@ final class PdaController extends ChangeNotifier {
       sendCorrelatedRpc: _transport.sendCorrelatedRpc,
       markRegisteredAsNode: _transport.markRegisteredAsNode,
       listLocalSkills: ({String? workspacePath}) =>
-          _scanLocalSkills(workspacePath),
+          _workspaceCatalog.scanLocalSkills(workspacePath),
       availableCommandsForLocal: ({String? agentId}) =>
-          _localCommandsForAgent(agentId),
+          _workspaceCatalog.localCommandsForAgent(agentId),
       uploadNodeFileStream: _transport.uploadNodeFileStream,
       onStateChanged: _notifySettingsChanged,
     );
@@ -404,29 +697,28 @@ final class PdaController extends ChangeNotifier {
     );
   }
 
-  final PdaSettingsStore _settingsStore;
   final PdaDiagnosticsLog _diagnosticsLog;
   final PdaAttachmentPicker _attachmentPicker;
-  final PdaVoiceSecretStore _voiceSecretStore;
-  final PdaVoiceAudioBridge _voiceAudioBridge;
   final Future<Directory> Function() _knowledgeSupportDirProvider;
   final Future<Directory> Function()? remoteMediaCacheDirProvider;
-  final DateTime Function() _clock;
   final Duration cancelRecoveryTimeout;
-  final Map<String, Timer> _cancelWatchdogs = <String, Timer>{};
-  DateTime? _manualUiModeAt;
-  String? _lastManualUiMode;
 
   /// Window during which non-forced `polyglot_set_ui_mode` MCP calls defer to
   /// a recent manual user mode toggle.
-  static const Duration manualUiModeRespectWindow = Duration(seconds: 120);
+  static const Duration manualUiModeRespectWindow =
+      PdaSettingsController.manualUiModeRespectWindow;
   late final PdaVoiceStore _voiceStore;
   late final bool _ownsVoiceStore;
-  final ValueNotifier<PdaVoicePlaybackState> _voicePlaybackNotifier =
-      ValueNotifier<PdaVoicePlaybackState>(PdaVoicePlaybackState.idle);
-  final ValueNotifier<int> _voiceCancelEpoch = ValueNotifier<int>(0);
-  StreamSubscription<PdaVoicePlaybackState>? _voicePlaybackSub;
-  String _voiceSttApiKey = '';
+  late final PdaSettingsController _settingsController;
+  late final PdaVoiceCoordinator _voiceCoordinator;
+  late final PdaKeepAliveWorkloadTracker _keepAliveTracker;
+  late final PdaSessionConfigOverlay _configOverlay;
+  late final PdaWorkspaceCatalogService _workspaceCatalog;
+  late final PdaEnvelopeRouter _envelopeRouter;
+  late final PdaConnectionCoordinator _connectionCoordinator;
+  late final PdaSessionDispatcher _sessionDispatcher;
+  late final PdaSessionLifecycleService _sessionLifecycle;
+  late final PdaProjectService _projectService;
   final RemoteFileUploader? remoteFileUploaderOverride;
   final RemoteFileTransferAborter? remoteFileAborterOverride;
   final RemoteFileBytesFetcher? remoteFileBytesFetcherOverride;
@@ -434,7 +726,7 @@ final class PdaController extends ChangeNotifier {
   final PdaEntryDetailFetcher? remoteEntryDetailFetcherOverride;
   final Future<List<int>> Function(String path)? fileBytesReaderOverride;
   final VoiceWebSocketConnector? voiceSttConnectorOverride;
-  LocalAcpdService? _localAcpd;
+  late final LocalAcpdService? _localAcpd;
   late final HubKnowledgeSyncPort _knowledgeSyncPort;
   late final MobileKnowledgeService _knowledgeService;
   late final bool _ownsKnowledgeService;
@@ -447,17 +739,9 @@ final class PdaController extends ChangeNotifier {
   late final bool _ownsKeepAlive;
   late final PhoneUseService _phoneUse;
   late final bool _ownsPhoneUse;
-  late final PdaRoomPackLoader _roomPackLoader;
-  PdaRoomPackData? _lastNotifiedRoomPack;
-  bool _terminalBusy = false;
-  String _terminalBusyLabel = '';
-  int _containerInstallCount = 0;
-  int _providerAuthCount = 0;
-  String _providerAuthLabel = '';
-  int _keepAliveSyncCount = 0;
 
   @visibleForTesting
-  int get keepAliveSyncCountForTesting => _keepAliveSyncCount;
+  int get keepAliveSyncCountForTesting => _keepAliveTracker.syncCount;
   @visibleForTesting
   PdaMcpServer get mcpServerForTesting => _mcpServer;
   @visibleForTesting
@@ -467,8 +751,8 @@ final class PdaController extends ChangeNotifier {
   @visibleForTesting
   PdaRemoteDetailManager get remoteDetailManagerForTesting =>
       _remoteDetailManager;
-  StreamSubscription<void>? _localChangeSub;
-  StreamSubscription<HubEnvelope>? _localEnvelopeSub;
+  late final StreamSubscription<void>? _localChangeSub;
+  late final StreamSubscription<HubEnvelope>? _localEnvelopeSub;
   late final HubClientTransport _transport;
   late final PdaRelayHostBridge _relayHostBridge;
   late final PdaRemoteMediaCache _remoteMediaCache;
@@ -485,119 +769,646 @@ final class PdaController extends ChangeNotifier {
   @visibleForTesting
   int get activeSessionSliceCount => _slices.activeSessionSliceCount;
 
-  PdaSettings _settings = const PdaSettings();
-  List<HubNodeInfo>? _nodesOverride;
-  final Set<String> _knownOnlineRemoteNodeIds = <String>{};
-
-  late final AutoResubscribeBudget _autoResubscribe = AutoResubscribeBudget(
-    onPauseChanged: _handleSyncPauseChanged,
-  );
-
-  void _handleSyncPauseChanged({
-    List<RemoteSessionRef> sessions = const <RemoteSessionRef>[],
-    String? nodeId,
-  }) {
-    if (nodeId != null) _slices.notifySessionsForNode(nodeId);
-    for (final ref in sessions) {
-      _slices.notifySession(ref.nodeId, ref.sessionId);
-    }
-    notifyListeners();
-  }
-
-  /// Returns a normalized reference, or `null` for local or incomplete IDs.
-  RemoteSessionRef? _remoteSessionRef(String nodeId, String sessionId) {
-    final ref = (nodeId: nodeId.trim(), sessionId: sessionId.trim());
-    if (ref.nodeId.isEmpty || ref.sessionId.isEmpty) return null;
-    return isLocalNode(ref.nodeId) ? null : ref;
-  }
-
   /// Returns `true` when automatic resubscribe for `(nodeId, sessionId)` is
   /// paused due to budget exhaustion or a Hub `auto_resubscribe_paused` error.
-  bool isSyncPaused(String nodeId, String sessionId) {
-    final ref = _remoteSessionRef(nodeId, sessionId);
-    return ref != null && _autoResubscribe.isPaused(ref);
-  }
+  bool isSyncPaused(String nodeId, String sessionId) =>
+      _envelopeRouter.isSyncPaused(nodeId, sessionId);
 
-  void _refillAutoResubscribeBudget(
-    String nodeId,
-    String sessionId, {
-    bool clearNodePause = false,
-  }) {
-    final ref = _remoteSessionRef(nodeId, sessionId);
-    if (ref == null) return;
-    _autoResubscribe.refill(ref, clearNodePause: clearNodePause);
-  }
-
-  void _handleAutoResubscribePaused(String nodeId, String sessionId) {
-    final ref = _remoteSessionRef(nodeId, sessionId);
-    if (ref != null) {
-      _autoResubscribe.pauseSession(ref);
-      return;
-    }
-    final cleanNode = nodeId.trim();
-    if (cleanNode.isEmpty || isLocalNode(cleanNode)) return;
-    _autoResubscribe.pauseNode(cleanNode);
-  }
-
-  final Map<
-    String,
-    ({
-      List<HubRemoteSkillSummary> skills,
-      List<HubRemoteCommandSummary> commands,
-      DateTime fetchedAt,
-    })
-  >
-  _skillsCatalogCache =
-      <
-        String,
-        ({
-          List<HubRemoteSkillSummary> skills,
-          List<HubRemoteCommandSummary> commands,
-          DateTime fetchedAt,
-        })
-      >{};
-  final Set<String> _skillsFetchInFlight = <String>{};
-  final Map<String, ({List<String> files, DateTime fetchedAt})>
-  _workspaceFilesCache = <String, ({List<String> files, DateTime fetchedAt})>{};
   bool _initialized = false;
-  bool _localOnlyMode = false;
-  bool _pairingInFlight = false;
-  bool _healthCheckInFlight = false;
   bool _disposed = false;
-  String? _actionError;
 
-  PdaSettings get settings => _settings;
-  PdaRoomPackData? get roomPack => _roomPackLoader.currentPack;
-  String get uiMode => _settings.uiMode;
-  bool get isRoomMode => _settings.uiMode == PdaSettings.uiModeRoom;
-  bool get isStudioMode => _settings.uiMode == PdaSettings.uiModeStudio;
-  bool get spatialWorkspaceEnabled => _settings.spatialWorkspaceEnabled;
+  PdaSettings get settings => _settingsController.settings;
+  PdaRoomPackData? get roomPack => _settingsController.roomPack;
+  String get uiMode => _settingsController.uiMode;
+  bool get isRoomMode => _settingsController.isRoomMode;
+  bool get isStudioMode => _settingsController.isStudioMode;
+  bool get spatialWorkspaceEnabled =>
+      _settingsController.spatialWorkspaceEnabled;
   SingularityWorkspaceController get singularityWorkspace =>
       _singularityWorkspace;
-  DateTime? get manualUiModeAt => _manualUiModeAt;
-  String? get lastManualUiMode => _lastManualUiMode;
+  DateTime? get manualUiModeAt => _settingsController.manualUiModeAt;
+  String? get lastManualUiMode => _settingsController.lastManualUiMode;
   PdaDiagnosticsLog get diagnosticsLog => _diagnosticsLog;
   PdaAttachmentPicker get attachmentPicker => _attachmentPicker;
   PdaVoiceStore get voiceStore => _voiceStore;
-  PdaVoiceAudioBridge get voiceAudioBridge => _voiceAudioBridge;
-  ValueListenable<int> get voiceCancelEpoch => _voiceCancelEpoch;
+  PdaVoiceAudioBridge get voiceAudioBridge =>
+      _voiceCoordinator.voiceAudioBridge;
+  ValueListenable<int> get voiceCancelEpoch =>
+      _voiceCoordinator.voiceCancelEpoch;
+  bool get hasVoiceSttApiKey => _voiceCoordinator.hasVoiceSttApiKey;
+  String get voiceSttApiKeyMasked => _voiceCoordinator.voiceSttApiKeyMasked;
+  bool get isVoiceLiveSttReady => _voiceCoordinator.isVoiceLiveSttReady;
+  PdaVoicePlaybackState get voicePlaybackState =>
+      _voiceCoordinator.voicePlaybackState;
+  ValueListenable<PdaVoicePlaybackState> get voicePlaybackListenable =>
+      _voiceCoordinator.voicePlaybackListenable;
   PdaKeepAliveCoordinator get keepAlive => _keepAlive;
   PdaMcpServer get mcpServer => _mcpServer;
   MobileKnowledgeService get knowledgeService => _knowledgeService;
-  PdaSleepTier get sleepTier => PdaSleepTier.fromId(_settings.sleepTier);
+  PdaSleepTier get sleepTier => _settingsController.sleepTier;
   bool get initialized => _initialized;
-  bool get isPaired => _settings.isPaired;
-  bool get localOnlyMode => _localOnlyMode;
-  bool get pairingInFlight => _pairingInFlight;
-  bool get healthCheckInFlight => _healthCheckInFlight;
-  String? get actionError => _actionError;
+  bool get isPaired => _settingsController.isPaired;
+  bool get localOnlyMode => _connectionCoordinator.localOnlyMode;
+  bool get pairingInFlight => _connectionCoordinator.pairingInFlight;
+  bool get healthCheckInFlight => _connectionCoordinator.healthCheckInFlight;
+  String? get actionError => _connectionCoordinator.actionError;
 
   /// Unified local node identity covering both the embedded engine ID
   /// (`android-local`) and the paired Relay Hub `deviceId` (when paired).
-  LocalNodeIdentity get localNodeIdentity => LocalNodeIdentity(
-    localEngineNodeId: kLocalPhoneNodeId,
-    pairedDeviceId: _settings.deviceId,
+  LocalNodeIdentity get localNodeIdentity =>
+      _settingsController.localNodeIdentity;
+
+  /// Loads persisted settings and initiates the Relay Hub connection when
+  /// already paired.
+  Future<void> init({bool autoConnect = true}) async {
+    if (_initialized) return;
+    await _settingsController.loadInitialSettings();
+    final currentSettings = _settingsController.settings;
+    _keepAlive.setTier(sleepTier);
+    _phoneUse.setEnabled(currentSettings.phoneUseEnabled);
+    _localAcpd?.setCompactionPolicyResolver(
+      ({required String agentId, String? modelId}) => _settingsController
+          .settings
+          .toCompactionPolicyJson(agentId: agentId, modelId: modelId),
+      syncExistingSessions: false,
+    );
+    final tenantReady = _connectionCoordinator.configureKnowledgeTenant();
+    unawaited(tenantReady);
+    unawaited(_voiceCoordinator.initVoiceState());
+    unawaited(_keepAlive.refreshPlatformStatus());
+    unawaited(_phoneUse.refreshStatus());
+    unawaited(refreshRoomPack());
+    _initialized = true;
+    _notifyNodesChanged(includeSettings: true);
+    if (_localAcpd != null) {
+      unawaited(
+        _localAcpd.init().then((_) {
+          if (!_disposed) {
+            unawaited(refreshRoomPack());
+          }
+        }),
+      );
+    }
+    if (autoConnect && _settingsController.settings.isPaired) {
+      unawaited(
+        tenantReady.then((_) {
+          if (!_disposed && _settingsController.settings.isPaired) {
+            return connect();
+          }
+        }),
+      );
+    }
+  }
+
+  // --- Connection, Local Runtime & App Lifecycle delegation ---
+
+  void enterLocalOnlyMode() => _connectionCoordinator.enterLocalOnlyMode();
+  void exitLocalOnlyMode() => _connectionCoordinator.exitLocalOnlyMode();
+  Future<void> runLocalExecProbe() => _connectionCoordinator.runLocalExecProbe();
+  LocalRuntimeStatus refreshLocalRuntimeStatus() =>
+      _connectionCoordinator.refreshLocalRuntimeStatus();
+  LocalLinuxContainerStatus refreshLocalLinuxContainerStatus() =>
+      _connectionCoordinator.refreshLocalLinuxContainerStatus();
+  void setProotDisableSeccomp(bool disabled) =>
+      _connectionCoordinator.setProotDisableSeccomp(disabled);
+  Future<LocalLinuxContainerStatus> installLocalLinuxContainer({
+    String url = kDefaultUbuntuRootfsUrl,
+    String? expectedSha256 = kDefaultUbuntuRootfsSha256,
+    void Function(int receivedBytes, int? totalBytes)? onProgress,
+    void Function(String line)? onLog,
+  }) => _connectionCoordinator.installLocalLinuxContainer(
+    url: url,
+    expectedSha256: expectedSha256,
+    onProgress: onProgress,
+    onLog: onLog,
   );
+  Future<ProcessResult> selfTestLocalLinuxContainer() =>
+      _connectionCoordinator.selfTestLocalLinuxContainer();
+  ProotLaunchSpec buildLocalLinuxContainerLaunchSpec({
+    required List<String> command,
+    String workingDirectory = '/workspace',
+    bool? disableSeccomp,
+  }) => _connectionCoordinator.buildLocalLinuxContainerLaunchSpec(
+    command: command,
+    workingDirectory: workingDirectory,
+    disableSeccomp: disableSeccomp,
+  );
+  Future<void> upsertLocalProvider({
+    required String id,
+    required String name,
+    String providerKind = 'custom',
+    required String command,
+    List<String> args = const <String>[],
+    Map<String, String> env = const <String, String>{},
+    List<String> fallbackSearchPaths = const <String>[],
+  }) => _connectionCoordinator.upsertLocalProvider(
+    id: id,
+    name: name,
+    providerKind: providerKind,
+    command: command,
+    args: args,
+    env: env,
+    fallbackSearchPaths: fallbackSearchPaths,
+  );
+  Future<void> removeLocalProvider(String providerId) =>
+      _connectionCoordinator.removeLocalProvider(providerId);
+  Future<Map<String, Object?>> probeLocalProvider(
+    String providerId, {
+    String? workingDirectory,
+  }) => _connectionCoordinator.probeLocalProvider(
+    providerId,
+    workingDirectory: workingDirectory,
+  );
+  Future<Map<String, Object?>> authenticateLocalProvider({
+    required String providerId,
+    required String methodId,
+    Map<String, Object?>? meta,
+    bool logoutFirst = false,
+  }) => _connectionCoordinator.authenticateLocalProvider(
+    providerId: providerId,
+    methodId: methodId,
+    meta: meta,
+    logoutFirst: logoutFirst,
+  );
+  Future<void> cancelLocalProviderAuth(String providerId) =>
+      _connectionCoordinator.cancelLocalProviderAuth(providerId);
+  Future<bool> submitLocalProviderAuthInput(String providerId, String input) =>
+      _connectionCoordinator.submitLocalProviderAuthInput(providerId, input);
+  RemoteSessionMirror? mirrorFor(String nodeId, String sessionId) =>
+      _mirrors.mirrorFor(nodeId, sessionId);
+  HubNodeInfo? nodeById(String nodeId) =>
+      _connectionCoordinator.nodeById(nodeId);
+  @visibleForTesting
+  void setNodesForTesting(List<HubNodeInfo>? nodes) =>
+      _connectionCoordinator.setNodesForTesting(nodes);
+  int get totalPendingApprovals => _connectionCoordinator.totalPendingApprovals;
+  Future<HubHealthInfo?> testHubHealth(String serverUrl) =>
+      _connectionCoordinator.testHubHealth(serverUrl);
+  Future<bool> pairAndConnect({
+    required String serverUrl,
+    required String pairingCode,
+    required String deviceName,
+  }) => _connectionCoordinator.pairAndConnect(
+    serverUrl: serverUrl,
+    pairingCode: pairingCode,
+    deviceName: deviceName,
+  );
+  Future<void> connect({bool preserveMirrors = true}) =>
+      _connectionCoordinator.connect(preserveMirrors: preserveMirrors);
+  Future<void> disconnect() => _connectionCoordinator.disconnect();
+  Future<void> unpair() => _connectionCoordinator.unpair();
+  Future<void> refreshNodes() => _connectionCoordinator.refreshNodes();
+  void handleAppBackgrounded() =>
+      _connectionCoordinator.handleAppBackgrounded();
+  void handleAppResumed() => _connectionCoordinator.handleAppResumed();
+  void clearActionError() => _connectionCoordinator.clearActionError();
+
+  // --- Settings & Room Pack delegation ---
+
+  Future<void> setSleepTier(PdaSleepTier tier) =>
+      _settingsController.setSleepTier(tier);
+  void setTerminalBusy(bool busy, {String label = 'Linux Terminal running'}) =>
+      _keepAliveTracker.setTerminalBusy(busy, label: label);
+  void _syncKeepAliveWorkload() => _keepAliveTracker.sync();
+  Future<void> setThemeMode(String themeMode) =>
+      _settingsController.setThemeMode(themeMode);
+  Future<void> setAccentId(String accentId) =>
+      _settingsController.setAccentId(accentId);
+  Future<void> setSpatialWorkspaceEnabled(bool enabled) =>
+      _settingsController.setSpatialWorkspaceEnabled(enabled);
+  Future<void> setUiMode(String mode, {bool isManual = true}) =>
+      _settingsController.setUiMode(mode, isManual: isManual);
+  Future<void> toggleUiMode({bool isManual = true}) =>
+      _settingsController.toggleUiMode(isManual: isManual);
+  Future<Map<String, Object?>> setUiModeFromMcp({
+    required String mode,
+    bool force = false,
+  }) => _settingsController.setUiModeFromMcp(mode: mode, force: force);
+  Future<bool> refreshRoomPack() => _settingsController.refreshRoomPack();
+  Future<bool> reloadRoomPack() => _settingsController.refreshRoomPack();
+  Future<void> setPhoneUseEnabled(bool enabled) =>
+      _settingsController.setPhoneUseEnabled(enabled);
+  Future<void> setModelCompactionPolicy({
+    required String agentId,
+    required String modelId,
+    required ModelCompactionPolicy policy,
+  }) => _settingsController.setModelCompactionPolicy(
+    agentId: agentId,
+    modelId: modelId,
+    policy: policy,
+  );
+  Future<void> removeModelCompactionPolicy(String key) =>
+      _settingsController.removeModelCompactionPolicy(key);
+  List<LocalCompactionModelOption> discoverLocalCompactionModels() =>
+      _settingsController.discoverLocalCompactionModels();
+  Future<void> setShareAsRelayNode(bool enabled) =>
+      _settingsController.setShareAsRelayNode(enabled);
+  String? preferredAgentForNode(String nodeId) =>
+      _settingsController.preferredAgentForNode(nodeId);
+  Future<void> setPreferredAgentForNode(String nodeId, String? agentId) =>
+      _settingsController.setPreferredAgentForNode(nodeId, agentId);
+
+  // --- Voice delegation ---
+
+  Future<void> setVoiceLiveTranscriptEnabled(bool enabled) =>
+      _voiceCoordinator.setVoiceLiveTranscriptEnabled(enabled);
+  Future<void> setVoiceDirectAudioOnly(bool enabled) =>
+      _voiceCoordinator.setVoiceDirectAudioOnly(enabled);
+  Future<void> setVoiceSttProvider(String providerId) =>
+      _voiceCoordinator.setVoiceSttProvider(providerId);
+  Future<void> setVoiceSttModel(String model) =>
+      _voiceCoordinator.setVoiceSttModel(model);
+  Future<void> setVoiceSttCustomEndpoint(String rawUrl) =>
+      _voiceCoordinator.setVoiceSttCustomEndpoint(rawUrl);
+  Future<void> setVoiceCacheMaxMb(int maxMb) =>
+      _voiceCoordinator.setVoiceCacheMaxMb(maxMb);
+  Future<void> saveVoiceSttApiKey(String rawKey) =>
+      _voiceCoordinator.saveVoiceSttApiKey(rawKey);
+  Future<void> clearVoiceSttApiKey() => _voiceCoordinator.clearVoiceSttApiKey();
+  PdaVoiceSttSession? createVoiceSttSessionFor(
+    String nodeId,
+    String sessionId,
+  ) => _voiceCoordinator.createVoiceSttSessionFor(nodeId, sessionId);
+  Future<void> toggleVoicePlayback({
+    required String voiceId,
+    required String localPath,
+  }) => _voiceCoordinator.toggleVoicePlayback(
+    voiceId: voiceId,
+    localPath: localPath,
+  );
+  Future<void> seekVoicePlayback(String voiceId, int positionMs) =>
+      _voiceCoordinator.seekVoicePlayback(voiceId, positionMs);
+  Future<void> stopVoicePlayback() => _voiceCoordinator.stopVoicePlayback();
+  Future<void> toggleVoicePin(String voiceId) =>
+      _voiceCoordinator.toggleVoicePin(voiceId);
+  Future<PdaVoiceRecord> sendVoiceMessage({
+    required String nodeId,
+    required String sessionId,
+    required VoiceRecordingArtifact artifact,
+    required String transcript,
+    required VoiceTranscriptSource transcriptSource,
+    List<Map<String, Object?>> extraAttachments =
+        const <Map<String, Object?>>[],
+    String companionText = '',
+    String dispatchMode = 'normal',
+    bool deleteArtifactOnFailure = true,
+  }) => _voiceCoordinator.sendVoiceMessage(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    artifact: artifact,
+    transcript: transcript,
+    transcriptSource: transcriptSource,
+    extraAttachments: extraAttachments,
+    companionText: companionText,
+    dispatchMode: dispatchMode,
+    deleteArtifactOnFailure: deleteArtifactOnFailure,
+  );
+
+  // --- Workspace catalog & config overlay delegation ---
+
+  List<HubRemoteCommandSummary> availableCommandsFor(
+    String nodeId,
+    String sessionId,
+  ) => _workspaceCatalog.availableCommandsFor(nodeId, sessionId);
+  List<HubRemoteSkillSummary> availableSkillsFor(
+    String nodeId,
+    String sessionId,
+  ) => _workspaceCatalog.availableSkillsFor(nodeId, sessionId);
+  Future<void> ensureSkillsAndCommandsLoaded(
+    String nodeId,
+    String sessionId,
+  ) => _workspaceCatalog.ensureSkillsAndCommandsLoaded(nodeId, sessionId);
+  Future<List<String>> listWorkspaceFilesFor(
+    String nodeId,
+    String sessionId, {
+    int maxFiles = 300,
+  }) => _workspaceCatalog.listWorkspaceFilesFor(
+    nodeId,
+    sessionId,
+    maxFiles: maxFiles,
+  );
+  List<({HubRemoteSession session, String nodeName, bool isLocal})>
+  mentionableSessionsFor(String currentNodeId, String currentSessionId) =>
+      _workspaceCatalog.mentionableSessionsFor(currentNodeId, currentSessionId);
+  List<HubRemoteConfigOption> sessionConfigOptionsFor(
+    String nodeId,
+    String sessionId,
+  ) => _configOverlay.sessionConfigOptionsFor(nodeId, sessionId);
+
+  // --- Session dispatcher delegation ---
+
+  PdaSessionRuntimeState runtimeStateFor(String nodeId, String sessionId) =>
+      _sessionDispatcher.runtimeStateFor(nodeId, sessionId);
+  PdaResolvedRunStatus resolveRunStatus(String nodeId, String sessionId) =>
+      _sessionDispatcher.resolveRunStatus(nodeId, sessionId);
+  String? attachmentStagingDirFor(String nodeId, String sessionId) =>
+      _sessionDispatcher.attachmentStagingDirFor(nodeId, sessionId);
+  Future<HubFileTransferResultFile> uploadAttachmentToRemoteNode({
+    required String nodeId,
+    required String sessionId,
+    required String localPath,
+    required String filename,
+    String? mimeType,
+    String? transferId,
+    void Function(int percent)? onProgress,
+    HubRelayCancellationToken? cancelToken,
+  }) => _sessionDispatcher.uploadAttachmentToRemoteNode(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    localPath: localPath,
+    filename: filename,
+    mimeType: mimeType,
+    transferId: transferId,
+    onProgress: onProgress,
+    cancelToken: cancelToken,
+  );
+  Future<void> abortRemoteAttachmentUpload({
+    required String nodeId,
+    required String transferId,
+    String? reason,
+  }) => _sessionDispatcher.abortRemoteAttachmentUpload(
+    nodeId: nodeId,
+    transferId: transferId,
+    reason: reason,
+  );
+  List<PdaEntryAttachmentSummary> entryAttachments(
+    String nodeId,
+    String sessionId,
+    String entryId,
+  ) => _sessionDispatcher.entryAttachments(nodeId, sessionId, entryId);
+  PdaChildCompletionEntry? entryChildCompletion(
+    String nodeId,
+    String sessionId,
+    String entryId,
+  ) => _sessionDispatcher.entryChildCompletion(nodeId, sessionId, entryId);
+  Map<String, PdaChildCompletionEntry> entryChildCompletions(
+    String nodeId,
+    String sessionId,
+  ) => _sessionDispatcher.entryChildCompletions(nodeId, sessionId);
+  Future<void> sendMessage({
+    required String nodeId,
+    required String sessionId,
+    required String rawInput,
+    List<Map<String, Object?>> attachments = const <Map<String, Object?>>[],
+    String dispatchMode = 'normal',
+    bool forceInterrupt = false,
+    String? sourceNodeId,
+    String? sourceSessionId,
+    bool? notifyParentOnComplete,
+  }) => _sessionDispatcher.sendMessage(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    rawInput: rawInput,
+    attachments: attachments,
+    dispatchMode: dispatchMode,
+    forceInterrupt: forceInterrupt,
+    sourceNodeId: sourceNodeId,
+    sourceSessionId: sourceSessionId,
+    notifyParentOnComplete: notifyParentOnComplete,
+  );
+  Future<void> cancelBackgroundTask({
+    required String nodeId,
+    required String sessionId,
+    required String taskId,
+  }) => _sessionDispatcher.cancelBackgroundTask(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    taskId: taskId,
+  );
+  Future<void> controlPromptQueue({
+    required String nodeId,
+    required String sessionId,
+    required String action,
+    String? itemId,
+    String? text,
+    String? workflowModeName,
+    String? pauseReason,
+  }) => _sessionDispatcher.controlPromptQueue(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    action: action,
+    itemId: itemId,
+    text: text,
+    workflowModeName: workflowModeName,
+    pauseReason: pauseReason,
+  );
+  void cancelTurn(String nodeId, String sessionId) =>
+      _sessionDispatcher.cancelTurn(nodeId, sessionId);
+  String? decideApproval({
+    required HubRemoteApprovalRequest request,
+    required HubApprovalOutcome outcome,
+  }) => _sessionDispatcher.decideApproval(request: request, outcome: outcome);
+  Future<void> setSessionConfig({
+    required String nodeId,
+    required String sessionId,
+    required String configId,
+    required String value,
+  }) => _sessionDispatcher.setSessionConfig(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    configId: configId,
+    value: value,
+  );
+  Future<void> loadOlderEntries(
+    String nodeId,
+    String sessionId, {
+    int limit = 60,
+  }) => _sessionDispatcher.loadOlderEntries(nodeId, sessionId, limit: limit);
+  List<PdaSideBranch> sideBranchesFor(String nodeId, String sessionId) =>
+      _mirrors.sideBranchesFor(nodeId, sessionId);
+  Map<String, List<HubRemoteTranscriptEntry>> branchEntriesMapFor(
+    String nodeId,
+    String sessionId,
+  ) => _mirrors.branchEntriesMapFor(nodeId, sessionId);
+  List<HubRemoteTranscriptEntry> branchEntriesFor(
+    String nodeId,
+    String sessionId,
+    String branchId,
+  ) => _mirrors.branchEntriesFor(nodeId, sessionId, branchId);
+  Future<List<PdaSideBranch>> broadcastBranches({
+    required String nodeId,
+    required String sessionId,
+    required String prompt,
+    required List<PdaBranchTargetSpec> targets,
+    List<Map<String, Object?>> attachments = const <Map<String, Object?>>[],
+    String returnPolicy = 'manual',
+  }) => _sessionDispatcher.broadcastBranches(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    prompt: prompt,
+    targets: targets,
+    attachments: attachments,
+    returnPolicy: returnPolicy,
+  );
+  Future<void> sendBranchPrompt({
+    required String nodeId,
+    required String sessionId,
+    required String branchId,
+    required String prompt,
+    bool bypassPermissions = false,
+  }) => _sessionDispatcher.sendBranchPrompt(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    branchId: branchId,
+    prompt: prompt,
+    bypassPermissions: bypassPermissions,
+  );
+  Future<void> landBranch({
+    required String nodeId,
+    required String sessionId,
+    required String branchId,
+    bool switchAdopted = false,
+  }) => _sessionDispatcher.landBranch(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    branchId: branchId,
+    switchAdopted: switchAdopted,
+  );
+  Future<void> pruneBranch({
+    required String nodeId,
+    required String sessionId,
+    required String branchId,
+  }) => _sessionDispatcher.pruneBranch(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    branchId: branchId,
+  );
+  Future<void> cancelBranch({
+    required String nodeId,
+    required String sessionId,
+    required String branchId,
+  }) => _sessionDispatcher.cancelBranch(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    branchId: branchId,
+  );
+
+  // --- Session lifecycle & actions delegation ---
+
+  void subscribeSession(
+    String nodeId,
+    String sessionId, {
+    required HubSubscribeTrigger trigger,
+    bool forceFullSnapshot = false,
+  }) => _sessionLifecycle.subscribeSession(
+    nodeId,
+    sessionId,
+    trigger: trigger,
+    forceFullSnapshot: forceFullSnapshot,
+  );
+  Future<void> forceResyncSession(String nodeId, String sessionId) =>
+      _sessionLifecycle.forceResyncSession(nodeId, sessionId);
+  Future<HubRemoteSession> createRemoteSession({
+    required String nodeId,
+    String? agentId,
+    String? projectId,
+    String? workspacePath,
+    String? title,
+    String? modelId,
+    String? thoughtLevel,
+    String? initialPrompt,
+    String? reasoningEffort,
+    bool bypassPermissions = false,
+    String? parentSessionId,
+    String? parentNodeId,
+    bool notifyParentOnComplete = false,
+  }) => _sessionLifecycle.createRemoteSession(
+    nodeId: nodeId,
+    agentId: agentId,
+    projectId: projectId,
+    workspacePath: workspacePath,
+    title: title,
+    modelId: modelId,
+    thoughtLevel: thoughtLevel,
+    initialPrompt: initialPrompt,
+    reasoningEffort: reasoningEffort,
+    bypassPermissions: bypassPermissions,
+    parentSessionId: parentSessionId,
+    parentNodeId: parentNodeId,
+    notifyParentOnComplete: notifyParentOnComplete,
+  );
+  List<HubRemoteAgent> agentsForNode(String nodeId) =>
+      _sessionLifecycle.agentsForNode(nodeId);
+  List<HubRemoteConfigOption> cachedConfigOptionsForAgent(
+    String nodeId,
+    String agentId,
+  ) => _sessionLifecycle.cachedConfigOptionsForAgent(nodeId, agentId);
+  Future<void> switchSessionProvider({
+    required String nodeId,
+    required String sessionId,
+    required String targetAgentId,
+    String? targetAgentName,
+    String? targetModelId,
+    String? targetModelLabel,
+    String? summaryNote,
+  }) => _sessionLifecycle.switchSessionProvider(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    targetAgentId: targetAgentId,
+    targetAgentName: targetAgentName,
+    targetModelId: targetModelId,
+    targetModelLabel: targetModelLabel,
+    summaryNote: summaryNote,
+  );
+  bool canManageSession(String nodeId) =>
+      _sessionLifecycle.canManageSession(nodeId);
+  Future<void> renameSession({
+    required String nodeId,
+    required String sessionId,
+    required String title,
+  }) => _sessionLifecycle.renameSession(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    title: title,
+  );
+  String? latestSessionPreview(String nodeId, String sessionId) =>
+      _sessionLifecycle.latestSessionPreview(nodeId, sessionId);
+  Future<void> togglePinSession({
+    required String nodeId,
+    required String sessionId,
+    required bool pinned,
+  }) => _sessionLifecycle.togglePinSession(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    pinned: pinned,
+  );
+  Future<void> deleteSession({
+    required String nodeId,
+    required String sessionId,
+  }) => _sessionLifecycle.deleteSession(nodeId: nodeId, sessionId: sessionId);
+
+  // --- Project service delegation ---
+
+  String get localWorkspacesRootPath => _projectService.localWorkspacesRootPath;
+  Future<void> addLocalProject({required String rootPath, String? name}) =>
+      _projectService.addLocalProject(rootPath: rootPath, name: name);
+  bool canAddProject(String nodeId) => _projectService.canAddProject(nodeId);
+  bool supportsProjectRenameOrRemove(String nodeId) =>
+      _projectService.supportsProjectRenameOrRemove(nodeId);
+  Future<void> addProjectForNode({
+    required String nodeId,
+    required String rootPath,
+    String? name,
+    bool createIfMissing = false,
+  }) => _projectService.addProjectForNode(
+    nodeId: nodeId,
+    rootPath: rootPath,
+    name: name,
+    createIfMissing: createIfMissing,
+  );
+  Future<void> renameProject({
+    required String nodeId,
+    required String projectId,
+    required String name,
+  }) => _projectService.renameProject(
+    nodeId: nodeId,
+    projectId: projectId,
+    name: name,
+  );
+  Future<void> removeProject({
+    required String nodeId,
+    required String projectId,
+  }) => _projectService.removeProject(nodeId: nodeId, projectId: projectId);
 
   /// Returns true when [nodeId] explicitly refers to this local device (either
   /// `android-local` or its paired Relay Hub `deviceId`).
@@ -605,16 +1416,12 @@ final class PdaController extends ChangeNotifier {
 
   /// Returns true when the embedded on-device engine is loaded or injected and
   /// ready to operate offline in Local Mode without a Relay Hub.
-  bool get canUseLocalMode =>
-      _localAcpd != null &&
-      (_localAcpd!.isAvailable ||
-          _localAcpd!.diagnostics.ffiLoaded ||
-          _localAcpd!.localNode != null);
+  bool get canUseLocalMode => _connectionCoordinator.canUseLocalMode;
 
   HubRelayConnectionState get connectionState => _transport.connectionState;
   bool get isConnected => _transport.isConnected;
   bool get isRegisteredAsRelayNode => _transport.isRegisteredAsNode;
-  bool get shareAsRelayNode => _settings.shareAsRelayNode;
+  bool get shareAsRelayNode => _settingsController.settings.shareAsRelayNode;
   bool get relayNodeRegistering => _relayHostBridge.isRegistering;
   bool get relayNodeRoleUpgradeRequired => _relayHostBridge.roleUpgradeRequired;
   String? get relayNodeRegistrationError => _relayHostBridge.registrationError;
@@ -790,34 +1597,7 @@ final class PdaController extends ChangeNotifier {
   String? get connectionError => _transport.lastError;
   HubHealthInfo? get lastHealth => _transport.lastHealth;
 
-  static List<HubNodeInfo> _orderLocalFirst(List<HubNodeInfo> list) {
-    if (list.length <= 1) return list;
-    final locals = <HubNodeInfo>[];
-    final remotes = <HubNodeInfo>[];
-    for (final node in list) {
-      if (node.kind.toLowerCase() == 'local' ||
-          node.nodeId == kLocalPhoneNodeId) {
-        locals.add(node);
-      } else {
-        remotes.add(node);
-      }
-    }
-    if (locals.isEmpty) return list;
-    return List<HubNodeInfo>.unmodifiable(<HubNodeInfo>[...locals, ...remotes]);
-  }
-
-  List<HubNodeInfo> get nodes {
-    final override = _nodesOverride;
-    if (override != null) return _orderLocalFirst(override);
-    final local = _localAcpd?.localNode;
-    final identity = localNodeIdentity;
-    final remote = local != null && identity.isPaired
-        ? _transport.remoteNodes(localNodeId: identity.pairedDeviceId)
-        : _transport.allNodes;
-    if (local == null) return remote;
-    return <HubNodeInfo>[local, ...remote];
-  }
-
+  List<HubNodeInfo> get nodes => _connectionCoordinator.nodes;
   HubNodeInfo? get localNode => _localAcpd?.localNode;
   LocalRuntimeDiagnostics get localDiagnostics =>
       _localAcpd?.diagnostics ?? const LocalRuntimeDiagnostics();
@@ -829,7 +1609,7 @@ final class PdaController extends ChangeNotifier {
   LocalRuntimeInstaller get localRuntimeInstaller => _localRuntimeInstaller;
   PdaSelfUpdater get selfUpdater => _selfUpdater;
   PhoneUseService get phoneUse => _phoneUse;
-  bool get phoneUseEnabled => _settings.phoneUseEnabled;
+  bool get phoneUseEnabled => _settingsController.settings.phoneUseEnabled;
   bool get mcpPhoneUseEnabled => _mcpServer.isPhoneUseExposed;
   int get mcpPhoneUseToolCount => _mcpServer.phoneUseToolCount;
   List<LocalProviderConfig> get localSavedProviders =>
@@ -840,261 +1620,6 @@ final class PdaController extends ChangeNotifier {
   Stream<String> get localOpenUrlRequests =>
       _localAcpd?.openUrlRequests ?? const Stream<String>.empty();
   PdaSessionMirrorStore get mirrorStore => _mirrors;
-
-  void _handleLocalEngineEnvelope(HubEnvelope env) {
-    _handleEnvelope(env);
-    _relayHostBridge.handleLocalEngineEnvelope(env);
-  }
-
-  void _handleRemoteHubEnvelope(HubEnvelope env) {
-    if (_knowledgeSyncPort.handleIncomingEnvelope(env)) {
-      return;
-    }
-    final isChildCompleted =
-        env.type == HubMessageType.orchestrationChildCompleted;
-    if (_relayHostBridge.handleIncomingEnvelope(env)) {
-      if (isChildCompleted) {
-        _handleEnvelope(env);
-      }
-      return;
-    }
-    if (!isChildCompleted &&
-        _localAcpd != null &&
-        localNodeIdentity.matchesExplicit(env.nodeId)) {
-      return;
-    }
-    _handleEnvelope(env);
-  }
-
-  String? _resolveSessionTitleForNotice(String nodeId, String sessionId) {
-    final cleanNode = nodeId.trim();
-    final cleanSession = sessionId.trim();
-    if (cleanSession.isEmpty) return null;
-    final fromMirror = _mirrors.mirrorFor(cleanNode, cleanSession)?.header?.title;
-    if (fromMirror != null && fromMirror.trim().isNotEmpty) {
-      return fromMirror.trim();
-    }
-    final fromInventory = _mirrors.findKnownSessionHeader
-        ?.call(cleanNode, cleanSession)
-        ?.title;
-    if (fromInventory != null && fromInventory.trim().isNotEmpty) {
-      return fromInventory.trim();
-    }
-    return null;
-  }
-
-  void _handleEnvelope(HubEnvelope env) {
-    switch (env.type) {
-      case HubMessageType.ack:
-        if (env.payload['detail'] == 'up_to_date') {
-          final nodeId = env.nodeId ?? '';
-          final sessionId = (env.payload['sessionId'] as String?) ?? '';
-          if (nodeId.isNotEmpty) {
-            _refillAutoResubscribeBudget(nodeId, sessionId);
-            _mirrors.handleSubscribeUpToDate(nodeId, sessionId);
-          }
-        }
-      case HubMessageType.nodeInventory:
-        if (localNodeIdentity.matchesExplicit(env.nodeId)) {
-          final sessions =
-              _localAcpd?.localNode?.sessions ?? const <HubRemoteSession>[];
-          _mirrors.syncHeadersFromInventory(kLocalPhoneNodeId, sessions);
-        }
-      case HubMessageType.sessionSnapshot:
-        final snapHeader = env.payload['header'];
-        final snapNodeId =
-            (env.nodeId ??
-                    (snapHeader is Map ? snapHeader['nodeId'] as String? : null) ??
-                    '')
-                .trim();
-        final snapSessionId =
-            ((snapHeader is Map ? snapHeader['id'] as String? : null) ??
-                    (env.payload['sessionId'] as String?) ??
-                    '')
-                .trim();
-        if (_mirrors.handleSessionSnapshot(env)) {
-          _refillAutoResubscribeBudget(
-            snapNodeId,
-            snapSessionId,
-            clearNodePause: true,
-          );
-          unawaited(refreshRoomPack());
-        }
-      case HubMessageType.sessionDelta:
-        final deltaNodeId = (env.nodeId ?? '').trim();
-        final deltaSessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
-        _logSessionDeltaErrors(env);
-        if (_mirrors.handleSessionDelta(env)) {
-          _refillAutoResubscribeBudget(deltaNodeId, deltaSessionId);
-          if (_shouldRefreshRoomPackForDelta(env)) {
-            unawaited(refreshRoomPack());
-          }
-        }
-      case HubMessageType.error:
-        final code = (env.payload['code'] as String?)?.trim() ?? '';
-        final message = (env.payload['message'] as String?)?.trim() ?? '';
-        if (message.isNotEmpty || code.isNotEmpty) {
-          final scope = isLocalNode(env.nodeId ?? '') ? 'local' : 'sync';
-          final prefix = code.isNotEmpty ? '[$code] ' : '';
-          _diagnosticsLog.error(scope, 'Hub error: $prefix$message');
-        }
-      case HubMessageType.approvalRequested:
-      case HubMessageType.approvalRequestAlias:
-        _mirrors.handleApprovalRequested(env);
-      case HubMessageType.approvalResolved:
-        _mirrors.handleApprovalResolved(env);
-      case HubMessageType.sessionBranchDisposed:
-        _mirrors.handleBranchDisposed(env);
-      case HubMessageType.orchestrationChildCompleted:
-        _mirrors.handleChildCompleted(
-          env,
-          localIdentity: localNodeIdentity,
-          resolveChildTitle: _resolveSessionTitleForNotice,
-        );
-      default:
-        break;
-    }
-  }
-
-  void _logSessionDeltaErrors(HubEnvelope env) {
-    final ops = env.payload['ops'];
-    if (ops is! List || ops.isEmpty) return;
-    final nodeId = (env.nodeId ?? '').trim();
-    final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
-    final scope = isLocalNode(nodeId) ? 'local' : 'sync';
-    for (final rawOp in ops) {
-      if (rawOp is! Map) continue;
-      if (HubDeltaOpKind.tryParse(rawOp['op'] as String?) !=
-          HubDeltaOpKind.statusUpdate) {
-        continue;
-      }
-      final status = (rawOp['status'] as String?)?.trim().toLowerCase() ?? '';
-      if (status != 'error') continue;
-      final detail = (rawOp['detail'] as String?)?.trim() ?? '';
-      final sidLabel = sessionId.isNotEmpty ? ' ($sessionId)' : '';
-      _diagnosticsLog.error(
-        scope,
-        'Session error$sidLabel: ${detail.isNotEmpty ? detail : 'unknown error'}',
-      );
-    }
-  }
-
-  /// Returns `true` when [env] represents a turn/tool completion or session
-  /// return to `idle`, triggering a zero-polling event-driven `room_pack.json`
-  /// mtime check without touching hot streaming text deltas.
-  static bool _shouldRefreshRoomPackForDelta(HubEnvelope env) {
-    final ops = env.payload['ops'];
-    if (ops is! List || ops.isEmpty) return false;
-    for (final rawOp in ops) {
-      if (rawOp is! Map) continue;
-      final kind = HubDeltaOpKind.tryParse(rawOp['op'] as String?);
-      if (kind == null) continue;
-      switch (kind) {
-        case HubDeltaOpKind.entryFinalize:
-          return true;
-        case HubDeltaOpKind.statusUpdate:
-          final status =
-              (rawOp['status'] as String?)?.trim().toLowerCase() ?? '';
-          final activity =
-              (rawOp['activityState'] as String?)?.trim().toLowerCase() ?? '';
-          if (status == 'idle' ||
-              status == 'done' ||
-              status == 'completed' ||
-              activity == 'idle' ||
-              activity == 'done') {
-            return true;
-          }
-        case HubDeltaOpKind.toolCallPatch:
-          final status =
-              (rawOp['status'] as String?)?.trim().toLowerCase() ?? '';
-          if (status == 'completed' ||
-              status == 'failed' ||
-              status == 'done' ||
-              status == 'succeeded') {
-            return true;
-          }
-        case HubDeltaOpKind.entryUpdate:
-        case HubDeltaOpKind.entryAppend:
-          final entry = rawOp['entry'];
-          if (entry is Map) {
-            final type = (entry['type'] as String?)?.trim();
-            if ((type == 'local_shell' || type == 'shell_command') &&
-                entry['isRunning'] == false) {
-              return true;
-            }
-            if (type == 'tool_call') {
-              final status =
-                  (entry['status'] as String?)?.trim().toLowerCase() ?? '';
-              if (status == 'completed' ||
-                  status == 'failed' ||
-                  status == 'done' ||
-                  status == 'succeeded') {
-                return true;
-              }
-            }
-          }
-        default:
-          break;
-      }
-    }
-    return false;
-  }
-
-  void _cancelRemoteWatchdogs() {
-    if (_cancelWatchdogs.isEmpty) return;
-    final identity = localNodeIdentity;
-    for (final key in _cancelWatchdogs.keys.toList(growable: false)) {
-      final sep = key.indexOf('::');
-      final nId = sep > 0 ? key.substring(0, sep) : '';
-      if (!identity.matchesExplicit(nId)) {
-        _cancelWatchdogs.remove(key)?.cancel();
-      }
-    }
-  }
-
-  void _handleMirrorChanged(PdaMirrorChangeEvent event) {
-    if (_disposed) return;
-    if (_cancelWatchdogs.isNotEmpty) {
-      if (event.nodeId != null && event.sessionId != null) {
-        if (!resolveRunStatus(event.nodeId!, event.sessionId!).isActive) {
-          _cancelWatchdogs
-              .remove(
-                PdaSessionMirrorStore.mirrorKey(event.nodeId!, event.sessionId!),
-              )
-              ?.cancel();
-        }
-      } else {
-        final prefix = event.nodeId != null ? '${event.nodeId!}::' : null;
-        for (final key in _cancelWatchdogs.keys.toList(growable: false)) {
-          if (prefix != null && !key.startsWith(prefix)) continue;
-          final sep = key.indexOf('::');
-          if (sep <= 0) continue;
-          final nId = key.substring(0, sep);
-          final sId = key.substring(sep + 2);
-          if (!resolveRunStatus(nId, sId).isActive) {
-            _cancelWatchdogs.remove(key)?.cancel();
-          }
-        }
-      }
-    }
-    if (!event.isStructural &&
-        event.nodeId != null &&
-        event.sessionId != null) {
-      _slices.notifySession(event.nodeId!, event.sessionId!);
-      _notifyRootIfAlive();
-      return;
-    }
-    _syncKeepAliveWorkload();
-    _slices.notifyNodes();
-    if (event.nodeId != null && event.sessionId != null) {
-      _slices.notifySession(event.nodeId!, event.sessionId!);
-    } else if (event.nodeId != null) {
-      _slices.notifySessionsForNode(event.nodeId!);
-    } else {
-      _slices.notifyAllSessions();
-    }
-    _notifyRootIfAlive();
-  }
 
   void _notifyNodesChanged({bool includeSettings = false}) {
     if (_disposed) return;
@@ -1126,13 +1651,8 @@ final class PdaController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
-    for (final timer in _cancelWatchdogs.values) {
-      timer.cancel();
-    }
-    _cancelWatchdogs.clear();
-    unawaited(_voicePlaybackSub?.cancel());
-    _voicePlaybackNotifier.dispose();
-    _voiceCancelEpoch.dispose();
+    _sessionDispatcher.cancelAllWatchdogs();
+    _voiceCoordinator.dispose();
     _voiceStore.removeListener(_notifySettingsChanged);
     if (_ownsVoiceStore) _voiceStore.dispose();
     _localRuntimeInstaller.removeListener(_notifyRuntimeAndSettingsChanged);

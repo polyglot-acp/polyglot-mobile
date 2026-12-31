@@ -5,6 +5,7 @@ import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../../state/local_acpd_service.dart';
 import '../../state/pda_controller.dart';
+import '../../state/pda_settings_controller.dart';
 import '../../state/pda_settings_store.dart';
 
 /// Per-model automatic context compaction controls for on-device sessions.

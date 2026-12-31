@@ -9,6 +9,7 @@ import 'package:polyglot_mobile/knowledge/mobile_knowledge_store.dart';
 import 'package:polyglot_mobile/knowledge/pda_mcp_kb_tool_definitions.dart';
 import 'package:polyglot_mobile/state/local_acpd_service.dart';
 import 'package:polyglot_mobile/state/pda_mcp_server.dart';
+import 'package:polyglot_mobile/state/pda_mcp_tool_result.dart';
 
 import '../support/fake_mcp_delegate.dart';
 

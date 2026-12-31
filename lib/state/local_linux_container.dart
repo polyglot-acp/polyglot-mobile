@@ -5,7 +5,14 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
-import 'local_acpd_service.dart';
+/// Signature for executing a local shell process (injectable for unit tests).
+typedef LocalProcessRunner =
+    Future<ProcessResult> Function(
+      String executable,
+      List<String> arguments, {
+      String? workingDirectory,
+      Map<String, String>? environment,
+    });
 
 /// Official Canonical Ubuntu 24.04.5 LTS ARM64 base rootfs tarball (`.tar.gz`).
 ///
