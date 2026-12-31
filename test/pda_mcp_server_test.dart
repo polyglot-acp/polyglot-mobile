@@ -322,22 +322,39 @@ void main() {
             'Local Polyglot API service is unavailable on this node.',
             code: 'local_api_unavailable',
           );
-      delegate.remoteEntriesFallbackHandler = (nodeId, sessionId, limit) async =>
-          RemoteSessionEntriesPage(
-            entries: const <HubRemoteTranscriptEntry>[],
-            rawEntries: const <Map<String, Object?>>[
-              <String, Object?>{
-                'id': 'r1',
-                'type': 'user_prompt',
-                'text': 'Hello headless node',
-              },
-              <String, Object?>{
-                'id': 'r2',
-                'type': 'assistant_message',
-                'text': 'Headless reply OK',
-              },
+      delegate.remoteEntriesFallbackHandler =
+          (nodeId, sessionId, limit) async => SessionEntriesPageResult(
+            sessionId: sessionId,
+            entries: const <CatalogEntry>[
+              UserPromptCatalogEntry(
+                id: 'r1',
+                seq: 1,
+                timestamp: '2026-12-20T12:00:00Z',
+                text: 'Hello headless node',
+                textSlice: TextByteSlice(
+                  offsetBytes: 0,
+                  lengthBytes: 19,
+                  totalBytes: 19,
+                  isComplete: true,
+                ),
+              ),
+              AssistantMessageCatalogEntry(
+                id: 'r2',
+                seq: 2,
+                timestamp: '2026-12-20T12:00:01Z',
+                text: 'Headless reply OK',
+                textSlice: TextByteSlice(
+                  offsetBytes: 0,
+                  lengthBytes: 17,
+                  totalBytes: 17,
+                  isComplete: true,
+                ),
+                isStreaming: false,
+              ),
             ],
+            totalEntryCount: 2,
             hasMoreBefore: false,
+            nextBeforeCursor: null,
           );
 
       final url = Uri.parse('http://127.0.0.1:${server.port}/mcp');

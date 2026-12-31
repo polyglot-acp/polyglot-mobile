@@ -183,11 +183,23 @@ void main() {
           payload: <String, Object?>{
             'sessionId': 's1',
             'seq': 2,
+            'totalEntryCount': 1,
+            'hasMoreBefore': false,
+            'nextBeforeCursor': null,
+            'pendingApprovalIds': const <String>[],
+            'header': <String, Object?>{'id': 's1', 'status': 'idle'},
             'entries': <Object?>[
               <String, Object?>{
                 'id': 'u1',
+                'seq': 1,
                 'type': 'user_prompt',
                 'text': 'Check screenshot',
+                'textSlice': <String, Object?>{
+                  'offsetBytes': 0,
+                  'lengthBytes': 16,
+                  'totalBytes': 16,
+                  'isComplete': true,
+                },
                 'timestamp': '2026-12-21T05:00:00Z',
                 'attachments': <Object?>[
                   <String, Object?>{
@@ -219,8 +231,15 @@ void main() {
                 'op': 'entry_append',
                 'entry': <String, Object?>{
                   'id': 'u2',
+                  'seq': 2,
                   'type': 'user_prompt',
                   'text': '',
+                  'textSlice': <String, Object?>{
+                    'offsetBytes': 0,
+                    'lengthBytes': 0,
+                    'totalBytes': 0,
+                    'isComplete': true,
+                  },
                   'timestamp': '2026-12-21T05:01:00Z',
                   'attachments': <Object?>[
                     <String, Object?>{
@@ -244,28 +263,32 @@ void main() {
       store.prependOlderPage(
         'node-1',
         's1',
-        RemoteSessionEntriesPage(
-          entries: <HubRemoteTranscriptEntry>[
-            HubRemoteTranscriptEntry(
+        const SessionEntriesPageResult(
+          sessionId: 's1',
+          entries: <CatalogEntry>[
+            UserPromptCatalogEntry(
               id: 'u0',
-              type: 'user_prompt',
-              timestamp: DateTime.utc(2026, 12, 21, 4),
+              seq: 1,
+              timestamp: '2026-12-21T04:00:00Z',
               text: 'Earlier doc',
-            ),
-          ],
-          rawEntries: const <Map<String, Object?>>[
-            <String, Object?>{
-              'id': 'u0',
-              'attachments': <Object?>[
+              textSlice: TextByteSlice(
+                offsetBytes: 0,
+                lengthBytes: 11,
+                totalBytes: 11,
+                isComplete: true,
+              ),
+              attachments: <Map<String, Object?>>[
                 <String, Object?>{
                   'kind': 'file',
                   'displayName': 'README.md',
                   'sizeLabel': '4.2 KB',
                 },
               ],
-            },
+            ),
           ],
+          totalEntryCount: 3,
           hasMoreBefore: false,
+          nextBeforeCursor: null,
         ),
       );
 

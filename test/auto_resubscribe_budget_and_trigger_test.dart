@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_mobile/state/pda_controller.dart';
+import 'package:polyglot_mobile/state/pda_diagnostics_log.dart';
 import 'package:polyglot_mobile/state/pda_keep_alive_coordinator.dart';
 import 'package:polyglot_mobile/state/pda_settings_store.dart';
 import 'package:polyglot_mobile/ui/chat_screen.dart';
@@ -16,7 +17,13 @@ import 'support/wire_fixtures.dart';
 
 final class _DirectHttpOverrides extends HttpOverrides {}
 
-enum _SubscribeReplyMode { snapshot, upToDateAck, silentDrop, pausedError }
+enum _SubscribeReplyMode {
+  snapshot,
+  upToDateAck,
+  silentDrop,
+  pausedError,
+  invalidSnapshot,
+}
 
 final class _BudgetTestHubServer {
   late final HttpServer server;
@@ -24,6 +31,7 @@ final class _BudgetTestHubServer {
   final TestSignal receivedSignal = TestSignal();
   WebSocket? activeSocket;
   _SubscribeReplyMode replyMode = _SubscribeReplyMode.snapshot;
+  int snapshotSeq = 1;
   bool _closed = false;
 
   static const String remoteNodeId = 'node-budget-1';
@@ -86,7 +94,11 @@ final class _BudgetTestHubServer {
           'sessionId': remoteSessionId,
           'seq': seq,
           'ops': <Map<String, Object?>>[
-            <String, Object?>{'op': 'status_update', 'status': status},
+            <String, Object?>{
+              'op': 'status_update',
+              'status': status,
+              'activityState': status == 'idle' ? 'idle' : 'working',
+            },
           ],
         },
       ),
@@ -156,7 +168,7 @@ final class _BudgetTestHubServer {
           wireSnapshotEnvelope(
             nodeId: remoteNodeId,
             sessionId: sid,
-            seq: 1,
+            seq: snapshotSeq,
             title: 'Budget Test Session',
             status: 'idle',
           ),
@@ -186,6 +198,28 @@ final class _BudgetTestHubServer {
             payload: const <String, Object?>{
               'code': 'auto_resubscribe_paused',
               'message': 'auto-resubscribe paused',
+            },
+          ),
+        );
+      case _SubscribeReplyMode.invalidSnapshot:
+        // Malformed legacy snapshot missing ADR 0007 required fields
+        // (`totalEntryCount`, `pendingApprovalIds`).
+        sendEnvelope(
+          ws,
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: remoteNodeId,
+            payload: <String, Object?>{
+              'sessionId': sid,
+              'seq': snapshotSeq + 1,
+              'header': <String, Object?>{
+                'id': sid,
+                'nodeId': remoteNodeId,
+                'title': 'Malformed Legacy Snapshot',
+                'agentId': 'demo-acp',
+                'status': 'idle',
+              },
+              'entries': const <Object?>[],
             },
           ),
         );
@@ -256,17 +290,33 @@ void main() {
               1,
         );
 
+        bool isRemoteNodeOnline() => controller.nodes.any(
+          (n) => n.nodeId == _BudgetTestHubServer.remoteNodeId && n.online,
+        );
+
         // 2. Sustained fault: Hub stops returning snapshot/delta/up_to_date.
         hub.replyMode = _SubscribeReplyMode.pausedError;
 
-        // Repeatedly flap node offline -> online and resume foreground 4 times.
+        // Repeatedly flap node offline -> online and resume foreground 4 times,
+        // waiting deterministically for each presence frame to be observed so
+        // no stale presence packet leaks across phases under CPU contention.
         for (var i = 0; i < 4; i++) {
           hub.sendPresence(online: false);
-          await Future<void>.delayed(const Duration(milliseconds: 25));
+          await waitForListenable(controller, () => !isRemoteNodeOnline());
           hub.sendPresence(online: true);
-          await Future<void>.delayed(const Duration(milliseconds: 25));
+          await waitForListenable(controller, isRemoteNodeOnline);
+          if (i == 0) {
+            await hub.waitForSubscribes(2);
+            await waitForListenable(
+              controller,
+              () => controller.isSyncPaused(
+                _BudgetTestHubServer.remoteNodeId,
+                _BudgetTestHubServer.remoteSessionId,
+              ),
+            );
+          }
           controller.handleAppResumed();
-          await Future<void>.delayed(const Duration(milliseconds: 25));
+          await flushEventQueue();
         }
 
         // Initial manual subscribe (1) + exactly 1 auto resubscribe across ALL auto paths.
@@ -301,13 +351,21 @@ void main() {
         );
         await hub.waitForSubscribes(4);
         expect(hub.subscribes[3].payload['trigger'], 'auto');
+        await waitForListenable(
+          controller,
+          () => controller.isSyncPaused(
+            _BudgetTestHubServer.remoteNodeId,
+            _BudgetTestHubServer.remoteSessionId,
+          ),
+        );
 
         // Budget is now 0 again; further resumes and node flaps must NOT send.
         controller.handleAppResumed();
         hub.sendPresence(online: false);
-        await Future<void>.delayed(const Duration(milliseconds: 25));
+        await waitForListenable(controller, () => !isRemoteNodeOnline());
         hub.sendPresence(online: true);
-        await Future<void>.delayed(const Duration(milliseconds: 40));
+        await waitForListenable(controller, isRemoteNodeOnline);
+        await flushEventQueue();
         expect(hub.subscribes.length, 4);
       }, _DirectHttpOverrides());
     },
@@ -321,7 +379,9 @@ void main() {
         await hub.start();
         addTearDown(hub.close);
 
+        final diag = PdaDiagnosticsLog();
         final controller = PdaController(
+          diagnosticsLog: diag,
           settingsStore: MemoryPdaSettingsStore(
             PdaSettings(
               serverUrl: hub.baseUrl,
@@ -365,8 +425,15 @@ void main() {
         for (var i = 0; i < 5; i++) {
           controller.handleAppResumed();
           await hub.waitForSubscribes(i + 2);
-          // Allow correlated ack up_to_date to arrive and refill the session budget.
-          await Future<void>.delayed(const Duration(milliseconds: 30));
+          await waitForListenable(
+            diag,
+            () =>
+                diag.entries
+                    .where((e) => e.message.startsWith('Session up to date'))
+                    .length >=
+                i + 1,
+            reason: 'correlated ack up_to_date did not arrive for resume #$i',
+          );
         }
 
         expect(hub.subscribes.length, 6);
@@ -548,10 +615,26 @@ void main() {
 
         // Tapping banner sends manual subscribe and clears banner.
         hub.replyMode = _SubscribeReplyMode.snapshot;
+        hub.snapshotSeq = 2;
         await tester.tap(find.byKey(const ValueKey<String>('chat-sync-paused-banner')));
         await tester.runAsync(() async {
           await hub.waitForSubscribes(3);
-          await Future<void>.delayed(const Duration(milliseconds: 40));
+          await waitForListenable(
+            controller,
+            () =>
+                !controller.isSyncPaused(
+                  _BudgetTestHubServer.remoteNodeId,
+                  _BudgetTestHubServer.remoteSessionId,
+                ) &&
+                controller
+                        .mirrorFor(
+                          _BudgetTestHubServer.remoteNodeId,
+                          _BudgetTestHubServer.remoteSessionId,
+                        )
+                        ?.lastSeq ==
+                    2,
+            reason: 'manual retry snapshot did not arrive before Case 2',
+          );
         });
         await tester.pump(const Duration(milliseconds: 250));
         expect(hub.subscribes[2].payload['trigger'], 'manual');
@@ -582,6 +665,94 @@ void main() {
         expect(hub.subscribes[4].payload['trigger'], 'manual');
         expect(find.text('已暂停同步，点按重试'), findsNothing);
         expect(tester.takeException(), isNull);
+      }, _DirectHttpOverrides());
+    },
+  );
+
+  test(
+    'R1: rejected catalog snapshots and seq-gapped deltas never refill auto-resubscribe budget',
+    () async {
+      await HttpOverrides.runWithHttpOverrides(() async {
+        final hub = _BudgetTestHubServer();
+        await hub.start();
+        addTearDown(hub.close);
+
+        final controller = PdaController(
+          settingsStore: MemoryPdaSettingsStore(
+            PdaSettings(
+              serverUrl: hub.baseUrl,
+              token: 'tok-r1',
+              deviceId: 'dev-mobile-r1',
+              deviceName: 'Test PDA',
+            ),
+          ),
+          keepAliveCoordinator: PdaKeepAliveCoordinator(
+            bridge: FakeKeepAliveBridge(),
+          ),
+          enableLocalAcpd: false,
+          autoReconnect: false,
+        );
+        addTearDown(() async {
+          controller.dispose();
+          await controller.knowledgeService.flush();
+        });
+
+        await controller.init(autoConnect: false);
+        await controller.connect();
+
+        // 1. Healthy manual subscribe seeds seq=1 and refills budget to 1.
+        controller.subscribeSession(
+          _BudgetTestHubServer.remoteNodeId,
+          _BudgetTestHubServer.remoteSessionId,
+          trigger: HubSubscribeTrigger.manual,
+        );
+        await hub.waitForSubscribes(1);
+        await waitForListenable(
+          controller,
+          () =>
+              controller
+                  .mirrorFor(
+                    _BudgetTestHubServer.remoteNodeId,
+                    _BudgetTestHubServer.remoteSessionId,
+                  )
+                  ?.lastSeq ==
+              1,
+        );
+
+        // 2. Hub starts replying with malformed snapshots; inject a seq-gapped
+        // delta (seq=99 while local=1). The gapped delta MUST NOT refill the
+        // budget before triggering catch-up auto-resubscribe (#2), and the
+        // rejected invalid snapshot reply MUST NOT refill the budget either.
+        hub.replyMode = _SubscribeReplyMode.invalidSnapshot;
+        hub.sendDelta(seq: 99, status: 'running');
+        await hub.waitForSubscribes(2);
+        expect(hub.subscribes[1].payload['trigger'], 'auto');
+
+        await waitForListenable(
+          controller,
+          () =>
+              controller
+                  .catalogOverlayFor(
+                    _BudgetTestHubServer.remoteNodeId,
+                    _BudgetTestHubServer.remoteSessionId,
+                  )
+                  ?.subscribeError !=
+              null,
+          reason: 'Rejected invalid snapshot should surface subscribeError',
+        );
+
+        // 3. Budget must now be exhausted (0); another auto trigger must pause
+        // sync cleanly instead of looping infinitely.
+        controller.handleAppResumed();
+        await waitForListenable(
+          controller,
+          () => controller.isSyncPaused(
+            _BudgetTestHubServer.remoteNodeId,
+            _BudgetTestHubServer.remoteSessionId,
+          ),
+          reason: 'Auto-resubscribe should pause after budget exhaustion',
+        );
+        expect(hub.subscribes.length, 2);
       }, _DirectHttpOverrides());
     },
   );

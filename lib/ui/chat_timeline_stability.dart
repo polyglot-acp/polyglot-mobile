@@ -18,6 +18,13 @@ final class ChatTimelineExpansionController extends ChangeNotifier {
   final Set<String> _expandedStepIds = <String>{};
   final Set<String> _userCollapsedThoughtIds = <String>{};
 
+  /// Whether streaming thoughts auto-expand without an explicit user tap.
+  ///
+  /// Kept `true` for local `acpd-ffi` sessions (which carry full inline text)
+  /// and set to `false` on remote catalog sessions so Studio streaming thoughts
+  /// remain collapsed with zero automatic detail fetches (`ADR 0007 §3.1 #12`).
+  bool autoExpandStreamingThoughts = true;
+
   String? _lastUserExpandedAnchorId;
   bool _lastChangeExpanded = false;
 
@@ -79,7 +86,7 @@ final class ChatTimelineExpansionController extends ChangeNotifier {
     if (isThoughtTranscriptEntryType(entry.type)) {
       if (_userCollapsedThoughtIds.contains(id)) return false;
       if (_expandedStepIds.contains(id)) return true;
-      return entry.isStreaming;
+      return autoExpandStreamingThoughts && entry.isStreaming;
     }
     return _expandedStepIds.contains(id);
   }

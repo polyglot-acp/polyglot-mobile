@@ -294,34 +294,35 @@ void main() {
 
         // Older history page prepend preserves new older entries WITHOUT
         // overwriting newer sidecar metadata for already-present duplicate IDs.
-        final olderRaw = wireChildCompletionEntry(
-          id: 'cc-0',
-          childSessionId: 'child-0',
-          childTitle: 'Older Child',
-          sourceNodeId: 'node-worker-1',
-          status: 'cancelled',
-          summary: 'Stopped earlier',
-          timestamp: '2026-12-28T09:00:00Z',
-        );
-        final staleDuplicateRaw = wireChildCompletionEntry(
-          id: 'cc-2',
-          childSessionId: 'child-2',
-          childTitle: 'Stale Duplicate Title',
-          sourceNodeId: 'node-worker-2',
-          status: 'failed',
-          error: 'Stale error',
-          timestamp: '2026-12-28T09:11:00Z',
-        );
         store.prependOlderPage(
           nodeId,
           sid,
-          RemoteSessionEntriesPage(
-            entries: <HubRemoteTranscriptEntry>[
-              HubRemoteTranscriptEntry.fromJson(olderRaw),
-              HubRemoteTranscriptEntry.fromJson(staleDuplicateRaw),
+          SessionEntriesPageResult(
+            sessionId: sid,
+            entries: const <CatalogEntry>[
+              ChildCompletionCatalogEntry(
+                id: 'cc-0',
+                seq: 1,
+                timestamp: '2026-12-28T09:00:00Z',
+                childSessionId: 'child-0',
+                childTitle: 'Earlier Child',
+                sourceNodeId: 'node-worker-0',
+                status: 'cancelled',
+              ),
+              ChildCompletionCatalogEntry(
+                id: 'cc-2',
+                seq: 2,
+                timestamp: '2026-12-28T09:11:00Z',
+                childSessionId: 'child-2',
+                childTitle: 'Stale Duplicate Title',
+                sourceNodeId: 'node-worker-2',
+                status: 'failed',
+                error: 'Stale error',
+              ),
             ],
-            rawEntries: <Map<String, Object?>>[olderRaw, staleDuplicateRaw],
+            totalEntryCount: 3,
             hasMoreBefore: false,
+            nextBeforeCursor: null,
           ),
         );
         expect(

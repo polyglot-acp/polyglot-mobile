@@ -19,6 +19,10 @@ void main() {
           payload: <String, Object?>{
             'sessionId': 'sess-1',
             'seq': 10,
+            'totalEntryCount': 1,
+            'hasMoreBefore': false,
+            'nextBeforeCursor': null,
+            'pendingApprovalIds': const <String>[],
             'header': <String, Object?>{
               'id': 'sess-1',
               'nodeId': 'node-cloud-1',
@@ -28,12 +32,12 @@ void main() {
               'entryCount': 1,
             },
             'entries': <Object?>[
-              <String, Object?>{
-                'id': 'e1',
-                'type': 'user_prompt',
-                'text': 'Hello cloud node',
-                'timestamp': '2026-12-20T12:00:00Z',
-              },
+              wireUserEntry(
+                id: 'e1',
+                seq: 1,
+                text: 'Hello cloud node',
+                timestamp: '2026-12-20T12:00:00Z',
+              ),
             ],
             'configOptions': <Object?>[
               <String, Object?>{
@@ -64,11 +68,10 @@ void main() {
           type: HubMessageType.sessionDelta,
           nodeId: 'node-cloud-1',
           payload: <String, Object?>{
-            'nodeId': 'node-cloud-1',
             'sessionId': 'sess-1',
             'seq': 10,
             'ops': <Object?>[
-              <String, Object?>{'op': 'title_update', 'title': 'Stale'},
+              <String, Object?>{'op': 'session_meta_update', 'title': 'Stale'},
             ],
           },
         ),
@@ -84,27 +87,31 @@ void main() {
           type: HubMessageType.sessionDelta,
           nodeId: 'node-cloud-1',
           payload: <String, Object?>{
-            'nodeId': 'node-cloud-1',
             'sessionId': 'sess-1',
             'seq': 11,
             'ops': <Object?>[
               <String, Object?>{
                 'op': 'entry_append',
-                'entry': <String, Object?>{
-                  'id': 'e2',
-                  'type': kWireAssistantMessage,
-                  'text': 'Hi ',
-                  'isStreaming': true,
-                  'timestamp': '2026-12-20T12:00:01Z',
-                },
+                'entry': wireAssistantEntry(
+                  id: 'e2',
+                  seq: 2,
+                  text: 'Hi ',
+                  isStreaming: true,
+                  timestamp: '2026-12-20T12:00:01Z',
+                ),
               },
               <String, Object?>{
                 'op': 'text_append',
                 'entryId': 'e2',
+                'field': 'text',
                 'delta': 'from sandbox!',
                 'isStreaming': false,
               },
-              <String, Object?>{'op': 'status_update', 'status': 'running'},
+              <String, Object?>{
+                'op': 'status_update',
+                'status': 'running',
+                'activityState': 'talking',
+              },
             ],
           },
         ),
@@ -132,6 +139,11 @@ void main() {
           payload: <String, Object?>{
             'sessionId': 's-1',
             'seq': 4,
+            'totalEntryCount': 0,
+            'hasMoreBefore': false,
+            'nextBeforeCursor': null,
+            'pendingApprovalIds': const <String>[],
+            'header': <String, Object?>{'id': 's-1', 'status': 'idle'},
             'entries': const <Object?>[],
           },
         ),
@@ -143,10 +155,15 @@ void main() {
           type: HubMessageType.sessionDelta,
           nodeId: 'node-1',
           payload: <String, Object?>{
-            'nodeId': 'node-1',
             'sessionId': 's-1',
             'seq': 7,
-            'ops': const <Object?>[],
+            'ops': const <Object?>[
+              <String, Object?>{
+                'op': 'status_update',
+                'status': 'idle',
+                'activityState': 'idle',
+              },
+            ],
           },
         ),
       );
@@ -166,10 +183,17 @@ void main() {
             'nodeId': 'node-1',
             'sessionId': 's-1',
             'kind': 'permission',
+            'receivedAt': '2026-12-20T12:00:04Z',
             'permission': <String, Object?>{
               'toolName': 'run_command',
               'title': 'Run flutter test',
               'commandPreview': 'flutter test',
+              'changedFiles': const <Object?>[],
+              'details': const <Object?>[],
+              'inlineDetail': const <Object?>[],
+              'hasMoreDetail': false,
+              'nextDetailCursor': null,
+              'totalDetailBytes': 0,
               'options': <Object?>[
                 <String, Object?>{
                   'optionId': 'allow_once',
@@ -208,15 +232,21 @@ void main() {
           payload: <String, Object?>{
             'sessionId': 's-1',
             'seq': 20,
+            'totalEntryCount': 2,
             'hasMoreBefore': true,
-            'oldestSeq': 15,
+            'nextBeforeCursor': <String, Object?>{
+              'entrySeq': 15,
+              'textEndByte': null,
+            },
+            'pendingApprovalIds': const <String>[],
+            'header': <String, Object?>{'id': 's-1', 'status': 'idle'},
             'entries': <Object?>[
-              <String, Object?>{
-                'id': 'e2',
-                'type': 'user_prompt',
-                'text': 'Second',
-                'timestamp': '2026-12-20T12:00:02Z',
-              },
+              wireUserEntry(
+                id: 'e2',
+                seq: 2,
+                text: 'Second',
+                timestamp: '2026-12-20T12:00:02Z',
+              ),
             ],
           },
         ),
@@ -225,32 +255,44 @@ void main() {
       store.prependOlderPage(
         'node-1',
         's-1',
-        RemoteSessionEntriesPage(
-          entries: <HubRemoteTranscriptEntry>[
-            HubRemoteTranscriptEntry(
+        const SessionEntriesPageResult(
+          sessionId: 's-1',
+          entries: <CatalogEntry>[
+            UserPromptCatalogEntry(
               id: 'e1',
-              type: 'user_prompt',
+              seq: 1,
+              timestamp: '2026-12-20T12:00:01Z',
               text: 'First',
-              timestamp: DateTime.utc(2026, 12, 20, 12, 0, 1),
+              textSlice: TextByteSlice(
+                offsetBytes: 0,
+                lengthBytes: 5,
+                totalBytes: 5,
+                isComplete: true,
+              ),
             ),
-            HubRemoteTranscriptEntry(
+            UserPromptCatalogEntry(
               id: 'e2',
-              type: 'user_prompt',
+              seq: 2,
+              timestamp: '2026-12-20T12:00:02Z',
               text: 'Duplicate Second',
-              timestamp: DateTime.utc(2026, 12, 20, 12, 0, 2),
+              textSlice: TextByteSlice(
+                offsetBytes: 0,
+                lengthBytes: 16,
+                totalBytes: 16,
+                isComplete: true,
+              ),
             ),
           ],
-          rawEntries: const <Map<String, Object?>>[],
-          hasMoreBefore: false,
-          oldestSeq: 1,
           totalEntryCount: 2,
+          hasMoreBefore: false,
+          nextBeforeCursor: null,
         ),
       );
 
       final mirror = store.mirrorFor('node-1', 's-1')!;
       expect(mirror.entries.map((e) => e.id).toList(), <String>['e1', 'e2']);
       expect(mirror.hasMoreBefore, isFalse);
-      expect(mirror.oldestSeq, 1);
+      expect(mirror.nextBeforeCursor, isNull);
     });
 
     test(
@@ -264,30 +306,43 @@ void main() {
             payload: <String, Object?>{
               'sessionId': 's-2',
               'seq': 1,
+              'totalEntryCount': 3,
+              'hasMoreBefore': false,
+              'nextBeforeCursor': null,
+              'pendingApprovalIds': const <String>[],
+              'header': <String, Object?>{'id': 's-2', 'status': 'running'},
               'entries': <Object?>[
-                <String, Object?>{
-                  'id': 'm1',
-                  'type': 'assistant_message',
-                  'text': 'Hello',
-                  'isStreaming': true,
-                  'timestamp': '2026-12-20T12:00:00Z',
-                },
-                <String, Object?>{
-                  'id': 'sh1',
-                  'type': 'local_shell',
-                  'command': 'uname -a',
-                  'stdout': 'Linux',
-                  'isRunning': true,
-                  'timestamp': '2026-12-20T12:00:01Z',
-                },
-                <String, Object?>{
-                  'id': 'tc1',
-                  'type': 'tool_call',
-                  'toolCallId': 'call_1',
-                  'title': 'Running tests',
-                  'status': 'in_progress',
-                  'timestamp': '2026-12-20T12:00:02Z',
-                },
+                wireAssistantEntry(
+                  id: 'm1',
+                  seq: 1,
+                  text: 'Hello',
+                  isStreaming: true,
+                  timestamp: '2026-12-20T12:00:00Z',
+                ),
+                wireCatalogLocalShellEntry(
+                  id: 'sh1',
+                  seq: 2,
+                  command: 'uname -a',
+                  exitCode: null,
+                  isRunning: true,
+                  details: const <Map<String, Object?>>[
+                    <String, Object?>{
+                      'kind': 'shell_stdout',
+                      'byteSize': 5,
+                      'count': 1,
+                    },
+                  ],
+                  detailTag: 'sh1-v1',
+                  timestamp: '2026-12-20T12:00:01Z',
+                ),
+                wireToolCallEntry(
+                  id: 'tc1',
+                  seq: 3,
+                  title: 'Running tests',
+                  status: 'in_progress',
+                  detailTag: 'tc1-v1',
+                  timestamp: '2026-12-20T12:00:02Z',
+                ),
               ],
             },
           ),
@@ -311,9 +366,17 @@ void main() {
                 },
                 <String, Object?>{
                   'op': 'tool_call_patch',
-                  'toolCallId': 'call_1',
+                  'entryId': 'tc1',
+                  'toolCallId': 'tc1',
                   'status': 'completed',
-                  'terminalOutputDelta': 'All green\n',
+                  'details': <Object?>[
+                    <String, Object?>{
+                      'kind': 'terminal',
+                      'byteSize': 10,
+                      'count': 1,
+                    },
+                  ],
+                  'detailTag': 'tc1-v2',
                 },
                 <String, Object?>{
                   'op': 'config_options_replace',
@@ -331,7 +394,11 @@ void main() {
                     },
                   ],
                 },
-                <String, Object?>{'op': 'status_update', 'status': 'idle'},
+                <String, Object?>{
+                  'op': 'status_update',
+                  'status': 'idle',
+                  'activityState': 'idle',
+                },
               ],
             },
           ),
@@ -343,7 +410,17 @@ void main() {
         expect(mirror.entries[1].exitCode, 0);
         expect(mirror.entries[1].durationMs, 42);
         expect(mirror.entries[2].status, 'completed');
-        expect(mirror.entries[2].output, 'All green\n');
+        expect(
+          store.catalogOverlayFor('node-1', 's-2')?.entryMeta('tc1')?.detailTag,
+          'tc1-v2',
+        );
+        expect(
+          store
+              .catalogOverlayFor('node-1', 's-2')
+              ?.entryMeta('tc1')
+              ?.totalDetailBytes,
+          10,
+        );
         expect(mirror.configOptions.single.currentValue, 'gemini-pro');
         expect(mirror.header?.status, 'idle');
       },
@@ -361,6 +438,11 @@ void main() {
           payload: <String, Object?>{
             'sessionId': 's-1',
             'seq': 10,
+            'totalEntryCount': 0,
+            'hasMoreBefore': false,
+            'nextBeforeCursor': null,
+            'pendingApprovalIds': const <String>[],
+            'header': <String, Object?>{'id': 's-1', 'status': 'idle'},
             'entries': const <Object?>[],
           },
         ),
@@ -378,10 +460,15 @@ void main() {
           type: HubMessageType.sessionDelta,
           nodeId: 'node-1',
           payload: <String, Object?>{
-            'nodeId': 'node-1',
             'sessionId': 's-1',
             'seq': 13,
-            'ops': const <Object?>[],
+            'ops': const <Object?>[
+              <String, Object?>{
+                'op': 'status_update',
+                'status': 'idle',
+                'activityState': 'idle',
+              },
+            ],
           },
         ),
       );
@@ -403,6 +490,11 @@ void main() {
           payload: <String, Object?>{
             'sessionId': 's-1',
             'seq': 5,
+            'totalEntryCount': 0,
+            'hasMoreBefore': false,
+            'nextBeforeCursor': null,
+            'pendingApprovalIds': const <String>[],
+            'header': <String, Object?>{'id': 's-1', 'status': 'idle'},
             'entries': const <Object?>[],
           },
         ),
@@ -414,10 +506,15 @@ void main() {
           type: HubMessageType.sessionDelta,
           nodeId: 'node-1',
           payload: <String, Object?>{
-            'nodeId': 'node-1',
             'sessionId': 's-1',
             'seq': 8,
-            'ops': const <Object?>[],
+            'ops': const <Object?>[
+              <String, Object?>{
+                'op': 'status_update',
+                'status': 'idle',
+                'activityState': 'idle',
+              },
+            ],
           },
         ),
       );
@@ -430,10 +527,15 @@ void main() {
           type: HubMessageType.sessionDelta,
           nodeId: 'node-1',
           payload: <String, Object?>{
-            'nodeId': 'node-1',
             'sessionId': 's-1',
             'seq': 9,
-            'ops': const <Object?>[],
+            'ops': const <Object?>[
+              <String, Object?>{
+                'op': 'status_update',
+                'status': 'idle',
+                'activityState': 'idle',
+              },
+            ],
           },
         ),
       );
@@ -446,10 +548,15 @@ void main() {
           type: HubMessageType.sessionDelta,
           nodeId: 'node-1',
           payload: <String, Object?>{
-            'nodeId': 'node-1',
             'sessionId': 's-1',
             'seq': 10,
-            'ops': const <Object?>[],
+            'ops': const <Object?>[
+              <String, Object?>{
+                'op': 'status_update',
+                'status': 'idle',
+                'activityState': 'idle',
+              },
+            ],
           },
         ),
       );
@@ -468,6 +575,11 @@ void main() {
           payload: <String, Object?>{
             'sessionId': 's-1',
             'seq': 42,
+            'totalEntryCount': 0,
+            'hasMoreBefore': false,
+            'nextBeforeCursor': null,
+            'pendingApprovalIds': const <String>[],
+            'header': <String, Object?>{'id': 's-1', 'status': 'idle'},
             'entries': const <Object?>[],
           },
         ),
@@ -478,10 +590,15 @@ void main() {
           type: HubMessageType.sessionDelta,
           nodeId: 'node-1',
           payload: <String, Object?>{
-            'nodeId': 'node-1',
             'sessionId': 's-1',
             'seq': 1,
-            'ops': const <Object?>[],
+            'ops': const <Object?>[
+              <String, Object?>{
+                'op': 'status_update',
+                'status': 'idle',
+                'activityState': 'idle',
+              },
+            ],
           },
         ),
       );
@@ -501,6 +618,9 @@ void main() {
             'sessionId': 's-1',
             'seq': 7,
             'totalEntryCount': 2,
+            'hasMoreBefore': false,
+            'nextBeforeCursor': null,
+            'pendingApprovalIds': const <String>[],
             'header': <String, Object?>{
               'id': 's-1',
               'nodeId': 'node-1',
@@ -538,6 +658,10 @@ void main() {
             payload: <String, Object?>{
               'sessionId': 's-q',
               'seq': 1,
+              'totalEntryCount': 0,
+              'hasMoreBefore': false,
+              'nextBeforeCursor': null,
+              'pendingApprovalIds': const <String>[],
               'header': <String, Object?>{
                 'id': 's-q',
                 'nodeId': 'local-phone',
@@ -576,13 +700,13 @@ void main() {
               'ops': <Object?>[
                 <String, Object?>{
                   'op': 'entry_append',
-                  'entry': <String, Object?>{
-                    'id': 'tc-1',
-                    'type': 'tool_call',
-                    'title': 'bash',
-                    'status': 'in_progress',
-                    'timestamp': '2026-12-21T10:00:00Z',
-                  },
+                  'entry': wireToolCallEntry(
+                    id: 'tc-1',
+                    seq: 1,
+                    title: 'bash',
+                    status: 'in_progress',
+                    timestamp: '2026-12-21T10:00:00Z',
+                  ),
                 },
                 <String, Object?>{
                   'op': 'queue_replace',
@@ -720,6 +844,10 @@ void main() {
             payload: <String, Object?>{
               'sessionId': 's-remote',
               'seq': 7,
+              'totalEntryCount': 0,
+              'hasMoreBefore': false,
+              'nextBeforeCursor': null,
+              'pendingApprovalIds': const <String>[],
               'header': <String, Object?>{
                 'id': 's-remote',
                 'nodeId': 'node-cloud-1',

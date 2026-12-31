@@ -638,14 +638,24 @@ extension PdaControllerPrompts on PdaController {
     final cur = _mirrors.mirrorFor(nodeId, sessionId);
     if (cur == null || !cur.hasMoreBefore || cur.loadingMoreBefore) return;
     if (!_transport.isConnected) return;
+    final beforeCursor = cur.nextBeforeCursor;
+    if (beforeCursor == null) {
+      _mirrors.setLoadingMoreBefore(
+        nodeId,
+        sessionId,
+        loading: false,
+        error: 'Missing pagination cursor; tap Resync to reload session.',
+      );
+      return;
+    }
 
     _mirrors.setLoadingMoreBefore(nodeId, sessionId, loading: true);
     try {
       final page = await _transport.fetchRemoteSessionEntriesPage(
         nodeId: nodeId,
         sessionId: sessionId,
-        beforeSeq: cur.oldestSeq,
-        limit: limit,
+        beforeCursor: beforeCursor,
+        maxEntries: limit,
       );
       _mirrors.prependOlderPage(nodeId, sessionId, page);
     } catch (err) {

@@ -26,6 +26,19 @@ typedef RemoteFileBytesFetcher =
       String? ifNoneMatch,
     });
 
+/// Fetches raw binary image asset bytes for an expanded ADR 0007
+/// `ImageAssetRef` from a remote Relay Hub node over HTTP (`entry_asset`).
+typedef RemoteEntryAssetBytesFetcher =
+    Future<HubRemoteFileBytesResult> Function({
+      required String nodeId,
+      required String sessionId,
+      required String entryId,
+      required String assetId,
+      String? traceEntryId,
+      int? maxWidth,
+      String? ifNoneMatch,
+    });
+
 /// Cached remote media payload stored on local disk.
 @immutable
 final class PdaCachedRemoteMedia {
@@ -73,6 +86,7 @@ final class _CachedEntryMeta {
 final class PdaRemoteMediaCache {
   PdaRemoteMediaCache({
     required this.fetcher,
+    this.entryAssetFetcher,
     Future<Directory> Function()? cacheDirProvider,
     this.maxConcurrent = 3,
     this.maxCacheBytes = 100 * 1024 * 1024,
@@ -97,6 +111,9 @@ final class PdaRemoteMediaCache {
 
   /// Underlying HTTP binary stream fetcher used on disk cache misses.
   final RemoteFileBytesFetcher fetcher;
+
+  /// Optional HTTP binary stream fetcher for ADR 0007 `entry_asset` images.
+  final RemoteEntryAssetBytesFetcher? entryAssetFetcher;
   final Future<Directory> Function() _cacheDirProvider;
   final Future<void> Function(File tmpFile, File targetFile)?
   _atomicRenameOverride;
@@ -196,6 +213,82 @@ final class PdaRemoteMediaCache {
     return sha256.convert(utf8.encode(raw)).toString();
   }
 
+  /// Computes the deterministic SHA-256 cache key for an ADR 0007
+  /// `entry_asset` image request.
+  String entryAssetCacheKeyFor({
+    required String nodeId,
+    required String sessionId,
+    required String entryId,
+    required String assetId,
+    String? traceEntryId,
+    int? maxWidth,
+  }) {
+    final effectiveWidth = (maxWidth != null && maxWidth > 0) ? maxWidth : null;
+    final raw =
+        'entry_asset\u0000${nodeId.trim()}\u0000${sessionId.trim()}\u0000'
+        '${entryId.trim()}\u0000${traceEntryId?.trim() ?? ''}\u0000'
+        '${assetId.trim()}\u0000${effectiveWidth ?? 'orig'}';
+    return sha256.convert(utf8.encode(raw)).toString();
+  }
+
+  /// Resolves an expanded remote `ImageAssetRef` (`entry_asset`) from the
+  /// local disk cache or streams it over HTTP via [entryAssetFetcher].
+  Future<PdaCachedRemoteMedia> fetchEntryAsset({
+    required String nodeId,
+    required String sessionId,
+    required String entryId,
+    required String assetId,
+    String? traceEntryId,
+    int? maxWidth,
+  }) {
+    final cleanNodeId = nodeId.trim();
+    final cleanSessionId = sessionId.trim();
+    final cleanEntryId = entryId.trim();
+    final cleanAssetId = assetId.trim();
+    final cleanTraceId = traceEntryId?.trim();
+    if (cleanNodeId.isEmpty ||
+        cleanSessionId.isEmpty ||
+        cleanEntryId.isEmpty ||
+        cleanAssetId.isEmpty) {
+      return Future<PdaCachedRemoteMedia>.error(
+        ArgumentError('nodeId, sessionId, entryId, and assetId must be non-empty'),
+      );
+    }
+    final assetFetcher = entryAssetFetcher;
+    if (assetFetcher == null) {
+      return Future<PdaCachedRemoteMedia>.error(
+        const HubRelayException(
+          'Remote entry asset loader is not configured.',
+          code: 'unsupported_transport',
+        ),
+      );
+    }
+
+    final effectiveWidth = (maxWidth != null && maxWidth > 0) ? maxWidth : null;
+    final key = entryAssetCacheKeyFor(
+      nodeId: cleanNodeId,
+      sessionId: cleanSessionId,
+      entryId: cleanEntryId,
+      assetId: cleanAssetId,
+      traceEntryId: cleanTraceId,
+      maxWidth: effectiveWidth,
+    );
+    return _fetchSingleFlight(
+      key: key,
+      pathLabel: cleanAssetId,
+      fetchBytes: () => assetFetcher(
+        nodeId: cleanNodeId,
+        sessionId: cleanSessionId,
+        entryId: cleanEntryId,
+        assetId: cleanAssetId,
+        traceEntryId: (cleanTraceId != null && cleanTraceId.isNotEmpty)
+            ? cleanTraceId
+            : null,
+        maxWidth: effectiveWidth,
+      ),
+    );
+  }
+
   /// Resolves a remote media file from the local disk cache or streams it from
   /// the Relay Hub over HTTP when absent.
   ///
@@ -224,6 +317,25 @@ final class PdaRemoteMediaCache {
       maxWidth: effectiveWidth,
     );
 
+    return _fetchSingleFlight(
+      key: key,
+      pathLabel: cleanPath,
+      fetchBytes: () => fetcher(
+        nodeId: cleanNodeId,
+        path: cleanPath,
+        workspacePath: (cleanWorkspace != null && cleanWorkspace.isNotEmpty)
+            ? cleanWorkspace
+            : null,
+        maxWidth: effectiveWidth,
+      ),
+    );
+  }
+
+  Future<PdaCachedRemoteMedia> _fetchSingleFlight({
+    required String key,
+    required String pathLabel,
+    required Future<HubRemoteFileBytesResult> Function() fetchBytes,
+  }) {
     final existing = _inFlight[key];
     if (existing != null) {
       return existing;
@@ -232,12 +344,8 @@ final class PdaRemoteMediaCache {
     late final Future<PdaCachedRemoteMedia> future;
     future = _resolveOrFetch(
       key: key,
-      nodeId: cleanNodeId,
-      path: cleanPath,
-      workspacePath: (cleanWorkspace != null && cleanWorkspace.isNotEmpty)
-          ? cleanWorkspace
-          : null,
-      maxWidth: effectiveWidth,
+      pathLabel: pathLabel,
+      fetchBytes: fetchBytes,
       onDone: () {
         if (identical(_inFlight[key], future)) {
           _inFlight.remove(key);
@@ -250,10 +358,8 @@ final class PdaRemoteMediaCache {
 
   Future<PdaCachedRemoteMedia> _resolveOrFetch({
     required String key,
-    required String nodeId,
-    required String path,
-    required String? workspacePath,
-    required int? maxWidth,
+    required String pathLabel,
+    required Future<HubRemoteFileBytesResult> Function() fetchBytes,
     required void Function() onDone,
   }) async {
     try {
@@ -261,7 +367,7 @@ final class PdaRemoteMediaCache {
 
       // Fast path: disk cache hit returns immediately without taking a network
       // semaphore slot (stale-while-revalidate happens asynchronously).
-      final fastHit = await _readCachedMediaIfPresent(cacheDir, key, path);
+      final fastHit = await _readCachedMediaIfPresent(cacheDir, key, pathLabel);
       if (fastHit != null) {
         return fastHit;
       }
@@ -269,21 +375,20 @@ final class PdaRemoteMediaCache {
       await _acquireSlot();
       try {
         // Re-check disk in case another call populated the file while queued.
-        final queuedHit = await _readCachedMediaIfPresent(cacheDir, key, path);
+        final queuedHit = await _readCachedMediaIfPresent(
+          cacheDir,
+          key,
+          pathLabel,
+        );
         if (queuedHit != null) {
           return queuedHit;
         }
 
-        final result = await fetcher(
-          nodeId: nodeId,
-          path: path,
-          workspacePath: workspacePath,
-          maxWidth: maxWidth,
-        );
+        final result = await fetchBytes();
         return await _persistValidatedResult(
           cacheDir: cacheDir,
           key: key,
-          path: path,
+          path: pathLabel,
           result: result,
         );
       } finally {

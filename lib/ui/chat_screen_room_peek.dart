@@ -224,6 +224,7 @@ extension _ChatScreenRoomPeek on _ChatScreenState {
   Widget _buildTimelineViewport(
     BuildContext context, {
     required RemoteSessionMirror? mirror,
+    required PdaRemoteSessionCatalogOverlay? catalogOverlay,
     required Map<String, List<PdaSideBranch>> groupedBranches,
     required Map<String, List<HubRemoteTranscriptEntry>> branchEntriesById,
     required List<HubRemoteTranscriptEntry> rawMainlineEntries,
@@ -249,6 +250,7 @@ extension _ChatScreenRoomPeek on _ChatScreenState {
       return _buildTimelineEmptyState(
         context,
         mirror: mirror,
+        subscribeError: catalogOverlay?.subscribeError,
         isRoomMode: isRoomMode,
         roomStyle: roomStyle,
         topClearance: topClearance,
@@ -259,6 +261,14 @@ extension _ChatScreenRoomPeek on _ChatScreenState {
         latestEntryId: latestEntryId,
       );
     }
+    final isRemoteNode = !widget.controller.isLocalNode(widget.nodeId);
+    final remoteMediaContext = isRemoteNode
+        ? PdaRemoteMediaContext(
+            nodeId: widget.nodeId,
+            workspacePath: mirror?.header?.workspacePath,
+            cache: widget.controller.remoteMediaCache,
+          )
+        : null;
     return ChatTimelineExpansionScope(
       controller: _expansionController,
       child: NotificationListener<ScrollNotification>(
@@ -344,6 +354,7 @@ extension _ChatScreenRoomPeek on _ChatScreenState {
                       isRoomMode: isRoomMode,
                       roomStyle: roomStyle,
                       surface: surface,
+                      catalogOverlay: catalogOverlay,
                     );
                   }(),
                   _ActivityGroupTimelineItem(
@@ -385,6 +396,35 @@ extension _ChatScreenRoomPeek on _ChatScreenState {
                               owningGroupAnchorId: anchorId,
                             );
                           },
+                          isRemoteSession: isRemoteNode,
+                          catalogOverlay: catalogOverlay,
+                          remoteMediaContext: remoteMediaContext,
+                          onRequestEntryDetail: isRemoteNode
+                              ? (entry) => unawaited(
+                                  widget.controller.requestEntryDetail(
+                                    nodeId: widget.nodeId,
+                                    sessionId: widget.sessionId,
+                                    entryId: entry.id,
+                                  ),
+                                )
+                              : null,
+                          onCollapseEntryDetail: isRemoteNode
+                              ? (entry) => widget.controller.collapseEntryDetail(
+                                  nodeId: widget.nodeId,
+                                  sessionId: widget.sessionId,
+                                  entryId: entry.id,
+                                )
+                              : null,
+                          onRetryEntryDetail: isRemoteNode
+                              ? (entry) => unawaited(
+                                  widget.controller.requestEntryDetail(
+                                    nodeId: widget.nodeId,
+                                    sessionId: widget.sessionId,
+                                    entryId: entry.id,
+                                    forceRetry: true,
+                                  ),
+                                )
+                              : null,
                         );
                       },
                     ),
@@ -395,6 +435,7 @@ extension _ChatScreenRoomPeek on _ChatScreenState {
                       ),
                       entries: entries,
                       roomStyle: roomStyle,
+                      catalogOverlay: catalogOverlay,
                       pendingApprovalToolCallIds: pendingApprovalToolCallIds,
                       pendingApprovalNames: pendingApprovalNames,
                     ),

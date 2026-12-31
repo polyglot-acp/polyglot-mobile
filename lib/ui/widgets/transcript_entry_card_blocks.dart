@@ -6,6 +6,7 @@ part of 'transcript_entry_card.dart';
 extension _TranscriptEntryCardBlocks on _TranscriptEntryCardState {
   Widget _buildShellCard(BuildContext context, HubRemoteTranscriptEntry entry) {
     final colors = context.colors;
+    final meta = widget.catalogMeta;
     final exitCode = entry.exitCode;
     final failed = exitCode != null && exitCode != 0;
     final isLocalOnly = !entry.sharedWithAgent;
@@ -20,6 +21,111 @@ extension _TranscriptEntryCardBlocks on _TranscriptEntryCardState {
       if (entry.stdout.isNotEmpty) entry.stdout,
       if (entry.stderr.isNotEmpty) entry.stderr,
     ].join('\n');
+    final isRemote = widget.isRemoteSession;
+    final hasRemoteDetail =
+        isRemote &&
+        meta != null &&
+        (meta.hasDetailContent ||
+            meta.isDetailLoading ||
+            meta.isDetailStale ||
+            meta.isDetailIncomplete ||
+            (meta.detailError?.trim().isNotEmpty ?? false));
+    final canExpandRemote =
+        isRemote && (combinedOutput.isNotEmpty || hasRemoteDetail);
+    final isExpanded = isRemote ? _effectiveExpanded : combinedOutput.isNotEmpty;
+    final showRemoteBody = isRemote && isExpanded && canExpandRemote;
+
+    final headerContent = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      decoration: BoxDecoration(
+        color: Color.alphaBlend(
+          modeAccent.withValues(alpha: context.isDark ? 0.08 : 0.06),
+          PolyglotTypography.codeBlockHeader(isDark: context.isDark),
+        ),
+        borderRadius: BorderRadius.vertical(
+          top: const Radius.circular(9),
+          bottom: (showRemoteBody || (!isRemote && combinedOutput.isNotEmpty))
+              ? Radius.zero
+              : const Radius.circular(9),
+        ),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            isLocalOnly
+                ? Icons.visibility_off_outlined
+                : Icons.terminal_rounded,
+            size: 13.5,
+            color: failed ? colors.statusDanger : modeAccent,
+          ),
+          const SizedBox(width: 6),
+          StatusDot(
+            color: entry.isRunning
+                ? modeAccent
+                : failed
+                ? colors.statusDanger
+                : colors.statusOk,
+            size: 5.5,
+            pulsing: entry.isRunning,
+          ),
+          const SizedBox(width: 7),
+          Expanded(
+            child: Text(
+              '$modePrefix \$ ${entry.command ?? entry.text}',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: PolyglotTypography.mono(
+                colors.textPrimary,
+                size: 12,
+                weight: FontWeight.w500,
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Container(
+            key: ValueKey<String>('shell-visibility-${entry.id}'),
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            decoration: BoxDecoration(
+              color: modeAccent.withValues(
+                alpha: context.isDark ? 0.16 : 0.11,
+              ),
+              borderRadius: BorderRadius.circular(5),
+              border: Border.all(color: modeAccent.withValues(alpha: 0.35)),
+            ),
+            child: Text(
+              visibilityLabel,
+              style: PolyglotTypography.monoBadge(
+                modeAccent,
+                size: 9.5,
+                weight: FontWeight.w600,
+              ),
+            ),
+          ),
+          if (exitCode != null) ...[
+            const SizedBox(width: 6),
+            KbdBadge(label: 'exit $exitCode', highlight: failed),
+          ],
+          if (isRemote && !isExpanded && meta != null && meta.totalDetailBytes > 0) ...[
+            const SizedBox(width: 6),
+            RemoteCatalogCompactBadges(
+              meta: meta,
+              showDiffCounts: false,
+              showByteSize: true,
+            ),
+          ],
+          if (canExpandRemote) ...[
+            const SizedBox(width: 4),
+            Icon(
+              isExpanded
+                  ? Icons.keyboard_arrow_down_rounded
+                  : Icons.keyboard_arrow_right_rounded,
+              size: 16,
+              color: colors.textMuted,
+            ),
+          ],
+        ],
+      ),
+    );
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 6),
@@ -37,82 +143,45 @@ extension _TranscriptEntryCardBlocks on _TranscriptEntryCardState {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-              decoration: BoxDecoration(
-                color: Color.alphaBlend(
-                  modeAccent.withValues(alpha: context.isDark ? 0.08 : 0.06),
-                  PolyglotTypography.codeBlockHeader(isDark: context.isDark),
+            if (canExpandRemote)
+              Semantics(
+                button: true,
+                expanded: isExpanded,
+                label: 'Shell command output',
+                child: InkWell(
+                  key: ValueKey<String>('shell-header-${entry.id}'),
+                  borderRadius: BorderRadius.circular(9),
+                  onTap: _toggleExpanded,
+                  child: headerContent,
                 ),
-                borderRadius: const BorderRadius.vertical(
-                  top: Radius.circular(9),
-                ),
-              ),
-              child: Row(
-                children: [
-                  Icon(
-                    isLocalOnly
-                        ? Icons.visibility_off_outlined
-                        : Icons.terminal_rounded,
-                    size: 13.5,
-                    color: failed ? colors.statusDanger : modeAccent,
-                  ),
-                  const SizedBox(width: 6),
-                  StatusDot(
-                    color: entry.isRunning
-                        ? modeAccent
-                        : failed
-                        ? colors.statusDanger
-                        : colors.statusOk,
-                    size: 5.5,
-                    pulsing: entry.isRunning,
-                  ),
-                  const SizedBox(width: 7),
-                  Expanded(
-                    child: Text(
-                      '$modePrefix \$ ${entry.command ?? entry.text}',
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: PolyglotTypography.mono(
-                        colors.textPrimary,
-                        size: 12,
-                        weight: FontWeight.w500,
+              )
+            else
+              headerContent,
+            if (showRemoteBody)
+              Padding(
+                padding: const EdgeInsets.all(10),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (meta != null)
+                      RemoteEntryDetailStatusBanner(
+                        entryId: entry.id,
+                        meta: meta,
+                        hasRenderedBody: combinedOutput.isNotEmpty,
+                        onRetry: widget.onRetryEntryDetail,
                       ),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Container(
-                    key: ValueKey<String>('shell-visibility-${entry.id}'),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 2,
-                    ),
-                    decoration: BoxDecoration(
-                      color: modeAccent.withValues(
-                        alpha: context.isDark ? 0.16 : 0.11,
+                    if (combinedOutput.isNotEmpty)
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 240),
+                        child: SingleChildScrollView(
+                          child: AnsiText(data: combinedOutput, fontSize: 11.5),
+                        ),
                       ),
-                      borderRadius: BorderRadius.circular(5),
-                      border: Border.all(
-                        color: modeAccent.withValues(alpha: 0.35),
-                      ),
-                    ),
-                    child: Text(
-                      visibilityLabel,
-                      style: PolyglotTypography.monoBadge(
-                        modeAccent,
-                        size: 9.5,
-                        weight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                  if (exitCode != null) ...[
-                    const SizedBox(width: 6),
-                    KbdBadge(label: 'exit $exitCode', highlight: failed),
                   ],
-                ],
-              ),
-            ),
-            if (combinedOutput.isNotEmpty)
+                ),
+              )
+            else if (!isRemote && combinedOutput.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.all(10),
                 child: ConstrainedBox(

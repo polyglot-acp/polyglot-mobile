@@ -90,7 +90,10 @@ void main() {
             execProbeDetail: 'OK',
           ),
         );
-        addTearDown(localAcpd.dispose);
+        addTearDown(() async {
+          localAcpd.dispose();
+          await localAcpd.flushPersistedSessions();
+        });
 
         final hubOutbound = <HubEnvelope>[];
         var registered = false;
@@ -103,7 +106,10 @@ void main() {
           enableLocalAcpd: true,
         );
         await controller.init(autoConnect: false);
-        addTearDown(controller.dispose);
+        addTearDown(() async {
+          controller.dispose();
+          await controller.knowledgeService.flush();
+        });
 
         final bridge = PdaRelayHostBridge(
           getLocalAcpd: () => localAcpd,
@@ -266,9 +272,12 @@ void main() {
           enableLocalAcpd: true,
         );
         await controller.init(autoConnect: false);
-        addTearDown(() {
+        addTearDown(() async {
           controller.dispose();
+          await controller.knowledgeService.flush();
           phoneUse.dispose();
+          localAcpd.dispose();
+          await localAcpd.flushPersistedSessions();
         });
 
         final hubOutbound = <HubEnvelope>[];
@@ -369,7 +378,8 @@ void main() {
         );
         expect(forwardedPrompt.payload['mcpServers'], isNotEmpty);
         expect(relayedDelta.nodeId, 'dev_phone_01');
-        expect(relayedDelta.payload['nodeId'], 'dev_phone_01');
+        expect(relayedDelta.payload['sessionId'], 'phone-sess-7');
+        expect(relayedDelta.payload['ops'], isA<List<Object?>>());
 
         // 3. node.file.write & node.file.read inside workspace + path traversal block.
         final writeAckFuture = waitForHub(
@@ -771,7 +781,14 @@ void main() {
         enableLocalAcpd: true,
       );
       await tester.runAsync(() => controller.init(autoConnect: false));
-      addTearDown(controller.dispose);
+      addTearDown(() async {
+        controller.dispose();
+        localAcpd.dispose();
+        await tester.runAsync(() async {
+          await controller.knowledgeService.flush();
+          await localAcpd.flushPersistedSessions();
+        });
+      });
 
       await tester.pumpWidget(
         _wrapApp(
@@ -820,5 +837,192 @@ void main() {
       expect(controller.shareAsRelayNode, isTrue);
       expect((await store.load()).shareAsRelayNode, isTrue);
     });
+
+    test(
+      'R3 & N3: unseeded reconnect session.subscribe strips fromSeq to force fresh snapshot and session.unsubscribe evicts pending throttled deltas',
+      () async {
+        final tmpDir = Directory.systemTemp.createTempSync(
+          'pda_relay_host_r3_n3_',
+        );
+        addTearDown(() {
+          if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+        });
+        final wsDir = Directory(p.join(tmpDir.path, 'workspaces'))
+          ..createSync(recursive: true);
+
+        final localSent = <HubEnvelope>[];
+        final events = StreamController<Map<String, Object?>>.broadcast();
+        addTearDown(events.close);
+
+        final localAcpd = LocalAcpdService(
+          supportDirProvider: () async => tmpDir,
+          testEnvelopeSender: localSent.add,
+          testEngineEvents: events.stream,
+          initialLocalNode: const HubNodeInfo(
+            nodeId: kLocalPhoneNodeId,
+            name: kLocalPhoneNodeName,
+            kind: 'local',
+            platform: 'android',
+            arch: 'aarch64',
+            online: true,
+          ),
+          initialDiagnostics: LocalRuntimeDiagnostics(
+            ffiLoaded: true,
+            protocolVersion: 1,
+            platform: 'android',
+            arch: 'aarch64',
+            runtimeDir: p.join(tmpDir.path, 'runtime'),
+            workspacesDir: wsDir.path,
+            execProbeState: LocalExecProbeState.passed,
+            execProbeDetail: 'OK',
+          ),
+        );
+        final controller = PdaController(
+          settingsStore: MemoryPdaSettingsStore(),
+          localAcpdService: localAcpd,
+          autoReconnect: false,
+          enableLocalAcpd: true,
+        );
+        await controller.init(autoConnect: false);
+        addTearDown(() async {
+          controller.dispose();
+          localAcpd.dispose();
+          await controller.knowledgeService.flush();
+          await localAcpd.flushPersistedSessions();
+        });
+
+        final hubOutbound = <HubEnvelope>[];
+        final bridge = PdaRelayHostBridge(
+          getLocalAcpd: () => localAcpd,
+          getMcpServer: () => controller.mcpServer,
+          isConnected: () => true,
+          isRegisteredAsNode: () => true,
+          isShareEnabled: () => true,
+          getLocalNodeId: () => 'dev_phone_r3',
+          getLocalDeviceName: () => 'Pixel Lab',
+          getAppVersion: () => '0.1.0',
+          isPhoneUseExposed: () => false,
+          sendEnvelope: hubOutbound.add,
+          sendCorrelatedRpc: (env, {timeout = const Duration(seconds: 12), required timeoutMessage}) async =>
+              const <String, Object?>{'ok': true},
+          markRegisteredAsNode: () {},
+          listLocalSkills: ({String? workspacePath}) async =>
+              const <HubRemoteSkillSummary>[],
+          availableCommandsForLocal: ({String? agentId}) =>
+              const <HubRemoteCommandSummary>[],
+          onStateChanged: () {},
+        );
+        addTearDown(bridge.dispose);
+
+        // R3: After disconnect/reconnect, bridge has no wire state for
+        // `phone-sess-r3`. An incoming `session.subscribe(fromSeq: 42)` must
+        // strip `fromSeq` before forwarding to `acpd-ffi` so the engine always
+        // returns a fresh full `session.snapshot` that seeds the bridge.
+        bridge.resetConnectionState();
+        bridge.handleIncomingEnvelope(
+          HubEnvelope(
+            id: 'req-sub-r3',
+            type: HubMessageType.sessionSubscribe,
+            nodeId: 'dev_phone_r3',
+            correlationId: 'corr-sub-r3',
+            payload: const <String, Object?>{
+              'sessionId': 'phone-sess-r3',
+              'fromSeq': 42,
+            },
+          ),
+        );
+        final forwardedSub = localSent.firstWhere(
+          (e) => e.type == HubMessageType.sessionSubscribe,
+        );
+        expect(forwardedSub.payload['sessionId'], 'phone-sess-r3');
+        expect(forwardedSub.payload.containsKey('fromSeq'), isFalse);
+
+        // N3: Unsubscribe must evict session state from the catalog bridge so
+        // no throttled running-entry deltas flush after unsubscribe.
+        bridge.handleLocalEngineEnvelope(
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: kLocalPhoneNodeId,
+            correlationId: 'corr-sub-r3',
+            payload: const <String, Object?>{
+              'sessionId': 'phone-sess-r3',
+              'seq': 1,
+              'header': <String, Object?>{
+                'id': 'phone-sess-r3',
+                'nodeId': kLocalPhoneNodeId,
+                'title': 'R3 Session',
+                'agentId': 'agy',
+                'status': 'running',
+              },
+              'entries': <Object?>[
+                <String, Object?>{
+                  'id': 'th-run',
+                  'type': 'thought',
+                  'text': 'thinking...',
+                  'timestamp': '2026-12-30T00:00:00Z',
+                },
+              ],
+            },
+          ),
+        );
+        // While subscribed and seeded, `session.subscribe(fromSeq: 1)` is
+        // satisfied directly via wire replay (`up_to_date` ack, no local forward).
+        localSent.clear();
+        hubOutbound.clear();
+        bridge.handleIncomingEnvelope(
+          HubEnvelope(
+            id: 'req-sub-replay',
+            type: HubMessageType.sessionSubscribe,
+            nodeId: 'dev_phone_r3',
+            correlationId: 'corr-sub-replay',
+            payload: const <String, Object?>{
+              'sessionId': 'phone-sess-r3',
+              'fromSeq': 1,
+            },
+          ),
+        );
+        expect(localSent, isEmpty);
+        expect(
+          hubOutbound.any(
+            (e) =>
+                e.type == HubMessageType.ack &&
+                e.correlationId == 'corr-sub-replay' &&
+                e.payload['detail'] == 'up_to_date',
+          ),
+          isTrue,
+        );
+
+        // N3: Unsubscribe evicts session state from the catalog bridge, so a
+        // subsequent `session.subscribe(fromSeq: 1)` cannot replay stale state
+        // and instead strips `fromSeq` to request a fresh snapshot.
+        bridge.handleIncomingEnvelope(
+          HubEnvelope(
+            id: 'req-unsub-n3',
+            type: HubMessageType.sessionUnsubscribe,
+            nodeId: 'dev_phone_r3',
+            payload: const <String, Object?>{'sessionId': 'phone-sess-r3'},
+          ),
+        );
+        localSent.clear();
+        hubOutbound.clear();
+        bridge.handleIncomingEnvelope(
+          HubEnvelope(
+            id: 'req-sub-after-unsub',
+            type: HubMessageType.sessionSubscribe,
+            nodeId: 'dev_phone_r3',
+            correlationId: 'corr-sub-after-unsub',
+            payload: const <String, Object?>{
+              'sessionId': 'phone-sess-r3',
+              'fromSeq': 1,
+            },
+          ),
+        );
+        final postUnsubSub = localSent.firstWhere(
+          (e) => e.type == HubMessageType.sessionSubscribe,
+        );
+        expect(postUnsubSub.payload['sessionId'], 'phone-sess-r3');
+        expect(postUnsubSub.payload.containsKey('fromSeq'), isFalse);
+      },
+    );
   });
 }

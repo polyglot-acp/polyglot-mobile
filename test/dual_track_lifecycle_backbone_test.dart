@@ -148,6 +148,7 @@ final class _LoopbackHubServer {
               const <String, Object?>{
                 'op': 'status_update',
                 'status': 'running',
+                'activityState': 'talking',
               },
               <String, Object?>{
                 'op': 'entry_append',
@@ -223,8 +224,10 @@ void main() {
         addTearDown(hub.close);
 
         final localHarness = FakeLocalEngineHarness(supportDir: tmpDir);
-        addTearDown(localHarness.dispose);
-        addTearDown(localHarness.service.flushPersistedSessions);
+        addTearDown(() async {
+          localHarness.dispose();
+          await localHarness.service.flushPersistedSessions();
+        });
 
         final keepAliveBridge = FakeKeepAliveBridge();
         final keepAlive = PdaKeepAliveCoordinator(
@@ -246,7 +249,10 @@ void main() {
           enableLocalAcpd: true,
           cancelRecoveryTimeout: const Duration(milliseconds: 80),
         );
-        addTearDown(controller.dispose);
+        addTearDown(() async {
+          controller.dispose();
+          await controller.knowledgeService.flush();
+        });
 
         // 1. Connect dual-track: Local FFI + real loopback Relay WS both online.
         await controller.init(autoConnect: false);

@@ -222,6 +222,10 @@ void main() {
             payload: const <String, Object?>{
               'sessionId': 'sess-voice-wire-1',
               'seq': 1,
+              'totalEntryCount': 3,
+              'hasMoreBefore': false,
+              'nextBeforeCursor': null,
+              'pendingApprovalIds': <String>[],
               'header': <String, Object?>{
                 'id': 'sess-voice-wire-1',
                 'workspacePath': '/home/dev/polyglot-mobile',
@@ -230,21 +234,44 @@ void main() {
               'entries': <Map<String, Object?>>[
                 <String, Object?>{
                   'id': 'u1',
+                  'seq': 1,
                   'type': 'user_prompt',
                   'text': 'Check `PdaVoiceSttSession` wiring.',
+                  'textSlice': <String, Object?>{
+                    'offsetBytes': 0,
+                    'lengthBytes': 34,
+                    'totalBytes': 34,
+                    'isComplete': true,
+                  },
                   'timestamp': '2026-12-25T10:00:00Z',
                 },
                 <String, Object?>{
                   'id': 'a1',
+                  'seq': 2,
                   'type': 'assistant_message',
                   'text':
                       'Updated `VoiceAudioHelper.kt` and `DashScopeVoiceSttProvider` for PCM16.',
+                  'textSlice': <String, Object?>{
+                    'offsetBytes': 0,
+                    'lengthBytes': 72,
+                    'totalBytes': 72,
+                    'isComplete': true,
+                  },
+                  'isStreaming': false,
                   'timestamp': '2026-12-25T10:00:01Z',
                 },
                 <String, Object?>{
                   'id': 't1',
+                  'seq': 3,
                   'type': 'tool_call',
-                  'text': 'IgnoredToolNoiseSymbol',
+                  'toolCallId': 't1',
+                  'title': 'IgnoredToolNoiseSymbol',
+                  'status': 'completed',
+                  'kind': 'execute',
+                  'durationMs': null,
+                  'changedFiles': <Object?>[],
+                  'details': <Object?>[],
+                  'detailTag': 'tool-t1',
                   'timestamp': '2026-12-25T10:00:02Z',
                 },
               ],

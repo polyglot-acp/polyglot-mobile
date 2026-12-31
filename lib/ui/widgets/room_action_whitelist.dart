@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
+import '../../state/pda_remote_catalog_state.dart';
 import 'aerospace_controls.dart';
 import 'polyglot_session_portal.dart';
 import 'room_style.dart';
@@ -208,8 +209,9 @@ final class RoomActionWhitelist {
   /// `phone_use/pu_screenshot`, or `polyglot_app:polyglot_send_to_session`
   /// without scanning arbitrary argument text or file paths.
   static Set<String> _extractToolIdentifierTokens(
-    HubRemoteTranscriptEntry entry,
-  ) {
+    HubRemoteTranscriptEntry entry, {
+    String? catalogToolName,
+  }) {
     final tokens = <String>{};
 
     void unwrapFlatMcpIdentifier(String candidate) {
@@ -265,6 +267,11 @@ final class RoomActionWhitelist {
       unwrapFlatMcpIdentifier(lower);
     }
 
+    final cleanCatalogName = (catalogToolName ?? '').trim();
+    if (cleanCatalogName.isNotEmpty) {
+      addIdentifier(cleanCatalogName);
+    }
+
     final kind = (entry.kind ?? '').trim();
     if (kind.isNotEmpty) {
       addIdentifier(kind);
@@ -298,6 +305,7 @@ final class RoomActionWhitelist {
   /// remain silently hidden in Room Mode.
   static RoomActionCategory? classify(
     HubRemoteTranscriptEntry entry, {
+    String? catalogToolName,
     Set<String> pendingApprovalToolCallIds = const <String>{},
     Set<String> pendingApprovalNames = const <String>{},
   }) {
@@ -315,7 +323,10 @@ final class RoomActionWhitelist {
       return RoomActionCategory.approval;
     }
 
-    final toolTokens = _extractToolIdentifierTokens(entry);
+    final toolTokens = _extractToolIdentifierTokens(
+      entry,
+      catalogToolName: catalogToolName,
+    );
     final kindLower = (entry.kind ?? '').trim().toLowerCase();
 
     if (pendingApprovalNames.isNotEmpty &&
@@ -389,12 +400,14 @@ final class RoomActionWhitelist {
   /// Convenience predicate for timeline filtering in Room Mode.
   static bool shouldDisplayInRoomMode(
     HubRemoteTranscriptEntry entry, {
+    String? catalogToolName,
     Set<String> pendingApprovalToolCallIds = const <String>{},
     Set<String> pendingApprovalNames = const <String>{},
   }) {
     if (entry.type != 'tool_call') return true;
     return classify(
           entry,
+          catalogToolName: catalogToolName,
           pendingApprovalToolCallIds: pendingApprovalToolCallIds,
           pendingApprovalNames: pendingApprovalNames,
         ) !=
@@ -407,6 +420,7 @@ final class RoomActionWhitelist {
   static RoomActionSummary summarizeGroup(
     List<HubRemoteTranscriptEntry> entries, {
     RoomStyle roomStyle = RoomStyle.editorialNight,
+    PdaRemoteSessionCatalogOverlay? catalogOverlay,
     Set<String> pendingApprovalToolCallIds = const <String>{},
     Set<String> pendingApprovalNames = const <String>{},
   }) {
@@ -419,8 +433,10 @@ final class RoomActionWhitelist {
     final touchedFiles = <String>{};
 
     for (final entry in entries) {
+      final meta = catalogOverlay?.entryMeta(entry.id);
       final cat = classify(
         entry,
+        catalogToolName: meta?.toolName,
         pendingApprovalToolCallIds: pendingApprovalToolCallIds,
         pendingApprovalNames: pendingApprovalNames,
       );
@@ -428,7 +444,8 @@ final class RoomActionWhitelist {
       final effectiveCat =
           cat != RoomActionCategory.approval &&
               cat != RoomActionCategory.error &&
-              (presentHubTranscriptToolCall(entry)?.isError ?? false)
+              (presentHubTranscriptToolCall(entry, catalogMeta: meta)?.isError ??
+                  false)
           ? RoomActionCategory.error
           : cat;
       categories.add(effectiveCat);
@@ -436,7 +453,10 @@ final class RoomActionWhitelist {
       if (effectiveCat == RoomActionCategory.error) errorCount++;
       if (effectiveCat == RoomActionCategory.approval) approvalCount++;
       if (effectiveCat == RoomActionCategory.device) {
-        final tokens = _extractToolIdentifierTokens(entry);
+        final tokens = _extractToolIdentifierTokens(
+          entry,
+          catalogToolName: meta?.toolName,
+        );
         final isObs = tokens.any(_deviceObservationTools.contains);
         if (!isObs) allDeviceObservation = false;
       }
@@ -445,6 +465,11 @@ final class RoomActionWhitelist {
       }
       for (final d in entry.diffs) {
         if (d.path.trim().isNotEmpty) touchedFiles.add(d.path.trim());
+      }
+      if (meta != null) {
+        for (final f in meta.changedFiles) {
+          if (f.path.trim().isNotEmpty) touchedFiles.add(f.path.trim());
+        }
       }
     }
 
@@ -642,6 +667,7 @@ final class RoomActionStatusPill extends StatefulWidget {
     super.key,
     required this.entries,
     required this.roomStyle,
+    this.catalogOverlay,
     this.pendingApprovalToolCallIds = const <String>{},
     this.pendingApprovalNames = const <String>{},
     this.onOpenSessionPortal,
@@ -649,6 +675,7 @@ final class RoomActionStatusPill extends StatefulWidget {
 
   final List<HubRemoteTranscriptEntry> entries;
   final RoomStyle roomStyle;
+  final PdaRemoteSessionCatalogOverlay? catalogOverlay;
   final Set<String> pendingApprovalToolCallIds;
   final Set<String> pendingApprovalNames;
   final ValueChanged<PolyglotSessionPortalTarget>? onOpenSessionPortal;
@@ -677,6 +704,9 @@ final class _RoomActionStatusPillState extends State<RoomActionStatusPill> {
           (e) =>
               RoomActionWhitelist.classify(
                 e,
+                catalogToolName: widget.catalogOverlay
+                    ?.entryMeta(e.id)
+                    ?.toolName,
                 pendingApprovalToolCallIds: widget.pendingApprovalToolCallIds,
                 pendingApprovalNames: widget.pendingApprovalNames,
               ) !=
@@ -689,6 +719,7 @@ final class _RoomActionStatusPillState extends State<RoomActionStatusPill> {
     final summary = RoomActionWhitelist.summarizeGroup(
       visibleEntries,
       roomStyle: style,
+      catalogOverlay: widget.catalogOverlay,
       pendingApprovalToolCallIds: widget.pendingApprovalToolCallIds,
       pendingApprovalNames: widget.pendingApprovalNames,
     );
@@ -721,7 +752,11 @@ final class _RoomActionStatusPillState extends State<RoomActionStatusPill> {
     final disableAnimations = MediaQuery.disableAnimationsOf(context);
     final presentations = <PolyglotToolPresentation?>[
       for (final e in visibleEntries)
-        presentHubTranscriptToolCallInContext(context, e),
+        presentHubTranscriptToolCallInContext(
+          context,
+          e,
+          catalogMeta: widget.catalogOverlay?.entryMeta(e.id),
+        ),
     ];
     final primaryPortal = resolveLatestMobileSessionPortal(
       context,
@@ -897,6 +932,9 @@ final class _RoomActionStatusPillState extends State<RoomActionStatusPill> {
       final isApproval =
           RoomActionWhitelist.classify(
             entry,
+            catalogToolName: widget.catalogOverlay
+                ?.entryMeta(entry.id)
+                ?.toolName,
             pendingApprovalToolCallIds: widget.pendingApprovalToolCallIds,
             pendingApprovalNames: widget.pendingApprovalNames,
           ) ==

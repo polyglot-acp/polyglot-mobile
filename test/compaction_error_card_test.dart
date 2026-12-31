@@ -155,21 +155,24 @@ void main() {
         expect(updated.error, 'Context window exceeded during compaction');
 
         // 3. Reverse-chronological page prepend preserves error.
-        final olderRaw = wireCompactionEntry(
-          id: 'cmp-older-fail',
-          status: 'failed',
-          text: '',
-          error: 'Upstream socket closed mid-summary',
-        );
         store.prependOlderPage(
           nodeId,
           sid,
-          RemoteSessionEntriesPage(
-            entries: <HubRemoteTranscriptEntry>[
-              HubRemoteTranscriptEntry.fromJson(olderRaw),
+          SessionEntriesPageResult(
+            sessionId: sid,
+            entries: <CatalogEntry>[
+              CompactionCatalogEntry(
+                id: 'cmp-older-fail',
+                seq: 1,
+                timestamp: '2026-12-28T09:00:00Z',
+                status: 'failed',
+                summary: '',
+                error: 'Upstream socket closed mid-summary',
+              ),
             ],
-            rawEntries: <Map<String, Object?>>[olderRaw],
+            totalEntryCount: 2,
             hasMoreBefore: false,
+            nextBeforeCursor: null,
           ),
         );
         entries = store.mirrorFor(nodeId, sid)!.entries;

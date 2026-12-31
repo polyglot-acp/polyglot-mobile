@@ -22,10 +22,12 @@ extension _ChatScreenTimeline on _ChatScreenState {
   /// shell execution, web lookups, failures, and pending approvals).
   static bool _shouldDisplayEntryInRoomMode(
     HubRemoteTranscriptEntry entry, {
+    String? catalogToolName,
     Set<String> pendingApprovalToolCallIds = const <String>{},
     Set<String> pendingApprovalNames = const <String>{},
   }) => RoomActionWhitelist.shouldDisplayInRoomMode(
     entry,
+    catalogToolName: catalogToolName,
     pendingApprovalToolCallIds: pendingApprovalToolCallIds,
     pendingApprovalNames: pendingApprovalNames,
   );
@@ -674,6 +676,7 @@ extension _ChatScreenTimeline on _ChatScreenState {
   Widget _buildTimelineEmptyState(
     BuildContext context, {
     required RemoteSessionMirror? mirror,
+    String? subscribeError,
     required bool isRoomMode,
     required RoomStyle roomStyle,
     required double topClearance,
@@ -684,14 +687,53 @@ extension _ChatScreenTimeline on _ChatScreenState {
     required String? latestEntryId,
   }) {
     final colors = context.colors;
+    final cleanSubError = subscribeError?.trim();
+    final hasSubscribeError = cleanSubError != null && cleanSubError.isNotEmpty;
     final isLoading =
-        mirror == null ||
-        (mirror.lastSeq == 0 && (mirror.header?.entryCount ?? 0) > 0);
+        !hasSubscribeError &&
+        (mirror == null ||
+            (mirror.lastSeq == 0 && (mirror.header?.entryCount ?? 0) > 0));
     return Center(
       child: SingleChildScrollView(
         physics: const ClampingScrollPhysics(),
         padding: EdgeInsets.fromLTRB(24, topClearance, 24, bottomClearance),
-        child: isLoading
+        child: hasSubscribeError
+            ? Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.error_outline_rounded,
+                    size: 22,
+                    color: colors.statusDanger,
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    cleanSubError,
+                    key: const ValueKey<String>('chat-subscribe-error-text'),
+                    textAlign: TextAlign.center,
+                    style: PolyglotTypography.body(
+                      colors.statusDanger,
+                      size: 13,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  OutlinedButton(
+                    key: const ValueKey<String>('chat-subscribe-retry-button'),
+                    onPressed: () => unawaited(
+                      widget.controller.forceResyncSession(
+                        widget.nodeId,
+                        widget.sessionId,
+                      ),
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: colors.accentPrimary,
+                      side: BorderSide(color: colors.accentPrimary),
+                    ),
+                    child: const Text('Retry'),
+                  ),
+                ],
+              )
+            : isLoading
             ? Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -719,7 +761,7 @@ extension _ChatScreenTimeline on _ChatScreenState {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Text(
-                    mirror.isSubscribed
+                    (mirror?.isSubscribed ?? false)
                         ? (hasRawEntries
                               ? roomStyle.text(
                                   'room.filtered_empty',

@@ -502,6 +502,8 @@ extension _ChatScreenComposer on _ChatScreenState {
   List<Widget> _buildTopAccessorySlots(
     BuildContext context, {
     required RemoteSessionMirror? mirror,
+    required PdaRemoteSessionCatalogOverlay? catalogOverlay,
+    required bool isLocal,
     required List<HubRemoteApprovalRequest> pendingApprovals,
     required double approvalMaxHeight,
     required bool Function(HubApprovalOutcome outcome) submitApproval,
@@ -522,8 +524,22 @@ extension _ChatScreenComposer on _ChatScreenState {
           builder: (context, _, _) {
             final config = _resolveSettingsConfig(mirror);
             final modeOption = config.modeOption;
+            final activeApproval = pendingApprovals.first;
+            final approvalDetail = catalogOverlay?.approvalDetail(
+              activeApproval.approvalId,
+            );
             return ApprovalSheetCard(
-              request: pendingApprovals.first,
+              request: activeApproval,
+              detailState: approvalDetail,
+              onLoadMoreDetail: isLocal
+                  ? null
+                  : () => unawaited(
+                      widget.controller.loadMoreApprovalDetail(
+                        nodeId: widget.nodeId,
+                        sessionId: widget.sessionId,
+                        approvalId: activeApproval.approvalId,
+                      ),
+                    ),
               pendingCount: pendingApprovals.length,
               maxHeight: approvalMaxHeight,
               onDecide: submitApproval,

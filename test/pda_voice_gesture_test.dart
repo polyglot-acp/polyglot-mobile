@@ -99,6 +99,10 @@ void main() {
           payload: const <String, Object?>{
             'sessionId': 'sess_voice_1',
             'seq': 1,
+            'totalEntryCount': 0,
+            'hasMoreBefore': false,
+            'nextBeforeCursor': null,
+            'pendingApprovalIds': <String>[],
             'header': <String, Object?>{
               'id': 'sess_voice_1',
               'nodeId': 'node_example_1',
@@ -453,9 +457,10 @@ void main() {
             autoReconnect: false,
           );
           addTearDown(() async {
-            await harness.service.flushPersistedSessions();
             controller.dispose();
+            await controller.knowledgeService.flush();
             harness.dispose();
+            await harness.service.flushPersistedSessions();
             bridge.dispose();
             store.dispose();
           });

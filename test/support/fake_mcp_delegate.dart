@@ -139,7 +139,7 @@ final class FakeMcpDelegate implements PdaMcpDelegate {
   )?
   remoteMcpHandler;
 
-  Future<RemoteSessionEntriesPage?> Function(
+  Future<SessionEntriesPageResult?> Function(
     String nodeId,
     String sessionId,
     int limit,
@@ -342,7 +342,7 @@ final class FakeMcpDelegate implements PdaMcpDelegate {
   }
 
   @override
-  Future<RemoteSessionEntriesPage?> fetchRemoteEntriesFallback({
+  Future<SessionEntriesPageResult?> fetchRemoteEntriesFallback({
     required String nodeId,
     required String sessionId,
     int limit = 80,

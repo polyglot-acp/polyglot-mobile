@@ -698,6 +698,20 @@ final class LocalSessionStore {
               flushImmediately = true;
             }
           }
+        case HubDeltaOpKind.thoughtPatch:
+          final idx = _findEntryIndex(sessionId, rec, op['entryId'] as String?);
+          if (idx >= 0) {
+            final cur = rec.entries[idx];
+            if (op['completedAt'] is String) {
+              cur['completedAt'] = op['completedAt'];
+              cur['isStreaming'] = false;
+            }
+            if (op['durationMs'] is num) {
+              cur['durationMs'] = (op['durationMs']! as num).toInt();
+            }
+            changed = true;
+            bumpUpdatedAt = true;
+          }
         case HubDeltaOpKind.toolCallPatch:
           final entryId = op['entryId'] as String?;
           final toolCallId = op['toolCallId'] as String?;
@@ -715,6 +729,23 @@ final class LocalSessionStore {
                 (op['status'] == 'completed' || op['status'] == 'failed')) {
               flushImmediately = true;
             }
+          }
+        case HubDeltaOpKind.localShellPatch:
+          final entryId = op['entryId'] as String?;
+          final idx = _findEntryIndex(sessionId, rec, entryId);
+          if (idx >= 0) {
+            final cur = rec.entries[idx];
+            if (op['exitCode'] is num) {
+              cur['exitCode'] = (op['exitCode']! as num).toInt();
+            }
+            if (op['isRunning'] is bool) {
+              cur['isRunning'] = op['isRunning'];
+            }
+            if (op['durationMs'] is num) {
+              cur['durationMs'] = (op['durationMs']! as num).toInt();
+            }
+            changed = true;
+            bumpUpdatedAt = true;
           }
         case HubDeltaOpKind.entryUpdate:
           final entryId = op['entryId'] as String?;

@@ -93,6 +93,10 @@ void main() {
           payload: <String, Object?>{
             'sessionId': 'sess-42',
             'seq': 3,
+            'totalEntryCount': 5,
+            'hasMoreBefore': false,
+            'nextBeforeCursor': null,
+            'pendingApprovalIds': const <String>['appr-9'],
             'header': <String, Object?>{
               'id': 'sess-42',
               'nodeId': 'node-cloud-1',
@@ -103,41 +107,39 @@ void main() {
               'currentModelLabel': 'Gemini Neon',
             },
             'entries': <Object?>[
-              <String, Object?>{
-                'id': 'u1',
-                'type': 'user_prompt',
-                'text': 'Run unit tests',
-                'timestamp': '2026-12-20T12:00:00Z',
-              },
-              <String, Object?>{
-                'id': 'th1',
-                'type': 'thought',
-                'text': 'Checking test runner before executing.',
-                'timestamp': '2026-12-20T12:00:00Z',
-              },
-              <String, Object?>{
-                'id': 't1',
-                'type': 'tool_call',
-                'title': 'flutter test',
-                'status': 'completed',
-                'timestamp': '2026-12-20T12:00:01Z',
-              },
-              <String, Object?>{
-                'id': 'a1',
-                'type': kWireAssistantMessage,
-                'text': 'Running **verification** on *中文斜体* now.',
-                'modelLabel': 'Gemini Neon',
-                'timestamp': '2026-12-20T12:00:02Z',
-              },
-              <String, Object?>{
-                'id': 'sh1',
-                'type': 'local_shell',
-                'command': 'git status -s',
-                'stdout': 'M lib/main.dart',
-                'exitCode': 0,
-                'isRunning': false,
-                'timestamp': '2026-12-20T12:00:03Z',
-              },
+              wireUserEntry(
+                id: 'u1',
+                seq: 1,
+                text: 'Run unit tests',
+                timestamp: '2026-12-20T12:00:00Z',
+              ),
+              wireCatalogThoughtEntry(
+                id: 'th1',
+                seq: 2,
+                timestamp: '2026-12-20T12:00:00Z',
+              ),
+              wireToolCallEntry(
+                id: 't1',
+                seq: 3,
+                title: 'flutter test',
+                status: 'completed',
+                timestamp: '2026-12-20T12:00:01Z',
+              ),
+              wireAssistantEntry(
+                id: 'a1',
+                seq: 4,
+                text: 'Running **verification** on *中文斜体* now.',
+                modelLabel: 'Gemini Neon',
+                timestamp: '2026-12-20T12:00:02Z',
+              ),
+              wireCatalogLocalShellEntry(
+                id: 'sh1',
+                seq: 5,
+                command: 'git status -s',
+                exitCode: 0,
+                isRunning: false,
+                timestamp: '2026-12-20T12:00:03Z',
+              ),
             ],
             'configOptions': <Object?>[
               <String, Object?>{
@@ -167,31 +169,42 @@ void main() {
                 ],
               },
             ],
-            'pendingApprovals': <Object?>[
-              <String, Object?>{
-                'approvalId': 'appr-9',
-                'nodeId': 'node-cloud-1',
-                'sessionId': 'sess-42',
-                'kind': 'permission',
-                'permission': <String, Object?>{
-                  'toolName': 'run_command',
-                  'title': 'Build release bundle',
-                  'commandPreview': 'flutter build apk --debug',
-                  'options': <Object?>[
-                    <String, Object?>{
-                      'optionId': 'allow_once',
-                      'name': 'Allow once',
-                      'kind': 'allow_once',
-                    },
-                    <String, Object?>{
-                      'optionId': 'reject_once',
-                      'name': 'Reject',
-                      'kind': 'reject_once',
-                    },
-                  ],
+          },
+        ),
+      );
+      controller.mirrorStore.handleApprovalRequested(
+        HubEnvelope(
+          type: HubMessageType.approvalRequested,
+          nodeId: 'node-cloud-1',
+          payload: <String, Object?>{
+            'approvalId': 'appr-9',
+            'nodeId': 'node-cloud-1',
+            'sessionId': 'sess-42',
+            'kind': 'permission',
+            'receivedAt': '2026-12-20T12:00:04Z',
+            'permission': <String, Object?>{
+              'toolName': 'run_command',
+              'title': 'Build release bundle',
+              'commandPreview': 'flutter build apk --debug',
+              'changedFiles': const <Object?>[],
+              'details': const <Object?>[],
+              'inlineDetail': const <Object?>[],
+              'hasMoreDetail': false,
+              'nextDetailCursor': null,
+              'totalDetailBytes': 0,
+              'options': <Object?>[
+                <String, Object?>{
+                  'optionId': 'allow_once',
+                  'name': 'Allow once',
+                  'kind': 'allow_once',
                 },
-              },
-            ],
+                <String, Object?>{
+                  'optionId': 'reject_once',
+                  'name': 'Reject',
+                  'kind': 'reject_once',
+                },
+              ],
+            },
           },
         ),
       );

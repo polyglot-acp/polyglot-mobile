@@ -99,24 +99,25 @@ void main() {
           type: HubMessageType.sessionSnapshot,
           nodeId: 'node-1',
           payload: <String, Object?>{
+            'sessionId': 'sess-b',
             'header': <String, Object?>{
               'id': 'sess-b',
               'agentId': 'agy',
               'title': 'Branch test',
             },
             'seq': 1,
+            'totalEntryCount': 2,
+            'hasMoreBefore': false,
+            'nextBeforeCursor': null,
+            'pendingApprovalIds': const <String>[],
             'entries': <Map<String, Object?>>[
-              <String, Object?>{
-                'id': 'e-main-1',
-                'type': 'user_prompt',
-                'text': 'Main question',
-              },
-              <String, Object?>{
-                'id': 'e-b1-1',
-                'type': kWireAssistantMessage,
-                'text': 'Branch 1 answer',
-                'branchId': 'br-1',
-              },
+              wireUserEntry(id: 'e-main-1', seq: 1, text: 'Main question'),
+              wireAssistantEntry(
+                id: 'e-b1-1',
+                seq: 2,
+                text: 'Branch 1 answer',
+                branchId: 'br-1',
+              ),
             ],
             'sideBranches': <Map<String, Object?>>[
               <String, Object?>{

@@ -216,6 +216,8 @@ final class _ChatScreenState extends State<ChatScreen>
       _quotedSnippet = initialQuote;
     }
     _scrollController = _createAnchoredScrollController();
+    _expansionController.autoExpandStreamingThoughts = widget.controller
+        .isLocalNode(widget.nodeId);
     _expansionController.addListener(_onExpansionStateChanged);
     _chatListenable = _createChatListenable();
     _overlayRecedeListenable = Listenable.merge(<Listenable>[
@@ -286,10 +288,13 @@ final class _ChatScreenState extends State<ChatScreen>
         nodeId: oldWidget.nodeId,
         sessionId: oldWidget.sessionId,
       );
+      oldWidget.controller.leaveSession(oldWidget.nodeId, oldWidget.sessionId);
       _cachedTimelineKey = null;
       _cachedTimelineViewport = null;
       _timelineBuilder.reset();
       _expansionController.reset(notify: false);
+      _expansionController.autoExpandStreamingThoughts = widget.controller
+          .isLocalNode(widget.nodeId);
       _scrollController.resetAnchor();
       _resetRoomWhisperPeek(immediate: true);
       _voiceGestureSeq++;
@@ -339,6 +344,7 @@ final class _ChatScreenState extends State<ChatScreen>
       nodeId: widget.nodeId,
       sessionId: widget.sessionId,
     );
+    widget.controller.leaveSession(widget.nodeId, widget.sessionId);
     widget.controller.settingsListenable.removeListener(
       _onWorkspaceSettingChanged,
     );
@@ -434,6 +440,10 @@ final class _ChatScreenState extends State<ChatScreen>
       builder: (context, _) {
         final colors = context.colors;
         final mirror = widget.controller.mirrorFor(
+          widget.nodeId,
+          widget.sessionId,
+        );
+        final catalogOverlay = widget.controller.catalogOverlayFor(
           widget.nodeId,
           widget.sessionId,
         );
@@ -534,6 +544,7 @@ final class _ChatScreenState extends State<ChatScreen>
         final timelineSnapshotKey = _TimelineSnapshotKey(
           mirrorExists: mirror != null,
           allEntries: allEntries,
+          catalogOverlay: catalogOverlay,
           pendingApprovals: pendingApprovals,
           sideBranches: sideBranches,
           childCompletions: runtimeState.childCompletions,
@@ -545,6 +556,7 @@ final class _ChatScreenState extends State<ChatScreen>
           hasLoadMore: hasLoadMore,
           loadingMoreBefore: mirror?.loadingMoreBefore ?? false,
           loadMoreError: mirror?.loadMoreError,
+          subscribeError: catalogOverlay?.subscribeError,
           isSubscribed: mirror?.isSubscribed ?? false,
           isLoadingEmpty:
               allEntries.isEmpty &&
@@ -563,6 +575,7 @@ final class _ChatScreenState extends State<ChatScreen>
             _cachedTimelineViewport == null) {
           final buildResult = _timelineBuilder.build(
             allEntries: allEntries,
+            catalogOverlay: catalogOverlay,
             sideBranches: sideBranches,
             groupedBranches: groupedBranches,
             childCompletions: runtimeState.childCompletions,
@@ -582,6 +595,7 @@ final class _ChatScreenState extends State<ChatScreen>
           _cachedTimelineViewport = _buildTimelineViewport(
             context,
             mirror: mirror,
+            catalogOverlay: catalogOverlay,
             groupedBranches: groupedBranches,
             branchEntriesById: widget.controller.branchEntriesMapFor(
               widget.nodeId,
@@ -697,6 +711,8 @@ final class _ChatScreenState extends State<ChatScreen>
         final topAccessorySlots = _buildTopAccessorySlots(
           context,
           mirror: mirror,
+          catalogOverlay: catalogOverlay,
+          isLocal: isLocal,
           pendingApprovals: pendingApprovals,
           approvalMaxHeight: approvalMaxHeight,
           submitApproval: submitApproval,

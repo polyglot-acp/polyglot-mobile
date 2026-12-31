@@ -152,6 +152,7 @@ final class _SettledPrefixCache {
     required this.lastEntry,
     required this.activePrefixWatchIndices,
     required this.activePrefixWatchEntries,
+    required this.catalogOverlayRef,
     required this.isRoomMode,
     required this.showChainOfThought,
     required this.pendingApprovalToolCallIds,
@@ -175,6 +176,7 @@ final class _SettledPrefixCache {
   final HubRemoteTranscriptEntry lastEntry;
   final List<int> activePrefixWatchIndices;
   final List<HubRemoteTranscriptEntry> activePrefixWatchEntries;
+  final PdaRemoteSessionCatalogOverlay? catalogOverlayRef;
   final bool isRoomMode;
   final bool showChainOfThought;
   final Set<String> pendingApprovalToolCallIds;
@@ -277,6 +279,7 @@ final class IncrementalTimelineBuilder {
   bool _canReusePrefix(
     _SettledPrefixCache cache, {
     required List<HubRemoteTranscriptEntry> allEntries,
+    required PdaRemoteSessionCatalogOverlay? catalogOverlay,
     required Map<String, List<PdaSideBranch>> groupedBranches,
     required List<PdaChildCompletionNotice> childCompletions,
     required Map<String, PdaChildCompletionEntry> persistedChildCompletions,
@@ -286,6 +289,7 @@ final class IncrementalTimelineBuilder {
     required bool showChainOfThought,
   }) {
     if (allEntries.length < cache.cutIndex) return false;
+    if (!identical(cache.catalogOverlayRef, catalogOverlay)) return false;
     // Advance the settled prefix only when mainline tail entries exceed
     // `_kMaxTailBeforeAdvance` so > 64 accumulated side-branch entries after
     // the final mainline anchor never thrash the mainline prefix cache.
@@ -454,6 +458,7 @@ final class IncrementalTimelineBuilder {
   /// prefix whenever valid so streaming tail deltas run in O(tail).
   IncrementalTimelineBuildResult build({
     required List<HubRemoteTranscriptEntry> allEntries,
+    PdaRemoteSessionCatalogOverlay? catalogOverlay,
     List<PdaSideBranch> sideBranches = const <PdaSideBranch>[],
     required Map<String, List<PdaSideBranch>> groupedBranches,
     List<PdaChildCompletionNotice> childCompletions =
@@ -470,6 +475,7 @@ final class IncrementalTimelineBuilder {
         _canReusePrefix(
           cache,
           allEntries: allEntries,
+          catalogOverlay: catalogOverlay,
           groupedBranches: groupedBranches,
           childCompletions: childCompletions,
           persistedChildCompletions: persistedChildCompletions,
@@ -481,6 +487,7 @@ final class IncrementalTimelineBuilder {
       return _buildFromPrefix(
         cache,
         allEntries: allEntries,
+        catalogOverlay: catalogOverlay,
         groupedBranches: groupedBranches,
         pendingApprovalToolCallIds: pendingApprovalToolCallIds,
         pendingApprovalNames: pendingApprovalNames,
@@ -491,6 +498,7 @@ final class IncrementalTimelineBuilder {
 
     return _buildFull(
       allEntries: allEntries,
+      catalogOverlay: catalogOverlay,
       groupedBranches: groupedBranches,
       childCompletions: childCompletions,
       persistedChildCompletions: persistedChildCompletions,
@@ -519,6 +527,7 @@ final class IncrementalTimelineBuilder {
   })
   _processTimelineRange({
     required List<HubRemoteTranscriptEntry> allEntries,
+    required PdaRemoteSessionCatalogOverlay? catalogOverlay,
     required int startIndex,
     required Map<String, List<PdaSideBranch>> groupedBranches,
     required List<PdaChildCompletionNotice> sortedCompletions,
@@ -611,6 +620,7 @@ final class IncrementalTimelineBuilder {
       if (isRoomMode &&
           !_ChatScreenTimeline._shouldDisplayEntryInRoomMode(
             entry,
+            catalogToolName: catalogOverlay?.entryMeta(entry.id)?.toolName,
             pendingApprovalToolCallIds: pendingApprovalToolCallIds,
             pendingApprovalNames: pendingApprovalNames,
           )) {
@@ -719,6 +729,7 @@ final class IncrementalTimelineBuilder {
   IncrementalTimelineBuildResult _buildFromPrefix(
     _SettledPrefixCache cache, {
     required List<HubRemoteTranscriptEntry> allEntries,
+    required PdaRemoteSessionCatalogOverlay? catalogOverlay,
     required Map<String, List<PdaSideBranch>> groupedBranches,
     required Set<String> pendingApprovalToolCallIds,
     required Set<String> pendingApprovalNames,
@@ -729,6 +740,7 @@ final class IncrementalTimelineBuilder {
     final tailCount = allEntries.length - tailStart;
     final tail = _processTimelineRange(
       allEntries: allEntries,
+      catalogOverlay: catalogOverlay,
       startIndex: tailStart,
       groupedBranches: groupedBranches,
       sortedCompletions: cache.sortedCompletions,
@@ -777,6 +789,7 @@ final class IncrementalTimelineBuilder {
 
   IncrementalTimelineBuildResult _buildFull({
     required List<HubRemoteTranscriptEntry> allEntries,
+    required PdaRemoteSessionCatalogOverlay? catalogOverlay,
     required Map<String, List<PdaSideBranch>> groupedBranches,
     required List<PdaChildCompletionNotice> childCompletions,
     required Map<String, PdaChildCompletionEntry> persistedChildCompletions,
@@ -797,6 +810,7 @@ final class IncrementalTimelineBuilder {
 
     final full = _processTimelineRange(
       allEntries: allEntries,
+      catalogOverlay: catalogOverlay,
       startIndex: 0,
       groupedBranches: groupedBranches,
       sortedCompletions: sortedCompletions,
@@ -834,6 +848,7 @@ final class IncrementalTimelineBuilder {
         lastEntry: allEntries[full.bestCutIndex - 1],
         activePrefixWatchIndices: watchIndices,
         activePrefixWatchEntries: watchEntries,
+        catalogOverlayRef: catalogOverlay,
         isRoomMode: isRoomMode,
         showChainOfThought: showChainOfThought,
         pendingApprovalToolCallIds: Set<String>.unmodifiable(

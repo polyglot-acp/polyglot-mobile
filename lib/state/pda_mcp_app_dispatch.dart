@@ -605,11 +605,9 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
         sessionId: sessionId,
         limit: maxEntries,
       );
-      if (page != null && page.rawEntries.isNotEmpty) {
-        rawEntries = page.rawEntries;
-      } else if (page != null && page.entries.isNotEmpty) {
+      if (page != null && page.entries.isNotEmpty) {
         rawEntries = page.entries
-            .map(_PdaMcpSessionHandlers._mirrorEntryToRawMap)
+            .map((e) => e.toJson())
             .toList(growable: false);
       }
     }
