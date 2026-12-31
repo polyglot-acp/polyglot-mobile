@@ -800,5 +800,133 @@ void main() {
         expect(t10.blocks, isNull);
       },
     );
+
+    test(
+      'mobile inherits core autoFile policy, radar curation hint, fail-closed dangling folder, and instant Black Hole MOC attach',
+      () async {
+        // 1. Seed active autoFile=true + autoFile=false folders.
+        await knowledgeService.upsertFolder(
+          folderId: 'fld-tt',
+          name: 'Table Tennis',
+          scope: FolderScope.personalMesh,
+          autoFile: true,
+          radarEligible: true,
+          anchorTags: const <String>['table-tennis'],
+        );
+        await knowledgeService.upsertFolder(
+          folderId: 'fld-private-plan',
+          name: 'Life Planning',
+          scope: FolderScope.personalMesh,
+          autoFile: false,
+          radarEligible: true,
+          anchorTags: const <String>['career'],
+        );
+
+        // Agent explicitly filing into autoFile=false fails closed with auto_file_disallowed.
+        final denied = await knowledgeService.fileSession(
+          sourceNodeId: kLocalPhoneNodeId,
+          sessionId: 'mob-life-1',
+          folderId: 'fld-private-plan',
+          tags: const <String>['career'],
+          actor: CurationActor.agent,
+        );
+        expect(denied.ok, isFalse);
+        expect(
+          denied.conflictCode,
+          KnowledgeConflictCode.autoFileDisallowed.wireName,
+        );
+
+        // Unfiled session matching unique autoFile=true anchorTag auto-files immediately.
+        final autoFiled = await knowledgeService.fileSession(
+          sourceNodeId: kLocalPhoneNodeId,
+          sessionId: 'mob-tt-1',
+          tags: const <String>['table-tennis'],
+          actor: CurationActor.agent,
+        );
+        expect(autoFiled.ok, isTrue);
+        expect(
+          knowledgeService.getOverlay(kLocalPhoneNodeId, 'mob-tt-1')?.folderId,
+          'fld-tt',
+        );
+
+        // Non-isolated radar includes the concise curation hint within <= 1536 bytes.
+        final radarEnvelope = radarHook.buildRadarEnvelopeForSession('mob-tt-1');
+        expect(radarEnvelope, isNotNull);
+        expect(radarEnvelope, contains('polyglot_taxonomy_file_session'));
+        expect(radarEnvelope, contains('polyglot_kb_crystallize'));
+        expect(
+          utf8.encode(radarEnvelope!).length,
+          lessThanOrEqualTo(KnowledgeGuardrails.maxRadarUtf8Bytes),
+        );
+
+        // Unknown/dangling overlay folderId fails closed (returns null).
+        await knowledgeService.fileSession(
+          sourceNodeId: kLocalPhoneNodeId,
+          sessionId: 'mob-dangling',
+          folderId: 'fld-missing',
+          actor: CurationActor.user,
+        );
+        expect(radarHook.buildRadarEnvelopeForSession('mob-dangling'), isNull);
+
+        // Black Hole crystallizeFromAnchors immediately attaches non-pinned atomic
+        // card to an existing compatible active MOC in the same atomic patch.
+        final seedCard = await knowledgeService.crystallizeCard(
+          cardId: 'card-tt-seed',
+          title: 'Fan A Blade',
+          summary: '87.7g Fan A blade baseline.',
+          topicTags: const <String>['table-tennis'],
+          folderId: 'fld-tt',
+          anchors: const <SourceAnchor>[
+            SourceAnchor(nodeId: kLocalPhoneNodeId, sessionId: 'mob-tt-1'),
+          ],
+        );
+        expect(seedCard.ok, isTrue);
+        final mocRes = await knowledgeService.crystallizeCard(
+          cardId: 'moc-tt',
+          kind: KnowledgeCardKind.moc,
+          title: 'Table Tennis Hub',
+          summary: '- Fan A blade baseline [#card-tt-seed]',
+          topicTags: const <String>['table-tennis'],
+          folderId: 'fld-tt',
+        );
+        expect(mocRes.ok, isTrue);
+
+        final bhRes = await knowledgeService.crystallizeFromAnchors(
+          title: 'D09C Care',
+          summary: 'Clean with Butterfly 75810 foam after practice.',
+          topicTags: const <String>['table-tennis'],
+          folderId: 'fld-tt',
+          anchors: const <SourceAnchor>[
+            SourceAnchor(
+              nodeId: kLocalPhoneNodeId,
+              sessionId: 'mob-tt-1',
+              entryId: 'msg-42',
+            ),
+          ],
+        );
+        expect(bhRes.ok, isTrue);
+        final bhCardId = bhRes.entityId!;
+        final graph = knowledgeService.readCardWithGraph(bhCardId)!;
+        expect(
+          graph.edges.any(
+            (e) =>
+                e.kind == KnowledgeEdgeKind.belongsToMoc && e.toId == 'moc-tt',
+          ),
+          isTrue,
+        );
+
+        // 1-tap Undo reverts both the card and its instant belongs_to_moc edge.
+        final undone = knowledgeService.undoPatch(targetPatchId: bhRes.patchId!);
+        expect(undone.ok, isTrue);
+        expect(knowledgeService.getCard(bhCardId), isNull);
+        expect(
+          knowledgeService.store.listEdgesForCard(
+            bhCardId,
+            kind: KnowledgeEdgeKind.belongsToMoc,
+          ),
+          isEmpty,
+        );
+      },
+    );
   });
 }

@@ -387,7 +387,7 @@ extension MobileKnowledgeServiceKb on MobileKnowledgeService {
 
     final foldersById = _foldersById();
     final targetFolderId = folderId != null
-        ? (folderId.trim().isEmpty ? null : folderId.trim())
+        ? (isInboxFolderId(folderId) ? null : folderId.trim())
         : existing?.folderId;
 
     if (callerFolderId != null) {
@@ -465,6 +465,21 @@ extension MobileKnowledgeServiceKb on MobileKnowledgeService {
       }
     }
 
+    final now = _clock();
+    final effectivePinned = actor.isHuman
+        ? (userPinned ?? existing?.userPinned ?? false)
+        : (existing?.userPinned ?? false);
+    final effectiveScope = (scope != null && scope.trim().isNotEmpty)
+        ? normalizeKnowledgeScope(scope)
+        : (existing?.scope ?? defaultKnowledgeScope);
+    final effectiveTags = (replaceTags && actor.isHuman)
+        ? (topicTags ?? const <String>[])
+        : <String>[...?existing?.topicTags, ...?topicTags];
+    final effectiveAnchors = <SourceAnchor>[
+      ...?existing?.anchors,
+      ...?cleanAnchors,
+    ];
+
     final fields = <String, Object?>{
       'id': resolvedCardId,
       if (folderId != null) 'folderId': targetFolderId,
@@ -483,8 +498,45 @@ extension MobileKnowledgeServiceKb on MobileKnowledgeService {
       if (replaceTags && actor.isHuman) 'replaceTags': true,
     };
 
+    final ops = <CurationOp>[CurationOp(op: 'upsert_card', fields: fields)];
+
+    // Instant structural MOC attachment (ADR 0016): attach non-pinned atomic
+    // cards to an existing compatible non-tombstoned active MOC inside the
+    // same atomic CurationPatch (undo-safe, zero counter wait).
+    if (effectiveKind == KnowledgeCardKind.atomic &&
+        !effectivePinned &&
+        effectiveAnchors.isNotEmpty) {
+      final candidateCard = KnowledgeCard(
+        id: resolvedCardId,
+        folderId: targetFolderId,
+        kind: KnowledgeCardKind.atomic,
+        title: cleanTitle,
+        summary: cleanSummary,
+        entities: entities ?? existing?.entities ?? const <String>[],
+        topicTags: effectiveTags,
+        anchors: effectiveAnchors,
+        scope: effectiveScope,
+        userPinned: false,
+        createdAtMs: existing?.createdAtMs ?? now,
+        updatedAtMs: now,
+      );
+      final compatibleMoc = consolidator.findCompatibleExistingMoc(
+        _store,
+        candidateCard,
+      );
+      if (compatibleMoc != null) {
+        ops.add(
+          consolidator.buildBelongsToMocEdgeOp(
+            candidateCard,
+            compatibleMoc.id,
+            now,
+          ),
+        );
+      }
+    }
+
     return submitPatch(
-      ops: <CurationOp>[CurationOp(op: 'upsert_card', fields: fields)],
+      ops: ops,
       actor: actor,
       patchId: patchId,
       clientOpId: clientOpId,
