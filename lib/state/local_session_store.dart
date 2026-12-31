@@ -94,6 +94,7 @@ final class LocalSessionStore {
   final Map<String, Timer> _flushTimers = <String, Timer>{};
   Timer? _indexFlushTimer;
   bool _indexDirty = false;
+  bool _retainAllRecordsForLoadAll = false;
   int _directoryEpoch = 0;
   int _diskWriteEnqueueCount = 0;
   int _indexWriteEnqueueCount = 0;
@@ -482,6 +483,7 @@ final class LocalSessionStore {
   /// modified `<sessionId>.json` files (dropping full `entries` immediately
   /// after indexing). Returns entries sorted newest-first.
   List<LocalSessionIndexEntry> loadIndex() {
+    _retainAllRecordsForLoadAll = false;
     if (_sessionsDir.isEmpty) return const <LocalSessionIndexEntry>[];
     final dir = Directory(_sessionsDir);
     if (!dir.existsSync()) return const <LocalSessionIndexEntry>[];
@@ -593,6 +595,7 @@ final class LocalSessionStore {
 
   /// Loads all persisted session records from disk, sorted newest-first.
   List<LocalSessionRecord> loadAll() {
+    _retainAllRecordsForLoadAll = true;
     if (_sessionsDir.isEmpty) return const <LocalSessionRecord>[];
     final dir = Directory(_sessionsDir);
     if (!dir.existsSync()) return const <LocalSessionRecord>[];
@@ -1668,6 +1671,9 @@ final class LocalSessionStore {
             } catch (_) {
               // Best-effort stat update (e.g. virtual test write overrides).
             }
+          }
+          if (!_retainAllRecordsForLoadAll) {
+            _evictOverflowRecordsIfClean();
           }
         }
       },

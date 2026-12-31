@@ -402,6 +402,7 @@ extension LocalAcpdRuntime on LocalAcpdService {
   bool needsSessionHydration(String sessionId) {
     final cleanId = sessionId.trim();
     if (cleanId.isEmpty || _disposed || !isAvailable) return false;
+    if (_deletedSessionIds.contains(cleanId)) return false;
     if (_hydratedSessionIds.contains(cleanId)) return false;
     return _sessionStore.hasSession(cleanId);
   }
@@ -432,11 +433,20 @@ extension LocalAcpdRuntime on LocalAcpdService {
   Future<void> _hydrateSingleSession(String sessionId) async {
     if (_disposed || !isAvailable) return;
     if (_hydratedSessionIds.contains(sessionId)) return;
+    if (_deletedSessionIds.contains(sessionId)) return;
+    final startGen = _currentSessionLifecycleGeneration(sessionId);
     final rec = _sessionStore.loadRecord(sessionId);
     if (rec == null) return;
 
+    bool wasCancelledByLifecycle() =>
+        _disposed ||
+        _deletedSessionIds.contains(sessionId) ||
+        _currentSessionLifecycleGeneration(sessionId) != startGen;
+
     try {
       final mcpServers = await _resolveMcpServers(rec.sessionId);
+      if (wasCancelledByLifecycle()) return;
+
       _hookPipeline.seedSeenCompactions(
         rec.sessionId,
         _extractCompletedCompactionIds(rec.entries),
@@ -454,6 +464,20 @@ extension LocalAcpdRuntime on LocalAcpdService {
           supportsSystemPrompt: false,
         ),
       );
+      if (wasCancelledByLifecycle()) {
+        unawaited(
+          _hookPipeline.runSessionEnd(
+            SessionEndHookContext(
+              sessionId: rec.sessionId,
+              agentId: rec.agentId,
+              workspacePath: rec.workspacePath,
+              projectId: rec.projectId,
+            ),
+          ),
+        );
+        return;
+      }
+
       final hookSubscriptions = _hookPipeline
           .collectProtocolSubscriptionsJson();
       final hookSystemPromptText =
@@ -487,13 +511,42 @@ extension LocalAcpdRuntime on LocalAcpdService {
       if (hookSubscriptions.isNotEmpty) {
         hydratePayload['hookSubscriptions'] = hookSubscriptions;
       }
+      _pendingEvictionSessionIds.remove(rec.sessionId);
+      _pendingEvictionCorrIdBySession.remove(rec.sessionId);
       final env = HubEnvelope(
         type: LocalHubMessageType.sessionHydrate,
         nodeId: kLocalPhoneNodeId,
         payload: hydratePayload,
       );
       final ack = await _sendCorrelated(env);
-      if (_disposed) return;
+      if (wasCancelledByLifecycle()) {
+        // Session was deleted while `session.hydrate` was already in-flight to
+        // Rust: send an immediate cleanup `session.delete` so it cannot stay
+        // alive in Rust or re-create `<sid>.json` on disk.
+        if (!_disposed && isAvailable) {
+          sendEnvelope(
+            HubEnvelope(
+              type: LocalHubMessageType.sessionDelete,
+              nodeId: kLocalPhoneNodeId,
+              payload: <String, Object?>{
+                'nodeId': kLocalPhoneNodeId,
+                'sessionId': rec.sessionId,
+              },
+            ),
+          );
+        }
+        unawaited(
+          _hookPipeline.runSessionEnd(
+            SessionEndHookContext(
+              sessionId: rec.sessionId,
+              agentId: rec.agentId,
+              workspacePath: rec.workspacePath,
+              projectId: rec.projectId,
+            ),
+          ),
+        );
+        return;
+      }
       _hydratedSessionIds.add(rec.sessionId);
       final rawSession = ack['session'];
       final HubRemoteSession header;
@@ -528,6 +581,7 @@ extension LocalAcpdRuntime on LocalAcpdService {
             );
       }
       _upsertLocalNodeSession(header);
+      onSessionHydrated?.call(rec.sessionId);
       PdaDiagnosticsLog.instance.debug(
         'local',
         'Lazily hydrated local session ${rec.sessionId} (${rec.entries.length} entries)',
@@ -543,6 +597,9 @@ extension LocalAcpdRuntime on LocalAcpdService {
           ),
         ),
       );
+      if (wasCancelledByLifecycle()) {
+        return;
+      }
       PdaDiagnosticsLog.instance.warn(
         'local',
         'Failed hydrating local session ${rec.sessionId}: $err',
@@ -557,7 +614,8 @@ extension LocalAcpdRuntime on LocalAcpdService {
   /// `localNode.sessions` and `LocalSessionStore.indexEntries`.
   ///
   /// Never evicts sessions with active turns, approvals, queues, side branches,
-  /// background tasks, in-flight hydration, or unsaved/pending disk writes.
+  /// background tasks, in-flight hydration, in-flight RPCs, or unsaved/pending
+  /// disk writes.
   bool evictColdIdleSession(String sessionId) {
     final cleanId = sessionId.trim();
     if (cleanId.isEmpty || _disposed) return false;
@@ -568,7 +626,8 @@ extension LocalAcpdRuntime on LocalAcpdService {
         _sideBranchSessionIds.contains(cleanId) ||
         _backgroundTaskSessionIds.contains(cleanId) ||
         (_pendingApprovalsBySession[cleanId]?.isNotEmpty ?? false) ||
-        _hydrationInFlight.containsKey(cleanId)) {
+        _hydrationInFlight.containsKey(cleanId) ||
+        (_inFlightSessionRpcCounts[cleanId] ?? 0) > 0) {
       return false;
     }
     if (_sessionStore.isRecordDirtyOrPendingWrite(cleanId)) {
@@ -592,15 +651,17 @@ extension LocalAcpdRuntime on LocalAcpdService {
         isAvailable &&
         _sessionStore.hasSession(cleanId)) {
       _hydratedSessionIds.remove(cleanId);
+      _engineSubscribedSessionIds.remove(cleanId);
+      _pendingEvictionSessionIds.add(cleanId);
       _clearIdleTracking(cleanId);
       _sessionActiveModelIds.remove(cleanId);
-      sendEnvelope(
-        HubEnvelope(
-          type: LocalHubMessageType.sessionDisconnect,
-          nodeId: kLocalPhoneNodeId,
-          payload: <String, Object?>{'sessionId': cleanId, 'evict': true},
-        ),
+      final disconnectEnv = HubEnvelope(
+        type: LocalHubMessageType.sessionDisconnect,
+        nodeId: kLocalPhoneNodeId,
+        payload: <String, Object?>{'sessionId': cleanId, 'evict': true},
       );
+      _pendingEvictionCorrIdBySession[cleanId] = disconnectEnv.id;
+      sendEnvelope(disconnectEnv);
       evicted = true;
     }
     if (_sessionStore.evictRecordIfClean(cleanId)) {
@@ -734,6 +795,18 @@ extension LocalAcpdRuntime on LocalAcpdService {
 
       final corrId = env.correlationId;
       if (corrId != null && corrId.isNotEmpty) {
+        // Clear pending eviction marker when the correlated disconnect ack lands.
+        String? ackedEvictedSid;
+        for (final entry in _pendingEvictionCorrIdBySession.entries) {
+          if (entry.value == corrId) {
+            ackedEvictedSid = entry.key;
+            break;
+          }
+        }
+        if (ackedEvictedSid != null) {
+          _pendingEvictionCorrIdBySession.remove(ackedEvictedSid);
+          _pendingEvictionSessionIds.remove(ackedEvictedSid);
+        }
         final pending = _pendingRpcs.remove(corrId);
         if (pending != null && !pending.isCompleted) {
           if (env.type == HubMessageType.error) {
@@ -765,6 +838,20 @@ extension LocalAcpdRuntime on LocalAcpdService {
         }
       }
 
+      var eventSessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
+      if (eventSessionId.isEmpty && env.payload['header'] is Map) {
+        eventSessionId =
+            ((env.payload['header']! as Map)['id'] as String?)?.trim() ?? '';
+      }
+      if (eventSessionId.isNotEmpty &&
+          _deletedSessionIds.contains(eventSessionId) &&
+          (env.type == HubMessageType.sessionSnapshot ||
+              env.type == HubMessageType.sessionDelta ||
+              env.type == HubMessageType.approvalRequested ||
+              env.type == HubMessageType.approvalResolved)) {
+        return;
+      }
+
       if (env.type == HubMessageType.sessionSnapshot ||
           env.type == HubMessageType.sessionDelta ||
           env.type == HubMessageType.nodeInventory) {
@@ -779,7 +866,7 @@ extension LocalAcpdRuntime on LocalAcpdService {
         final payload = env.payload;
         final hasAgentsField =
             payload.containsKey('agents') && payload['agents'] is List;
-        final updated = HubNodeInfo.fromJson(<String, Object?>{
+        final rawUpdated = HubNodeInfo.fromJson(<String, Object?>{
           ...payload,
           'nodeId': kLocalPhoneNodeId,
           'name': kLocalPhoneNodeName,
@@ -793,9 +880,40 @@ extension LocalAcpdRuntime on LocalAcpdService {
           'online': true,
           'status': 'online',
         });
-        for (final s in updated.sessions) {
-          if (s.id.trim().isNotEmpty) {
-            _hydratedSessionIds.add(s.id.trim());
+        final filteredSessions = _deletedSessionIds.isEmpty
+            ? rawUpdated.sessions
+            : rawUpdated.sessions
+                  .where((s) => !_deletedSessionIds.contains(s.id.trim()))
+                  .toList(growable: false);
+        final updated = rawUpdated.copyWith(
+          sessions: List<HubRemoteSession>.unmodifiable(filteredSessions),
+        );
+        final incomingIds = <String>{
+          for (final s in updated.sessions)
+            if (s.id.trim().isNotEmpty) s.id.trim(),
+        };
+        for (final evictedId in _pendingEvictionSessionIds.toList()) {
+          if (!incomingIds.contains(evictedId)) {
+            _pendingEvictionSessionIds.remove(evictedId);
+            _pendingEvictionCorrIdBySession.remove(evictedId);
+          }
+        }
+        // Reconcile `_hydratedSessionIds` against authoritative `node.inventory`
+        // so Rust-side evictions never leave stale hydrated entries behind.
+        final droppedHydrated = <String>[
+          for (final id in _hydratedSessionIds)
+            if (!incomingIds.contains(id) &&
+                !_hydrationInFlight.containsKey(id))
+              id,
+        ];
+        for (final id in droppedHydrated) {
+          _hydratedSessionIds.remove(id);
+          _engineSubscribedSessionIds.remove(id);
+        }
+        for (final id in incomingIds) {
+          if (!_pendingEvictionSessionIds.contains(id) &&
+              !_deletedSessionIds.contains(id)) {
+            _hydratedSessionIds.add(id);
           }
         }
         _localNode = reconcileLocalNodeInventory(
@@ -812,14 +930,14 @@ extension LocalAcpdRuntime on LocalAcpdService {
               env.type == HubMessageType.sessionDelta ||
               env.type == HubMessageType.approvalRequested ||
               env.type == HubMessageType.approvalResolved)) {
-        var sid = (env.payload['sessionId'] as String?)?.trim() ?? '';
-        if (sid.isEmpty && env.payload['header'] is Map) {
-          sid = ((env.payload['header']! as Map)['id'] as String?)?.trim() ?? '';
-        }
+        final sid = eventSessionId;
         if (sid.isNotEmpty &&
+            !_pendingEvictionSessionIds.contains(sid) &&
+            !_deletedSessionIds.contains(sid) &&
             (env.type == HubMessageType.sessionSnapshot ||
                 env.type == HubMessageType.sessionDelta)) {
           _hydratedSessionIds.add(sid);
+          _engineSubscribedSessionIds.add(sid);
         }
         final storeRec =
             sid.isNotEmpty ? _sessionStore.getLoadedRecord(sid) : null;

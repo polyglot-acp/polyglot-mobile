@@ -236,7 +236,7 @@ extension LocalAcpdProviders on LocalAcpdService {
     required String command,
     required bool sharedWithAgent,
     String? workspacePath,
-  }) async {
+  }) => _runTrackedSessionRpc(sessionId, () async {
     final trimmed = command.trim();
     if (trimmed.isEmpty) return;
 
@@ -326,7 +326,7 @@ extension LocalAcpdProviders on LocalAcpdService {
       _envelopeController.add(fallbackDelta);
     }
     onEnvelope?.call(fallbackDelta);
-  }
+  });
 
   String _resolveWorkingDirectory(String? requested) {
     final trimmed = requested?.trim() ?? '';

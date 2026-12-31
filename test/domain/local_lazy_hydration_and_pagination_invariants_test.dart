@@ -11,6 +11,7 @@ import 'package:polyglot_mobile/state/local_session_store.dart';
 import 'package:polyglot_mobile/state/pda_controller.dart';
 import 'package:polyglot_mobile/state/pda_controller_mcp_delegate.dart';
 import 'package:polyglot_mobile/state/pda_mcp_server.dart';
+import 'package:polyglot_mobile/state/pda_relay_host_bridge.dart';
 import 'package:polyglot_mobile/state/pda_relay_host_catalog_bridge.dart';
 import 'package:polyglot_mobile/state/pda_session_mirror.dart';
 import 'package:polyglot_mobile/state/pda_settings_store.dart';
@@ -1182,6 +1183,842 @@ void main() {
         expect(readRes.isSuccess, isTrue);
         expect(readRes.body['totalEntries'], 1);
         expect(store.records.keys.toList(), <String>['sess-mcp-4']);
+      },
+    );
+  });
+
+  group('Track B2 Spear x Shield Concurrency & Regression Guards', () {
+    test(
+      'Blocker 1: deleteSession racing with pre-RPC and mid-RPC ensureSessionHydrated never resurrects zombie sessions',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync(
+          'polyglot_b2_delete_race_',
+        );
+        addTearDown(() {
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+        final sessionsDir = p.join(tmp.path, 'local_sessions');
+        Directory(sessionsDir).createSync(recursive: true);
+
+        const ts = '2026-12-26T10:00:00.000Z';
+        for (final sid in const <String>['sess-race-pre', 'sess-race-mid']) {
+          File(p.join(sessionsDir, '$sid.json')).writeAsStringSync(
+            jsonEncode(
+              _makeRawSessionJson(
+                sessionId: sid,
+                title: 'Race $sid',
+                createdAt: ts,
+                updatedAt: ts,
+                seq: 3,
+                entryCount: 2,
+              ),
+            ),
+          );
+        }
+
+        final sent = <HubEnvelope>[];
+        final events = StreamController<Map<String, Object?>>.broadcast();
+        addTearDown(events.close);
+        final preRpcGate = Completer<void>();
+        String? midRpcHydrateCorrId;
+
+        final svc = LocalAcpdService(
+          supportDirProvider: () async => tmp,
+          nativeLibDirProvider: () async => '',
+          sessionStore: LocalSessionStore(
+            flushDebounce: Duration.zero,
+            indexFlushDebounce: Duration.zero,
+          ),
+          mcpServersProvider: (sessionId) async {
+            if (sessionId == 'sess-race-pre') {
+              await preRpcGate.future;
+            }
+            return const <Map<String, Object?>>[];
+          },
+          initialLocalNode: const HubNodeInfo(
+            nodeId: kLocalPhoneNodeId,
+            name: kLocalPhoneNodeName,
+            kind: 'local',
+            online: true,
+          ),
+          testEngineEvents: events.stream,
+          testEnvelopeSender: (env) {
+            sent.add(env);
+            if (env.type == LocalHubMessageType.sessionDelete) {
+              scheduleMicrotask(() {
+                events.add(<String, Object?>{
+                  'version': 1,
+                  'id': 'ack-del-${env.id}',
+                  'type': HubMessageType.ack,
+                  'nodeId': kLocalPhoneNodeId,
+                  'correlationId': env.id,
+                  'payload': const <String, Object?>{'ok': true},
+                });
+              });
+            } else if (env.type == LocalHubMessageType.sessionHydrate &&
+                env.payload['sessionId'] == 'sess-race-mid') {
+              midRpcHydrateCorrId = env.id;
+            }
+          },
+        );
+        addTearDown(svc.dispose);
+        await svc.init();
+
+        // Case A: delete while hydration is suspended BEFORE sending session.hydrate.
+        final preHydrate = svc.ensureSessionHydrated('sess-race-pre');
+        await Future<void>.microtask(() {});
+        await svc.deleteSession('sess-race-pre');
+        preRpcGate.complete();
+        await preHydrate;
+        await svc.flushPersistedSessions();
+
+        expect(
+          sent.where(
+            (e) =>
+                e.type == LocalHubMessageType.sessionHydrate &&
+                e.payload['sessionId'] == 'sess-race-pre',
+          ),
+          isEmpty,
+        );
+        expect(svc.isSessionHydrated('sess-race-pre'), isFalse);
+        expect(
+          svc.localNode!.sessions.any((s) => s.id == 'sess-race-pre'),
+          isFalse,
+        );
+        expect(
+          File(p.join(sessionsDir, 'sess-race-pre.json')).existsSync(),
+          isFalse,
+        );
+
+        // Case B: delete while session.hydrate RPC is ALREADY in-flight to Rust.
+        final midHydrate = svc.ensureSessionHydrated('sess-race-mid');
+        while (midRpcHydrateCorrId == null) {
+          await Future<void>.microtask(() {});
+        }
+        await svc.deleteSession('sess-race-mid');
+        final deleteCountBeforeAck = sent
+            .where(
+              (e) =>
+                  e.type == LocalHubMessageType.sessionDelete &&
+                  e.payload['sessionId'] == 'sess-race-mid',
+            )
+            .length;
+        expect(deleteCountBeforeAck, 1);
+
+        // Now complete the in-flight hydrate ack and deliver a racing snapshot.
+        events.add(<String, Object?>{
+          'version': 1,
+          'id': 'ack-mid-hydrate',
+          'type': HubMessageType.ack,
+          'nodeId': kLocalPhoneNodeId,
+          'correlationId': midRpcHydrateCorrId,
+          'payload': <String, Object?>{
+            'ok': true,
+            'session': <String, Object?>{
+              'id': 'sess-race-mid',
+              'nodeId': kLocalPhoneNodeId,
+              'title': 'Zombie',
+              'agentId': 'agy',
+              'status': 'idle',
+            },
+          },
+        });
+        await midHydrate;
+
+        svc.handleRawEngineEventForTesting(<String, Object?>{
+          'version': 1,
+          'id': 'snap-zombie',
+          'type': HubMessageType.sessionSnapshot,
+          'nodeId': kLocalPhoneNodeId,
+          'payload': <String, Object?>{
+            'sessionId': 'sess-race-mid',
+            'seq': 3,
+            'header': <String, Object?>{
+              'id': 'sess-race-mid',
+              'title': 'Zombie',
+              'agentId': 'agy',
+              'status': 'idle',
+            },
+            'entries': const <Object?>[],
+          },
+        });
+        await svc.flushPersistedSessions();
+
+        // Must have sent cleanup session.delete after mid-RPC hydrate resolved.
+        final deleteCountAfterAck = sent
+            .where(
+              (e) =>
+                  e.type == LocalHubMessageType.sessionDelete &&
+                  e.payload['sessionId'] == 'sess-race-mid',
+            )
+            .length;
+        expect(deleteCountAfterAck, 2);
+        expect(svc.isSessionHydrated('sess-race-mid'), isFalse);
+        expect(
+          svc.localNode!.sessions.any((s) => s.id == 'sess-race-mid'),
+          isFalse,
+        );
+        expect(svc.sessionStore.hasSession('sess-race-mid'), isFalse);
+        expect(
+          File(p.join(sessionsDir, 'sess-race-mid.json')).existsSync(),
+          isFalse,
+        );
+      },
+    );
+
+    test(
+      'Blocker 2: refuses mid-RPC eviction and prevents stale pre-disconnect events from desyncing _hydratedSessionIds',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync(
+          'polyglot_b2_evict_sync_',
+        );
+        addTearDown(() {
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+        final sessionsDir = p.join(tmp.path, 'local_sessions');
+        Directory(sessionsDir).createSync(recursive: true);
+
+        const ts = '2026-12-26T10:00:00.000Z';
+        File(p.join(sessionsDir, 'sess-evict-sync.json')).writeAsStringSync(
+          jsonEncode(
+            _makeRawSessionJson(
+              sessionId: 'sess-evict-sync',
+              title: 'Evict Sync Test',
+              createdAt: ts,
+              updatedAt: ts,
+              seq: 4,
+              entryCount: 2,
+            ),
+          ),
+        );
+
+        final sent = <HubEnvelope>[];
+        final events = StreamController<Map<String, Object?>>.broadcast();
+        addTearDown(events.close);
+        String? pendingConfigCorrId;
+
+        final svc = LocalAcpdService(
+          supportDirProvider: () async => tmp,
+          nativeLibDirProvider: () async => '',
+          sessionStore: LocalSessionStore(
+            flushDebounce: Duration.zero,
+            indexFlushDebounce: Duration.zero,
+          ),
+          initialLocalNode: const HubNodeInfo(
+            nodeId: kLocalPhoneNodeId,
+            name: kLocalPhoneNodeName,
+            kind: 'local',
+            online: true,
+          ),
+          testEngineEvents: events.stream,
+          testEnvelopeSender: (env) {
+            sent.add(env);
+            if (env.type == HubMessageType.sessionConfigSet) {
+              pendingConfigCorrId = env.id;
+              return;
+            }
+            if (env.type == LocalHubMessageType.sessionHydrate ||
+                env.type == LocalHubMessageType.sessionUpdate ||
+                env.type == HubMessageType.promptSend) {
+              scheduleMicrotask(() {
+                events.add(<String, Object?>{
+                  'version': 1,
+                  'id': 'ack-${env.id}',
+                  'type': HubMessageType.ack,
+                  'nodeId': kLocalPhoneNodeId,
+                  'correlationId': env.id,
+                  'payload': const <String, Object?>{'ok': true},
+                });
+              });
+            }
+          },
+        );
+        addTearDown(svc.dispose);
+        await svc.init();
+        await svc.ensureSessionHydrated('sess-evict-sync');
+        expect(svc.isSessionHydrated('sess-evict-sync'), isTrue);
+
+        // 1. Start an idle-session RPC (setSessionConfig) and verify eviction
+        // is refused while the RPC is in-flight.
+        final configFuture = svc.setSessionConfig(
+          sessionId: 'sess-evict-sync',
+          configId: 'model',
+          value: 'model-beta',
+        );
+        expect(pendingConfigCorrId, isNotNull);
+        expect(svc.evictColdIdleSession('sess-evict-sync'), isFalse);
+        expect(svc.isSessionHydrated('sess-evict-sync'), isTrue);
+
+        events.add(<String, Object?>{
+          'version': 1,
+          'id': 'ack-cfg',
+          'type': HubMessageType.ack,
+          'nodeId': kLocalPhoneNodeId,
+          'correlationId': pendingConfigCorrId,
+          'payload': const <String, Object?>{'ok': true},
+        });
+        await configFuture;
+        await svc.flushPersistedSessions();
+
+        // 2. Evict cleanly once idle & flushed.
+        expect(svc.evictColdIdleSession('sess-evict-sync'), isTrue);
+        expect(svc.isSessionHydrated('sess-evict-sync'), isFalse);
+
+        // 3. Stale pre-disconnect snapshot and stale inventory still mentioning
+        // `sess-evict-sync` MUST NOT re-add it to `_hydratedSessionIds`.
+        svc.handleRawEngineEventForTesting(<String, Object?>{
+          'version': 1,
+          'id': 'stale-snap-after-evict',
+          'type': HubMessageType.sessionSnapshot,
+          'nodeId': kLocalPhoneNodeId,
+          'payload': <String, Object?>{
+            'sessionId': 'sess-evict-sync',
+            'seq': 4,
+            'header': <String, Object?>{
+              'id': 'sess-evict-sync',
+              'title': 'Evict Sync Test',
+              'agentId': 'agy',
+              'status': 'idle',
+            },
+            'entries': const <Object?>[],
+          },
+        });
+        expect(svc.isSessionHydrated('sess-evict-sync'), isFalse);
+
+        svc.handleRawEngineEventForTesting(<String, Object?>{
+          'version': 1,
+          'id': 'stale-inv-with-evicted',
+          'type': HubMessageType.nodeInventory,
+          'nodeId': kLocalPhoneNodeId,
+          'payload': <String, Object?>{
+            'nodeId': kLocalPhoneNodeId,
+            'sessions': <Object?>[
+              <String, Object?>{
+                'id': 'sess-evict-sync',
+                'nodeId': kLocalPhoneNodeId,
+                'title': 'Evict Sync Test',
+                'agentId': 'agy',
+                'status': 'idle',
+              },
+            ],
+          },
+        });
+        expect(svc.isSessionHydrated('sess-evict-sync'), isFalse);
+
+        // Authoritative inventory without `sess-evict-sync` confirms eviction
+        // while keeping the cold session visible in `localNode.sessions`.
+        svc.handleRawEngineEventForTesting(<String, Object?>{
+          'version': 1,
+          'id': 'auth-inv-empty',
+          'type': HubMessageType.nodeInventory,
+          'nodeId': kLocalPhoneNodeId,
+          'payload': <String, Object?>{
+            'nodeId': kLocalPhoneNodeId,
+            'sessions': const <Object?>[],
+          },
+        });
+        expect(svc.isSessionHydrated('sess-evict-sync'), isFalse);
+        expect(
+          svc.localNode!.sessions.any((s) => s.id == 'sess-evict-sync'),
+          isTrue,
+        );
+
+        // 4. Subsequent prompt cleanly re-hydrates (2nd hydrate total) before prompt.send!
+        await svc.sendPrompt(
+          sessionId: 'sess-evict-sync',
+          prompt: 'Back after eviction',
+        );
+        expect(
+          sent.where((e) => e.type == LocalHubMessageType.sessionHydrate),
+          hasLength(2),
+        );
+        expect(svc.isSessionHydrated('sess-evict-sync'), isTrue);
+      },
+    );
+
+    test(
+      'Blocker 3: inbound orchestration.child_completed lazily hydrates cold local parent session before forwarding',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync(
+          'polyglot_b2_child_comp_',
+        );
+        addTearDown(() {
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+        final sessionsDir = p.join(tmp.path, 'local_sessions');
+        Directory(sessionsDir).createSync(recursive: true);
+
+        const ts = '2026-12-26T11:00:00.000Z';
+        File(p.join(sessionsDir, 'sess-parent-cold.json')).writeAsStringSync(
+          jsonEncode(
+            _makeRawSessionJson(
+              sessionId: 'sess-parent-cold',
+              title: 'Cold Parent',
+              createdAt: ts,
+              updatedAt: ts,
+              seq: 6,
+              entryCount: 2,
+            ),
+          ),
+        );
+
+        final sentToEngine = <HubEnvelope>[];
+        final events = StreamController<Map<String, Object?>>.broadcast();
+        addTearDown(events.close);
+
+        final svc = LocalAcpdService(
+          supportDirProvider: () async => tmp,
+          nativeLibDirProvider: () async => '',
+          sessionStore: LocalSessionStore(
+            flushDebounce: Duration.zero,
+            indexFlushDebounce: Duration.zero,
+          ),
+          initialLocalNode: const HubNodeInfo(
+            nodeId: kLocalPhoneNodeId,
+            name: kLocalPhoneNodeName,
+            kind: 'local',
+            online: true,
+          ),
+          testEngineEvents: events.stream,
+          testEnvelopeSender: (env) {
+            sentToEngine.add(env);
+            if (env.type == LocalHubMessageType.sessionHydrate) {
+              scheduleMicrotask(() {
+                events.add(<String, Object?>{
+                  'version': 1,
+                  'id': 'ack-${env.id}',
+                  'type': HubMessageType.ack,
+                  'nodeId': kLocalPhoneNodeId,
+                  'correlationId': env.id,
+                  'payload': const <String, Object?>{'ok': true},
+                });
+              });
+            }
+          },
+        );
+        addTearDown(svc.dispose);
+        await svc.init();
+        expect(svc.isSessionHydrated('sess-parent-cold'), isFalse);
+
+        final bridge = PdaRelayHostBridge(
+          getLocalAcpd: () => svc,
+          getMcpServer: () => throw UnimplementedError(),
+          isConnected: () => true,
+          isRegisteredAsNode: () => true,
+          isShareEnabled: () => true,
+          getLocalNodeId: () => 'phone-node-1',
+          getLocalDeviceName: () => 'Test Phone',
+          getAppVersion: () => '0.1.0-test',
+          isPhoneUseExposed: () => false,
+          sendEnvelope: (_) {},
+          sendCorrelatedRpc: (
+            env, {
+            Duration timeout = const Duration(seconds: 12),
+            required String timeoutMessage,
+          }) async => const <String, Object?>{'ok': true},
+          markRegisteredAsNode: () {},
+          listLocalSkills: ({workspacePath}) async =>
+              const <HubRemoteSkillSummary>[],
+          availableCommandsForLocal: ({agentId}) =>
+              const <HubRemoteCommandSummary>[],
+          onStateChanged: () {},
+        );
+        addTearDown(bridge.dispose);
+
+        final handled = bridge.handleIncomingEnvelope(
+          HubEnvelope(
+            type: HubMessageType.orchestrationChildCompleted,
+            id: 'cc-inbound-1',
+            nodeId: 'phone-node-1',
+            payload: <String, Object?>{
+              'parentNodeId': 'phone-node-1',
+              'parentSessionId': 'sess-parent-cold',
+              'sourceNodeId': 'node-desktop-1',
+              'childSessionId': 'sess-child-99',
+              'childTitle': 'Worker',
+              'status': 'completed',
+              'summary': 'All checks green.',
+            },
+          ),
+        );
+        expect(handled, isTrue);
+
+        // Drain microtasks for async lazy hydrate -> forward.
+        await pumpEventQueue();
+
+        final hydrateIdx = sentToEngine.indexWhere(
+          (e) =>
+              e.type == LocalHubMessageType.sessionHydrate &&
+              e.payload['sessionId'] == 'sess-parent-cold',
+        );
+        final ccIdx = sentToEngine.indexWhere(
+          (e) => e.type == HubMessageType.orchestrationChildCompleted,
+        );
+        expect(hydrateIdx, greaterThanOrEqualTo(0));
+        expect(ccIdx, greaterThan(hydrateIdx));
+        expect(svc.isSessionHydrated('sess-parent-cold'), isTrue);
+        await svc.flushPersistedSessions();
+      },
+    );
+
+    test(
+      'Minor 4: non-UI hydration auto-subscribes open cold local mirror so live deltas arrive',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync('polyglot_b2_nonui_');
+        addTearDown(() {
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+        final sessionsDir = p.join(tmp.path, 'local_sessions');
+        Directory(sessionsDir).createSync(recursive: true);
+
+        const ts = '2026-12-26T12:00:00.000Z';
+        File(p.join(sessionsDir, 'sess-nonui.json')).writeAsStringSync(
+          jsonEncode(
+            _makeRawSessionJson(
+              sessionId: 'sess-nonui',
+              title: 'Non-UI Hydrate',
+              createdAt: ts,
+              updatedAt: ts,
+              seq: 12,
+              entryCount: 4,
+            ),
+          ),
+        );
+
+        final sent = <HubEnvelope>[];
+        final events = StreamController<Map<String, Object?>>.broadcast();
+        addTearDown(events.close);
+
+        final svc = LocalAcpdService(
+          supportDirProvider: () async => tmp,
+          nativeLibDirProvider: () async => '',
+          sessionStore: LocalSessionStore(
+            flushDebounce: Duration.zero,
+            indexFlushDebounce: Duration.zero,
+          ),
+          initialLocalNode: const HubNodeInfo(
+            nodeId: kLocalPhoneNodeId,
+            name: kLocalPhoneNodeName,
+            kind: 'local',
+            online: true,
+          ),
+          testEngineEvents: events.stream,
+          testEnvelopeSender: (env) {
+            sent.add(env);
+            if (env.type == LocalHubMessageType.sessionHydrate) {
+              scheduleMicrotask(() {
+                events.add(<String, Object?>{
+                  'version': 1,
+                  'id': 'ack-${env.id}',
+                  'type': HubMessageType.ack,
+                  'nodeId': kLocalPhoneNodeId,
+                  'correlationId': env.id,
+                  'payload': const <String, Object?>{'ok': true},
+                });
+              });
+            }
+          },
+        );
+        final controller = PdaController(
+          settingsStore: MemoryPdaSettingsStore(),
+          localAcpdService: svc,
+          streamingCoalesceWindow: Duration.zero,
+        );
+        addTearDown(controller.dispose);
+        await svc.init();
+
+        // Open cold chat in UI (0 Rust hydrate, 0 engine session.subscribe).
+        controller.enterSession(kLocalPhoneNodeId, 'sess-nonui');
+        controller.subscribeSession(
+          kLocalPhoneNodeId,
+          'sess-nonui',
+          trigger: HubSubscribeTrigger.manual,
+        );
+        expect(svc.isSessionHydrated('sess-nonui'), isFalse);
+        expect(svc.isSessionSubscribedInEngine('sess-nonui'), isFalse);
+
+        // Non-UI path hydrates the session -> PdaController auto-subscribes from seq 12.
+        await svc.ensureSessionHydrated('sess-nonui');
+        expect(svc.isSessionSubscribedInEngine('sess-nonui'), isTrue);
+        final subEnv = sent.firstWhere(
+          (e) =>
+              e.type == HubMessageType.sessionSubscribe &&
+              e.payload['sessionId'] == 'sess-nonui',
+        );
+        expect(subEnv.payload['fromSeq'], 12);
+
+        // Subsequent live delta arrives cleanly into the open mirror.
+        svc.handleRawEngineEventForTesting(<String, Object?>{
+          'version': 1,
+          'id': 'live-delta-13',
+          'type': HubMessageType.sessionDelta,
+          'nodeId': kLocalPhoneNodeId,
+          'payload': <String, Object?>{
+            'sessionId': 'sess-nonui',
+            'seq': 13,
+            'ops': <Object?>[
+              <String, Object?>{
+                'op': 'entry_append',
+                'entry': <String, Object?>{
+                  'id': 'live-e-13',
+                  'type': 'assistant_message',
+                  'timestamp': '2026-12-26T12:05:00.000Z',
+                  'text': 'Live delta after non-UI hydrate',
+                  'isStreaming': false,
+                },
+              },
+            ],
+          },
+        });
+        await pumpEventQueue();
+        expect(
+          controller
+              .mirrorFor(kLocalPhoneNodeId, 'sess-nonui')!
+              .entries
+              .any((e) => e.id == 'live-e-13'),
+          isTrue,
+        );
+        await svc.flushPersistedSessions();
+      },
+    );
+
+    test(
+      'Minor 5: MCP polyglot_read_session_diffs reads older diffs from authoritative record.entries even when mirror is paginated to tail 80',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync(
+          'polyglot_b2_mcp_diffs_',
+        );
+        addTearDown(() {
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+        final sessionsDir = p.join(tmp.path, 'local_sessions');
+        Directory(sessionsDir).createSync(recursive: true);
+
+        const ts = '2026-12-26T12:00:00.000Z';
+        final entries = List<Map<String, Object?>>.generate(120, (i) {
+          if (i == 5) {
+            return <String, Object?>{
+              'id': 'tc-early-diff',
+              'type': 'tool_call',
+              'toolCallId': 'call_early_diff',
+              'timestamp': ts,
+              'title': 'edit_file',
+              'kind': 'edit',
+              'status': 'completed',
+              'content': <Object?>[
+                <String, Object?>{
+                  'type': 'diff',
+                  'path': 'lib/early_change.dart',
+                  'oldText': 'final a = 1;\n',
+                  'newText': 'final a = 2;\n',
+                },
+              ],
+            };
+          }
+          return <String, Object?>{
+            'id': 'e-$i',
+            'type': i.isEven ? 'user_prompt' : 'assistant_message',
+            'timestamp': ts,
+            'text': 'Entry $i',
+          };
+        });
+
+        File(p.join(sessionsDir, 'sess-paged-diffs.json')).writeAsStringSync(
+          jsonEncode(
+            _makeRawSessionJson(
+              sessionId: 'sess-paged-diffs',
+              title: 'Paged Diffs',
+              createdAt: ts,
+              updatedAt: ts,
+              seq: 120,
+              customEntries: entries,
+            ),
+          ),
+        );
+
+        final svc = LocalAcpdService(
+          supportDirProvider: () async => tmp,
+          nativeLibDirProvider: () async => '',
+          sessionStore: LocalSessionStore(
+            flushDebounce: Duration.zero,
+            indexFlushDebounce: Duration.zero,
+          ),
+          initialLocalNode: const HubNodeInfo(
+            nodeId: kLocalPhoneNodeId,
+            name: kLocalPhoneNodeName,
+            kind: 'local',
+            online: true,
+          ),
+          testEnvelopeSender: (_) {},
+        );
+        final controller = PdaController(
+          settingsStore: MemoryPdaSettingsStore(),
+          localAcpdService: svc,
+          streamingCoalesceWindow: Duration.zero,
+        );
+        addTearDown(controller.dispose);
+        await svc.init();
+
+        // Open paginated mirror (tail 80 entries: indices 40..119, so index 5 is NOT in mirror!).
+        controller.subscribeSession(
+          kLocalPhoneNodeId,
+          'sess-paged-diffs',
+          trigger: HubSubscribeTrigger.manual,
+        );
+        final mirror = controller.mirrorFor(
+          kLocalPhoneNodeId,
+          'sess-paged-diffs',
+        )!;
+        expect(mirror.entries, hasLength(kLocalInitialSnapshotPageSize));
+        expect(
+          mirror.entries.any((e) => e.id == 'tc-early-diff'),
+          isFalse,
+        );
+
+        // Mirror lookup returns the paginated mirror, yet polyglot_read_session_diffs
+        // MUST still recover the older diff from authoritative record.entries.
+        final mirrorsForMcp = PdaSessionMirrorStore(
+          streamingCoalesceWindow: Duration.zero,
+        );
+        addTearDown(mirrorsForMcp.dispose);
+        mirrorsForMcp.applyColdLocalRecord(
+          nodeId: kLocalPhoneNodeId,
+          record: svc.sessionStore.loadRecord('sess-paged-diffs')!,
+        );
+        final mcpWithMirror = PdaMcpServer(
+          delegate: PdaControllerMcpDelegate(
+            localAcpd: svc,
+            requireLocalAcpd: () => svc,
+            getMirrors: () => mirrorsForMcp,
+            getTransport: () => throw UnimplementedError(),
+            isDisposed: () => false,
+            getAppVersion: () => '0.1.0-test',
+            getLocalNodeIdentity: () =>
+                LocalNodeIdentity(localEngineNodeId: kLocalPhoneNodeId),
+            getLocalDeviceName: () => 'Test Phone',
+            getUiMode: () => 'room',
+            getAllNodes: () => <HubNodeInfo>[svc.localNode!],
+            sessionConfigOptionsFor: (_, _) => const <HubRemoteConfigOption>[],
+            runtimeStateFor: (_, _) => const PdaSessionRuntimeState(),
+            resolveRunStatus: (_, _) => const PdaResolvedRunStatus(
+              phase: PdaRunPhase.idle,
+              label: 'Idle',
+            ),
+            sessionListenableFor: (_, _) => ValueNotifier<int>(0),
+            subscribeSession: (_, _, {required trigger}) {},
+            setSessionConfig: ({
+              required nodeId,
+              required sessionId,
+              required configId,
+              required value,
+            }) async {},
+            addLocalProject: ({required rootPath, name}) async {},
+            createRemoteSession: ({
+              required nodeId,
+              agentId,
+              projectId,
+              workspacePath,
+              title,
+              initialPrompt,
+              reasoningEffort,
+              bypassPermissions = false,
+              parentSessionId,
+              parentNodeId,
+              notifyParentOnComplete = false,
+            }) async => throw UnimplementedError(),
+            deleteLocalSession: (_) async {},
+            setUiModeFromMcp: ({required mode, force = false}) async =>
+                const <String, Object?>{'ok': true},
+            sendMessage: ({
+              required nodeId,
+              required sessionId,
+              required rawInput,
+              sourceNodeId,
+              sourceSessionId,
+              notifyParentOnComplete,
+            }) async {},
+          ),
+        );
+        addTearDown(mcpWithMirror.close);
+
+        final diffRes = (await mcpWithMirror.executeRemoteMcpTool(
+          toolName: 'polyglot_read_session_diffs',
+          args: const <String, Object?>{
+            'id': 'sess-paged-diffs',
+            'includeContent': true,
+          },
+        ))!;
+        expect(diffRes.isSuccess, isTrue);
+        expect(diffRes.body['diffCount'], 1);
+        final diffs = (diffRes.body['diffs']! as List)
+            .cast<Map<String, Object?>>();
+        expect(diffs.single['path'], 'lib/early_change.dart');
+        await svc.flushPersistedSessions();
+      },
+    );
+
+    test(
+      'Minor 6: v1->v2 migration evicts overflow clean records once async disk writes complete',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync(
+          'polyglot_b2_v1_evict_',
+        );
+        addTearDown(() {
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+        final sessionsDir = p.join(tmp.path, 'local_sessions');
+        Directory(sessionsDir).createSync(recursive: true);
+
+        for (var i = 0; i < 5; i++) {
+          final sid = 'sess-v1-mig-$i';
+          final ts = DateTime.utc(2026, 12, 10 + i, 8, 0).toIso8601String();
+          File(p.join(sessionsDir, '$sid.json')).writeAsStringSync(
+            jsonEncode(<String, Object?>{
+              'schemaVersion': 1,
+              'sessionId': sid,
+              'agentId': 'agy',
+              'title': 'Legacy V1 $i',
+              'createdAt': ts,
+              'updatedAt': '2026-12-27T16:00:00.000Z',
+              'entries': <Object?>[
+                <String, Object?>{
+                  'id': 'u-$i',
+                  'type': 'user_prompt',
+                  'timestamp': ts,
+                  'text': 'Legacy prompt $i',
+                },
+              ],
+            }),
+          );
+        }
+
+        final store = LocalSessionStore(
+          sessionsDir: sessionsDir,
+          flushDebounce: Duration.zero,
+          indexFlushDebounce: Duration.zero,
+          maxLoadedRecords: 2,
+        );
+        addTearDown(store.dispose);
+
+        final indexed = store.loadIndex();
+        await store.flush();
+
+        expect(indexed, hasLength(5));
+        expect(store.indexEntries, hasLength(5));
+        // Once v1->v2 migration writes complete, overflow clean records are evicted!
+        expect(store.records.length, lessThanOrEqualTo(2));
+
+        // Verify all 5 files were migrated to schemaVersion 2 on disk.
+        for (var i = 0; i < 5; i++) {
+          final raw =
+              jsonDecode(
+                    File(
+                      p.join(sessionsDir, 'sess-v1-mig-$i.json'),
+                    ).readAsStringSync(),
+                  )
+                  as Map<String, Object?>;
+          expect(raw['schemaVersion'], LocalSessionRecord.currentSchemaVersion);
+        }
       },
     );
   });

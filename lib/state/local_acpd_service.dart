@@ -117,6 +117,12 @@ final class LocalAcpdService {
   final Duration idleDisconnectTimeout;
   final Map<String, Timer> _idleDisconnectTimers = <String, Timer>{};
   final Set<String> _hydratedSessionIds = <String>{};
+  final Set<String> _engineSubscribedSessionIds = <String>{};
+  final Set<String> _pendingEvictionSessionIds = <String>{};
+  final Map<String, String> _pendingEvictionCorrIdBySession = <String, String>{};
+  final Set<String> _deletedSessionIds = <String>{};
+  final Map<String, int> _sessionLifecycleGeneration = <String, int>{};
+  final Map<String, int> _inFlightSessionRpcCounts = <String, int>{};
   final Map<String, Future<void>> _hydrationInFlight =
       <String, Future<void>>{};
   final Set<String> _warmSessionIds = <String>{};
@@ -139,6 +145,11 @@ final class LocalAcpdService {
   List<String> _lastResolvedMcpServerNames = const <String>[];
   final void Function()? onChanged;
   final void Function(HubEnvelope envelope)? onEnvelope;
+
+  /// Optional callback invoked when a cold persisted session finishes lazy
+  /// hydration into `libacpd_ffi.so` (used by `PdaController` to auto-subscribe
+  /// open cold mirrors so non-UI hydrations never drop live deltas).
+  void Function(String sessionId)? onSessionHydrated;
 
   /// Active ADR 0008 lifecycle hook pipeline for local on-device sessions.
   MobileSessionHookPipeline get hookPipeline => _hookPipeline;
@@ -255,6 +266,40 @@ final class LocalAcpdService {
   /// `acpd-core` engine (either created in this process or lazily hydrated).
   bool isSessionHydrated(String sessionId) =>
       _hydratedSessionIds.contains(sessionId.trim());
+
+  /// Returns `true` when `session.subscribe` has been sent to `acpd-core` for
+  /// the current hydrated lifecycle of [sessionId].
+  bool isSessionSubscribedInEngine(String sessionId) =>
+      _engineSubscribedSessionIds.contains(sessionId.trim());
+
+  int _currentSessionLifecycleGeneration(String sessionId) =>
+      _sessionLifecycleGeneration[sessionId] ?? 0;
+
+  int _bumpSessionLifecycleGeneration(String sessionId) {
+    final next = (_sessionLifecycleGeneration[sessionId] ?? 0) + 1;
+    _sessionLifecycleGeneration[sessionId] = next;
+    return next;
+  }
+
+  Future<T> _runTrackedSessionRpc<T>(
+    String sessionId,
+    Future<T> Function() action,
+  ) async {
+    final cleanId = sessionId.trim();
+    if (cleanId.isEmpty) return action();
+    _inFlightSessionRpcCounts[cleanId] =
+        (_inFlightSessionRpcCounts[cleanId] ?? 0) + 1;
+    try {
+      return await action();
+    } finally {
+      final remaining = (_inFlightSessionRpcCounts[cleanId] ?? 1) - 1;
+      if (remaining <= 0) {
+        _inFlightSessionRpcCounts.remove(cleanId);
+      } else {
+        _inFlightSessionRpcCounts[cleanId] = remaining;
+      }
+    }
+  }
 
   /// Pushes updated per-model `CompactionPolicy` payloads to live hydrated
   /// local sessions. Cold un-hydrated sessions receive their resolved policy
@@ -984,6 +1029,12 @@ final class LocalAcpdService {
     }
     _idleDisconnectTimers.clear();
     _hydratedSessionIds.clear();
+    _engineSubscribedSessionIds.clear();
+    _pendingEvictionSessionIds.clear();
+    _pendingEvictionCorrIdBySession.clear();
+    _deletedSessionIds.clear();
+    _sessionLifecycleGeneration.clear();
+    _inFlightSessionRpcCounts.clear();
     _hydrationInFlight.clear();
     _warmSessionIds.clear();
     _busySessionIds.clear();

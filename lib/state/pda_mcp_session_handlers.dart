@@ -764,9 +764,14 @@ extension _PdaMcpSessionHandlers on PdaMcpServer {
       );
     }
 
-    final rawEntries = (mirror != null && mirror.entries.isNotEmpty)
+    // Prefer authoritative persisted LocalSessionRecord entries (which retain
+    // full history & raw diffs beyond the paginated mirror tail window) and
+    // fall back to live mirror entries only when no local record entries exist.
+    final rawEntries = (record != null && record.entries.isNotEmpty)
+        ? record.entries
+        : (mirror != null && mirror.entries.isNotEmpty)
         ? mirror.entries.map(_mirrorEntryToRawMap).toList(growable: false)
-        : (record?.entries ?? const <Map<String, Object?>>[]);
+        : const <Map<String, Object?>>[];
     final includeContent = args['includeContent'] == true;
     final maxChars = (args['maxCharsPerDiff'] is num
             ? (args['maxCharsPerDiff']! as num).toInt()

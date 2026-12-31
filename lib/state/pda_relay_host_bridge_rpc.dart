@@ -166,6 +166,7 @@ extension _PdaRelayHostBridgeRpc on PdaRelayHostBridge {
     final payload = Map<String, Object?>.of(env.payload);
     if (!payload.containsKey('mcpServers')) {
       final servers = await localAcpd.resolveMcpServers(sessionId);
+      if (_disposed) return;
       if (servers.isNotEmpty) {
         payload['mcpServers'] = servers;
       }
@@ -175,9 +176,11 @@ extension _PdaRelayHostBridgeRpc on PdaRelayHostBridge {
       try {
         await localAcpd.ensureSessionHydrated(sessionId);
       } catch (err) {
+        if (_disposed) return;
         _sendError(corr, 'session_hydrate_failed', err.toString());
         return;
       }
+      if (_disposed) return;
     }
     _forwardPayloadToLocal(
       localAcpd: localAcpd,
@@ -215,6 +218,7 @@ extension _PdaRelayHostBridgeRpc on PdaRelayHostBridge {
     final payload = Map<String, Object?>.of(env.payload);
     if (sessionId.isNotEmpty && !payload.containsKey('mcpServers')) {
       final servers = await localAcpd.resolveMcpServers(sessionId);
+      if (_disposed) return;
       if (servers.isNotEmpty) {
         payload['mcpServers'] = servers;
       }
@@ -225,9 +229,11 @@ extension _PdaRelayHostBridgeRpc on PdaRelayHostBridge {
       try {
         await localAcpd.ensureSessionHydrated(sessionId);
       } catch (err) {
+        if (_disposed) return;
         _sendError(corr, 'session_hydrate_failed', err.toString());
         return;
       }
+      if (_disposed) return;
     }
     _forwardPayloadToLocal(
       localAcpd: localAcpd,

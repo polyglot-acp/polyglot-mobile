@@ -563,13 +563,29 @@ final class PdaRelayHostBridge {
         );
         if (prepared == null) return false;
         final eval = wakeupGate.evaluateIncomingChildCompleted(prepared);
-        _forwardPayloadToLocal(
-          localAcpd: localAcpd,
-          type: HubMessageType.orchestrationChildCompleted,
-          corr: env.correlationId ?? env.id,
-          payload: eval.payload,
-          trackCorrelation: false,
-        );
+        final parentSessionId =
+            ((eval.payload['parentSessionId'] ?? eval.payload['sessionId'])
+                    as String?)
+                ?.trim() ??
+            '';
+        if (parentSessionId.isNotEmpty) {
+          _forwardPayloadToLocalEnsuringHydrated(
+            localAcpd: localAcpd,
+            sessionId: parentSessionId,
+            type: HubMessageType.orchestrationChildCompleted,
+            corr: env.correlationId ?? env.id,
+            payload: eval.payload,
+            trackCorrelation: false,
+          );
+        } else {
+          _forwardPayloadToLocal(
+            localAcpd: localAcpd,
+            type: HubMessageType.orchestrationChildCompleted,
+            corr: env.correlationId ?? env.id,
+            payload: eval.payload,
+            trackCorrelation: false,
+          );
+        }
         return true;
       case HubMessageType.sessionUpdate:
       case HubMessageType.sessionConfigSet:

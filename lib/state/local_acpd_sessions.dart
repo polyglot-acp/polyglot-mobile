@@ -185,6 +185,10 @@ extension LocalAcpdSessions on LocalAcpdService {
     if (resolvedModelId != null && resolvedModelId.isNotEmpty) {
       _sessionActiveModelIds[created.id] = resolvedModelId;
     }
+    _deletedSessionIds.remove(created.id);
+    _pendingEvictionSessionIds.remove(created.id);
+    _pendingEvictionCorrIdBySession.remove(created.id);
+    _bumpSessionLifecycleGeneration(created.id);
     _hydratedSessionIds.add(created.id);
     _sessionStore.recordCreatedSession(
       created,
@@ -280,9 +284,17 @@ extension LocalAcpdSessions on LocalAcpdService {
     }
     _clearIdleTracking(cleanId);
     final wasHydrated = _hydratedSessionIds.remove(cleanId);
+    final wasHydrating = _hydrationInFlight.containsKey(cleanId);
+    final shouldSendEngineDelete =
+        wasHydrated || wasHydrating || !_sessionStore.hasSession(cleanId);
+    _bumpSessionLifecycleGeneration(cleanId);
+    _deletedSessionIds.add(cleanId);
+    _pendingEvictionSessionIds.remove(cleanId);
+    _pendingEvictionCorrIdBySession.remove(cleanId);
+    _engineSubscribedSessionIds.remove(cleanId);
     unawaited(_hydrationInFlight.remove(cleanId));
     _sessionActiveModelIds.remove(cleanId);
-    if (wasHydrated || !_sessionStore.hasSession(cleanId)) {
+    if (shouldSendEngineDelete) {
       final env = HubEnvelope(
         type: LocalHubMessageType.sessionDelete,
         nodeId: kLocalPhoneNodeId,
@@ -349,18 +361,22 @@ extension LocalAcpdSessions on LocalAcpdService {
   /// Subscribes to live `session.snapshot` / `session.delta` frames for a local
   /// session on `AcpdEngine`.
   void subscribeSession(String sessionId, {int? fromSeq}) {
-    if (!isAvailable || sessionId.trim().isEmpty) return;
-    sendEnvelope(
+    final cleanId = sessionId.trim();
+    if (!isAvailable || cleanId.isEmpty) return;
+    final sent = sendEnvelope(
       HubEnvelope(
         type: HubMessageType.sessionSubscribe,
         nodeId: kLocalPhoneNodeId,
         payload: <String, Object?>{
           'nodeId': kLocalPhoneNodeId,
-          'sessionId': sessionId,
+          'sessionId': cleanId,
           if (fromSeq != null && fromSeq > 0) 'fromSeq': fromSeq,
         },
       ),
     );
+    if (sent) {
+      _engineSubscribedSessionIds.add(cleanId);
+    }
   }
 
   void _markLocalNodeSessionIdle(String sessionId) {
@@ -432,17 +448,21 @@ extension LocalAcpdSessions on LocalAcpdService {
     _pendingApprovalsBySession.remove(cleanId);
     if (evict) {
       _hydratedSessionIds.remove(cleanId);
+      _engineSubscribedSessionIds.remove(cleanId);
+      _pendingEvictionSessionIds.add(cleanId);
       _sessionActiveModelIds.remove(cleanId);
     }
     _sessionStore.settleSessionAsTerminal(cleanId, failed: true);
     _markLocalNodeSessionIdle(cleanId);
-    sendEnvelope(
-      HubEnvelope(
-        type: LocalHubMessageType.sessionDisconnect,
-        nodeId: kLocalPhoneNodeId,
-        payload: <String, Object?>{'sessionId': cleanId, 'evict': evict},
-      ),
+    final disconnectEnv = HubEnvelope(
+      type: LocalHubMessageType.sessionDisconnect,
+      nodeId: kLocalPhoneNodeId,
+      payload: <String, Object?>{'sessionId': cleanId, 'evict': evict},
     );
+    if (evict) {
+      _pendingEvictionCorrIdBySession[cleanId] = disconnectEnv.id;
+    }
+    sendEnvelope(disconnectEnv);
   }
 
   /// Persists terminal settlement for [sessionId] on disk and updates the
@@ -471,7 +491,7 @@ extension LocalAcpdSessions on LocalAcpdService {
     bool? notifyParentOnComplete,
     String? dispatchId,
     HostTurnMeta? turnMeta,
-  }) async {
+  }) => _runTrackedSessionRpc(sessionId, () async {
     final trimmed = prompt.trim();
     if (trimmed.isEmpty && attachments.isEmpty) return;
     if (needsSessionHydration(sessionId)) {
@@ -503,7 +523,7 @@ extension LocalAcpdSessions on LocalAcpdService {
       },
     );
     await _sendCorrelated(env);
-  }
+  });
 
   /// Synchronizes caller-side First-Wins `dispatchId` and monotonic child-turn
   /// watermark state into embedded `acpd-core` (`orchestration.wakeup.control`,
@@ -562,7 +582,7 @@ extension LocalAcpdSessions on LocalAcpdService {
     String? text,
     String? workflowModeName,
     String? pauseReason,
-  }) async {
+  }) => _runTrackedSessionRpc(sessionId, () async {
     if (needsSessionHydration(sessionId)) {
       await ensureSessionHydrated(sessionId);
     }
@@ -580,7 +600,7 @@ extension LocalAcpdSessions on LocalAcpdService {
       },
     );
     await _sendCorrelated(env);
-  }
+  });
 
   /// Cancels an active turn on a local session.
   void cancelTurn(String sessionId) {
@@ -607,7 +627,7 @@ extension LocalAcpdSessions on LocalAcpdService {
     required String approvalId,
     required String sessionId,
     required HubApprovalOutcome outcome,
-  }) async {
+  }) => _runTrackedSessionRpc(sessionId, () async {
     if (needsSessionHydration(sessionId)) {
       await ensureSessionHydrated(sessionId);
     }
@@ -621,7 +641,7 @@ extension LocalAcpdSessions on LocalAcpdService {
       },
     );
     await _sendCorrelated(env);
-  }
+  });
 
   /// Updates an ACP configuration option (`model`, `thought_level`, `mode`,
   /// etc.) on a local session.
@@ -630,7 +650,7 @@ extension LocalAcpdSessions on LocalAcpdService {
     required String configId,
     required String value,
     bool syncCompactionPolicy = true,
-  }) async {
+  }) => _runTrackedSessionRpc(sessionId, () async {
     if (needsSessionHydration(sessionId)) {
       await ensureSessionHydrated(sessionId);
     }
@@ -668,14 +688,14 @@ extension LocalAcpdSessions on LocalAcpdService {
         }
       }
     }
-  }
+  });
 
   /// Triggers provider compaction (`session.compact`) on a local session.
   Future<void> compactSession({
     required String sessionId,
     String? instructions,
     String trigger = 'manual',
-  }) async {
+  }) => _runTrackedSessionRpc(sessionId, () async {
     if (needsSessionHydration(sessionId)) {
       await ensureSessionHydrated(sessionId);
     }
@@ -690,7 +710,7 @@ extension LocalAcpdSessions on LocalAcpdService {
       },
     );
     await _sendCorrelated(env);
-  }
+  });
 
   /// Switches the active ACP provider of a local session in-thread via
   /// `session.switch_provider`, optionally applying an initial [targetModelId].
@@ -701,7 +721,7 @@ extension LocalAcpdSessions on LocalAcpdService {
     String? targetModelId,
     String? targetModelLabel,
     String? summaryNote,
-  }) async {
+  }) => _runTrackedSessionRpc(sessionId, () async {
     final cleanSessionId = sessionId.trim();
     final cleanTargetId = targetAgentId.trim();
     if (cleanSessionId.isEmpty || cleanTargetId.isEmpty) return null;
@@ -762,7 +782,7 @@ extension LocalAcpdSessions on LocalAcpdService {
       );
     }
     return updated;
-  }
+  });
 
   /// Spawns parallel ADR 0007 side branches (`session.branch.broadcast`) on a
   /// local session and returns the created [PdaSideBranch] descriptors.
@@ -772,7 +792,7 @@ extension LocalAcpdSessions on LocalAcpdService {
     required List<PdaBranchTargetSpec> targets,
     List<Map<String, Object?>> attachments = const <Map<String, Object?>>[],
     String returnPolicy = 'manual',
-  }) async {
+  }) => _runTrackedSessionRpc(sessionId, () async {
     final cleanSessionId = sessionId.trim();
     final trimmedPrompt = prompt.trim();
     if (cleanSessionId.isEmpty || targets.isEmpty) {
@@ -797,7 +817,7 @@ extension LocalAcpdSessions on LocalAcpdService {
     );
     final result = await _sendCorrelated(env);
     return PdaSideBranch.listFromJson(result['branches']);
-  }
+  });
 
   /// Sends a multi-turn follow-up prompt directly to an active ADR 0007 side
   /// branch (`session.branch.send`) on a local session.
@@ -806,7 +826,7 @@ extension LocalAcpdSessions on LocalAcpdService {
     required String branchId,
     required String prompt,
     bool bypassPermissions = false,
-  }) async {
+  }) => _runTrackedSessionRpc(sessionId, () async {
     final trimmed = prompt.trim();
     if (sessionId.trim().isEmpty || branchId.trim().isEmpty || trimmed.isEmpty) {
       return;
@@ -828,7 +848,7 @@ extension LocalAcpdSessions on LocalAcpdService {
       },
     );
     await _sendCorrelated(env);
-  }
+  });
 
   /// Lands an ADR 0007 side branch back onto the session mainline
   /// (`session.branch.land`).
@@ -837,7 +857,7 @@ extension LocalAcpdSessions on LocalAcpdService {
     required String branchId,
     bool disposeUpstream = true,
     bool switchAdopted = false,
-  }) async {
+  }) => _runTrackedSessionRpc(sessionId, () async {
     if (needsSessionHydration(sessionId)) {
       await ensureSessionHydrated(sessionId);
     }
@@ -853,13 +873,13 @@ extension LocalAcpdSessions on LocalAcpdService {
       },
     );
     return _sendCorrelated(env);
-  }
+  });
 
   /// Prunes and disposes an ADR 0007 side branch (`session.branch.prune`).
   Future<void> pruneBranch({
     required String sessionId,
     required String branchId,
-  }) async {
+  }) => _runTrackedSessionRpc(sessionId, () async {
     if (needsSessionHydration(sessionId)) {
       await ensureSessionHydrated(sessionId);
     }
@@ -873,14 +893,14 @@ extension LocalAcpdSessions on LocalAcpdService {
       },
     );
     await _sendCorrelated(env);
-  }
+  });
 
   /// Cancels an active turn inside an ADR 0007 side branch
   /// (`session.branch.cancel`).
   Future<void> cancelBranch({
     required String sessionId,
     required String branchId,
-  }) async {
+  }) => _runTrackedSessionRpc(sessionId, () async {
     if (needsSessionHydration(sessionId)) {
       await ensureSessionHydrated(sessionId);
     }
@@ -893,14 +913,14 @@ extension LocalAcpdSessions on LocalAcpdService {
       },
     );
     await _sendCorrelated(env);
-  }
+  });
 
   /// Cancels a detached background task on a local session
   /// (`session.background_task.cancel`).
   Future<void> cancelBackgroundTask({
     required String sessionId,
     required String taskId,
-  }) async {
+  }) => _runTrackedSessionRpc(sessionId, () async {
     final cleanSessionId = sessionId.trim();
     final cleanTaskId = taskId.trim();
     if (cleanSessionId.isEmpty || cleanTaskId.isEmpty) return;
@@ -917,6 +937,6 @@ extension LocalAcpdSessions on LocalAcpdService {
       },
     );
     await _sendCorrelated(env);
-  }
+  });
 
 }

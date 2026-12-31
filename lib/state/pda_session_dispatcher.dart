@@ -74,19 +74,31 @@ final class PdaSessionDispatcher {
 
   final Map<String, Timer> _cancelWatchdogs = <String, Timer>{};
 
+  bool _needsLocalEngineSync(LocalAcpdService localAcpd, String sessionId) {
+    final cleanId = sessionId.trim();
+    if (cleanId.isEmpty) return false;
+    if (localAcpd.needsSessionHydration(cleanId)) return true;
+    if (!localAcpd.isSessionHydrated(cleanId)) return false;
+    final mirror = _mirrors.mirrorFor(kLocalPhoneNodeId, cleanId);
+    return mirror != null &&
+        mirror.isSubscribed &&
+        !localAcpd.isSessionSubscribedInEngine(cleanId);
+  }
+
   Future<void> _ensureLocalHydratedAndSubscribed(
     LocalAcpdService localAcpd,
     String sessionId,
   ) async {
     final cleanId = sessionId.trim();
     if (cleanId.isEmpty) return;
-    if (localAcpd.isSessionHydrated(cleanId) ||
-        !localAcpd.sessionStore.hasSession(cleanId)) {
-      return;
+    if (localAcpd.needsSessionHydration(cleanId)) {
+      await localAcpd.ensureSessionHydrated(cleanId);
     }
-    await localAcpd.ensureSessionHydrated(cleanId);
     final mirror = _mirrors.mirrorFor(kLocalPhoneNodeId, cleanId);
-    if (mirror != null && mirror.isSubscribed) {
+    if (mirror != null &&
+        mirror.isSubscribed &&
+        localAcpd.isSessionHydrated(cleanId) &&
+        !localAcpd.isSessionSubscribedInEngine(cleanId)) {
       localAcpd.subscribeSession(
         cleanId,
         fromSeq: mirror.lastSeq > 0 ? mirror.lastSeq : null,
@@ -241,7 +253,7 @@ final class PdaSessionDispatcher {
           : null;
       if (_isLocalNode(nodeId)) {
         final localAcpd = _requireLocalAcpd();
-        if (localAcpd.needsSessionHydration(sessionId)) {
+        if (_needsLocalEngineSync(localAcpd, sessionId)) {
           await _ensureLocalHydratedAndSubscribed(localAcpd, sessionId);
         }
         await localAcpd.compactSession(
@@ -268,7 +280,7 @@ final class PdaSessionDispatcher {
           ?.workspacePath;
       if (_isLocalNode(nodeId)) {
         final localAcpd = _requireLocalAcpd();
-        if (localAcpd.needsSessionHydration(sessionId)) {
+        if (_needsLocalEngineSync(localAcpd, sessionId)) {
           await _ensureLocalHydratedAndSubscribed(localAcpd, sessionId);
         }
         await localAcpd.runLocalShellCommand(
@@ -295,7 +307,7 @@ final class PdaSessionDispatcher {
 
     if (_isLocalNode(nodeId)) {
       final localAcpd = _requireLocalAcpd();
-      if (localAcpd.needsSessionHydration(sessionId)) {
+      if (_needsLocalEngineSync(localAcpd, sessionId)) {
         await _ensureLocalHydratedAndSubscribed(localAcpd, sessionId);
       }
       await localAcpd.sendPrompt(
@@ -386,7 +398,7 @@ final class PdaSessionDispatcher {
     }
     if (_isLocalNode(cleanNodeId)) {
       final localAcpd = _requireLocalAcpd();
-      if (localAcpd.needsSessionHydration(cleanSessionId)) {
+      if (_needsLocalEngineSync(localAcpd, cleanSessionId)) {
         await _ensureLocalHydratedAndSubscribed(localAcpd, cleanSessionId);
       }
       await localAcpd.cancelBackgroundTask(
@@ -429,7 +441,7 @@ final class PdaSessionDispatcher {
   }) async {
     if (_isLocalNode(nodeId)) {
       final localAcpd = _requireLocalAcpd();
-      if (localAcpd.needsSessionHydration(sessionId)) {
+      if (_needsLocalEngineSync(localAcpd, sessionId)) {
         await _ensureLocalHydratedAndSubscribed(localAcpd, sessionId);
       }
       await localAcpd.controlPromptQueue(
@@ -612,7 +624,7 @@ final class PdaSessionDispatcher {
     );
     if (_isLocalNode(cleanNodeId)) {
       final localAcpd = _requireLocalAcpd();
-      if (localAcpd.needsSessionHydration(cleanSessionId)) {
+      if (_needsLocalEngineSync(localAcpd, cleanSessionId)) {
         await _ensureLocalHydratedAndSubscribed(localAcpd, cleanSessionId);
       }
       await localAcpd.setSessionConfig(
@@ -725,7 +737,7 @@ final class PdaSessionDispatcher {
     if (targets.isEmpty) return const <PdaSideBranch>[];
     if (_isLocalNode(nodeId)) {
       final localAcpd = _requireLocalAcpd();
-      if (localAcpd.needsSessionHydration(sessionId)) {
+      if (_needsLocalEngineSync(localAcpd, sessionId)) {
         await _ensureLocalHydratedAndSubscribed(localAcpd, sessionId);
       }
       final created = await localAcpd.broadcastBranches(
@@ -783,7 +795,7 @@ final class PdaSessionDispatcher {
     if (trimmed.isEmpty) return;
     if (_isLocalNode(nodeId)) {
       final localAcpd = _requireLocalAcpd();
-      if (localAcpd.needsSessionHydration(sessionId)) {
+      if (_needsLocalEngineSync(localAcpd, sessionId)) {
         await _ensureLocalHydratedAndSubscribed(localAcpd, sessionId);
       }
       await localAcpd.sendBranchPrompt(
@@ -831,7 +843,7 @@ final class PdaSessionDispatcher {
   }) async {
     if (_isLocalNode(nodeId)) {
       final localAcpd = _requireLocalAcpd();
-      if (localAcpd.needsSessionHydration(sessionId)) {
+      if (_needsLocalEngineSync(localAcpd, sessionId)) {
         await _ensureLocalHydratedAndSubscribed(localAcpd, sessionId);
       }
       await localAcpd.landBranch(
@@ -867,7 +879,7 @@ final class PdaSessionDispatcher {
   }) async {
     if (_isLocalNode(nodeId)) {
       final localAcpd = _requireLocalAcpd();
-      if (localAcpd.needsSessionHydration(sessionId)) {
+      if (_needsLocalEngineSync(localAcpd, sessionId)) {
         await _ensureLocalHydratedAndSubscribed(localAcpd, sessionId);
       }
       await localAcpd.pruneBranch(
@@ -901,7 +913,7 @@ final class PdaSessionDispatcher {
   }) async {
     if (_isLocalNode(nodeId)) {
       final localAcpd = _requireLocalAcpd();
-      if (localAcpd.needsSessionHydration(sessionId)) {
+      if (_needsLocalEngineSync(localAcpd, sessionId)) {
         await _ensureLocalHydratedAndSubscribed(localAcpd, sessionId);
       }
       await localAcpd.cancelBranch(

@@ -355,6 +355,18 @@ final class PdaController extends ChangeNotifier {
       _localAcpd.setMountedMcpServerNamesProvider(
         () => _mcpServer.mountedServerNames,
       );
+      _localAcpd.onSessionHydrated = (sessionId) {
+        if (_disposed) return;
+        final mirror = _mirrors.mirrorFor(kLocalPhoneNodeId, sessionId);
+        if (mirror != null &&
+            mirror.isSubscribed &&
+            !_localAcpd.isSessionSubscribedInEngine(sessionId)) {
+          _localAcpd.subscribeSession(
+            sessionId,
+            fromSeq: mirror.lastSeq > 0 ? mirror.lastSeq : null,
+          );
+        }
+      };
     }
     if (localRuntimeInstaller != null) {
       _localRuntimeInstaller = localRuntimeInstaller;
