@@ -1,3 +1,5 @@
+import 'package:polyglot_core/polyglot_core.dart' show HostTurnMeta;
+
 import 'tool_call_normalizer.dart';
 import 'transcript_entry_lifecycle.dart';
 
@@ -431,6 +433,9 @@ String? extractLatestSessionPreviewFromMaps(
 }) {
   for (var i = entries.length - 1; i >= 0; i--) {
     final entry = entries[i];
+    if (HostTurnMeta.tryFromJson(entry['turnMeta'])?.isHost == true) {
+      continue;
+    }
     final type = (entry['type'] as String?)?.trim() ?? '';
     if (!_kPreviewEntryTypes.contains(type)) continue;
     final rawText = entry['text'] as String?;

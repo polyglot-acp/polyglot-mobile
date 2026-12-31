@@ -251,6 +251,7 @@ HubRemoteTranscriptEntry settleTranscriptEntry(
     mergeGroupId: entry.mergeGroupId,
     landedBy: entry.landedBy,
     landedTrace: entry.landedTrace,
+    turnMeta: entry.turnMeta,
   );
 }
 

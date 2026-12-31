@@ -444,6 +444,7 @@ extension LocalAcpdSessions on LocalAcpdService {
     String? sourceNodeId,
     String? sourceSessionId,
     bool? notifyParentOnComplete,
+    HostTurnMeta? turnMeta,
   }) async {
     final trimmed = prompt.trim();
     if (trimmed.isEmpty && attachments.isEmpty) return;
@@ -467,6 +468,7 @@ extension LocalAcpdSessions on LocalAcpdService {
           'sourceSessionId': sourceSessionId.trim(),
         'notifyParentOnComplete': ?notifyParentOnComplete,
         if (mcpServers.isNotEmpty) 'mcpServers': mcpServers,
+        if (turnMeta != null) 'turnMeta': turnMeta.toJson(),
       },
     );
     await _sendCorrelated(env);

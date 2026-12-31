@@ -1159,6 +1159,7 @@ final class PdaController extends ChangeNotifier {
     String? sourceNodeId,
     String? sourceSessionId,
     bool? notifyParentOnComplete,
+    HostTurnMeta? turnMeta,
   }) => _sessionDispatcher.sendMessage(
     nodeId: nodeId,
     sessionId: sessionId,
@@ -1169,6 +1170,16 @@ final class PdaController extends ChangeNotifier {
     sourceNodeId: sourceNodeId,
     sourceSessionId: sourceSessionId,
     notifyParentOnComplete: notifyParentOnComplete,
+    turnMeta: turnMeta,
+  );
+  Future<void> dispatchHostDistillationTurn({
+    required String nodeId,
+    required String sessionId,
+    String? sessionTitle,
+  }) => _sessionDispatcher.dispatchHostDistillationTurn(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    sessionTitle: sessionTitle,
   );
   Future<void> cancelBackgroundTask({
     required String nodeId,

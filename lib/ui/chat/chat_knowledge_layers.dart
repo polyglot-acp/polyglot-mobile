@@ -452,7 +452,8 @@ final class ChatKnowledgeCoordinator {
       switch (item) {
         case ChatEntryTimelineItem(:final row):
           entryFractions[row.entry.id] = fraction;
-          if (row.entry.type == 'user_prompt' || row.entry.type == 'user') {
+          if ((row.entry.type == 'user_prompt' || row.entry.type == 'user') &&
+              row.entry.turnMeta?.isHost != true) {
             final clean = row.entry.text
                 .replaceAll(_kScrubberWhitespacePattern, ' ')
                 .trim();
@@ -483,6 +484,10 @@ final class ChatKnowledgeCoordinator {
           }
         case ChatChildCompletionTimelineItem():
           break;
+        case ChatHostTurnPillTimelineItem(:final entries):
+          for (final e in entries) {
+            entryFractions[e.id] = fraction;
+          }
       }
     }
 
@@ -598,7 +603,8 @@ final class _TimelineItemLandmarkSignature {
   factory _TimelineItemLandmarkSignature.fromItem(ChatTimelineItem item) =>
       switch (item) {
         ChatEntryTimelineItem(:final row) =>
-          (row.entry.type == 'user_prompt' || row.entry.type == 'user')
+          ((row.entry.type == 'user_prompt' || row.entry.type == 'user') &&
+                  row.entry.turnMeta?.isHost != true)
               ? _TimelineItemLandmarkSignature(
                   stableId: item.stableId,
                   isUserTurn: true,
@@ -629,6 +635,14 @@ final class _TimelineItemLandmarkSignature {
             stableId: item.stableId,
             isUserTurn: false,
           ),
+        ChatHostTurnPillTimelineItem(:final entries) =>
+          _TimelineItemLandmarkSignature(
+            stableId: item.stableId,
+            isUserTurn: false,
+            groupLength: entries.length,
+            groupFirstId: entries.isEmpty ? null : entries.first.id,
+            groupLastId: entries.isEmpty ? null : entries.last.id,
+          ),
       };
 
   final String stableId;
@@ -640,7 +654,8 @@ final class _TimelineItemLandmarkSignature {
 
   bool matchesItem(ChatTimelineItem item) => switch (item) {
     ChatEntryTimelineItem(:final row) =>
-      (row.entry.type == 'user_prompt' || row.entry.type == 'user')
+      ((row.entry.type == 'user_prompt' || row.entry.type == 'user') &&
+              row.entry.turnMeta?.isHost != true)
           ? (isUserTurn &&
                 stableId == item.stableId &&
                 identical(userEntryRef, row.entry))
@@ -659,6 +674,12 @@ final class _TimelineItemLandmarkSignature {
           groupLastId == (entries.isEmpty ? null : entries.last.id),
     ChatBranchStripTimelineItem() || ChatChildCompletionTimelineItem() =>
       !isUserTurn && stableId == item.stableId && groupLength == 0,
+    ChatHostTurnPillTimelineItem(:final entries) =>
+      !isUserTurn &&
+          stableId == item.stableId &&
+          groupLength == entries.length &&
+          groupFirstId == (entries.isEmpty ? null : entries.first.id) &&
+          groupLastId == (entries.isEmpty ? null : entries.last.id),
   };
 }
 
