@@ -20,8 +20,10 @@ import '../widgets/sky_fleet_drawer.dart';
 import '../widgets/sky_queue_rail_island.dart';
 import '../workspace/sky_islands_stage_controller.dart';
 import 'chat_composer_controller.dart';
+import 'chat_header_and_overlays.dart';
 import 'chat_session_config_controller.dart';
 import 'chat_status_banners.dart';
+import 'chat_timeline_controller.dart';
 
 /// Layer 4 (Altitude 1) Solo Translucent Sky Island Composer dock.
 ///
@@ -60,6 +62,63 @@ final class ChatComposerDock extends StatelessWidget {
     required this.onLiftDraftToStage,
     this.singularitySlot,
   });
+
+  factory ChatComposerDock.fromFrame({
+    Key? key,
+    required PdaController controller,
+    required ChatSessionFrame frame,
+    required ChatComposerController composerController,
+    required ChatSessionConfigController configController,
+    required ChatOverlayStateController overlayController,
+    required void Function(String message) onShowMessage,
+    required SkyIslandsStageController? workspaceStage,
+    required Future<void> Function(
+      HubRemoteConfigOption opt,
+      String value, {
+      Duration deferDispatch,
+    })
+    onApplyConfigOption,
+    required void Function(Offset globalPosition, int pointerId)?
+    onLiftDraftToStage,
+    Widget? singularitySlot,
+  }) => ChatComposerDock(
+    key: key,
+    controller: controller,
+    nodeId: frame.nodeId,
+    sessionId: frame.sessionId,
+    composerController: composerController,
+    configController: configController,
+    mirror: frame.mirror,
+    catalogOverlay: frame.catalogOverlay,
+    sessionTitle: frame.title,
+    isRunning: frame.isRunningForComposer,
+    resolvedStatus: frame.resolvedStatus,
+    runtimeState: frame.runtimeState,
+    isLocal: frame.isLocal,
+    remoteNodeName: frame.remoteNodeName,
+    currentAgentId: frame.currentAgentId,
+    replyBranch: frame.replyBranch,
+    isRoomMode: frame.isRoomMode,
+    roomStyle: frame.roomStyle,
+    surface: frame.surface,
+    overlaysAllowed: frame.overlaysAllowed,
+    pendingApprovals: frame.pendingApprovals,
+    approvalMaxHeight: frame.approvalMaxHeight,
+    submitApproval: (outcome) {
+      final err = controller.decideApproval(
+        request: frame.pendingApprovals.first,
+        outcome: outcome,
+      );
+      if (err != null) onShowMessage('Approval failed: $err');
+      return err == null;
+    },
+    settingsOpenNotifier: overlayController.settingsOpenNotifier,
+    fleetDrawerOpenNotifier: overlayController.fleetDrawerOpenNotifier,
+    workspaceStage: workspaceStage,
+    onApplyConfigOption: onApplyConfigOption,
+    onLiftDraftToStage: onLiftDraftToStage,
+    singularitySlot: singularitySlot,
+  );
 
   final PdaController controller;
   final String nodeId;
@@ -407,7 +466,8 @@ final class ChatComposerDock extends StatelessWidget {
             },
           ),
         ),
-      if (pendingApprovals.isEmpty && controller.isSyncPaused(nodeId, sessionId))
+      if (pendingApprovals.isEmpty &&
+          controller.isSyncPaused(nodeId, sessionId))
         Padding(
           key: const ValueKey<String>('chat-sync-paused-slot'),
           padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
