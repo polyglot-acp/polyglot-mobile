@@ -1198,9 +1198,41 @@ void main() {
           h.store.mirrorFor(nodeId, sid)!.entries.single.text,
           '$chunk1$chunk2',
         );
+        final metaBeforeCatalogCatchUp = h.store
+            .catalogOverlayFor(nodeId, sid)!
+            .entryMeta('th-grow')!;
+        expect(metaBeforeCatalogCatchUp.isDetailIncomplete, isFalse);
+        expect(metaBeforeCatalogCatchUp.detailTag, 'th-grow-v1');
+        expect(metaBeforeCatalogCatchUp.isDetailLoaded, isFalse);
+
+        // Once the matching catalog patch arrives with th-grow-v2, the entry
+        // reconciles to loaded without being falsely flagged incomplete.
+        h.store.handleSessionDelta(
+          wireDeltaEnvelope(
+            nodeId: nodeId,
+            sessionId: sid,
+            seq: 2,
+            ops: const <Map<String, Object?>>[
+              <String, Object?>{
+                'op': 'thought_patch',
+                'entryId': 'th-grow',
+                'details': <Map<String, Object?>>[
+                  <String, Object?>{
+                    'kind': 'thought',
+                    'byteSize': 34,
+                    'count': 1,
+                  },
+                ],
+                'detailTag': 'th-grow-v2',
+              },
+            ],
+          ),
+        );
+        await pumpEventQueue();
         final meta = h.store
             .catalogOverlayFor(nodeId, sid)!
             .entryMeta('th-grow')!;
+        expect(meta.detailTag, 'th-grow-v2');
         expect(meta.isDetailLoaded, isTrue);
         expect(meta.isDetailIncomplete, isFalse);
       },
@@ -1975,6 +2007,476 @@ void main() {
         );
         final detail = SessionEntryDetailResult.fromJson(sent.single.payload);
         expect(detail.items, isNotEmpty);
+      },
+    );
+  });
+
+  group('Review regression tests (tag ownership & overlay identity)', () {
+    const nodeId = 'node-review-reg';
+    const sid = 'sess-review-reg';
+    final sessionKey = PdaSessionMirrorStore.mirrorKey(nodeId, sid);
+
+    ({
+      PdaSessionMirrorStore store,
+      PdaRemoteDetailManager manager,
+      HubWireSessionBridge bridge,
+      Map<String, Map<String, Object?>> hostEntries,
+      int Function() fetchCount,
+      List<String?> requestedIfNoneMatchTags,
+      void Function(Completer<void>? gate) setNextFetchGate,
+    })
+    createRealBridgeHarness() {
+      final bridge = HubWireSessionBridge(throttleWindow: Duration.zero);
+      final hostEntries = <String, Map<String, Object?>>{};
+      var count = 0;
+      final requestedTags = <String?>[];
+      Completer<void>? pendingGate;
+
+      late final PdaSessionMirrorStore store;
+      late final PdaRemoteDetailManager manager;
+      store = PdaSessionMirrorStore(
+        streamingCoalesceWindow: Duration.zero,
+        onRunningDetailSignal: (k, sig) =>
+            manager.onRunningDetailSignal(sessionKey: k, signal: sig),
+        onRemoteSnapshotSynced: (k, n, s, overlay) => manager.onSnapshotSynced(
+          sessionKey: k,
+          nodeId: n,
+          sessionId: s,
+          overlay: overlay,
+        ),
+      );
+      manager = PdaRemoteDetailManager(
+        isConnected: () => true,
+        getEntries: store.entriesByKey,
+        getOverlay: store.catalogOverlayByKey,
+        applyUpdate: store.applyRemoteDetailUpdate,
+        onFetchEntryDetail: ({
+          required nodeId,
+          required sessionId,
+          required target,
+          kinds,
+          cursor,
+          ifNoneMatchTag,
+          cancelToken,
+        }) async {
+          count++;
+          requestedTags.add(ifNoneMatchTag);
+          final gate = pendingGate;
+          pendingGate = null;
+          if (gate != null) {
+            await gate.future;
+          }
+          final req = SessionEntryDetailGetRequest(
+            nodeId: nodeId,
+            sessionId: sessionId,
+            target: target,
+            kinds: kinds,
+            cursor: cursor,
+            ifNoneMatchTag: ifNoneMatchTag,
+          );
+          final routed = bridge.handleEntryDetailGet(
+            requestEnvelope: HubEnvelope(
+              id: 'req-$count',
+              type: HubMessageType.sessionEntryDetailGet,
+              nodeId: nodeId,
+              payload: req.toJson(),
+            ),
+            effectiveNodeId: nodeId,
+            resolveSource: (r) {
+              final t = r.target;
+              if (t is! EntryDetailTarget) return null;
+              final raw = hostEntries[t.entryId];
+              if (raw == null) return null;
+              return EntryDetailSource(entryId: t.entryId, rawEntry: raw);
+            },
+            sessionExists: (id) => id == sid,
+          );
+          return SessionEntryDetailResult.fromJson(
+            routed.pageFrames.single.payload,
+          );
+        },
+      );
+
+      addTearDown(() {
+        manager.clearAll();
+        store.dispose();
+      });
+
+      return (
+        store: store,
+        manager: manager,
+        bridge: bridge,
+        hostEntries: hostEntries,
+        fetchCount: () => count,
+        requestedIfNoneMatchTags: requestedTags,
+        setNextFetchGate: (gate) => pendingGate = gate,
+      );
+    }
+
+    Future<void> runMidRefreshInterruptRegression({
+      required bool useLeaveSession,
+    }) async {
+      final h = createRealBridgeHarness();
+      h.hostEntries['sh-1'] = <String, Object?>{
+        'id': 'sh-1',
+        'type': 'local_shell',
+        'command': 'echo progress',
+        'stdout': 'one',
+        'stderr': '',
+        'isRunning': true,
+        'timestamp': '2026-12-30T00:00:00Z',
+      };
+
+      final snapFrames = h.bridge.translateSnapshot(
+        rawSnapshot: <String, Object?>{
+          'sessionId': sid,
+          'seq': 1,
+          'header': <String, Object?>{
+            'id': sid,
+            'nodeId': nodeId,
+            'status': 'running',
+          },
+          'entries': <Map<String, Object?>>[h.hostEntries['sh-1']!],
+        },
+        effectiveNodeId: nodeId,
+      );
+      h.store.handleSessionSnapshot(snapFrames.pageFrames.single);
+      final initialCatalogTag = h.store
+          .catalogOverlayFor(nodeId, sid)!
+          .entryMeta('sh-1')!
+          .detailTag!;
+
+      // Step 1: Expand running local_shell -> loads "one".
+      await h.manager.requestEntryDetail(
+        sessionKey: sessionKey,
+        nodeId: nodeId,
+        sessionId: sid,
+        entryId: 'sh-1',
+      );
+      await pumpEventQueue();
+      expect(h.fetchCount(), 1);
+      expect(h.store.mirrorFor(nodeId, sid)!.entries.single.stdout, 'one');
+      expect(
+        h.store.catalogOverlayFor(nodeId, sid)!.entryMeta('sh-1')!.isDetailLoaded,
+        isTrue,
+      );
+
+      // Step 2: Host completes entry with "one two DONE" and emits final
+      // entry_update; hold the triggered refresh RPC in flight.
+      final refreshGate = Completer<void>();
+      h.setNextFetchGate(refreshGate);
+
+      h.hostEntries['sh-1'] = <String, Object?>{
+        'id': 'sh-1',
+        'type': 'local_shell',
+        'command': 'echo progress',
+        'stdout': 'one two DONE',
+        'stderr': '',
+        'isRunning': false,
+        'exitCode': 0,
+        'timestamp': '2026-12-30T00:00:00Z',
+      };
+      final deltaFrames = h.bridge.translateDelta(
+        sessionId: sid,
+        engineSeq: 2,
+        effectiveNodeId: nodeId,
+        rawOps: <Map<String, Object?>>[
+          <String, Object?>{
+            'op': 'entry_update',
+            'entryId': 'sh-1',
+            'entry': h.hostEntries['sh-1']!,
+          },
+        ],
+        lookupEntry: (id) =>
+            h.hostEntries[id] == null ? null : (entry: h.hostEntries[id]!, seq: 0),
+      );
+      for (final frame in deltaFrames.deltaFrames) {
+        h.store.handleSessionDelta(frame);
+      }
+      await pumpEventQueue();
+      expect(h.fetchCount(), 2);
+
+      final finalCatalogTag = h.store
+          .catalogOverlayFor(nodeId, sid)!
+          .entryMeta('sh-1')!
+          .detailTag!;
+      expect(finalCatalogTag, isNot(initialCatalogTag));
+
+      // Step 3: Collapse or leave session while refresh RPC #2 is in flight.
+      if (useLeaveSession) {
+        h.manager.leaveSession(sessionKey);
+      } else {
+        h.manager.collapseEntryDetail(sessionKey: sessionKey, entryId: 'sh-1');
+      }
+
+      final metaAfterInterrupt = h.store
+          .catalogOverlayFor(nodeId, sid)!
+          .entryMeta('sh-1')!;
+      expect(metaAfterInterrupt.detailTag, finalCatalogTag);
+      expect(metaAfterInterrupt.isDetailLoaded, isFalse);
+      expect(metaAfterInterrupt.isDetailStale, isTrue);
+      expect(metaAfterInterrupt.isDetailLoading, isFalse);
+      expect(h.store.mirrorFor(nodeId, sid)!.entries.single.stdout, 'one');
+
+      // Release stale in-flight future (epoch-guarded, must be ignored).
+      refreshGate.complete();
+      await pumpEventQueue();
+
+      // Step 4: Re-expand -> must fetch final host content "one two DONE".
+      await h.manager.requestEntryDetail(
+        sessionKey: sessionKey,
+        nodeId: nodeId,
+        sessionId: sid,
+        entryId: 'sh-1',
+      );
+      await pumpEventQueue();
+
+      expect(h.fetchCount(), 3);
+      expect(
+        h.store.mirrorFor(nodeId, sid)!.entries.single.stdout,
+        'one two DONE',
+      );
+      final finalMeta = h.store
+          .catalogOverlayFor(nodeId, sid)!
+          .entryMeta('sh-1')!;
+      expect(finalMeta.detailTag, finalCatalogTag);
+      expect(finalMeta.isDetailLoaded, isTrue);
+      expect(finalMeta.isDetailStale, isFalse);
+      expect(finalMeta.isDetailIncomplete, isFalse);
+    }
+
+    test(
+      'collapse during in-flight refresh keeps newer catalog tag and re-fetches final content on re-expand',
+      () => runMidRefreshInterruptRegression(useLeaveSession: false),
+    );
+
+    test(
+      'leaveSession during in-flight refresh keeps newer catalog tag and re-fetches final content on re-expand',
+      () => runMidRefreshInterruptRegression(useLeaveSession: true),
+    );
+
+    test(
+      'detail response ahead of catalog delta does not overwrite catalog tag or loop',
+      () async {
+        final h = createRealBridgeHarness();
+        h.hostEntries['sh-ahead'] = <String, Object?>{
+          'id': 'sh-ahead',
+          'type': 'local_shell',
+          'command': 'build',
+          'stdout': 'one',
+          'stderr': 'warn',
+          'isRunning': true,
+          'timestamp': '2026-12-30T00:00:00Z',
+        };
+
+        final snapFrames = h.bridge.translateSnapshot(
+          rawSnapshot: <String, Object?>{
+            'sessionId': sid,
+            'seq': 1,
+            'header': <String, Object?>{
+              'id': sid,
+              'nodeId': nodeId,
+              'status': 'running',
+            },
+            'entries': <Map<String, Object?>>[h.hostEntries['sh-ahead']!],
+          },
+          effectiveNodeId: nodeId,
+        );
+        h.store.handleSessionSnapshot(snapFrames.pageFrames.single);
+        final snapshotTag = h.store
+            .catalogOverlayFor(nodeId, sid)!
+            .entryMeta('sh-ahead')!
+            .detailTag!;
+
+        // Host advances before catalog delta reaches mobile.
+        h.hostEntries['sh-ahead'] = <String, Object?>{
+          'id': 'sh-ahead',
+          'type': 'local_shell',
+          'command': 'build',
+          'stdout': 'one two DONE',
+          'stderr': 'warn',
+          'isRunning': false,
+          'exitCode': 0,
+          'timestamp': '2026-12-30T00:00:00Z',
+        };
+
+        await h.manager.requestEntryDetail(
+          sessionKey: sessionKey,
+          nodeId: nodeId,
+          sessionId: sid,
+          entryId: 'sh-ahead',
+        );
+        await pumpEventQueue();
+
+        expect(h.fetchCount(), 1);
+        expect(
+          h.store.mirrorFor(nodeId, sid)!.entries.single.stdout,
+          'one two DONE',
+        );
+        final metaAhead = h.store
+            .catalogOverlayFor(nodeId, sid)!
+            .entryMeta('sh-ahead')!;
+        expect(metaAhead.detailTag, snapshotTag);
+        expect(metaAhead.isDetailLoaded, isFalse);
+
+        // Collapse and re-expand before catalog delta arrives: at most 1
+        // conditional ifNoneMatchTag request, zero spin loop.
+        h.manager.collapseEntryDetail(
+          sessionKey: sessionKey,
+          entryId: 'sh-ahead',
+        );
+        await h.manager.requestEntryDetail(
+          sessionKey: sessionKey,
+          nodeId: nodeId,
+          sessionId: sid,
+          entryId: 'sh-ahead',
+        );
+        await pumpEventQueue();
+
+        expect(h.fetchCount(), 2);
+        expect(h.requestedIfNoneMatchTags.last, isNotNull);
+        expect(h.requestedIfNoneMatchTags.last, isNot(snapshotTag));
+
+        // Once the matching catalog delta arrives while expanded, metadata
+        // reconciles to loaded/non-stale with 0 extra wire calls.
+        final deltaFrames = h.bridge.translateDelta(
+          sessionId: sid,
+          engineSeq: 2,
+          effectiveNodeId: nodeId,
+          rawOps: <Map<String, Object?>>[
+            <String, Object?>{
+              'op': 'entry_update',
+              'entryId': 'sh-ahead',
+              'entry': h.hostEntries['sh-ahead']!,
+            },
+          ],
+          lookupEntry: (id) => h.hostEntries[id] == null
+              ? null
+              : (entry: h.hostEntries[id]!, seq: 0),
+        );
+        for (final frame in deltaFrames.deltaFrames) {
+          h.store.handleSessionDelta(frame);
+        }
+        await pumpEventQueue();
+
+        expect(h.fetchCount(), 2);
+        final metaSynced = h.store
+            .catalogOverlayFor(nodeId, sid)!
+            .entryMeta('sh-ahead')!;
+        expect(metaSynced.detailTag, isNot(snapshotTag));
+        expect(metaSynced.isDetailLoaded, isTrue);
+        expect(metaSynced.isDetailStale, isFalse);
+      },
+    );
+
+    test(
+      'pure text_append preserves remote catalog overlay identity; metadata change replaces overlay',
+      () {
+        final store = PdaSessionMirrorStore(
+          streamingCoalesceWindow: Duration.zero,
+        );
+        addTearDown(store.dispose);
+
+        store.handleSessionSnapshot(
+          wireSnapshotEnvelope(
+            nodeId: nodeId,
+            sessionId: sid,
+            seq: 1,
+            entries: <Map<String, Object?>>[
+              <String, Object?>{
+                'id': 'a-stream',
+                'seq': 0,
+                'type': 'assistant_message',
+                'text': 'Hello',
+                'textSlice': <String, Object?>{
+                  'offsetBytes': 0,
+                  'lengthBytes': 5,
+                  'totalBytes': 5,
+                  'isComplete': true,
+                },
+                'isStreaming': true,
+                'timestamp': '2026-12-30T00:00:00Z',
+              },
+              wireCatalogLocalShellEntry(
+                id: 'sh-meta',
+                seq: 1,
+                command: 'ls',
+                exitCode: null,
+                isRunning: true,
+                detailTag: 'sh-v1',
+              ),
+            ],
+          ),
+        );
+
+        final overlayBefore = store.catalogOverlayFor(nodeId, sid);
+        expect(overlayBefore, isNotNull);
+
+        // Pure text_append must keep exact overlay object identity so timeline
+        // prefix caching stays valid during remote streaming.
+        store.handleSessionDelta(
+          wireDeltaEnvelope(
+            nodeId: nodeId,
+            sessionId: sid,
+            seq: 2,
+            ops: const <Map<String, Object?>>[
+              <String, Object?>{
+                'op': 'text_append',
+                'entryId': 'a-stream',
+                'field': 'text',
+                'delta': ' world',
+              },
+            ],
+          ),
+        );
+        store.handleSessionDelta(
+          wireDeltaEnvelope(
+            nodeId: nodeId,
+            sessionId: sid,
+            seq: 3,
+            ops: const <Map<String, Object?>>[
+              <String, Object?>{
+                'op': 'text_append',
+                'entryId': 'a-stream',
+                'field': 'text',
+                'delta': '!',
+              },
+            ],
+          ),
+        );
+
+        expect(store.mirrorFor(nodeId, sid)!.entries.first.text, 'Hello world!');
+        expect(
+          identical(store.catalogOverlayFor(nodeId, sid), overlayBefore),
+          isTrue,
+        );
+
+        // Metadata-changing delta replaces overlay with updated entryMetaById.
+        store.handleSessionDelta(
+          wireDeltaEnvelope(
+            nodeId: nodeId,
+            sessionId: sid,
+            seq: 4,
+            ops: const <Map<String, Object?>>[
+              <String, Object?>{
+                'op': 'local_shell_patch',
+                'entryId': 'sh-meta',
+                'details': <Map<String, Object?>>[
+                  <String, Object?>{
+                    'kind': 'shell_stdout',
+                    'byteSize': 42,
+                    'count': 1,
+                  },
+                ],
+                'detailTag': 'sh-v2',
+              },
+            ],
+          ),
+        );
+
+        final overlayAfter = store.catalogOverlayFor(nodeId, sid);
+        expect(identical(overlayAfter, overlayBefore), isFalse);
+        expect(overlayAfter!.entryMeta('sh-meta')!.detailTag, 'sh-v2');
       },
     );
   });

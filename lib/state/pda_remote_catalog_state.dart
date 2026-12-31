@@ -819,15 +819,25 @@ abstract final class PdaCatalogProjection {
       }
     }
 
+    final catalogTag = prevMeta.detailTag;
+    final bodyTag = reassembler.detailTag;
+    final hasCatalogTag = catalogTag != null && catalogTag.isNotEmpty;
+    final tagMatchesCatalog =
+        !hasCatalogTag || (bodyTag != null && bodyTag == catalogTag);
     final completedCleanly =
         !isLoading &&
         error == null &&
         !reassembler.hasMore &&
-        !reassembler.isIncomplete;
+        !reassembler.isIncomplete &&
+        tagMatchesCatalog;
+    // `meta.detailTag` is strictly owned by catalog snapshots/deltas so
+    // collapsing or leaving mid-refresh cannot overwrite a newer catalog tag
+    // with an older cached reassembler tag.
     final nextMeta = prevMeta.copyWith(
-      detailTag: reassembler.detailTag ?? prevMeta.detailTag,
       isDetailLoading: isLoading,
-      isDetailLoaded: prevMeta.isDetailLoaded || completedCleanly,
+      isDetailLoaded: tagMatchesCatalog
+          ? (prevMeta.isDetailLoaded || completedCleanly)
+          : false,
       isDetailIncomplete:
           reassembler.isIncomplete ||
           reassembler.hasCrossPageTagMismatch ||

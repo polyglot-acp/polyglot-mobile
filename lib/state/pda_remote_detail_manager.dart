@@ -267,6 +267,34 @@ final class PdaRemoteDetailManager {
       } else {
         controller.expand(currentDetailTag: signal.detailTag);
       }
+      // If a detail RPC response arrived ahead of the catalog delta, reconcile
+      // the catalog metadata cleanly once the matching delta catches up without
+      // issuing an extra wire request.
+      final reassembler = _reassemblersBySession[sessionKey]?[eKey];
+      if (reassembler != null &&
+          !controller.isLoading &&
+          controller.lastError == null &&
+          !reassembler.hasMore &&
+          !reassembler.isIncomplete &&
+          reassembler.detailTag == signal.detailTag) {
+        final curEntries = getEntries(sessionKey);
+        final curOverlay = getOverlay(sessionKey);
+        final curMeta = curOverlay?.entryMetaById[eKey];
+        if (curEntries != null &&
+            curOverlay != null &&
+            curMeta != null &&
+            (!curMeta.isDetailLoaded || curMeta.isDetailStale)) {
+          final projected = PdaCatalogProjection.applyReassembledEntryDetail(
+            entries: curEntries,
+            overlay: curOverlay,
+            entryId: signal.entryId,
+            traceEntryId: signal.traceEntryId,
+            reassembler: reassembler,
+            isLoading: false,
+          );
+          applyUpdate(sessionKey, projected.entries, projected.overlay);
+        }
+      }
       return;
     }
 

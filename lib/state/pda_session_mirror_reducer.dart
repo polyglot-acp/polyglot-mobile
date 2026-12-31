@@ -1311,9 +1311,14 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
 
     final prevOverlay =
         _catalogOverlays[key] ?? const PdaRemoteSessionCatalogOverlay();
-    final nextMeta = Map<String, PdaRemoteCatalogEntryMeta>.of(
-      prevOverlay.entryMetaById,
-    );
+    Map<String, PdaRemoteCatalogEntryMeta>? nextMeta;
+    var metaChanged = false;
+    PdaRemoteCatalogEntryMeta? readMeta(String id) =>
+        (nextMeta ?? prevOverlay.entryMetaById)[id];
+    Map<String, PdaRemoteCatalogEntryMeta> mutableMeta() =>
+        nextMeta ??= Map<String, PdaRemoteCatalogEntryMeta>.of(
+          prevOverlay.entryMetaById,
+        );
     final reassemblers = _proseReassemblers.putIfAbsent(
       key,
       () => <String, TextSliceReassembler>{},
@@ -1341,7 +1346,7 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
           final entryId = (op['entryId'] as String?)?.trim() ?? '';
           if (entryId.isEmpty) continue;
           final prevMeta =
-              nextMeta[entryId] ?? const PdaRemoteCatalogEntryMeta();
+              readMeta(entryId) ?? const PdaRemoteCatalogEntryMeta();
           final nextDetails = op['details'] is List
               ? (op['details']! as List)
                     .whereType<Map<Object?, Object?>>()
@@ -1361,12 +1366,23 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
               : null;
           final nextIsRunning = op['isRunning'] as bool?;
 
-          nextMeta[entryId] = prevMeta.copyWith(
+          final idx = entries.lastIndexWhere((e) => e.id == entryId);
+          final tagChanged =
+              nextTag != null &&
+              prevMeta.detailTag != null &&
+              prevMeta.detailTag != nextTag;
+          final hadLoadedBody =
+              prevMeta.isDetailLoaded ||
+              (idx >= 0 &&
+                  PdaCatalogProjection.hasCachedDetailBody(entries[idx]));
+          mutableMeta()[entryId] = prevMeta.copyWith(
             detailParts: nextDetails,
             detailTag: nextTag,
             durationMs: nextDurationMs,
+            isDetailLoaded: tagChanged && hadLoadedBody ? false : null,
+            isDetailStale: tagChanged && hadLoadedBody ? true : null,
           );
-          final idx = entries.lastIndexWhere((e) => e.id == entryId);
+          metaChanged = true;
           if (idx >= 0) {
             final prev = entries[idx];
             final updated = PdaCatalogProjection.rebuildEntry(
@@ -1387,10 +1403,28 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
         case HubDeltaOpKind.entryAppend:
         case HubDeltaOpKind.entryUpdate:
           final cat = parsedEntriesByOp[opIndex]!;
-          final prevMeta = nextMeta[cat.id];
+          final prevMeta = readMeta(cat.id);
+          final entryMetaScratch = <String, PdaRemoteCatalogEntryMeta>{
+            cat.id: ?prevMeta,
+          };
+          if (cat is AssistantMessageCatalogEntry &&
+              cat.landedTrace.isNotEmpty) {
+            for (final t in cat.landedTrace) {
+              final tKey = PdaRemoteSessionCatalogOverlay.metaKey(
+                cat.id,
+                traceEntryId: t.id,
+              );
+              final prevTraceMeta = readMeta(tKey);
+              if (prevTraceMeta != null) {
+                entryMetaScratch[tKey] = prevTraceMeta;
+              }
+            }
+          }
+          final prevScratchSnapshot =
+              Map<String, PdaRemoteCatalogEntryMeta>.of(entryMetaScratch);
           var projected = PdaCatalogProjection.catalogEntryToMirrorEntry(
             cat,
-            metaOut: nextMeta,
+            metaOut: entryMetaScratch,
             proseReassemblers: reassemblers,
             fallbackAgentId: state.header?.agentId,
             onAttachments: (entryId, attachments) {
@@ -1412,7 +1446,7 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
           final existingIdx = entries.indexWhere((e) => e.id == targetId);
           if (existingIdx >= 0) {
             final prev = entries[existingIdx];
-            final nextEntryMeta = nextMeta[cat.id];
+            final nextEntryMeta = entryMetaScratch[cat.id];
             if (prevMeta != null &&
                 (prevMeta.isDetailLoaded ||
                     PdaCatalogProjection.hasCachedDetailBody(prev))) {
@@ -1423,7 +1457,7 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
               if (nextEntryMeta != null &&
                   prevMeta.detailTag != null &&
                   prevMeta.detailTag != nextEntryMeta.detailTag) {
-                nextMeta[cat.id] = nextEntryMeta.copyWith(
+                entryMetaScratch[cat.id] = nextEntryMeta.copyWith(
                   isDetailLoaded: false,
                   isDetailStale: true,
                 );
@@ -1456,6 +1490,13 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
             }
             entries.add(projected);
             branchStage.upsert(projected);
+          }
+
+          for (final kv in entryMetaScratch.entries) {
+            if (!identical(prevScratchSnapshot[kv.key], kv.value)) {
+              mutableMeta()[kv.key] = kv.value;
+              metaChanged = true;
+            }
           }
 
           if (cat is ToolCallCatalogEntry) {
@@ -1495,7 +1536,7 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
           if (resolvedEntryId.isEmpty) continue;
 
           final prevMeta =
-              nextMeta[resolvedEntryId] ?? const PdaRemoteCatalogEntryMeta();
+              readMeta(resolvedEntryId) ?? const PdaRemoteCatalogEntryMeta();
           final nextDetails = op['details'] is List
               ? (op['details']! as List)
                     .whereType<Map<Object?, Object?>>()
@@ -1530,14 +1571,25 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
               ? (op['durationMs']! as num).toInt()
               : prevMeta.durationMs;
 
-          nextMeta[resolvedEntryId] = prevMeta.copyWith(
+          final tagChanged =
+              nextTag != null &&
+              prevMeta.detailTag != null &&
+              prevMeta.detailTag != nextTag;
+          final hadLoadedBody =
+              prevMeta.isDetailLoaded ||
+              (idx >= 0 &&
+                  PdaCatalogProjection.hasCachedDetailBody(entries[idx]));
+          mutableMeta()[resolvedEntryId] = prevMeta.copyWith(
             toolName: nextToolName ?? prevMeta.toolName,
             portal: nextPortal,
             changedFiles: nextChangedFiles,
             detailParts: nextDetails,
             detailTag: nextTag,
             durationMs: nextDurationMs,
+            isDetailLoaded: tagChanged && hadLoadedBody ? false : null,
+            isDetailStale: tagChanged && hadLoadedBody ? true : null,
           );
+          metaChanged = true;
           if (idx >= 0) {
             final prev = entries[idx];
             final updated = PdaCatalogProjection.rebuildEntry(
@@ -1568,7 +1620,7 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
           final entryId = (op['entryId'] as String?)?.trim() ?? '';
           if (entryId.isEmpty) continue;
           final prevMeta =
-              nextMeta[entryId] ?? const PdaRemoteCatalogEntryMeta();
+              readMeta(entryId) ?? const PdaRemoteCatalogEntryMeta();
           final nextDetails = op['details'] is List
               ? (op['details']! as List)
                     .whereType<Map<Object?, Object?>>()
@@ -1585,12 +1637,23 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
               : prevMeta.durationMs;
           final completedAt = op['completedAt'] as String?;
 
-          nextMeta[entryId] = prevMeta.copyWith(
+          final idx = entries.lastIndexWhere((e) => e.id == entryId);
+          final tagChanged =
+              nextTag != null &&
+              prevMeta.detailTag != null &&
+              prevMeta.detailTag != nextTag;
+          final hadLoadedBody =
+              prevMeta.isDetailLoaded ||
+              (idx >= 0 &&
+                  PdaCatalogProjection.hasCachedDetailBody(entries[idx]));
+          mutableMeta()[entryId] = prevMeta.copyWith(
             detailParts: nextDetails,
             detailTag: nextTag,
             durationMs: nextDurationMs,
+            isDetailLoaded: tagChanged && hadLoadedBody ? false : null,
+            isDetailStale: tagChanged && hadLoadedBody ? true : null,
           );
-          final idx = entries.lastIndexWhere((e) => e.id == entryId);
+          metaChanged = true;
           if (idx >= 0) {
             final prev = entries[idx];
             final updated = PdaCatalogProjection.rebuildEntry(
@@ -1623,11 +1686,13 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
       }
     }
 
-    _catalogOverlays[key] = prevOverlay.copyWith(
-      entryMetaById: Map<String, PdaRemoteCatalogEntryMeta>.unmodifiable(
-        nextMeta,
-      ),
-    );
+    if (metaChanged && nextMeta != null) {
+      _catalogOverlays[key] = prevOverlay.copyWith(
+        entryMetaById: Map<String, PdaRemoteCatalogEntryMeta>.unmodifiable(
+          nextMeta!,
+        ),
+      );
+    }
     _commitDeltaEntries(
       key: key,
       nodeId: nodeId,
