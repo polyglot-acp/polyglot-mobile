@@ -101,6 +101,12 @@ final class _CharacterizationHubServer {
         reason: 'Timed out waiting for $count "$type" envelope(s)',
       );
 
+  Future<void> waitForNodesRequestCount(int count) => waitForListenable(
+    receivedSignal,
+    () => nodesRequestCount >= count,
+    reason: 'Timed out waiting for $count /v1/nodes request(s)',
+  );
+
   Future<void> start() async {
     _server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     _server.listen(_handleRequest);
@@ -182,6 +188,7 @@ final class _CharacterizationHubServer {
 
     if (req.uri.path == '/v1/nodes') {
       nodesRequestCount++;
+      receivedSignal.emit();
       req.response
         ..statusCode = HttpStatus.ok
         ..headers.contentType = ContentType.json
@@ -1593,7 +1600,11 @@ void main() {
           isFalse,
           reason: 'handleAppBackgrounded must immediately drain debounced local writes',
         );
-        await flushEventQueue(turns: 5);
+        await waitForListenable(
+          controller.voicePlaybackListenable,
+          () => controller.voicePlaybackState == PdaVoicePlaybackState.idle,
+          reason: 'handleAppBackgrounded should stop active voice playback',
+        );
         // Await completion of the async file write already enqueued by handleAppBackgrounded.
         await harness.service.flushPersistedSessions();
 
@@ -1643,9 +1654,12 @@ void main() {
         addTearDown(phoneUse.dispose);
 
         var versionLoads = 0;
+        final versionLoadSignal = TestSignal();
+        addTearDown(versionLoadSignal.dispose);
         final selfUpdater = PdaSelfUpdater(
           versionLoader: () async {
             versionLoads++;
+            versionLoadSignal.emit();
             return const PdaAppVersionInfo(
               versionName: '1.0.0',
               versionCode: 10,
@@ -1720,7 +1734,17 @@ void main() {
           HubMessageType.sessionSubscribe,
           beforeSubscribes + 1,
         );
-        await flushEventQueue(turns: 4);
+        await hub.waitForNodesRequestCount(beforeNodesRequests + 1);
+        await waitForListenable(
+          versionLoadSignal,
+          () => versionLoads > beforeVersionLoads,
+          reason: 'handleAppResumed should reload local app version',
+        );
+        await waitForListenable(
+          keepAlive,
+          () => keepAliveBridge.getStatusCount > beforeGetStatus,
+          reason: 'handleAppResumed should refresh keep-alive platform status',
+        );
 
         expect(keepAliveBridge.getStatusCount, greaterThan(beforeGetStatus));
         expect(
