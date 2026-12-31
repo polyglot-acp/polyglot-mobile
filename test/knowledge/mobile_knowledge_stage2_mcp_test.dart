@@ -710,8 +710,8 @@ void main() {
             (applyReport['createdMocIds']! as List<Object?>).single! as String;
         expect(knowledgeService.getCard(createdMocId)?.isMoc, isTrue);
 
-        // Add a 6th card and run scoped candidateCardIds consolidation: must
-        // preserve existing MOC citations cleanly without grounding failure.
+        // Add a 6th card via crystallize: non-pinned atomic card immediately
+        // attaches to the existing compatible active MOC in the same patch!
         final sixthResp = await callTool(
           PdaKbMcpToolNames.crystallize,
           const <String, Object?>{
@@ -731,13 +731,52 @@ void main() {
           id: 43,
         );
         expect(_isToolError(sixthResp.body), isFalse);
+        final sixthGraph = knowledgeService.readCardWithGraph('card-rust-6')!;
+        expect(
+          sixthGraph.edges.any(
+            (e) =>
+                e.kind == KnowledgeEdgeKind.belongsToMoc &&
+                e.toId == createdMocId,
+          ),
+          isTrue,
+        );
+
+        // Seed an unattached 7th card (e.g. synced from an older follower before
+        // write-time MOC attachment) and run scoped candidateCardIds
+        // consolidation: must preserve existing MOC citations cleanly without
+        // grounding failure.
+        final seventhSeed = await knowledgeService.submitPatch(
+          ops: const <CurationOp>[
+            CurationOp(
+              op: 'upsert_card',
+              fields: <String, Object?>{
+                'id': 'card-rust-7',
+                'kind': 'atomic',
+                'title': 'Rust FFI invariant #7',
+                'summary': 'Audit repr(C) enum discriminants.',
+                'topicTags': <String>['c-abi'],
+                'folderId': 'fld-rust',
+                'anchors': <Map<String, Object?>>[
+                  <String, Object?>{
+                    'nodeId': kLocalPhoneNodeId,
+                    'sessionId': 'local-s1',
+                    'entryId': 'entry-7',
+                  },
+                ],
+              },
+            ),
+          ],
+          actor: CurationActor.user,
+          reason: 'seed_unattached_card',
+        );
+        expect(seventhSeed.ok, isTrue);
 
         final scopedApplyResp = await callTool(
           PdaKbMcpToolNames.consolidate,
           const <String, Object?>{
             'mode': 'apply',
             'folderId': 'fld-rust',
-            'candidateCardIds': <String>['card-rust-6'],
+            'candidateCardIds': <String>['card-rust-7'],
           },
           id: 44,
         );
@@ -755,10 +794,10 @@ void main() {
         );
         expect(
           knowledgeService.getCard(createdMocId)?.summary,
-          contains('[#card-rust-6]'),
+          contains('[#card-rust-7]'),
         );
 
-        // Undo the scoped update patch first -> card-rust-6 leaves the MOC.
+        // Undo the scoped update patch first -> card-rust-7 leaves the MOC.
         final undoScopedResp = await callTool(
           PdaKbMcpToolNames.consolidate,
           <String, Object?>{
@@ -770,7 +809,7 @@ void main() {
         expect(_isToolError(undoScopedResp.body), isFalse);
         expect(
           knowledgeService.getCard(createdMocId)?.summary,
-          isNot(contains('[#card-rust-6]')),
+          isNot(contains('[#card-rust-7]')),
         );
 
         // Undo the initial consolidation patch -> removes Auto-MOC cleanly.

@@ -46,8 +46,14 @@ final class MobileContextRadarHook extends OneShotResetAwarePromptHook {
 
     final overlay = knowledgeService.findOverlayForSessionId(sid);
     TopicFolder? activeFolder = activeFolderResolver?.call(sid);
-    if (activeFolder == null && overlay?.folderId != null) {
-      activeFolder = knowledgeService.getFolder(overlay!.folderId!);
+    if (activeFolder == null &&
+        overlay != null &&
+        !isInboxFolderId(overlay.folderId)) {
+      activeFolder = knowledgeService.getFolder(overlay.folderId!.trim());
+      if (activeFolder == null) {
+        // Fail closed when a session references an unknown/unresolvable folder.
+        return null;
+      }
     }
 
     final wrapperBytes = utf8.encode('$_openTag$_closeTag').length;

@@ -25,6 +25,7 @@ final class UndoableKnowledgePatch {
   final bool isPendingOutbox;
 
   bool get isCompaction =>
+      patch.reason == 'on_demand_compaction' ||
       patch.reason == 'counter_triggered_compaction' ||
       patch.reason == 'stage2_auto_moc_consolidation';
 
@@ -32,10 +33,12 @@ final class UndoableKnowledgePatch {
     if (patch.reason == 'stage2_auto_moc_consolidation') {
       return 'Topic Overview Organization';
     }
-    if (patch.reason == 'black_hole_crystallize') {
+    if (patch.reason == 'black_hole_crystallize' ||
+        patch.reason == 'kb_crystallize') {
       return 'Saved Knowledge Card';
     }
-    if (patch.reason == 'counter_triggered_compaction') {
+    if (patch.reason == 'on_demand_compaction' ||
+        patch.reason == 'counter_triggered_compaction') {
       return 'Taxonomy Compaction';
     }
     if (patch.ops.length == 1) {
