@@ -55,6 +55,13 @@ final class _PdaAppState extends State<PdaApp> with WidgetsBindingObserver {
   }
 
   @override
+  void didHaveMemoryPressure() {
+    widget.controller.handleMemoryPressure();
+    PaintingBinding.instance.imageCache.clear();
+    PaintingBinding.instance.imageCache.clearLiveImages();
+  }
+
+  @override
   void didUpdateWidget(covariant PdaApp oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.controller, widget.controller)) {

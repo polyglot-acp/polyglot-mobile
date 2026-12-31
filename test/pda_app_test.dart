@@ -438,6 +438,89 @@ void main() {
     keepAlive.dispose();
   });
 
+  testWidgets(
+    'PdaApp forwards WidgetsBindingObserver.didHaveMemoryPressure to controller.handleMemoryPressure',
+    (tester) async {
+      final controller = PdaController(
+        settingsStore: MemoryPdaSettingsStore(
+          const PdaSettings(uiMode: PdaSettings.uiModeStudio),
+        ),
+        autoReconnect: false,
+        enableLocalAcpd: false,
+      );
+      await controller.init(autoConnect: false);
+
+      void seedMirror(
+        String sessionId, {
+        String status = 'idle',
+        bool pendingApproval = false,
+      }) {
+        controller.mirrorStore.handleSessionSnapshot(
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: kLocalPhoneNodeId,
+            payload: <String, Object?>{
+              'sessionId': sessionId,
+              'seq': 2,
+              'header': <String, Object?>{
+                'id': sessionId,
+                'nodeId': kLocalPhoneNodeId,
+                'title': 'Session $sessionId',
+                'agentId': 'agy',
+                'status': status,
+                'entryCount': 1,
+              },
+              'entries': <Object?>[
+                <String, Object?>{
+                  'id': '$sessionId-e1',
+                  'type': 'assistant_message',
+                  'timestamp': '2026-12-28T12:00:00Z',
+                  'text': 'Hello $sessionId',
+                  'isStreaming': false,
+                },
+              ],
+              if (pendingApproval)
+                'pendingApprovals': <Object?>[
+                  <String, Object?>{
+                    'approvalId': 'appr-$sessionId',
+                    'nodeId': kLocalPhoneNodeId,
+                    'sessionId': sessionId,
+                    'kind': 'permission',
+                    'receivedAt': '2026-12-28T12:00:01Z',
+                  },
+                ],
+            },
+          ),
+        );
+      }
+
+      // 2 inactive idle mirrors, 1 active open mirror, 1 running mirror, 1 approval mirror.
+      seedMirror('idle-1');
+      seedMirror('idle-2');
+      controller.enterSession(kLocalPhoneNodeId, 'active-1');
+      seedMirror('active-1');
+      seedMirror('running-1', status: 'running');
+      seedMirror('approval-1', pendingApproval: true);
+
+      await tester.pumpWidget(PdaApp(controller: controller));
+      await tester.pumpAndSettle();
+
+      expect(controller.mirrorFor(kLocalPhoneNodeId, 'idle-1'), isNotNull);
+      expect(controller.mirrorFor(kLocalPhoneNodeId, 'idle-2'), isNotNull);
+
+      tester.binding.handleMemoryPressure();
+      await tester.pump();
+
+      expect(controller.mirrorFor(kLocalPhoneNodeId, 'idle-1'), isNull);
+      expect(controller.mirrorFor(kLocalPhoneNodeId, 'idle-2'), isNull);
+      expect(controller.mirrorFor(kLocalPhoneNodeId, 'active-1'), isNotNull);
+      expect(controller.mirrorFor(kLocalPhoneNodeId, 'running-1'), isNotNull);
+      expect(controller.mirrorFor(kLocalPhoneNodeId, 'approval-1'), isNotNull);
+
+      controller.dispose();
+    },
+  );
+
   test('cross-platform path and tool label helpers work on Android POSIX', () {
     expect(
       formatCrossPlatformWorkspaceName(

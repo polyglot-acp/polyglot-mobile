@@ -1,5 +1,10 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:polyglot_core/polyglot_core.dart';
+import 'package:polyglot_mobile/state/local_acpd_service.dart';
+import 'package:polyglot_mobile/state/pda_controller.dart';
 import 'package:polyglot_mobile/state/pda_session_mirror.dart';
 import 'package:polyglot_mobile/state/pda_settings_store.dart';
 import 'support/wire_fixtures.dart';
@@ -1106,6 +1111,338 @@ void main() {
         mirror = store.mirrorFor('android-local', 's-norm')!;
         expect(mirror.entries[3].command, isNull);
         expect(mirror.entries[4].command, isNull);
+      },
+    );
+
+    test(
+      'evicts oldest inactive idle mirrors by count and entry budgets while protecting active, running, queued, branch, and pending-approval sessions',
+      () {
+        final store = PdaSessionMirrorStore(
+          maxInactiveMirrors: 2,
+          maxInactiveMirrorEntries: 10,
+        );
+
+        void seedLocalSession(
+          String sessionId, {
+          int entryCount = 2,
+          String status = 'idle',
+          bool streamingTail = false,
+          List<Map<String, Object?>> queuedPrompts = const [],
+          List<Map<String, Object?>> sideBranches = const [],
+          List<Map<String, Object?>> backgroundTasks = const [],
+          List<Map<String, Object?>> pendingApprovals = const [],
+          bool attachOnFirst = false,
+        }) {
+          final entries = <Map<String, Object?>>[
+            for (var i = 0; i < entryCount; i++)
+              <String, Object?>{
+                'id': '$sessionId-e$i',
+                'type': 'assistant_message',
+                'timestamp': '2026-12-28T10:00:00Z',
+                'text': 'Entry $i',
+                'isStreaming': streamingTail && i == entryCount - 1,
+                if (attachOnFirst && i == 0)
+                  'attachments': <Object?>[
+                    <String, Object?>{
+                      'filename': 'diagram.png',
+                      'mimeType': 'image/png',
+                      'sizeBytes': 1024,
+                    },
+                  ],
+              },
+          ];
+          store.handleSessionSnapshot(
+            HubEnvelope(
+              type: HubMessageType.sessionSnapshot,
+              nodeId: kLocalPhoneNodeId,
+              payload: <String, Object?>{
+                'sessionId': sessionId,
+                'seq': 5,
+                'header': <String, Object?>{
+                  'id': sessionId,
+                  'nodeId': kLocalPhoneNodeId,
+                  'title': 'Session $sessionId',
+                  'agentId': 'agy',
+                  'status': status,
+                  'entryCount': entryCount,
+                },
+                'entries': entries,
+                if (queuedPrompts.isNotEmpty) 'queuedPrompts': queuedPrompts,
+                if (sideBranches.isNotEmpty) 'sideBranches': sideBranches,
+                if (backgroundTasks.isNotEmpty)
+                  'backgroundTasks': backgroundTasks,
+                if (pendingApprovals.isNotEmpty)
+                  'pendingApprovals': pendingApprovals,
+              },
+            ),
+          );
+        }
+
+        // Open and leave 3 small idle sessions (budget = 2 mirrors).
+        store.markSessionActive(kLocalPhoneNodeId, 's1');
+        seedLocalSession('s1', entryCount: 2, attachOnFirst: true);
+        expect(
+          store.attachmentsForEntry(kLocalPhoneNodeId, 's1', 's1-e0'),
+          hasLength(1),
+        );
+        store.markSessionInactive(kLocalPhoneNodeId, 's1');
+
+        store.markSessionActive(kLocalPhoneNodeId, 's2');
+        seedLocalSession('s2', entryCount: 2);
+        store.markSessionInactive(kLocalPhoneNodeId, 's2');
+
+        store.markSessionActive(kLocalPhoneNodeId, 's3');
+        seedLocalSession('s3', entryCount: 2);
+        store.markSessionInactive(kLocalPhoneNodeId, 's3');
+
+        final evictedCount = store.evictInactiveMirrors();
+        expect(evictedCount.map((e) => e.sessionId).toList(), <String>['s1']);
+        expect(store.mirrorFor(kLocalPhoneNodeId, 's1'), isNull);
+        // Eviction clears per-entry attachment cache as well.
+        expect(
+          store.attachmentsForEntry(kLocalPhoneNodeId, 's1', 's1-e0'),
+          isEmpty,
+        );
+        expect(store.mirrorFor(kLocalPhoneNodeId, 's2'), isNotNull);
+        expect(store.mirrorFor(kLocalPhoneNodeId, 's3'), isNotNull);
+
+        // Re-subscribing an evicted session yields fromSeq == null (full snapshot).
+        expect(store.markSubscribed(kLocalPhoneNodeId, 's1'), isNull);
+        // Remove the fresh empty placeholder before next checks.
+        store.removeMirror(kLocalPhoneNodeId, 's1');
+
+        // Touch s2 so s3 becomes the LRU candidate, then add a heavy 9-entry
+        // session s4 (total 2 + 2 + 9 = 13 > 10 entry budget) -> evicts s3 first,
+        // then s2 (remaining 9 <= 10).
+        store.markSessionActive(kLocalPhoneNodeId, 's2');
+        store.markSessionInactive(kLocalPhoneNodeId, 's2');
+        seedLocalSession('s4', entryCount: 9);
+        final evictedHeavy = store.evictInactiveMirrors();
+        expect(
+          evictedHeavy.map((e) => e.sessionId).toList(),
+          <String>['s3', 's2'],
+        );
+        expect(store.mirrorFor(kLocalPhoneNodeId, 's4'), isNotNull);
+
+        // Protected sessions MUST NEVER be evicted even under maxMirrors=0, maxEntries=0.
+        store.markSessionActive(kLocalPhoneNodeId, 'active-open');
+        seedLocalSession('active-open', entryCount: 8);
+
+        seedLocalSession('running-sess', entryCount: 8, status: 'running');
+        seedLocalSession('streaming-sess', entryCount: 8, streamingTail: true);
+        seedLocalSession(
+          'queued-sess',
+          entryCount: 8,
+          queuedPrompts: <Map<String, Object?>>[
+            <String, Object?>{'id': 'q1', 'text': 'Waiting prompt'},
+          ],
+        );
+        seedLocalSession(
+          'branch-sess',
+          entryCount: 8,
+          sideBranches: <Map<String, Object?>>[
+            <String, Object?>{
+              'branchId': 'br-1',
+              'status': 'active',
+              'turnStatus': 'running',
+            },
+          ],
+        );
+        seedLocalSession(
+          'bg-task-sess',
+          entryCount: 8,
+          backgroundTasks: <Map<String, Object?>>[
+            <String, Object?>{
+              'id': 'bg-1',
+              'title': 'Cron job',
+              'status': 'running',
+            },
+          ],
+        );
+        seedLocalSession(
+          'approval-sess',
+          entryCount: 8,
+          pendingApprovals: <Map<String, Object?>>[
+            <String, Object?>{
+              'approvalId': 'appr-1',
+              'nodeId': kLocalPhoneNodeId,
+              'sessionId': 'approval-sess',
+              'kind': 'permission',
+              'receivedAt': '2026-12-28T10:00:00Z',
+            },
+          ],
+        );
+
+        final pressureEvicted = store.evictInactiveMirrors(
+          maxMirrors: 0,
+          maxEntries: 0,
+        );
+        expect(pressureEvicted.map((e) => e.sessionId).toList(), <String>['s4']);
+        for (final protectedId in <String>[
+          'active-open',
+          'running-sess',
+          'streaming-sess',
+          'queued-sess',
+          'branch-sess',
+          'bg-task-sess',
+          'approval-sess',
+        ]) {
+          expect(
+            store.mirrorFor(kLocalPhoneNodeId, protectedId),
+            isNotNull,
+            reason: '$protectedId must be protected from eviction',
+          );
+        }
+
+        // Verify removeMirror also clears entry attachments cleanly.
+        seedLocalSession('attach-del', entryCount: 1, attachOnFirst: true);
+        expect(
+          store.attachmentsForEntry(
+            kLocalPhoneNodeId,
+            'attach-del',
+            'attach-del-e0',
+          ),
+          hasLength(1),
+        );
+        store.removeMirror(kLocalPhoneNodeId, 'attach-del');
+        expect(
+          store.attachmentsForEntry(
+            kLocalPhoneNodeId,
+            'attach-del',
+            'attach-del-e0',
+          ),
+          isEmpty,
+        );
+      },
+    );
+
+    test(
+      'PdaController evicts heavy inactive mirrors on leaveSession, re-subscribes without stale fromSeq, and preserves Home previews',
+      () async {
+        TestWidgetsFlutterBinding.ensureInitialized();
+        final tmp = Directory.systemTemp.createTempSync('polyglot_ctrl_lru_');
+        addTearDown(() {
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+
+        final events = StreamController<Map<String, Object?>>.broadcast();
+        final sentEnvelopes = <HubEnvelope>[];
+        final localAcpd = LocalAcpdService(
+          supportDirProvider: () async => tmp,
+          nativeLibDirProvider: () async => '',
+          initialLocalNode: const HubNodeInfo(
+            nodeId: kLocalPhoneNodeId,
+            name: kLocalPhoneNodeName,
+            kind: 'local',
+            online: true,
+          ),
+          testEngineEvents: events.stream,
+          testEnvelopeSender: sentEnvelopes.add,
+        );
+        final controller = PdaController(
+          settingsStore: MemoryPdaSettingsStore(),
+          localAcpdService: localAcpd,
+          autoReconnect: false,
+          maxInactiveMirrors: 2,
+          maxInactiveMirrorEntries: 20,
+        );
+        await controller.init(autoConnect: false);
+        await localAcpd.init();
+
+        void emitLocalSnapshot(
+          String sessionId, {
+          required int entryCount,
+          String status = 'idle',
+        }) {
+          localAcpd.handleRawEngineEventForTesting(<String, Object?>{
+            'version': 1,
+            'id': 'snap-$sessionId',
+            'type': HubMessageType.sessionSnapshot,
+            'nodeId': kLocalPhoneNodeId,
+            'payload': <String, Object?>{
+              'sessionId': sessionId,
+              'seq': 10,
+              'header': <String, Object?>{
+                'id': sessionId,
+                'nodeId': kLocalPhoneNodeId,
+                'title': 'Chat $sessionId',
+                'agentId': 'agy',
+                'status': status,
+                'entryCount': entryCount,
+              },
+              'entries': <Object?>[
+                for (var i = 0; i < entryCount; i++)
+                  <String, Object?>{
+                    'id': '$sessionId-e$i',
+                    'type': 'assistant_message',
+                    'timestamp': '2026-12-28T10:00:00Z',
+                    'text': 'Latest reply in $sessionId item $i',
+                    'isStreaming': false,
+                  },
+              ],
+            },
+          });
+        }
+
+        // Open and leave 3 heavy idle sessions (15 entries each; entry budget = 20).
+        for (final sid in <String>['heavy-1', 'heavy-2', 'heavy-3']) {
+          controller.subscribeSession(
+            kLocalPhoneNodeId,
+            sid,
+            trigger: HubSubscribeTrigger.manual,
+          );
+          emitLocalSnapshot(sid, entryCount: 15);
+          await pumpEventQueue();
+          expect(controller.mirrorFor(kLocalPhoneNodeId, sid), isNotNull);
+          controller.leaveSession(kLocalPhoneNodeId, sid);
+        }
+
+        // Only the most recent heavy session (15 <= 20) survives; older two evicted.
+        expect(controller.mirrorFor(kLocalPhoneNodeId, 'heavy-1'), isNull);
+        expect(controller.mirrorFor(kLocalPhoneNodeId, 'heavy-2'), isNull);
+        expect(controller.mirrorFor(kLocalPhoneNodeId, 'heavy-3'), isNotNull);
+
+        // Home preview for evicted local sessions still resolves from LocalSessionStore.
+        expect(
+          controller.latestSessionPreview(kLocalPhoneNodeId, 'heavy-1'),
+          'Latest reply in heavy-1 item 14',
+        );
+
+        // Re-opening evicted `heavy-1` MUST subscribe with `fromSeq == null` (no stale seq).
+        sentEnvelopes.clear();
+        controller.subscribeSession(
+          kLocalPhoneNodeId,
+          'heavy-1',
+          trigger: HubSubscribeTrigger.manual,
+        );
+        final resub = sentEnvelopes.lastWhere(
+          (e) =>
+              e.type == HubMessageType.sessionSubscribe &&
+              e.payload['sessionId'] == 'heavy-1',
+        );
+        expect(resub.payload.containsKey('fromSeq'), isFalse);
+
+        // Open `running-1` (running) and leave it; keep `heavy-1` active open.
+        controller.subscribeSession(
+          kLocalPhoneNodeId,
+          'running-1',
+          trigger: HubSubscribeTrigger.manual,
+        );
+        emitLocalSnapshot('running-1', entryCount: 15, status: 'running');
+        await pumpEventQueue();
+        controller.leaveSession(kLocalPhoneNodeId, 'running-1');
+
+        // Memory pressure evicts `heavy-3` (inactive idle) while keeping active
+        // `heavy-1` and running `running-1`.
+        final evictedOnPressure = controller.handleMemoryPressure();
+        expect(evictedOnPressure, 1);
+        expect(controller.mirrorFor(kLocalPhoneNodeId, 'heavy-3'), isNull);
+        expect(controller.mirrorFor(kLocalPhoneNodeId, 'heavy-1'), isNotNull);
+        expect(controller.mirrorFor(kLocalPhoneNodeId, 'running-1'), isNotNull);
+
+        controller.dispose();
+        localAcpd.dispose();
+        await events.close();
       },
     );
   });

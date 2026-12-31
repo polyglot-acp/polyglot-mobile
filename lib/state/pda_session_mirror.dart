@@ -1,3 +1,5 @@
+import 'dart:collection';
+
 import 'package:polyglot_core/polyglot_core.dart';
 
 import 'branch_entry_index.dart';
@@ -19,6 +21,17 @@ export 'transcript_entry_lifecycle.dart';
 part 'pda_session_mirror_background.dart';
 part 'pda_session_mirror_reducer.dart';
 
+/// Maximum number of inactive, idle session mirrors kept warm in RAM for fast
+/// back-and-forth navigation before LRU eviction reclaims the oldest mirrors.
+const int kDefaultMaxInactiveMirrors = 3;
+
+/// Maximum combined transcript entries retained across all inactive, idle
+/// session mirrors before LRU eviction reclaims the oldest mirrors.
+///
+/// Caps permanent heap growth from multi-thousand-entry sessions (e.g. 3,300+
+/// entries per chat) while keeping several normal-sized chats warm.
+const int kDefaultMaxInactiveMirrorEntries = 2000;
+
 /// Pure-Dart remote session mirror store for Polyglot PDA (ADR 0011).
 ///
 /// Tracks per-session snapshots, ordered `session.delta` updates guarded by
@@ -39,6 +52,8 @@ final class PdaSessionMirrorStore {
     Duration streamingCoalesceWindow = kDefaultStreamingCoalesceWindow,
     DateTime Function()? clock,
     this.resyncStallTimeout = const Duration(seconds: 3),
+    this.maxInactiveMirrors = kDefaultMaxInactiveMirrors,
+    this.maxInactiveMirrorEntries = kDefaultMaxInactiveMirrorEntries,
   }) : _clock = clock ?? DateTime.now {
     _coalescer = StreamingDeltaCoalescer(
       window: streamingCoalesceWindow,
@@ -91,6 +106,13 @@ final class PdaSessionMirrorStore {
   /// full `session.snapshot` (`fromSeq == 0`) recovery request.
   final Duration resyncStallTimeout;
 
+  /// Maximum number of inactive, idle mirrors kept warm in RAM.
+  final int maxInactiveMirrors;
+
+  /// Maximum total transcript entries retained across all inactive, idle
+  /// mirrors before LRU eviction reclaims the oldest mirrors.
+  final int maxInactiveMirrorEntries;
+
   final Map<String, RemoteSessionMirror> _mirrors =
       <String, RemoteSessionMirror>{};
   final Map<String, PdaSessionRuntimeState> _runtimeStates =
@@ -108,6 +130,159 @@ final class PdaSessionMirrorStore {
       <String, PdaRemoteSessionCatalogOverlay>{};
   final Map<String, Map<String, TextSliceReassembler>> _proseReassemblers =
       <String, Map<String, TextSliceReassembler>>{};
+  final Set<String> _activeSessionKeys = <String>{};
+  final LinkedHashSet<String> _lruOrder = LinkedHashSet<String>();
+
+  void _touchLru(String key) {
+    _lruOrder.remove(key);
+    _lruOrder.add(key);
+  }
+
+  /// Marks `(nodeId, sessionId)` as actively open in the UI so LRU and memory
+  /// pressure eviction never reclaim it while displayed.
+  void markSessionActive(String nodeId, String sessionId) {
+    final key = mirrorKey(nodeId, sessionId);
+    _activeSessionKeys.add(key);
+    _touchLru(key);
+  }
+
+  /// Marks `(nodeId, sessionId)` inactive (closed/left) while refreshing its
+  /// recency in the LRU order if its mirror is still cached.
+  void markSessionInactive(String nodeId, String sessionId) {
+    final key = mirrorKey(nodeId, sessionId);
+    _activeSessionKeys.remove(key);
+    if (_mirrors.containsKey(key)) {
+      _touchLru(key);
+    } else {
+      _lruOrder.remove(key);
+    }
+  }
+
+  /// Returns `true` when `(nodeId, sessionId)` is currently marked open/active.
+  bool isSessionActive(String nodeId, String sessionId) =>
+      _activeSessionKeys.contains(mirrorKey(nodeId, sessionId));
+
+  bool _isProtectedFromEviction(
+    String key,
+    RemoteSessionMirror mirror,
+    PdaSessionRuntimeState rt,
+  ) {
+    if (_activeSessionKeys.contains(key)) return true;
+
+    // Never evict sessions with pending approvals or user questions.
+    if (mirror.pendingApprovals.isNotEmpty) return true;
+    final header = mirror.header;
+    if (header != null &&
+        (header.hasPendingPermission || header.hasPendingQuestion)) {
+      return true;
+    }
+
+    // Never evict running, connecting, syncing, steering, or compacting sessions.
+    final normalizedStatus = mirror.status.trim().toLowerCase();
+    if (isActiveSessionStatus(normalizedStatus) ||
+        normalizedStatus == 'needspermission') {
+      return true;
+    }
+    if (_trackers[key]?.awaitingResync ?? false) return true;
+    final activity = rt.activityState.trim().toLowerCase();
+    if (activity == 'thinking' ||
+        activity == 'working' ||
+        activity == 'talking') {
+      return true;
+    }
+    if (rt.isSteering || rt.compactionInProgress) return true;
+
+    // Never evict sessions with queued prompts or paused queues in flight.
+    if (rt.hasQueuedWork) return true;
+    if (header != null && header.queuedPromptCount > 0) return true;
+
+    // Never evict sessions with running side branches or background tasks.
+    if (rt.sideBranches.any((b) => b.isRunning)) return true;
+    if (rt.hasRunningBackgroundTasks) return true;
+
+    // Never evict sessions with in-flight pagination or open active entries.
+    if (mirror.loadingMoreBefore) return true;
+    for (var i = mirror.entries.length - 1; i >= 0; i--) {
+      if (isTranscriptEntryActive(mirror.entries[i])) return true;
+    }
+
+    return false;
+  }
+
+  void _evictMirrorByKeySilent(String key) {
+    _mirrors.remove(key);
+    _runtimeStates.remove(key);
+    _trackers.remove(key);
+    _resyncRequestedAt.remove(key);
+    _entryAttachments.remove(key);
+    _entryChildCompletions.remove(key);
+    _branchEntryIndices.remove(key);
+    _catalogOverlays.remove(key);
+    _proseReassemblers.remove(key);
+    _lruOrder.remove(key);
+  }
+
+  /// Evicts the least-recently-used eligible inactive mirrors until both the
+  /// inactive mirror count and combined inactive transcript entry count fit
+  /// within [maxMirrors] and [maxEntries].
+  ///
+  /// Eviction is silent (does not emit synchronous UI notifications) so it is
+  /// safe to invoke inside widget disposal (`leaveSession`) and OS memory
+  /// pressure callbacks. Returns the evicted session descriptors so callers can
+  /// clear auxiliary managers (`PdaRemoteDetailManager`).
+  List<({String nodeId, String sessionId, String key})> evictInactiveMirrors({
+    int? maxMirrors,
+    int? maxEntries,
+    String? excludeKey,
+  }) {
+    final mirrorBudget = maxMirrors ?? maxInactiveMirrors;
+    final entryBudget = maxEntries ?? maxInactiveMirrorEntries;
+
+    final candidates = <({String key, RemoteSessionMirror mirror})>[];
+    var totalInactiveEntries = 0;
+
+    for (final key in _lruOrder.toList(growable: false)) {
+      if (excludeKey != null && key == excludeKey) continue;
+      final mirror = _mirrors[key];
+      if (mirror == null) {
+        _lruOrder.remove(key);
+        continue;
+      }
+      final rt = _runtimeStates[key] ?? const PdaSessionRuntimeState();
+      if (_isProtectedFromEviction(key, mirror, rt)) continue;
+      candidates.add((key: key, mirror: mirror));
+      totalInactiveEntries += mirror.entries.length;
+    }
+
+    for (final entry in _mirrors.entries) {
+      if (excludeKey != null && entry.key == excludeKey) continue;
+      if (_lruOrder.contains(entry.key)) continue;
+      final rt = _runtimeStates[entry.key] ?? const PdaSessionRuntimeState();
+      if (_isProtectedFromEviction(entry.key, entry.value, rt)) continue;
+      candidates.insert(0, (key: entry.key, mirror: entry.value));
+      totalInactiveEntries += entry.value.entries.length;
+    }
+
+    var remainingCount = candidates.length;
+    final evicted = <({String nodeId, String sessionId, String key})>[];
+    for (final candidate in candidates) {
+      if (remainingCount <= mirrorBudget &&
+          totalInactiveEntries <= entryBudget) {
+        break;
+      }
+      final key = candidate.key;
+      final mirror = candidate.mirror;
+      _evictMirrorByKeySilent(key);
+      evicted.add((
+        nodeId: mirror.nodeId,
+        sessionId: mirror.sessionId,
+        key: key,
+      ));
+      remainingCount--;
+      totalInactiveEntries -= mirror.entries.length;
+    }
+    return evicted;
+  }
 
   static String mirrorKey(String nodeId, String sessionId) =>
       '$nodeId::$sessionId';
@@ -640,6 +815,7 @@ final class PdaSessionMirrorStore {
               header: existing?.header ?? knownHeader,
               isSubscribed: true,
             );
+    _touchLru(key);
     _coalescer.flushStructural(nodeId: nodeId, sessionId: sessionId);
     return (existing != null && tracker.lastSeq > 0) ? tracker.lastSeq : null;
   }
@@ -720,6 +896,8 @@ final class PdaSessionMirrorStore {
     _branchEntryIndices.removeWhere((k, _) => isRemoteKey(k));
     _catalogOverlays.removeWhere((k, _) => isRemoteKey(k));
     _proseReassemblers.removeWhere((k, _) => isRemoteKey(k));
+    _activeSessionKeys.removeWhere(isRemoteKey);
+    _lruOrder.removeWhere(isRemoteKey);
     _coalescer.flushStructural(preserveNodeId: identity.localEngineNodeId);
   }
 
@@ -773,6 +951,8 @@ final class PdaSessionMirrorStore {
     _branchEntryIndices.clear();
     _catalogOverlays.clear();
     _proseReassemblers.clear();
+    _activeSessionKeys.clear();
+    _lruOrder.clear();
     _coalescer.flushStructural();
   }
 
@@ -793,11 +973,13 @@ final class PdaSessionMirrorStore {
     _runtimeStates.remove(key);
     _trackers.remove(key);
     _resyncRequestedAt.remove(key);
-    _entryAttachments.removeWhere((k, _) => k.startsWith('$key::'));
+    _entryAttachments.remove(key);
     _entryChildCompletions.remove(key);
     _branchEntryIndices.remove(key);
     _catalogOverlays.remove(key);
     _proseReassemblers.remove(key);
+    _activeSessionKeys.remove(key);
+    _lruOrder.remove(key);
     if (removed) {
       _coalescer.flushStructural(nodeId: nodeId, sessionId: sessionId);
     }
