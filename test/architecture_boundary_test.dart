@@ -8,15 +8,18 @@ import 'package:flutter_test/flutter_test.dart';
 /// 1. `lib/state/` stays free of Flutter widget and UI-kit imports.
 /// 2. `package:flutter/services.dart` in `lib/state/` is confined to explicit
 ///    platform-channel bridge files.
-/// 3. Shrink-only line-count ceilings on `lib/**/*.dart` (`<= 1,000` LOC) and
-///    `android/app/src/main/kotlin/**/*.kt` (`<= 1,000` LOC).
-/// 4. Release `AndroidManifest.xml` never sets `usesCleartextTraffic="true"`.
-/// 5. Chronological wave/phase archaeology test filenames matching
+/// 3. Release `AndroidManifest.xml` never sets `usesCleartextTraffic="true"`.
+/// 4. Chronological wave/phase archaeology test filenames matching
 ///    `^(wave\d|p\d_|td\d).*_test\.dart$` are forbidden under `test/`.
-/// 6. Domain invariant suites and helpers under `test/domain/` forbid
+/// 5. Domain invariant suites and helpers under `test/domain/` forbid
 ///    `Future.delayed` wall-clock sleeps (deterministic synchronization only).
-/// 7. `lib/state/local_session_store.dart` forbids synchronous file writes
+/// 6. `lib/state/local_session_store.dart` forbids synchronous file writes
 ///    (`writeAsStringSync`) to keep the UI isolate non-blocking.
+///
+/// Structural decomposition health (acyclicity, anti-fake-split `part` checks,
+/// and advisory fan-out/complexity signals) is enforced by org-wide
+/// `polyglot_guard` (`polyglot-acp/.github` `reusable-guard.yml`) rather than
+/// mechanical per-file line ceilings.
 const Set<String> _stateServicesAllowlist = <String>{
   'lib/state/local_acpd_service.dart',
   'lib/state/pda_attachments.dart',
@@ -34,14 +37,6 @@ const List<String> _forbiddenStateImportPrefixes = <String>[
   'package:material_ui/',
   'package:polyglot_ui_kit/',
 ];
-
-const int _defaultFileLineCeiling = 1000;
-const int _kotlinFileLineCeiling = 1000;
-
-/// Shrink-only ceilings for files currently exceeding [_defaultFileLineCeiling].
-/// All legacy monoliths were decomposed below 1,000 LOC in ADR 0012 Wave 3D;
-/// keep this map empty so no new monoliths can regress back into the codebase.
-const Map<String, int> _legacyMonolithLineCeilings = <String, int>{};
 
 final RegExp _importPattern = RegExp(
   r'''^\s*import\s+['"]([^'"]+)['"]''',
@@ -180,8 +175,6 @@ List<File> _sourceFilesUnder(String root, String extension) {
 
 List<File> _dartFilesUnder(String root) => _sourceFilesUnder(root, '.dart');
 
-List<File> _kotlinFilesUnder(String root) => _sourceFilesUnder(root, '.kt');
-
 void main() {
   group('ADR 0012 architecture boundary ratchet', () {
     test('lib/state/ has zero Flutter widget or UI-kit imports', () {
@@ -217,59 +210,6 @@ void main() {
           violations.add(
             '$relPath imports package:flutter/services.dart outside the '
             'platform-bridge allowlist',
-          );
-        }
-      }
-      expect(
-        violations,
-        isEmpty,
-        reason: violations.join('\n'),
-      );
-    });
-
-    test('lib/**/*.dart files obey shrink-only LOC ceilings', () {
-      final violations = <String>[];
-      final seenLegacy = <String>{};
-
-      for (final file in _dartFilesUnder('lib')) {
-        final relPath = _normalizePath(file.path);
-        final lineCount = file.readAsLinesSync().length;
-        final ceiling =
-            _legacyMonolithLineCeilings[relPath] ?? _defaultFileLineCeiling;
-        if (_legacyMonolithLineCeilings.containsKey(relPath)) {
-          seenLegacy.add(relPath);
-        }
-        if (lineCount > ceiling) {
-          violations.add(
-            '$relPath has $lineCount lines (ceiling: $ceiling)',
-          );
-        }
-      }
-
-      for (final legacyPath in _legacyMonolithLineCeilings.keys) {
-        if (!seenLegacy.contains(legacyPath)) {
-          violations.add(
-            'Legacy ceiling entry "$legacyPath" no longer exists; remove it '
-            'from _legacyMonolithLineCeilings',
-          );
-        }
-      }
-
-      expect(
-        violations,
-        isEmpty,
-        reason: violations.join('\n'),
-      );
-    });
-
-    test('android/app/src/main/kotlin/**/*.kt files obey 1,000 LOC ceiling', () {
-      final violations = <String>[];
-      for (final file in _kotlinFilesUnder('android/app/src/main/kotlin')) {
-        final relPath = _normalizePath(file.path);
-        final lineCount = file.readAsLinesSync().length;
-        if (lineCount > _kotlinFileLineCeiling) {
-          violations.add(
-            '$relPath has $lineCount lines (ceiling: $_kotlinFileLineCeiling)',
           );
         }
       }
