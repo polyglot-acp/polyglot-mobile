@@ -15,6 +15,7 @@ import 'package:polyglot_mobile/state/local_session_store.dart';
 import 'package:polyglot_mobile/state/pda_branches.dart';
 import 'package:polyglot_mobile/state/pda_controller.dart';
 import 'package:polyglot_mobile/state/pda_mcp_server.dart';
+import 'package:polyglot_mobile/state/pda_mcp_tool_result.dart';
 import 'package:polyglot_mobile/state/pda_session_mirror.dart';
 import 'package:polyglot_mobile/state/pda_settings_store.dart';
 import 'package:polyglot_mobile/ui/sheets/branch_fanout_sheet.dart';

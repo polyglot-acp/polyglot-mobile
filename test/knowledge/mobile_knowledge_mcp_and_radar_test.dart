@@ -12,6 +12,7 @@ import 'package:polyglot_mobile/state/hooks/mobile_capability_bootstrap_hook.dar
 import 'package:polyglot_mobile/state/hooks/mobile_session_hook_pipeline.dart';
 import 'package:polyglot_mobile/state/local_acpd_service.dart';
 import 'package:polyglot_mobile/state/pda_mcp_server.dart';
+import 'package:polyglot_mobile/state/pda_mcp_tool_result.dart';
 
 import '../support/fake_mcp_delegate.dart';
 

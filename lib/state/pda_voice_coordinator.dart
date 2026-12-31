@@ -1,8 +1,87 @@
-part of 'pda_controller.dart';
+import 'dart:async';
+import 'dart:io';
 
-/// Voice settings, BYOK secret key lifecycle, native audio playback, and
-/// multimodal voice dispatch for [PdaController] (ADR 0013).
-extension PdaControllerVoice on PdaController {
+import 'package:flutter/foundation.dart';
+import 'package:polyglot_core/polyglot_core.dart';
+
+import 'pda_attachments.dart';
+import 'pda_session_mirror.dart';
+import 'pda_settings_store.dart';
+import 'pda_voice_audio_bridge.dart';
+import 'pda_voice_context_extractor.dart';
+import 'pda_voice_models.dart';
+import 'pda_voice_secret_store.dart';
+import 'pda_voice_store.dart';
+import 'pda_voice_stt.dart';
+
+/// Coordinates voice settings, BYOK STT secret lifecycle, native audio
+/// playback state, and multimodal voice message dispatch (`ADR 0013`).
+final class PdaVoiceCoordinator {
+  PdaVoiceCoordinator({
+    required this._voiceStore,
+    required this._voiceSecretStore,
+    required this._voiceAudioBridge,
+    required this._voiceSttConnectorOverride,
+    required this._isDisposed,
+    required this._getSettings,
+    required this._setSettings,
+    required this._saveSettings,
+    required this._notifySettingsChanged,
+    required this._isLocalNode,
+    required this._mirrorFor,
+    required this._uploadAttachmentToRemoteNode,
+    required this._sendMessage,
+  }) {
+    _voicePlaybackSub = _voiceAudioBridge.playbackStates.listen((state) {
+      if (_isDisposed()) return;
+      if (state.status == 'completed' ||
+          state.status == 'stopped' ||
+          state.status == 'error') {
+        _voicePlaybackNotifier.value = PdaVoicePlaybackState.idle;
+      } else {
+        _voicePlaybackNotifier.value = state;
+      }
+    });
+  }
+
+  final PdaVoiceStore _voiceStore;
+  final PdaVoiceSecretStore _voiceSecretStore;
+  final PdaVoiceAudioBridge _voiceAudioBridge;
+  final VoiceWebSocketConnector? _voiceSttConnectorOverride;
+  final bool Function() _isDisposed;
+  final PdaSettings Function() _getSettings;
+  final void Function(PdaSettings next) _setSettings;
+  final Future<void> Function(PdaSettings next) _saveSettings;
+  final VoidCallback _notifySettingsChanged;
+  final bool Function(String nodeId) _isLocalNode;
+  final RemoteSessionMirror? Function(String nodeId, String sessionId)
+  _mirrorFor;
+  final Future<HubFileTransferResultFile> Function({
+    required String nodeId,
+    required String sessionId,
+    required String localPath,
+    required String filename,
+    String? mimeType,
+  })
+  _uploadAttachmentToRemoteNode;
+  final Future<void> Function({
+    required String nodeId,
+    required String sessionId,
+    required String rawInput,
+    List<Map<String, Object?>> attachments,
+    String dispatchMode,
+  })
+  _sendMessage;
+
+  final ValueNotifier<PdaVoicePlaybackState> _voicePlaybackNotifier =
+      ValueNotifier<PdaVoicePlaybackState>(PdaVoicePlaybackState.idle);
+  final ValueNotifier<int> _voiceCancelEpoch = ValueNotifier<int>(0);
+  late final StreamSubscription<PdaVoicePlaybackState> _voicePlaybackSub;
+  String _voiceSttApiKey = '';
+
+  PdaVoiceAudioBridge get voiceAudioBridge => _voiceAudioBridge;
+  ValueListenable<int> get voiceCancelEpoch => _voiceCancelEpoch;
+
   /// Returns true when a BYOK STT API key is currently configured.
   bool get hasVoiceSttApiKey => _voiceSttApiKey.trim().isNotEmpty;
 
@@ -10,10 +89,12 @@ extension PdaControllerVoice on PdaController {
   String get voiceSttApiKeyMasked => maskVoiceApiKey(_voiceSttApiKey);
 
   /// True when live streaming STT should activate during voice capture.
-  bool get isVoiceLiveSttReady =>
-      !_settings.voiceDirectAudioOnly &&
-      _settings.voiceLiveTranscriptEnabled &&
-      hasVoiceSttApiKey;
+  bool get isVoiceLiveSttReady {
+    final settings = _getSettings();
+    return !settings.voiceDirectAudioOnly &&
+        settings.voiceLiveTranscriptEnabled &&
+        hasVoiceSttApiKey;
+  }
 
   /// Current active audio playback state (`idle`, `playing`, `paused`, ...).
   PdaVoicePlaybackState get voicePlaybackState => _voicePlaybackNotifier.value;
@@ -23,51 +104,83 @@ extension PdaControllerVoice on PdaController {
   ValueListenable<PdaVoicePlaybackState> get voicePlaybackListenable =>
       _voicePlaybackNotifier;
 
+  Future<void> initVoiceState() async {
+    try {
+      final loadedKey = await _voiceSecretStore.loadApiKey();
+      if (_isDisposed()) return;
+      _voiceSttApiKey = loadedKey;
+      await _voiceStore.load();
+      if (_isDisposed()) return;
+      await _voiceStore.setMaxBudgetBytes(
+        _getSettings().voiceCacheMaxMb * 1024 * 1024,
+      );
+      if (!_isDisposed()) {
+        _notifySettingsChanged();
+      }
+    } catch (_) {
+      // Best-effort startup load; safe when path_provider is absent in tests.
+    }
+  }
+
+  void handleAppBackgrounded() {
+    _voiceCancelEpoch.value++;
+    unawaited(stopVoicePlayback());
+    unawaited(_voiceAudioBridge.cancelRecording());
+  }
+
   Future<void> setVoiceLiveTranscriptEnabled(bool enabled) async {
-    if (_settings.voiceLiveTranscriptEnabled == enabled) return;
-    _settings = _settings.copyWith(voiceLiveTranscriptEnabled: enabled);
+    final current = _getSettings();
+    if (current.voiceLiveTranscriptEnabled == enabled) return;
+    final next = current.copyWith(voiceLiveTranscriptEnabled: enabled);
+    _setSettings(next);
     _notifySettingsChanged();
-    await _settingsStore.save(_settings);
+    await _saveSettings(next);
   }
 
   Future<void> setVoiceDirectAudioOnly(bool enabled) async {
-    if (_settings.voiceDirectAudioOnly == enabled) return;
-    _settings = _settings.copyWith(voiceDirectAudioOnly: enabled);
+    final current = _getSettings();
+    if (current.voiceDirectAudioOnly == enabled) return;
+    final next = current.copyWith(voiceDirectAudioOnly: enabled);
+    _setSettings(next);
     _notifySettingsChanged();
-    await _settingsStore.save(_settings);
+    await _saveSettings(next);
   }
 
   Future<void> setVoiceSttProvider(String providerId) async {
+    final current = _getSettings();
     final provider = VoiceSttProviderRegistry.instance.resolveOrDefault(
       providerId,
     );
-    final nextModel = provider.models.any((m) => m.id == _settings.voiceSttModel)
-        ? _settings.voiceSttModel
+    final nextModel = provider.models.any((m) => m.id == current.voiceSttModel)
+        ? current.voiceSttModel
         : provider.defaultModel;
-    if (_settings.voiceSttProvider == provider.id &&
-        _settings.voiceSttModel == nextModel) {
+    if (current.voiceSttProvider == provider.id &&
+        current.voiceSttModel == nextModel) {
       return;
     }
-    _settings = _settings.copyWith(
+    final next = current.copyWith(
       voiceSttProvider: provider.id,
       voiceSttModel: nextModel,
     );
+    _setSettings(next);
     _notifySettingsChanged();
-    await _settingsStore.save(_settings);
+    await _saveSettings(next);
   }
 
   Future<void> setVoiceSttModel(String model) async {
+    final current = _getSettings();
     final provider = VoiceSttProviderRegistry.instance.resolveOrDefault(
-      _settings.voiceSttProvider,
+      current.voiceSttProvider,
     );
     final clean = model.trim();
     final normalized = provider.models.any((m) => m.id == clean)
         ? clean
         : provider.defaultModel;
-    if (_settings.voiceSttModel == normalized) return;
-    _settings = _settings.copyWith(voiceSttModel: normalized);
+    if (current.voiceSttModel == normalized) return;
+    final next = current.copyWith(voiceSttModel: normalized);
+    _setSettings(next);
     _notifySettingsChanged();
-    await _settingsStore.save(_settings);
+    await _saveSettings(next);
   }
 
   /// Sets or clears the optional custom `wss://` STT endpoint override.
@@ -76,19 +189,23 @@ extension PdaControllerVoice on PdaController {
   Future<void> setVoiceSttCustomEndpoint(String rawUrl) async {
     final validated = validateVoiceSttCustomEndpoint(rawUrl);
     final normalized = validated?.toString() ?? '';
-    if (_settings.voiceSttCustomEndpoint == normalized) return;
-    _settings = _settings.copyWith(voiceSttCustomEndpoint: normalized);
+    final current = _getSettings();
+    if (current.voiceSttCustomEndpoint == normalized) return;
+    final next = current.copyWith(voiceSttCustomEndpoint: normalized);
+    _setSettings(next);
     _notifySettingsChanged();
-    await _settingsStore.save(_settings);
+    await _saveSettings(next);
   }
 
   Future<void> setVoiceCacheMaxMb(int maxMb) async {
     final clamped = maxMb.clamp(50, 4096);
-    if (_settings.voiceCacheMaxMb == clamped) return;
-    _settings = _settings.copyWith(voiceCacheMaxMb: clamped);
+    final current = _getSettings();
+    if (current.voiceCacheMaxMb == clamped) return;
+    final next = current.copyWith(voiceCacheMaxMb: clamped);
+    _setSettings(next);
     await _voiceStore.setMaxBudgetBytes(clamped * 1024 * 1024);
     _notifySettingsChanged();
-    await _settingsStore.save(_settings);
+    await _saveSettings(next);
   }
 
   /// Encrypts and persists the BYOK STT API key in Android Keystore.
@@ -121,7 +238,7 @@ extension PdaControllerVoice on PdaController {
     String sessionId,
   ) {
     if (!isVoiceLiveSttReady) return null;
-    final mirror = _mirrors.mirrorFor(nodeId, sessionId);
+    final mirror = _mirrorFor(nodeId, sessionId);
     final entries = mirror?.entries ?? const <HubRemoteTranscriptEntry>[];
     final recentTexts = <String>[];
     for (var i = entries.length - 1; i >= 0 && recentTexts.length < 6; i--) {
@@ -138,13 +255,14 @@ extension PdaControllerVoice on PdaController {
       workspacePath: mirror?.header?.workspacePath,
       recentTurnTexts: recentTexts.reversed.toList(growable: false),
     );
+    final settings = _getSettings();
     return PdaVoiceSttSession(
       apiKey: _voiceSttApiKey,
-      providerId: _settings.voiceSttProvider,
-      model: _settings.voiceSttModel,
+      providerId: settings.voiceSttProvider,
+      model: settings.voiceSttModel,
       corpusText: sidecar.corpusText,
-      customEndpointUrl: _settings.voiceSttCustomEndpoint,
-      webSocketConnector: voiceSttConnectorOverride,
+      customEndpointUrl: settings.voiceSttCustomEndpoint,
+      webSocketConnector: _voiceSttConnectorOverride,
     );
   }
 
@@ -226,11 +344,11 @@ extension PdaControllerVoice on PdaController {
       lastPlayedAt: now,
     );
 
-    final isLocal = isLocalNode(nodeId);
+    final isLocal = _isLocalNode(nodeId);
     try {
       String targetPath = artifact.localPath;
       if (!isLocal) {
-        final uploaded = await uploadAttachmentToRemoteNode(
+        final uploaded = await _uploadAttachmentToRemoteNode(
           nodeId: nodeId,
           sessionId: sessionId,
           localPath: artifact.localPath,
@@ -256,7 +374,8 @@ extension PdaControllerVoice on PdaController {
         ...extraAttachments,
         ?wire,
       ];
-      final combinedText = cleanCompanion.isNotEmpty && cleanTranscript.isNotEmpty
+      final combinedText =
+          cleanCompanion.isNotEmpty && cleanTranscript.isNotEmpty
           ? '$cleanCompanion\n\n$cleanTranscript'
           : (cleanCompanion.isNotEmpty ? cleanCompanion : cleanTranscript);
       final promptText = formatVoicePromptPayload(
@@ -266,7 +385,7 @@ extension PdaControllerVoice on PdaController {
         codec: record.codec,
       );
 
-      await sendMessage(
+      await _sendMessage(
         nodeId: nodeId,
         sessionId: sessionId,
         rawInput: promptText,
@@ -294,6 +413,15 @@ extension PdaControllerVoice on PdaController {
       }
     } catch (_) {}
   }
+
+  /// Releases playback subscriptions and notifiers owned by this coordinator.
+  ///
+  /// Ownership and disposal of [PdaVoiceStore] remains with the composition root.
+  void dispose() {
+    unawaited(_voicePlaybackSub.cancel());
+    _voicePlaybackNotifier.dispose();
+    _voiceCancelEpoch.dispose();
+  }
 }
 
 /// Builds the multimodal prompt payload delivered to the ACP agent so it gets
@@ -317,7 +445,7 @@ String formatVoicePromptPayload({
 }
 
 /// Strips the synthetic `[Voice message attached: ...]` agent-guidance footer
-/// for clean UI rendering inside [TranscriptEntryCard] when an audio bubble is
+/// for clean UI rendering inside `TranscriptEntryCard` when an audio bubble is
 /// already displayed.
 String stripVoicePromptFooter(String rawText) {
   final idx = rawText.lastIndexOf('[Voice message attached:');

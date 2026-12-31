@@ -230,15 +230,6 @@ final class LocalRuntimeDiagnostics {
   }
 }
 
-/// Signature for executing a local shell process (injectable for unit tests).
-typedef LocalProcessRunner =
-    Future<ProcessResult> Function(
-      String executable,
-      List<String> arguments, {
-      String? workingDirectory,
-      Map<String, String>? environment,
-    });
-
 /// Signature for spawning a streaming local child process (injectable for unit tests).
 typedef LocalProcessStarter =
     Future<Process> Function(

@@ -20,20 +20,25 @@ import 'pda_branches.dart';
 import 'pda_controller_slices.dart';
 import 'pda_diagnostics_log.dart';
 import 'pda_keep_alive_coordinator.dart';
+import 'pda_keep_alive_workload_tracker.dart';
 import 'pda_mcp_server.dart';
+import 'pda_mcp_tool_result.dart';
 import 'pda_relay_host_bridge.dart';
 import 'pda_remote_detail_manager.dart';
 import 'pda_remote_media_cache.dart';
 import 'pda_room_pack_loader.dart';
 import 'pda_self_updater.dart';
+import 'pda_session_config_overlay.dart';
 import 'pda_session_mirror.dart';
+import 'pda_settings_controller.dart';
 import 'pda_settings_store.dart';
 import 'pda_voice_audio_bridge.dart';
-import 'pda_voice_context_extractor.dart';
+import 'pda_voice_coordinator.dart';
 import 'pda_voice_models.dart';
 import 'pda_voice_secret_store.dart';
 import 'pda_voice_store.dart';
 import 'pda_voice_stt.dart';
+import 'pda_workspace_catalog_service.dart';
 import 'phone_use_service.dart';
 import 'singularity_workspace_controller.dart';
 
@@ -43,16 +48,6 @@ part 'pda_controller_session_actions.dart';
 part 'pda_controller_connection.dart';
 part 'pda_controller_prompts.dart';
 part 'pda_controller_sessions.dart';
-part 'pda_controller_voice.dart';
-
-/// Discovered local `(agentId, modelId)` choice presented in Auto-Compact
-/// settings (`ADR 0009 v2`).
-typedef LocalCompactionModelOption = ({
-  String agentId,
-  String agentName,
-  String modelId,
-  String modelLabel,
-});
 
 /// Top-level application state coordinator for Polyglot PDA Stage 1 (ADR 0011).
 ///
@@ -90,14 +85,16 @@ final class PdaController extends ChangeNotifier {
     bool enableLocalAcpd = true,
     Duration streamingCoalesceWindow = kDefaultStreamingCoalesceWindow,
     this.cancelRecoveryTimeout = const Duration(seconds: 4),
-  }) : _settingsStore = settingsStore ?? FilePdaSettingsStore(),
-       _diagnosticsLog = diagnosticsLog ?? PdaDiagnosticsLog.instance,
+  }) : _diagnosticsLog = diagnosticsLog ?? PdaDiagnosticsLog.instance,
        _attachmentPicker = attachmentPicker ?? AndroidPdaAttachmentPicker(),
-       _voiceSecretStore = voiceSecretStore ?? KeystorePdaVoiceSecretStore(),
-       _voiceAudioBridge = voiceAudioBridge ?? AndroidPdaVoiceAudioBridge(),
        _knowledgeSupportDirProvider =
-           knowledgeSupportDirProvider ?? getApplicationSupportDirectory,
-       _clock = clock ?? DateTime.now {
+           knowledgeSupportDirProvider ?? getApplicationSupportDirectory {
+    final resolvedSettingsStore = settingsStore ?? FilePdaSettingsStore();
+    final resolvedVoiceSecretStore =
+        voiceSecretStore ?? KeystorePdaVoiceSecretStore();
+    final resolvedVoiceAudioBridge =
+        voiceAudioBridge ?? AndroidPdaVoiceAudioBridge();
+    final resolvedClock = clock ?? DateTime.now;
     if (voiceStore != null) {
       _voiceStore = voiceStore;
       _ownsVoiceStore = false;
@@ -106,16 +103,6 @@ final class PdaController extends ChangeNotifier {
       _ownsVoiceStore = true;
     }
     _voiceStore.addListener(_notifySettingsChanged);
-    _voicePlaybackSub = _voiceAudioBridge.playbackStates.listen((state) {
-      if (_disposed) return;
-      if (state.status == 'completed' ||
-          state.status == 'stopped' ||
-          state.status == 'error') {
-        _voicePlaybackNotifier.value = PdaVoicePlaybackState.idle;
-      } else {
-        _voicePlaybackNotifier.value = state;
-      }
-    });
     if (phoneUseService != null) {
       _phoneUse = phoneUseService;
       _ownsPhoneUse = false;
@@ -144,6 +131,99 @@ final class PdaController extends ChangeNotifier {
     _selfUpdater.addListener(_notifySettingsChanged);
     if (enableLocalAcpd || localAcpdService != null) {
       _localAcpd = localAcpdService ?? LocalAcpdService();
+    }
+    final resolvedRoomPackLoader =
+        roomPackLoader ??
+        PdaRoomPackLoader(
+          runtimeHomeDirProvider: () {
+            final rt = _localAcpd?.runtimeDir.trim() ?? '';
+            return rt.isEmpty ? null : p.join(rt, 'home');
+          },
+        );
+    _settingsController = PdaSettingsController(
+      settingsStore: resolvedSettingsStore,
+      roomPackLoader: resolvedRoomPackLoader,
+      clock: resolvedClock,
+      isDisposed: () => _disposed,
+      notifySettingsChanged: _notifySettingsChanged,
+      onSleepTierChanged: (tier) {
+        _keepAlive.setTier(tier);
+        _syncKeepAliveWorkload();
+      },
+      onPhoneUseWillApply: _phoneUse.setEnabled,
+      onPhoneUseSaved: (enabled) {
+        if (enabled) {
+          unawaited(_phoneUse.refreshStatus());
+        }
+        if (_settings.shareAsRelayNode &&
+            _transport.isConnected &&
+            _transport.isRegisteredAsNode) {
+          unawaited(_relayHostBridge.registerWithHub());
+        }
+      },
+      onCompactionPolicyChanged: (agentId, modelId) {
+        _localAcpd?.syncCompactionPolicies(agentId: agentId, modelId: modelId);
+      },
+      onShareAsRelayNodeDisabled: () {
+        _relayHostBridge.resetConnectionState(clearRoleError: true);
+      },
+      onShareAsRelayNodeSaved: (enabled) async {
+        if (enabled) {
+          if (_transport.isConnected) {
+            await _relayHostBridge.registerWithHub();
+          } else {
+            await connect(preserveMirrors: true);
+          }
+        } else if (_transport.isConnected && _transport.isRegisteredAsNode) {
+          await _transport.disconnect(clearError: true);
+          await connect(preserveMirrors: true);
+        }
+      },
+      isLocalNode: isLocalNode,
+      agentsForNode: agentsForNode,
+      cachedConfigOptionsForAgent: cachedConfigOptionsForAgent,
+      mirrors: () => _mirrors.mirrors.values,
+    );
+    _voiceCoordinator = PdaVoiceCoordinator(
+      voiceStore: _voiceStore,
+      voiceSecretStore: resolvedVoiceSecretStore,
+      voiceAudioBridge: resolvedVoiceAudioBridge,
+      voiceSttConnectorOverride: voiceSttConnectorOverride,
+      isDisposed: () => _disposed,
+      getSettings: () => _settingsController.settings,
+      setSettings: _settingsController.replaceSettings,
+      saveSettings: (next) => _settingsController.saveSettings(next),
+      notifySettingsChanged: _notifySettingsChanged,
+      isLocalNode: isLocalNode,
+      mirrorFor: (nodeId, sessionId) => _mirrors.mirrorFor(nodeId, sessionId),
+      uploadAttachmentToRemoteNode: ({
+        required nodeId,
+        required sessionId,
+        required localPath,
+        required filename,
+        mimeType,
+      }) => uploadAttachmentToRemoteNode(
+        nodeId: nodeId,
+        sessionId: sessionId,
+        localPath: localPath,
+        filename: filename,
+        mimeType: mimeType,
+      ),
+      sendMessage: ({
+        required nodeId,
+        required sessionId,
+        required rawInput,
+        attachments = const <Map<String, Object?>>[],
+        dispatchMode = 'normal',
+      }) => sendMessage(
+        nodeId: nodeId,
+        sessionId: sessionId,
+        rawInput: rawInput,
+        attachments: attachments,
+        dispatchMode: dispatchMode,
+      ),
+    );
+    if (_localAcpd != null) {
       _localChangeSub = _localAcpd!.changeStream.listen((_) {
         _syncKeepAliveWorkload();
         if (_settings.shareAsRelayNode &&
@@ -211,15 +291,6 @@ final class PdaController extends ChangeNotifier {
       _ownsLocalRuntimeInstaller = true;
     }
     _localRuntimeInstaller.addListener(_notifyRuntimeAndSettingsChanged);
-    _roomPackLoader =
-        roomPackLoader ??
-        PdaRoomPackLoader(
-          runtimeHomeDirProvider: () {
-            final rt = _localAcpd?.runtimeDir.trim() ?? '';
-            return rt.isEmpty ? null : p.join(rt, 'home');
-          },
-        );
-    _lastNotifiedRoomPack = _roomPackLoader.currentPack;
     _mirrors = PdaSessionMirrorStore(
       isLocalNode: isLocalNode,
       findKnownSessionHeader: (nodeId, sessionId) {
@@ -374,6 +445,42 @@ final class PdaController extends ChangeNotifier {
           _relayHostBridge.buildHeartbeatPayload(nodeId),
       onUnhandledEnvelope: _handleRemoteHubEnvelope,
     );
+    _keepAliveTracker = PdaKeepAliveWorkloadTracker(
+      keepAlive: _keepAlive,
+      mirrors: _mirrors,
+      isDisposed: () => _disposed,
+      isLocalNode: isLocalNode,
+      getLocalSessions: () =>
+          _localAcpd?.localNode?.sessions ?? const <HubRemoteSession>[],
+      resolveRunStatus: resolveRunStatus,
+    );
+    _configOverlay = PdaSessionConfigOverlay(
+      mirrors: _mirrors,
+      isLocalNode: isLocalNode,
+      localSessionRecordFor: (sessionId) =>
+          _localAcpd?.sessionStore.records[sessionId],
+      nodeById: nodeById,
+      cachedConfigOptionsForAgent: cachedConfigOptionsForAgent,
+    );
+    _workspaceCatalog = PdaWorkspaceCatalogService(
+      mirrors: _mirrors,
+      isLocalNode: isLocalNode,
+      isTransportConnected: () => _transport.isConnected,
+      getLocalRuntimeDir: () => _localAcpd?.runtimeDir ?? '',
+      getNodes: () => nodes,
+      agentsForNode: agentsForNode,
+      getLocalAgents: () =>
+          _localAcpd?.localNode?.agents ?? const <HubRemoteAgent>[],
+      localSessionRecordFor: (sessionId) =>
+          _localAcpd?.sessionStore.records[sessionId],
+      listRemoteSkillsRaw: ({required nodeId, workspacePath, agentId}) =>
+          _transport.listRemoteSkillsRaw(
+            nodeId: nodeId,
+            workspacePath: workspacePath,
+            agentId: agentId,
+          ),
+      notifySessionChanged: _notifySessionChanged,
+    );
     _relayHostBridge = PdaRelayHostBridge(
       getLocalAcpd: () => _localAcpd,
       getMcpServer: () => _mcpServer,
@@ -391,9 +498,9 @@ final class PdaController extends ChangeNotifier {
       sendCorrelatedRpc: _transport.sendCorrelatedRpc,
       markRegisteredAsNode: _transport.markRegisteredAsNode,
       listLocalSkills: ({String? workspacePath}) =>
-          _scanLocalSkills(workspacePath),
+          _workspaceCatalog.scanLocalSkills(workspacePath),
       availableCommandsForLocal: ({String? agentId}) =>
-          _localCommandsForAgent(agentId),
+          _workspaceCatalog.localCommandsForAgent(agentId),
       uploadNodeFileStream: _transport.uploadNodeFileStream,
       onStateChanged: _notifySettingsChanged,
     );
@@ -404,29 +511,24 @@ final class PdaController extends ChangeNotifier {
     );
   }
 
-  final PdaSettingsStore _settingsStore;
   final PdaDiagnosticsLog _diagnosticsLog;
   final PdaAttachmentPicker _attachmentPicker;
-  final PdaVoiceSecretStore _voiceSecretStore;
-  final PdaVoiceAudioBridge _voiceAudioBridge;
   final Future<Directory> Function() _knowledgeSupportDirProvider;
   final Future<Directory> Function()? remoteMediaCacheDirProvider;
-  final DateTime Function() _clock;
   final Duration cancelRecoveryTimeout;
   final Map<String, Timer> _cancelWatchdogs = <String, Timer>{};
-  DateTime? _manualUiModeAt;
-  String? _lastManualUiMode;
 
   /// Window during which non-forced `polyglot_set_ui_mode` MCP calls defer to
   /// a recent manual user mode toggle.
-  static const Duration manualUiModeRespectWindow = Duration(seconds: 120);
+  static const Duration manualUiModeRespectWindow =
+      PdaSettingsController.manualUiModeRespectWindow;
   late final PdaVoiceStore _voiceStore;
   late final bool _ownsVoiceStore;
-  final ValueNotifier<PdaVoicePlaybackState> _voicePlaybackNotifier =
-      ValueNotifier<PdaVoicePlaybackState>(PdaVoicePlaybackState.idle);
-  final ValueNotifier<int> _voiceCancelEpoch = ValueNotifier<int>(0);
-  StreamSubscription<PdaVoicePlaybackState>? _voicePlaybackSub;
-  String _voiceSttApiKey = '';
+  late final PdaSettingsController _settingsController;
+  late final PdaVoiceCoordinator _voiceCoordinator;
+  late final PdaKeepAliveWorkloadTracker _keepAliveTracker;
+  late final PdaSessionConfigOverlay _configOverlay;
+  late final PdaWorkspaceCatalogService _workspaceCatalog;
   final RemoteFileUploader? remoteFileUploaderOverride;
   final RemoteFileTransferAborter? remoteFileAborterOverride;
   final RemoteFileBytesFetcher? remoteFileBytesFetcherOverride;
@@ -447,17 +549,9 @@ final class PdaController extends ChangeNotifier {
   late final bool _ownsKeepAlive;
   late final PhoneUseService _phoneUse;
   late final bool _ownsPhoneUse;
-  late final PdaRoomPackLoader _roomPackLoader;
-  PdaRoomPackData? _lastNotifiedRoomPack;
-  bool _terminalBusy = false;
-  String _terminalBusyLabel = '';
-  int _containerInstallCount = 0;
-  int _providerAuthCount = 0;
-  String _providerAuthLabel = '';
-  int _keepAliveSyncCount = 0;
 
   @visibleForTesting
-  int get keepAliveSyncCountForTesting => _keepAliveSyncCount;
+  int get keepAliveSyncCountForTesting => _keepAliveTracker.syncCount;
   @visibleForTesting
   PdaMcpServer get mcpServerForTesting => _mcpServer;
   @visibleForTesting
@@ -485,7 +579,9 @@ final class PdaController extends ChangeNotifier {
   @visibleForTesting
   int get activeSessionSliceCount => _slices.activeSessionSliceCount;
 
-  PdaSettings _settings = const PdaSettings();
+  PdaSettings get _settings => _settingsController.settings;
+  set _settings(PdaSettings value) =>
+      _settingsController.replaceSettings(value);
   List<HubNodeInfo>? _nodesOverride;
   final Set<String> _knownOnlineRemoteNodeIds = <String>{};
 
@@ -539,26 +635,6 @@ final class PdaController extends ChangeNotifier {
     _autoResubscribe.pauseNode(cleanNode);
   }
 
-  final Map<
-    String,
-    ({
-      List<HubRemoteSkillSummary> skills,
-      List<HubRemoteCommandSummary> commands,
-      DateTime fetchedAt,
-    })
-  >
-  _skillsCatalogCache =
-      <
-        String,
-        ({
-          List<HubRemoteSkillSummary> skills,
-          List<HubRemoteCommandSummary> commands,
-          DateTime fetchedAt,
-        })
-      >{};
-  final Set<String> _skillsFetchInFlight = <String>{};
-  final Map<String, ({List<String> files, DateTime fetchedAt})>
-  _workspaceFilesCache = <String, ({List<String> files, DateTime fetchedAt})>{};
   bool _initialized = false;
   bool _localOnlyMode = false;
   bool _pairingInFlight = false;
@@ -566,27 +642,37 @@ final class PdaController extends ChangeNotifier {
   bool _disposed = false;
   String? _actionError;
 
-  PdaSettings get settings => _settings;
-  PdaRoomPackData? get roomPack => _roomPackLoader.currentPack;
-  String get uiMode => _settings.uiMode;
-  bool get isRoomMode => _settings.uiMode == PdaSettings.uiModeRoom;
-  bool get isStudioMode => _settings.uiMode == PdaSettings.uiModeStudio;
-  bool get spatialWorkspaceEnabled => _settings.spatialWorkspaceEnabled;
+  PdaSettings get settings => _settingsController.settings;
+  PdaRoomPackData? get roomPack => _settingsController.roomPack;
+  String get uiMode => _settingsController.uiMode;
+  bool get isRoomMode => _settingsController.isRoomMode;
+  bool get isStudioMode => _settingsController.isStudioMode;
+  bool get spatialWorkspaceEnabled =>
+      _settingsController.spatialWorkspaceEnabled;
   SingularityWorkspaceController get singularityWorkspace =>
       _singularityWorkspace;
-  DateTime? get manualUiModeAt => _manualUiModeAt;
-  String? get lastManualUiMode => _lastManualUiMode;
+  DateTime? get manualUiModeAt => _settingsController.manualUiModeAt;
+  String? get lastManualUiMode => _settingsController.lastManualUiMode;
   PdaDiagnosticsLog get diagnosticsLog => _diagnosticsLog;
   PdaAttachmentPicker get attachmentPicker => _attachmentPicker;
   PdaVoiceStore get voiceStore => _voiceStore;
-  PdaVoiceAudioBridge get voiceAudioBridge => _voiceAudioBridge;
-  ValueListenable<int> get voiceCancelEpoch => _voiceCancelEpoch;
+  PdaVoiceAudioBridge get voiceAudioBridge =>
+      _voiceCoordinator.voiceAudioBridge;
+  ValueListenable<int> get voiceCancelEpoch =>
+      _voiceCoordinator.voiceCancelEpoch;
+  bool get hasVoiceSttApiKey => _voiceCoordinator.hasVoiceSttApiKey;
+  String get voiceSttApiKeyMasked => _voiceCoordinator.voiceSttApiKeyMasked;
+  bool get isVoiceLiveSttReady => _voiceCoordinator.isVoiceLiveSttReady;
+  PdaVoicePlaybackState get voicePlaybackState =>
+      _voiceCoordinator.voicePlaybackState;
+  ValueListenable<PdaVoicePlaybackState> get voicePlaybackListenable =>
+      _voiceCoordinator.voicePlaybackListenable;
   PdaKeepAliveCoordinator get keepAlive => _keepAlive;
   PdaMcpServer get mcpServer => _mcpServer;
   MobileKnowledgeService get knowledgeService => _knowledgeService;
-  PdaSleepTier get sleepTier => PdaSleepTier.fromId(_settings.sleepTier);
+  PdaSleepTier get sleepTier => _settingsController.sleepTier;
   bool get initialized => _initialized;
-  bool get isPaired => _settings.isPaired;
+  bool get isPaired => _settingsController.isPaired;
   bool get localOnlyMode => _localOnlyMode;
   bool get pairingInFlight => _pairingInFlight;
   bool get healthCheckInFlight => _healthCheckInFlight;
@@ -594,10 +680,140 @@ final class PdaController extends ChangeNotifier {
 
   /// Unified local node identity covering both the embedded engine ID
   /// (`android-local`) and the paired Relay Hub `deviceId` (when paired).
-  LocalNodeIdentity get localNodeIdentity => LocalNodeIdentity(
-    localEngineNodeId: kLocalPhoneNodeId,
-    pairedDeviceId: _settings.deviceId,
+  LocalNodeIdentity get localNodeIdentity =>
+      _settingsController.localNodeIdentity;
+
+  // --- Settings & Room Pack delegation ---
+
+  Future<void> setSleepTier(PdaSleepTier tier) =>
+      _settingsController.setSleepTier(tier);
+  void setTerminalBusy(bool busy, {String label = 'Linux Terminal running'}) =>
+      _keepAliveTracker.setTerminalBusy(busy, label: label);
+  void _syncKeepAliveWorkload() => _keepAliveTracker.sync();
+  Future<void> setThemeMode(String themeMode) =>
+      _settingsController.setThemeMode(themeMode);
+  Future<void> setAccentId(String accentId) =>
+      _settingsController.setAccentId(accentId);
+  Future<void> setSpatialWorkspaceEnabled(bool enabled) =>
+      _settingsController.setSpatialWorkspaceEnabled(enabled);
+  Future<void> setUiMode(String mode, {bool isManual = true}) =>
+      _settingsController.setUiMode(mode, isManual: isManual);
+  Future<void> toggleUiMode({bool isManual = true}) =>
+      _settingsController.toggleUiMode(isManual: isManual);
+  Future<Map<String, Object?>> setUiModeFromMcp({
+    required String mode,
+    bool force = false,
+  }) => _settingsController.setUiModeFromMcp(mode: mode, force: force);
+  Future<bool> refreshRoomPack() => _settingsController.refreshRoomPack();
+  Future<bool> reloadRoomPack() => _settingsController.refreshRoomPack();
+  Future<void> setPhoneUseEnabled(bool enabled) =>
+      _settingsController.setPhoneUseEnabled(enabled);
+  Future<void> setModelCompactionPolicy({
+    required String agentId,
+    required String modelId,
+    required ModelCompactionPolicy policy,
+  }) => _settingsController.setModelCompactionPolicy(
+    agentId: agentId,
+    modelId: modelId,
+    policy: policy,
   );
+  Future<void> removeModelCompactionPolicy(String key) =>
+      _settingsController.removeModelCompactionPolicy(key);
+  List<LocalCompactionModelOption> discoverLocalCompactionModels() =>
+      _settingsController.discoverLocalCompactionModels();
+  Future<void> setShareAsRelayNode(bool enabled) =>
+      _settingsController.setShareAsRelayNode(enabled);
+  String? preferredAgentForNode(String nodeId) =>
+      _settingsController.preferredAgentForNode(nodeId);
+  Future<void> setPreferredAgentForNode(String nodeId, String? agentId) =>
+      _settingsController.setPreferredAgentForNode(nodeId, agentId);
+
+  // --- Voice delegation ---
+
+  Future<void> setVoiceLiveTranscriptEnabled(bool enabled) =>
+      _voiceCoordinator.setVoiceLiveTranscriptEnabled(enabled);
+  Future<void> setVoiceDirectAudioOnly(bool enabled) =>
+      _voiceCoordinator.setVoiceDirectAudioOnly(enabled);
+  Future<void> setVoiceSttProvider(String providerId) =>
+      _voiceCoordinator.setVoiceSttProvider(providerId);
+  Future<void> setVoiceSttModel(String model) =>
+      _voiceCoordinator.setVoiceSttModel(model);
+  Future<void> setVoiceSttCustomEndpoint(String rawUrl) =>
+      _voiceCoordinator.setVoiceSttCustomEndpoint(rawUrl);
+  Future<void> setVoiceCacheMaxMb(int maxMb) =>
+      _voiceCoordinator.setVoiceCacheMaxMb(maxMb);
+  Future<void> saveVoiceSttApiKey(String rawKey) =>
+      _voiceCoordinator.saveVoiceSttApiKey(rawKey);
+  Future<void> clearVoiceSttApiKey() => _voiceCoordinator.clearVoiceSttApiKey();
+  PdaVoiceSttSession? createVoiceSttSessionFor(
+    String nodeId,
+    String sessionId,
+  ) => _voiceCoordinator.createVoiceSttSessionFor(nodeId, sessionId);
+  Future<void> toggleVoicePlayback({
+    required String voiceId,
+    required String localPath,
+  }) => _voiceCoordinator.toggleVoicePlayback(
+    voiceId: voiceId,
+    localPath: localPath,
+  );
+  Future<void> seekVoicePlayback(String voiceId, int positionMs) =>
+      _voiceCoordinator.seekVoicePlayback(voiceId, positionMs);
+  Future<void> stopVoicePlayback() => _voiceCoordinator.stopVoicePlayback();
+  Future<void> toggleVoicePin(String voiceId) =>
+      _voiceCoordinator.toggleVoicePin(voiceId);
+  Future<PdaVoiceRecord> sendVoiceMessage({
+    required String nodeId,
+    required String sessionId,
+    required VoiceRecordingArtifact artifact,
+    required String transcript,
+    required VoiceTranscriptSource transcriptSource,
+    List<Map<String, Object?>> extraAttachments =
+        const <Map<String, Object?>>[],
+    String companionText = '',
+    String dispatchMode = 'normal',
+    bool deleteArtifactOnFailure = true,
+  }) => _voiceCoordinator.sendVoiceMessage(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    artifact: artifact,
+    transcript: transcript,
+    transcriptSource: transcriptSource,
+    extraAttachments: extraAttachments,
+    companionText: companionText,
+    dispatchMode: dispatchMode,
+    deleteArtifactOnFailure: deleteArtifactOnFailure,
+  );
+
+  // --- Workspace catalog & config overlay delegation ---
+
+  List<HubRemoteCommandSummary> availableCommandsFor(
+    String nodeId,
+    String sessionId,
+  ) => _workspaceCatalog.availableCommandsFor(nodeId, sessionId);
+  List<HubRemoteSkillSummary> availableSkillsFor(
+    String nodeId,
+    String sessionId,
+  ) => _workspaceCatalog.availableSkillsFor(nodeId, sessionId);
+  Future<void> ensureSkillsAndCommandsLoaded(
+    String nodeId,
+    String sessionId,
+  ) => _workspaceCatalog.ensureSkillsAndCommandsLoaded(nodeId, sessionId);
+  Future<List<String>> listWorkspaceFilesFor(
+    String nodeId,
+    String sessionId, {
+    int maxFiles = 300,
+  }) => _workspaceCatalog.listWorkspaceFilesFor(
+    nodeId,
+    sessionId,
+    maxFiles: maxFiles,
+  );
+  List<({HubRemoteSession session, String nodeName, bool isLocal})>
+  mentionableSessionsFor(String currentNodeId, String currentSessionId) =>
+      _workspaceCatalog.mentionableSessionsFor(currentNodeId, currentSessionId);
+  List<HubRemoteConfigOption> sessionConfigOptionsFor(
+    String nodeId,
+    String sessionId,
+  ) => _configOverlay.sessionConfigOptionsFor(nodeId, sessionId);
 
   /// Returns true when [nodeId] explicitly refers to this local device (either
   /// `android-local` or its paired Relay Hub `deviceId`).
@@ -1130,9 +1346,7 @@ final class PdaController extends ChangeNotifier {
       timer.cancel();
     }
     _cancelWatchdogs.clear();
-    unawaited(_voicePlaybackSub?.cancel());
-    _voicePlaybackNotifier.dispose();
-    _voiceCancelEpoch.dispose();
+    _voiceCoordinator.dispose();
     _voiceStore.removeListener(_notifySettingsChanged);
     if (_ownsVoiceStore) _voiceStore.dispose();
     _localRuntimeInstaller.removeListener(_notifyRuntimeAndSettingsChanged);

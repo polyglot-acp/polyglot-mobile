@@ -2,7 +2,7 @@ import 'dart:io';
 
 import 'package:polyglot_core/polyglot_core.dart';
 
-import '../state/pda_mcp_server.dart';
+import '../state/pda_mcp_tool_result.dart';
 import 'mobile_knowledge_service.dart';
 import 'pda_mcp_kb_tool_definitions.dart';
 

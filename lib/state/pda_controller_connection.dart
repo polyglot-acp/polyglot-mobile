@@ -40,21 +40,14 @@ extension PdaControllerConnection on PdaController {
     void Function(String line)? onLog,
   }) async {
     final local = _requireLocalAcpd();
-    _containerInstallCount++;
-    _syncKeepAliveWorkload();
-    try {
-      return await local.installLinuxContainer(
+    return _keepAliveTracker.trackContainerInstall(
+      () => local.installLinuxContainer(
         url: url,
         expectedSha256: expectedSha256,
         onProgress: onProgress,
         onLog: onLog,
-      );
-    } finally {
-      _containerInstallCount = _containerInstallCount > 0
-          ? _containerInstallCount - 1
-          : 0;
-      _syncKeepAliveWorkload();
-    }
+      ),
+    );
   }
 
   Future<ProcessResult> selfTestLocalLinuxContainer() =>
@@ -117,23 +110,15 @@ extension PdaControllerConnection on PdaController {
     bool logoutFirst = false,
   }) async {
     final local = _requireLocalAcpd();
-    _providerAuthCount++;
-    _providerAuthLabel = 'Signing in to $providerId in browser';
-    _syncKeepAliveWorkload();
-    try {
-      return await local.authenticateProvider(
+    return _keepAliveTracker.trackProviderAuth(
+      providerId,
+      () => local.authenticateProvider(
         providerId: providerId,
         methodId: methodId,
         meta: meta,
         logoutFirst: logoutFirst,
-      );
-    } finally {
-      _providerAuthCount = _providerAuthCount > 0 ? _providerAuthCount - 1 : 0;
-      if (_providerAuthCount == 0) {
-        _providerAuthLabel = '';
-      }
-      _syncKeepAliveWorkload();
-    }
+      ),
+    );
   }
 
   Future<void> cancelLocalProviderAuth(String providerId) =>
@@ -197,7 +182,7 @@ extension PdaControllerConnection on PdaController {
   /// already paired.
   Future<void> init({bool autoConnect = true}) async {
     if (_initialized) return;
-    _settings = await _settingsStore.load();
+    await _settingsController.loadInitialSettings();
     _keepAlive.setTier(sleepTier);
     _phoneUse.setEnabled(_settings.phoneUseEnabled);
     _localAcpd?.setCompactionPolicyResolver(
@@ -207,7 +192,7 @@ extension PdaControllerConnection on PdaController {
     );
     final tenantReady = _configureKnowledgeTenant();
     unawaited(tenantReady);
-    unawaited(_initVoiceState());
+    unawaited(_voiceCoordinator.initVoiceState());
     unawaited(_keepAlive.refreshPlatformStatus());
     unawaited(_phoneUse.refreshStatus());
     unawaited(refreshRoomPack());
@@ -250,24 +235,6 @@ extension PdaControllerConnection on PdaController {
       );
       if (!_disposed && _transport.isConnected) {
         _knowledgeService.handleHubConnected();
-      }
-    } catch (_) {
-      // Best-effort startup load; safe when path_provider is absent in tests.
-    }
-  }
-
-  Future<void> _initVoiceState() async {
-    try {
-      final loadedKey = await _voiceSecretStore.loadApiKey();
-      if (_disposed) return;
-      _voiceSttApiKey = loadedKey;
-      await _voiceStore.load();
-      if (_disposed) return;
-      await _voiceStore.setMaxBudgetBytes(
-        _settings.voiceCacheMaxMb * 1024 * 1024,
-      );
-      if (!_disposed) {
-        _notifySettingsChanged();
       }
     } catch (_) {
       // Best-effort startup load; safe when path_provider is absent in tests.
@@ -326,7 +293,7 @@ extension PdaControllerConnection on PdaController {
       );
       _relayHostBridge.resetConnectionState(clearRoleError: true);
       _localOnlyMode = false;
-      await _settingsStore.save(_settings);
+      await _settingsController.saveSettings();
       await _configureKnowledgeTenant();
       _diagnosticsLog.info(
         'sync',
@@ -373,7 +340,7 @@ extension PdaControllerConnection on PdaController {
     _settings = _settings.clearPairing();
     _localOnlyMode = false;
     _actionError = null;
-    await _settingsStore.save(_settings);
+    await _settingsController.saveSettings();
     await _configureKnowledgeTenant();
     _notifyNodesChanged(includeSettings: true);
   }
@@ -392,9 +359,7 @@ extension PdaControllerConnection on PdaController {
   void handleAppBackgrounded() {
     if (_disposed) return;
     _diagnosticsLog.debug('app', 'App backgrounded; flushing local sessions');
-    _voiceCancelEpoch.value++;
-    unawaited(stopVoicePlayback());
-    unawaited(_voiceAudioBridge.cancelRecording());
+    _voiceCoordinator.handleAppBackgrounded();
     unawaited(_localAcpd?.flushPersistedSessions());
     unawaited(_knowledgeService.flush());
   }

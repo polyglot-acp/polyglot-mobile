@@ -8,27 +8,14 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import 'pda_app_version_info.dart';
 import 'pda_diagnostics_log.dart';
+
+export 'pda_app_version_info.dart' show PdaAppVersionInfo;
 
 /// Default GitHub Releases CDN manifest URL published by `.github/workflows/build-apk.yml`.
 const String kDefaultSelfUpdateManifestUrl =
     'https://github.com/polyglot-acp/polyglot-mobile/releases/download/pda-nightly/version.json';
-
-/// Installed Android application version metadata retrieved from `PackageManager`.
-@immutable
-final class PdaAppVersionInfo {
-  const PdaAppVersionInfo({
-    this.versionName = '0.1.0',
-    this.versionCode = 1,
-    this.packageName = 'dev.polyglot.polyglot_mobile',
-    this.canRequestPackageInstalls = false,
-  });
-
-  final String versionName;
-  final int versionCode;
-  final String packageName;
-  final bool canRequestPackageInstalls;
-}
 
 /// Remote release manifest emitted by CI alongside `polyglot-pda-arm64.apk`.
 ///

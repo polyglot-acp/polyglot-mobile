@@ -3,7 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
-import 'pda_self_updater.dart';
+import 'pda_app_version_info.dart';
 
 /// Maximum number of in-memory diagnostic entries retained in the ring buffer.
 const int kDefaultMaxDiagnosticLogEntries = 1500;
