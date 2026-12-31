@@ -4,7 +4,7 @@ Top-level Flutter application shell (`PdaApp`), primary mobile screens, timeline
 
 ## Boundaries (Must NOT Enter)
 - **Presentation layer only:** All Flutter widgets belong under `lib/ui/` (never in `lib/state/`), while durable state, Relay transport, local FFI, and disk persistence belong in `lib/state/` or `lib/knowledge/`.
-- **Mobile-only & file-size ratchet:** Never introduce desktop-only plugins (`AGENTS.md`), and keep every Dart file at or below `1,000` LOC (`test/architecture_boundary_test.dart`).
+- **Mobile-only & structural decomposition:** Never introduce desktop-only plugins (`AGENTS.md`). Split files by cohesive responsibilities and dependency direction rather than mechanical line count; org-wide `polyglot_guard` blocks new cross-file import cycles and new handwritten Dart `part`/`part of` directives (fan-out, mutable fields, and complexity are non-blocking PR advisories).
 
 ## File & Subdirectory Index
 - `pda_app.dart` — Root `MaterialApp` wiring cached Aerospace Light/Dark themes, app lifecycle callbacks, and pairing vs. home routing.

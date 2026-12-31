@@ -4,7 +4,7 @@ Reusable Aerospace and Archipelago UI components for transcript cards, rich Mark
 
 ## Boundaries (Must NOT Enter)
 - **Presentation and interaction only:** Session state, Relay transport, local FFI orchestration, and persistence belong in `lib/state/` or `lib/knowledge/`; closed ADR 0014 spatial base primitives belong in `lib/ui/sky_islands/`.
-- **File-size ratchet:** Keep every Dart file at or below `1,000` LOC (`test/architecture_boundary_test.dart`).
+- **Structural decomposition:** Split by cohesive responsibilities and dependency direction rather than mechanical line count; org-wide `polyglot_guard` blocks new cross-file import cycles and new handwritten Dart `part`/`part of` directives (fan-out, mutable fields, and complexity are non-blocking PR advisories).
 
 ## File Responsibility Index
 - **Transcript & portals:** `transcript_entry_card.dart` (+ parts `activity_step_group_card.dart`, `transcript_entry_card_blocks.dart`) — Entry card renderer, collapsible thought/tool group bar, and shell/system blocks; `inline_anchor_branch_strip.dart`, `branch_tail_preview_body.dart` — Inline ADR 0007 side-branch strip and bounded tail preview; `child_completion_portal_chip.dart`, `polyglot_session_portal.dart` — Child-completion chip and cross-session portal target resolver; `voice_message_bubble.dart` — Compact waveform voice-note bubble.

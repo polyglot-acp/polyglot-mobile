@@ -4,7 +4,7 @@ Closed visual/motion token system and reusable gesture-driven spatial controls (
 
 ## Boundaries (Must NOT Enter)
 - **No app-controller or transport coupling:** Keep primitives decoupled from `PdaController`, Relay Hub transport, and session persistence (only pure voice data models from `lib/state/pda_voice_models.dart` are imported by composer voice chrome).
-- **Tear-off safety & file-size ratchet:** `SkyIslandTearOffAction` is restricted to compact destructive controls (`height <= SkyIslandTokens.tearOffMaxControlHeight`), and every Dart file stays at or below `1,000` LOC (`test/architecture_boundary_test.dart`).
+- **Tear-off safety & structural decomposition:** `SkyIslandTearOffAction` is restricted to compact destructive controls (`height <= SkyIslandTokens.tearOffMaxControlHeight`). Split files by cohesive responsibilities and dependency direction rather than mechanical line count; org-wide `polyglot_guard` blocks new cross-file import cycles and new handwritten Dart `part`/`part of` directives (fan-out, mutable fields, and complexity are non-blocking PR advisories).
 
 ## File Responsibility Index
 - `sky_islands.dart` — Library barrel exporting Sky Islands tokens and spatial primitives.
