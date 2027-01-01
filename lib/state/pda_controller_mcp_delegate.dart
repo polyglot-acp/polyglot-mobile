@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:acp/models.dart';
@@ -12,6 +11,7 @@ import 'local_session_record.dart';
 import 'pda_branches.dart';
 import 'pda_direct_transport_router.dart';
 import 'pda_session_mirror.dart';
+import 'tool_call_normalizer.dart';
 
 /// Host extension mounting Mobile's `polyglot_set_ui_mode` tool onto
 /// [PolyglotMcpRouter] (`PLG-74`).
@@ -88,14 +88,8 @@ final class PdaUiModeMcpExtension implements McpHostExtension {
   }) async {
     if (toolName != PdaUiModeMcpExtension.toolName) return null;
     final rawMode = args['mode'];
-    if (rawMode is! String || rawMode.trim().isEmpty) {
-      return McpToolResult.error(
-        HttpStatus.badRequest,
-        'Argument "mode" is required and must be "room" or "studio".',
-      );
-    }
-    final normalizedMode = rawMode.trim().toLowerCase();
-    if (normalizedMode != 'room' && normalizedMode != 'studio') {
+    final mode = rawMode is String ? rawMode.trim().toLowerCase() : '';
+    if (mode != 'room' && mode != 'studio') {
       return McpToolResult.error(
         HttpStatus.badRequest,
         'Argument "mode" must be "room" or "studio".',
@@ -108,17 +102,14 @@ final class PdaUiModeMcpExtension implements McpHostExtension {
         'Argument "force" must be a boolean when provided.',
       );
     }
-    final payload = await setUiModeFromMcp(
-      mode: normalizedMode,
-      force: (rawForce as bool?) ?? false,
+    return McpToolResult.ok(
+      await setUiModeFromMcp(mode: mode, force: (rawForce as bool?) ?? false),
     );
-    return McpToolResult.ok(payload);
   }
 }
 
 /// Thin Mobile [McpHostDelegate] bridging `polyglot_core`'s [PolyglotMcpRouter]
-/// to narrow callbacks owned by `PdaController` without importing
-/// `pda_controller.dart` (`PLG-74`).
+/// to narrow callbacks owned by `PdaController` (`PLG-74`).
 final class PdaControllerMcpDelegate extends McpHostDelegate {
   PdaControllerMcpDelegate({
     required this._localAcpd,
@@ -222,58 +213,30 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
   @override
   Map<String, Object?> describeNodes() {
     final identity = localNodeIdentity;
-    final nodesList = <Map<String, Object?>>[];
-    for (final node in _getAllNodes()) {
-      final isLocal = identity.matchesExplicit(node.nodeId);
-      nodesList.add(<String, Object?>{
-        'nodeId': node.nodeId,
-        'name': node.name,
-        'platform': node.platform,
-        'isLocal': isLocal,
-        'online': node.online,
-        'activeSessionCount': node.activeSessionCount,
-        'runningSessionCount': node.runningSessionCount,
-        'pendingApprovalCount': node.pendingApprovalCount,
-        'projects': <Map<String, Object?>>[
-          for (final proj in node.projects)
-            <String, Object?>{
-              'id': proj.id,
-              'name': proj.displayName,
-              'rootPath': proj.rootPath,
-              'isGitRepo': proj.isGitRepo,
-              'workspaces': <Map<String, Object?>>[
-                for (final ws in proj.workspaces)
-                  <String, Object?>{
-                    'path': ws.path,
-                    'kind': ws.kind,
-                    'displayLabel': ws.displayLabel,
-                    if (ws.branch != null) 'branch': ws.branch,
-                  },
-              ],
-            },
-        ],
-        'sessions': <Map<String, Object?>>[
-          for (final s in node.sessions)
-            <String, Object?>{
-              'id': s.id,
-              'title': s.title,
-              'status': s.status,
-              'agentId': s.agentId,
-              if (s.projectId != null) 'projectId': s.projectId,
-              if (s.workspacePath.isNotEmpty) 'workspacePath': s.workspacePath,
-              'entryCount': s.entryCount,
-              if (s.updatedAt != null)
-                'updatedAt': s.updatedAt!.toUtc().toIso8601String(),
-            },
-        ],
-      });
-    }
     return <String, Object?>{
       'ok': true,
       'connected': _isHubConnected,
       'localNodeId': kLocalPhoneNodeId,
       'localDeviceName': _getLocalDeviceName(),
-      'nodes': nodesList,
+      'nodes': <Map<String, Object?>>[
+        for (final node in _getAllNodes())
+          <String, Object?>{
+            'nodeId': node.nodeId,
+            'name': node.name,
+            'platform': node.platform,
+            'isLocal': identity.matchesExplicit(node.nodeId),
+            'online': node.online,
+            'activeSessionCount': node.activeSessionCount,
+            'runningSessionCount': node.runningSessionCount,
+            'pendingApprovalCount': node.pendingApprovalCount,
+            'projects': <Map<String, Object?>>[
+              for (final proj in node.projects) _serializeProject(proj),
+            ],
+            'sessions': <Map<String, Object?>>[
+              for (final s in node.sessions) _serializeHubSession(s),
+            ],
+          },
+      ],
     };
   }
 
@@ -282,30 +245,30 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
     required String sessionId,
     String? branchId,
   }) {
-    final trimmed = sessionId.trim();
-    if (trimmed.isEmpty) return null;
+    final sid = sessionId.trim();
+    if (sid.isEmpty) return null;
     final isSideBranch = branchId != null && branchId.trim().isNotEmpty;
+    final store = _localAcpd?.sessionStore;
     final rec =
-        _localAcpd?.sessionStore.records[trimmed] ??
-        (_localAcpd?.sessionStore.indexEntries.containsKey(trimmed) == true
-            ? _localAcpd?.sessionStore.loadRecord(trimmed)
+        store?.records[sid] ??
+        (store?.indexEntries.containsKey(sid) == true
+            ? store?.loadRecord(sid)
             : null);
     if (rec != null) {
       final agent = rec.agentId.trim();
-      // Fail closed: side branches never inherit bypassPermissions and default
-      // to read-only enforcement (with `polyglot_branch_return` permitted).
       return McpCallerSessionState(
         providerId: agent.isNotEmpty ? agent : null,
         bypassPermissions: isSideBranch ? false : rec.bypassPermissions,
         readOnly: isSideBranch,
       );
     }
-    final mirror = _getMirrors().mirrorFor(kLocalPhoneNodeId, trimmed);
-    final headerAgent = mirror?.header?.agentId.trim();
+    final agent = _getMirrors()
+        .mirrorFor(kLocalPhoneNodeId, sid)
+        ?.header
+        ?.agentId
+        .trim();
     return McpCallerSessionState(
-      providerId: (headerAgent != null && headerAgent.isNotEmpty)
-          ? headerAgent
-          : null,
+      providerId: (agent != null && agent.isNotEmpty) ? agent : null,
       bypassPermissions: false,
       readOnly: isSideBranch,
     );
@@ -313,21 +276,17 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
 
   @override
   bool hasLocalSession(String sessionId) {
-    final clean = sessionId.trim();
-    if (clean.isEmpty) return false;
+    final sid = sessionId.trim();
+    if (sid.isEmpty) return false;
     final store = _localAcpd?.sessionStore;
     if (store != null &&
-        (store.indexEntries.containsKey(clean) ||
-            store.records.containsKey(clean))) {
+        (store.indexEntries.containsKey(sid) ||
+            store.records.containsKey(sid))) {
       return true;
     }
     final local = _localAcpd?.localNode;
-    if (local != null) {
-      for (final s in local.sessions) {
-        if (s.id == clean) return true;
-      }
-    }
-    return _getMirrors().mirrorFor(kLocalPhoneNodeId, clean) != null;
+    if (local != null && local.sessions.any((s) => s.id == sid)) return true;
+    return _getMirrors().mirrorFor(kLocalPhoneNodeId, sid) != null;
   }
 
   @override
@@ -337,32 +296,21 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
   }) {
     final isLocalTaxonomyFile = toolName == 'polyglot_taxonomy_file_session';
     if (isLocalTaxonomyFile && !_isHubConnected) return null;
-
     final identity = localNodeIdentity;
-    final onlineRemoteNodes = <HubNodeInfo>[];
+    final onlineRemotes = <HubNodeInfo>[];
     for (final node in _getAllNodes()) {
       if (identity.matchesExplicit(node.nodeId)) continue;
-      if (node.online) onlineRemoteNodes.add(node);
+      if (node.online) onlineRemotes.add(node);
       if (isLocalTaxonomyFile && !node.online) continue;
-      for (final s in node.sessions) {
-        if (s.id == sessionId) return node.nodeId;
-      }
+      if (node.sessions.any((s) => s.id == sessionId)) return node.nodeId;
     }
-    if (!isLocalTaxonomyFile &&
-        onlineRemoteNodes.length == 1 &&
-        _isHubConnected) {
-      return onlineRemoteNodes.first.nodeId;
+    if (!isLocalTaxonomyFile && onlineRemotes.length == 1 && _isHubConnected) {
+      return onlineRemotes.first.nodeId;
     }
     return null;
   }
 
-  // ---------------------------------------------------------------------------
-  // Remote Relay Hub Forwarding (`node.mcp.call`) + Headless Fallbacks
-  // ---------------------------------------------------------------------------
-
-  /// Sends a `node.mcp.call` envelope to [nodeId] without running router-level
-  /// enrichment (used both by [forwardRemoteTool] and by UI services such as
-  /// `PdaProjectService` / `PdaSessionLifecycleService`).
+  /// Sends a `node.mcp.call` envelope to [nodeId] over direct route or Relay.
   Future<McpToolResult> callRemoteMcpTool({
     required String nodeId,
     required String toolName,
@@ -380,36 +328,32 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
         'Not connected to Relay Hub.',
       );
     }
-    final effectiveCallerNodeId = localNodeIdentity.effectiveNodeId;
+    final callerNodeId = localNodeIdentity.effectiveNodeId;
     final nextChain = <String>[
       ...delegationChain,
-      if (!delegationChain.contains(effectiveCallerNodeId))
-        effectiveCallerNodeId,
+      if (!delegationChain.contains(callerNodeId)) callerNodeId,
     ];
-    final cleanCallerSessionId = callerSessionId?.trim();
-    final hasCallerSession =
-        cleanCallerSessionId != null && cleanCallerSessionId.isNotEmpty;
+    final cleanCallerSid = _nonEmpty(callerSessionId);
     final waitForTurn =
         toolName == 'polyglot_send_to_session' && args['waitForTurn'] == true;
     final effectiveArgs = Map<String, Object?>.of(args);
     String? dispatchId;
-    if (toolName == 'polyglot_send_to_session' && hasCallerSession) {
-      final rawDid = _nonEmptyString(effectiveArgs['dispatchId']);
-      dispatchId = rawDid ?? CrossSessionWakeupGate.generateDispatchId();
+    if (toolName == 'polyglot_send_to_session' && cleanCallerSid != null) {
+      dispatchId =
+          _nonEmpty(effectiveArgs['dispatchId']) ??
+          CrossSessionWakeupGate.generateDispatchId();
       effectiveArgs['dispatchId'] = dispatchId;
-      final targetSid =
-          _nonEmptyString(effectiveArgs['sessionId']) ??
-          _nonEmptyString(effectiveArgs['id']);
+      final targetSid = _nonEmpty(effectiveArgs['sessionId']);
       wakeupGate.registerDispatch(
         dispatchId: dispatchId,
-        parentSessionId: cleanCallerSessionId,
+        parentSessionId: cleanCallerSid,
         childNodeId: nodeId,
         childSessionId: targetSid,
         waitForTurn: waitForTurn,
       );
       await _sendLocalWakeupControl(
         action: 'register',
-        parentSessionId: cleanCallerSessionId,
+        parentSessionId: cleanCallerSid,
         dispatchId: dispatchId,
         waitForTurn: waitForTurn,
         childNodeId: nodeId,
@@ -417,13 +361,12 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
       );
     }
 
-    final requestedTimeoutSec = effectiveArgs['timeoutSec'] is num
+    final timeoutSec = effectiveArgs['timeoutSec'] is num
         ? (effectiveArgs['timeoutSec']! as num).toInt()
         : 120;
     final timeout = waitForTurn
-        ? Duration(seconds: (requestedTimeoutSec + 15).clamp(20, 620))
+        ? Duration(seconds: (timeoutSec + 15).clamp(20, 620))
         : const Duration(seconds: 30);
-
     final env = HubEnvelope(
       type: HubMessageType.nodeMcpCall,
       nodeId: nodeId,
@@ -431,12 +374,12 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
         'nodeId': nodeId,
         'toolName': toolName,
         'args': effectiveArgs,
-        'callerNodeId': effectiveCallerNodeId,
-        if (hasCallerSession) 'callerSessionId': cleanCallerSessionId,
+        'callerNodeId': callerNodeId,
+        'callerSessionId': ?cleanCallerSid,
         if (nextChain.isNotEmpty) 'delegationChain': nextChain,
       },
     );
-    var settledRemoteDispatch = false;
+    var settled = false;
     try {
       final ack = router != null
           ? await router.sendCorrelatedRpc(
@@ -460,48 +403,44 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
       final body = rawBody is Map
           ? rawBody.map((k, v) => MapEntry(k.toString(), v))
           : Map<String, Object?>.of(ack);
-      if (hasCallerSession) {
-        await _recordRemoteMcpWakeupOutcome(
+      if (cleanCallerSid != null) {
+        await _recordRemoteWakeupOutcome(
           toolName: toolName,
           nodeId: nodeId,
-          callerSessionId: cleanCallerSessionId,
+          callerSessionId: cleanCallerSid,
           args: effectiveArgs,
           dispatchId: dispatchId,
           waitForTurn: waitForTurn,
           statusCode: statusCode,
           body: body,
         );
-        settledRemoteDispatch = true;
+        settled = true;
       }
       return McpToolResult(statusCode: statusCode, body: body);
     } on HubRelayException catch (err) {
-      if (waitForTurn && dispatchId != null && hasCallerSession) {
+      if (waitForTurn && dispatchId != null && cleanCallerSid != null) {
         await _completeRemoteSyncDispatch(
-          callerSessionId: cleanCallerSessionId,
+          callerSessionId: cleanCallerSid,
           dispatchId: dispatchId,
           nodeId: nodeId,
           completed: false,
         );
-        settledRemoteDispatch = true;
+        settled = true;
       }
-      final status = err.code == 'node_offline'
-          ? HttpStatus.serviceUnavailable
-          : HttpStatus.badGateway;
-      return McpToolResult(
-        statusCode: status,
-        body: <String, Object?>{
-          'ok': false,
-          'error': err.message,
-          if (err.code != null && err.code!.isNotEmpty) 'code': err.code,
-        },
+      return McpToolResult.error(
+        err.code == 'node_offline'
+            ? HttpStatus.serviceUnavailable
+            : HttpStatus.badGateway,
+        err.message,
+        code: err.code,
       );
     } finally {
-      if (!settledRemoteDispatch &&
+      if (!settled &&
           waitForTurn &&
           dispatchId != null &&
-          hasCallerSession) {
+          cleanCallerSid != null) {
         await _completeRemoteSyncDispatch(
-          callerSessionId: cleanCallerSessionId,
+          callerSessionId: cleanCallerSid,
           dispatchId: dispatchId,
           nodeId: nodeId,
           completed: false,
@@ -516,139 +455,13 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
     required String toolName,
     required Map<String, Object?> args,
     required McpCallContext context,
-  }) async {
-    final parsedCreate = toolName == 'polyglot_create_session'
-        ? _parseCreateSessionOptionalArgs(args)
-        : null;
-    if (parsedCreate?.error != null) return parsedCreate!.error!;
-
-    final result = await callRemoteMcpTool(
-      nodeId: nodeId,
-      toolName: toolName,
-      args: args,
-      callerSessionId: context.callerSessionId,
-      delegationChain: context.delegationChain,
-    );
-
-    if (result.isSuccess) {
-      if (toolName == 'polyglot_create_session') {
-        final body = Map<String, Object?>.of(result.body);
-        final rawSession = body['session'];
-        final sessionIdFromSession = rawSession is Map<Object?, Object?>
-            ? _nonEmptyString(rawSession['id'])
-            : null;
-        final createdId =
-            _nonEmptyString(body['sessionId']) ?? sessionIdFromSession;
-        if (createdId != null) {
-          body['sessionId'] = createdId;
-        }
-        final initialPrompt = parsedCreate?.initialPrompt;
-        if (initialPrompt != null &&
-            body['dispatched'] != true &&
-            createdId != null) {
-          final effort = parsedCreate?.reasoningEffort;
-          if (effort != null) {
-            try {
-              await callRemoteMcpTool(
-                nodeId: nodeId,
-                toolName: 'polyglot_set_reasoning_effort',
-                args: <String, Object?>{
-                  'sessionId': createdId,
-                  'effort': effort,
-                },
-                callerSessionId: context.callerSessionId,
-                delegationChain: context.delegationChain,
-              );
-            } catch (_) {
-              // Older remote node may not expose reasoning effort control.
-            }
-          }
-          try {
-            await _sendMessage(
-              nodeId: nodeId,
-              sessionId: createdId,
-              rawInput: initialPrompt,
-            );
-            body['dispatched'] = true;
-          } catch (err) {
-            return McpToolResult.error(
-              HttpStatus.badGateway,
-              'Created remote session "$createdId" but failed dispatching '
-              'initialPrompt: $err',
-            );
-          }
-        }
-        return McpToolResult(statusCode: result.statusCode, body: body);
-      }
-      return result;
-    }
-
-    // Structured fallback for headless remote `polyglot-acpd` nodes that do
-    // not host Desktop's MCP router.
-    final errorCode = (result.body['code'] as String?)?.trim() ?? '';
-    const headlessFallbackErrorCodes = <String>{
-      'unknown_tool',
-      'local_api_unavailable',
-      'unsupported_in_headless_acpd',
-      'unsupported_type',
-    };
-    if (!headlessFallbackErrorCodes.contains(errorCode)) {
-      return result;
-    }
-
-    if (toolName == 'polyglot_set_reasoning_effort') {
-      final sid =
-          _nonEmptyString(args['sessionId']) ?? _nonEmptyString(args['id']);
-      if (sid != null) {
-        return _executeRemoteReasoningEffortFallback(
-          nodeId: nodeId,
-          sessionId: sid,
-          rawEffort: args['effort'],
-        );
-      }
-    }
-    if (toolName == 'polyglot_read_session') {
-      final sid =
-          _nonEmptyString(args['id']) ?? _nonEmptyString(args['sessionId']);
-      if (sid != null) {
-        return _readRemoteSessionFallback(
-          nodeId: nodeId,
-          sessionId: sid,
-          args: args,
-          callerSessionId: context.callerSessionId,
-        );
-      }
-    }
-    if (toolName == 'polyglot_create_session') {
-      try {
-        final created = await _createRemoteSession(
-          nodeId: nodeId,
-          agentId: args['agentId'] is String ? args['agentId']! as String : null,
-          projectId: args['projectId'] is String
-              ? args['projectId']! as String
-              : null,
-          workspacePath: args['workspacePath'] is String
-              ? args['workspacePath']! as String
-              : null,
-          title: args['title'] is String ? args['title']! as String : null,
-          initialPrompt: parsedCreate?.initialPrompt,
-          reasoningEffort: parsedCreate?.reasoningEffort,
-          bypassPermissions: args['bypassPermissions'] == true,
-        );
-        return McpToolResult.created(<String, Object?>{
-          'ok': true,
-          'sessionId': created.id,
-          'dispatched': parsedCreate?.initialPrompt != null,
-          'nodeId': nodeId,
-          'session': _serializeHubSession(created),
-        });
-      } catch (err) {
-        return McpToolResult.error(HttpStatus.badGateway, err.toString());
-      }
-    }
-
-    return result;
-  }
+  }) => callRemoteMcpTool(
+    nodeId: nodeId,
+    toolName: toolName,
+    args: args,
+    callerSessionId: context.callerSessionId,
+    delegationChain: context.delegationChain,
+  );
 
   // ---------------------------------------------------------------------------
   // Projects
@@ -657,30 +470,12 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
   @override
   Future<McpToolResult> listProjects({bool refreshWorktrees = false}) async {
     final local = _localAcpd?.localNode;
-    final projects = <Map<String, Object?>>[];
-    final seenPaths = <String>{};
-    if (local != null) {
-      for (final proj in local.projects) {
-        seenPaths.add(proj.rootPath);
-        projects.add(<String, Object?>{
-          'id': proj.id,
-          'name': proj.displayName,
-          'rootPath': proj.rootPath,
-          'isGitRepo': proj.isGitRepo,
-          'workspaces': <Map<String, Object?>>[
-            for (final ws in proj.workspaces)
-              <String, Object?>{
-                'path': ws.path,
-                'kind': ws.kind,
-                'displayLabel': ws.displayLabel,
-                if (ws.branch != null) 'branch': ws.branch,
-              },
-          ],
-        });
-      }
-    }
+    final projects = <Map<String, Object?>>[
+      if (local != null)
+        for (final proj in local.projects) _serializeProject(proj),
+    ];
     final wsDir = _localAcpd?.workspacesDir.trim() ?? '';
-    if (wsDir.isNotEmpty && !seenPaths.contains(wsDir)) {
+    if (wsDir.isNotEmpty && !projects.any((p) => p['rootPath'] == wsDir)) {
       projects.add(<String, Object?>{
         'id': 'local-workspace',
         'name': p.basename(wsDir),
@@ -713,23 +508,22 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
     final cleanPath = path.trim();
     final dir = Directory(cleanPath);
     if (!dir.existsSync()) {
-      if (createIfMissing) {
-        try {
-          dir.createSync(recursive: true);
-        } catch (err) {
-          return McpToolResult.error(
-            HttpStatus.internalServerError,
-            'Failed creating directory "$cleanPath": $err',
-          );
-        }
-      } else {
+      if (!createIfMissing) {
         return McpToolResult.error(
           HttpStatus.notFound,
           'Directory does not exist: $cleanPath',
         );
       }
+      try {
+        dir.createSync(recursive: true);
+      } catch (err) {
+        return McpToolResult.error(
+          HttpStatus.internalServerError,
+          'Failed creating directory "$cleanPath": $err',
+        );
+      }
     }
-    final cleanName = _nonEmptyString(name);
+    final cleanName = _nonEmpty(name);
     try {
       await _addLocalProject(rootPath: cleanPath, name: cleanName);
       return McpToolResult.created(<String, Object?>{
@@ -741,10 +535,7 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
         },
       });
     } catch (err) {
-      return McpToolResult.error(
-        HttpStatus.internalServerError,
-        err.toString(),
-      );
+      return McpToolResult.error(HttpStatus.internalServerError, '$err');
     }
   }
 
@@ -760,38 +551,37 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
     int? limit,
     bool allNodes = false,
   }) async {
-    final cleanProject = _nonEmptyString(projectId);
-    final cleanWs = _nonEmptyString(workspacePath);
+    final cleanProject = _nonEmpty(projectId);
+    final cleanWs = _nonEmpty(workspacePath);
     final effectiveLimit = (limit ?? 50).clamp(1, 200);
+    final localSessions = _collectLocalSessionMaps(
+      projectId: cleanProject,
+      workspacePath: cleanWs,
+      pinned: pinned,
+    );
+    final identity = localNodeIdentity;
 
     if (allNodes) {
       final combined = <Map<String, Object?>>[
-        for (final s in _collectLocalSessionMaps(
-          projectId: cleanProject,
-          workspacePath: cleanWs,
-          pinned: pinned,
-        ))
+        for (final s in localSessions)
           <String, Object?>{
             ...s,
             'nodeName': kLocalPhoneNodeName,
             'isLocal': true,
           },
+        for (final node in _getAllNodes())
+          if (!identity.matchesExplicit(node.nodeId))
+            for (final s in node.sessions)
+              if ((cleanProject == null || s.projectId == cleanProject) &&
+                  (cleanWs == null || s.workspacePath == cleanWs) &&
+                  (pinned == null || s.pinned == pinned))
+                <String, Object?>{
+                  ..._serializeHubSession(s),
+                  'nodeId': node.nodeId,
+                  'nodeName': node.name,
+                  'isLocal': false,
+                },
       ];
-      final identity = localNodeIdentity;
-      for (final node in _getAllNodes()) {
-        if (identity.matchesExplicit(node.nodeId)) continue;
-        for (final s in node.sessions) {
-          if (cleanProject != null && s.projectId != cleanProject) continue;
-          if (cleanWs != null && s.workspacePath != cleanWs) continue;
-          if (pinned != null && s.pinned != pinned) continue;
-          combined.add(<String, Object?>{
-            ..._serializeHubSession(s),
-            'nodeId': node.nodeId,
-            'nodeName': node.name,
-            'isLocal': false,
-          });
-        }
-      }
       _sortByUpdatedAtDesc(combined);
       return McpToolResult.ok(<String, Object?>{
         'ok': true,
@@ -801,32 +591,25 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
       });
     }
 
-    final all = _collectLocalSessionMaps(
-      projectId: cleanProject,
-      workspacePath: cleanWs,
-      pinned: pinned,
-    );
-    final identity = localNodeIdentity;
-    final remoteNodesSummary = <Map<String, Object?>>[];
-    for (final node in _getAllNodes()) {
-      if (identity.matchesExplicit(node.nodeId) || !node.online) continue;
-      remoteNodesSummary.add(<String, Object?>{
-        'nodeId': node.nodeId,
-        'name': node.name,
-        'platform': node.platform,
-        'sessionCount': node.sessions.length,
-        'recentSessions': node.sessions
-            .take(5)
-            .map(_serializeHubSession)
-            .toList(growable: false),
-      });
-    }
-
+    final remoteNodesSummary = <Map<String, Object?>>[
+      for (final node in _getAllNodes())
+        if (!identity.matchesExplicit(node.nodeId) && node.online)
+          <String, Object?>{
+            'nodeId': node.nodeId,
+            'name': node.name,
+            'platform': node.platform,
+            'sessionCount': node.sessions.length,
+            'recentSessions': node.sessions
+                .take(5)
+                .map(_serializeHubSession)
+                .toList(growable: false),
+          },
+    ];
     return McpToolResult.ok(<String, Object?>{
       'ok': true,
       'nodeId': kLocalPhoneNodeId,
-      'total': all.length,
-      'sessions': all.take(effectiveLimit).toList(growable: false),
+      'total': localSessions.length,
+      'sessions': localSessions.take(effectiveLimit).toList(growable: false),
       if (remoteNodesSummary.isNotEmpty)
         'remoteNodesSummary': remoteNodesSummary,
     });
@@ -850,9 +633,8 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
     bool select = true,
     bool createFolderIfMissing = false,
   }) async {
-    final cleanPrompt = _nonEmptyString(initialPrompt);
-    final cleanEffort =
-        _nonEmptyString(reasoningEffort) ?? _nonEmptyString(thoughtLevel);
+    final cleanPrompt = _nonEmpty(initialPrompt);
+    final cleanEffort = _nonEmpty(reasoningEffort) ?? _nonEmpty(thoughtLevel);
     if (cleanEffort != null &&
         McpReasoningEffortResolver.isDisablingReasoningEffort(cleanEffort)) {
       return McpToolResult.error(
@@ -861,8 +643,7 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
         'Choose "low" or above.',
       );
     }
-
-    final wsPath = _nonEmptyString(workspacePath);
+    final wsPath = _nonEmpty(workspacePath);
     if (wsPath != null && createFolderIfMissing) {
       final dir = Directory(wsPath);
       if (!dir.existsSync()) {
@@ -876,7 +657,6 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
         }
       }
     }
-
     final effectiveCallerNode =
         (callerNodeId != null && localNodeIdentity.isRemote(callerNodeId))
         ? callerNodeId.trim()
@@ -890,26 +670,16 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
     try {
       final created = await _createRemoteSession(
         nodeId: kLocalPhoneNodeId,
-        agentId: _nonEmptyString(agentId),
-        projectId: _nonEmptyString(projectId),
+        agentId: _nonEmpty(agentId),
+        projectId: _nonEmpty(projectId),
         workspacePath: wsPath,
-        title: _nonEmptyString(title),
+        title: _nonEmpty(title),
         reasoningEffort: cleanEffort,
-        bypassPermissions:
-            bypassPermissions ||
-            modeId == 'bypass-permissions' ||
-            modeId == 'bypassPermissions',
+        bypassPermissions: bypassPermissions,
         parentSessionId: callerSessionId,
         parentNodeId: effectiveCallerNode,
         notifyParentOnComplete: notifyParent,
       );
-      if (cleanEffort != null) {
-        await _applyInitialReasoningEffortBestEffort(
-          sessionId: created.id,
-          reasoningEffort: cleanEffort,
-        );
-      }
-      var dispatched = false;
       if (cleanPrompt != null) {
         await _sendMessage(
           nodeId: kLocalPhoneNodeId,
@@ -919,21 +689,16 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
           sourceSessionId: callerSessionId,
           notifyParentOnComplete: notifyParent,
         );
-        dispatched = true;
       }
       return McpToolResult.created(<String, Object?>{
         'ok': true,
         'sessionId': created.id,
-        'dispatched': dispatched,
+        'dispatched': cleanPrompt != null,
         'nodeId': kLocalPhoneNodeId,
-        'nodeName': _resolveNodeName(kLocalPhoneNodeId),
         'session': _serializeHubSession(created),
       });
     } catch (err) {
-      return McpToolResult.error(
-        HttpStatus.internalServerError,
-        err.toString(),
-      );
+      return McpToolResult.error(HttpStatus.internalServerError, '$err');
     }
   }
 
@@ -963,10 +728,7 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
         'updated': true,
       });
     } catch (err) {
-      return McpToolResult.error(
-        HttpStatus.internalServerError,
-        err.toString(),
-      );
+      return McpToolResult.error(HttpStatus.internalServerError, '$err');
     }
   }
 
@@ -985,10 +747,7 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
         'deleted': true,
       });
     } catch (err) {
-      return McpToolResult.error(
-        HttpStatus.internalServerError,
-        err.toString(),
-      );
+      return McpToolResult.error(HttpStatus.internalServerError, '$err');
     }
   }
 
@@ -1009,80 +768,75 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
     String? callerSessionId,
     bool isRemoteCaller = false,
   }) async {
-    final record =
-        _localAcpd?.sessionStore.loadRecord(sessionId) ??
-        _localAcpd?.sessionStore.records[sessionId];
+    final record = _loadLocalRecord(sessionId);
     final mirror = _getMirrors().mirrorFor(kLocalPhoneNodeId, sessionId);
-    HubRemoteSession? header = mirror?.header;
-    if (header == null && _localAcpd?.localNode != null) {
-      for (final s in _localAcpd!.localNode!.sessions) {
-        if (s.id == sessionId) {
-          header = s;
-          break;
-        }
-      }
-    }
+    final header = _resolveLocalHeader(sessionId, mirror: mirror, record: record);
     if (record == null && mirror == null && header == null) {
       return McpToolResult.error(
         HttpStatus.notFound,
         'Session not found: $sessionId',
       );
     }
-
-    final List<Map<String, Object?>> rawEntries;
-    if (record != null && record.entries.isNotEmpty) {
-      rawEntries = record.entries;
-    } else if (mirror != null && mirror.entries.isNotEmpty) {
-      rawEntries = mirror.entries
-          .map(_mirrorEntryToRawMap)
-          .toList(growable: false);
-    } else {
-      rawEntries = const <Map<String, Object?>>[];
-    }
-
+    final rawEntries = _rawEntriesFor(record: record, mirror: mirror);
     final livePlan = _runtimeStateFor(kLocalPhoneNodeId, sessionId).plan;
     final effectivePlan = livePlan.isNotEmpty
         ? livePlan
         : (record?.plan ?? const <Map<String, Object?>>[]);
-    final effectiveHeader =
-        header ??
-        (record != null
-            ? HubRemoteSession(
-                id: record.sessionId,
-                nodeId: kLocalPhoneNodeId,
-                title: record.effectiveTitle.trim().isNotEmpty
-                    ? record.effectiveTitle.trim()
-                    : 'Local Session',
-                agentId: record.agentId,
-                status: 'idle',
-                workspacePath: record.workspacePath,
-                projectId: record.projectId,
-                entryCount: rawEntries.length,
-                updatedAt: record.sortTimestamp(),
-              )
-            : null);
-
     final normalizedScope = scope.trim().toLowerCase();
-    final cleanBranchId = _nonEmptyString(branchId);
-    final result = _buildReadSessionPayload(
-      nodeId: kLocalPhoneNodeId,
-      sessionId: sessionId,
-      header: effectiveHeader,
-      rawEntries: rawEntries,
-      plan: effectivePlan,
-      tailTurns: (tailTurns ?? 12).clamp(1, 100),
-      fromEntry: fromEntry,
-      maxEntries: (maxEntries ?? 80).clamp(1, 200),
-      includeThoughts: includeThoughts,
-      includeToolOutput: includeToolOutput,
-      includePlan: includePlan,
-      includeDiffs: includeDiffs,
-      maxCharsPerEntry: (maxCharsPerEntry ?? 8000).clamp(256, 32000),
-      scope: normalizedScope.isEmpty ? 'mainline' : normalizedScope,
-      branchId: cleanBranchId,
-    );
+    final cleanBranchId = _nonEmpty(branchId);
+    final visible = rawEntries.where((e) {
+      if (normalizedScope == 'all_including_detached') return true;
+      if (e['detached'] == true) return false;
+      if (normalizedScope == 'branch' && cleanBranchId != null) {
+        return e['branchId'] == cleanBranchId;
+      }
+      return e['branchId'] == null;
+    }).toList(growable: false);
 
-    final cleanCaller = _nonEmptyString(callerSessionId);
+    final turnIndices = List<int>.filled(visible.length, 0);
+    final turnStarts = <int>[];
+    var totalTurns = 0;
+    for (var i = 0; i < visible.length; i++) {
+      if (_isMainlineUserPrompt(visible[i])) {
+        totalTurns++;
+        turnStarts.add(i);
+      }
+      turnIndices[i] = totalTurns;
+    }
+
+    final effectiveTail = (tailTurns ?? 12).clamp(1, 100);
+    final effectiveMax = (maxEntries ?? 80).clamp(1, 200);
+    final effectiveChars = (maxCharsPerEntry ?? 8000).clamp(256, 32000);
+    final startIndex = fromEntry != null
+        ? fromEntry.clamp(0, visible.length)
+        : (turnStarts.length > effectiveTail
+              ? turnStarts[turnStarts.length - effectiveTail]
+              : 0);
+
+    final serialized = <Map<String, Object?>>[];
+    var nextIndex = startIndex;
+    for (var i = startIndex; i < visible.length; i++) {
+      nextIndex = i + 1;
+      final raw = visible[i];
+      final type = (raw['type'] as String?) ?? '';
+      if (!includeThoughts && isThoughtTranscriptEntryType(type)) continue;
+      if (isShellTranscriptEntryType(type) && raw['sharedWithAgent'] == false) {
+        continue;
+      }
+      serialized.add(
+        _serializeEntry(
+          raw,
+          index: i,
+          turnIndex: turnIndices[i],
+          includeToolOutput: includeToolOutput,
+          maxChars: effectiveChars,
+        ),
+      );
+      if (serialized.length >= effectiveMax) break;
+    }
+
+    final hasMore = nextIndex < visible.length;
+    final cleanCaller = _nonEmpty(callerSessionId);
     final isLocalCaller =
         !isRemoteCaller &&
         (callerNodeId == null ||
@@ -1092,38 +846,57 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
         cleanCaller != null &&
         cleanCaller != sessionId &&
         (normalizedScope.isEmpty || normalizedScope == 'mainline') &&
-        result.body['hasMore'] != true) {
-      final totalTurns = result.body['totalTurns'] is num
-          ? (result.body['totalTurns']! as num).toInt()
-          : 0;
+        !hasMore) {
       final mainlineEpoch = _localMainlineEpoch(sessionId);
-      final effectiveStatus = _resolveRunStatus(kLocalPhoneNodeId, sessionId)
-              .isActive
+      final effectiveStatus =
+          _resolveRunStatus(kLocalPhoneNodeId, sessionId).isActive
           ? 'running'
-          : effectiveHeader?.status;
-      final observedCompleted =
-          CrossSessionWakeupGate.computeObservedCompletedTurn(
-            totalTurns: totalTurns,
-            status: effectiveStatus,
-          );
-      if (observedCompleted > 0) {
+          : header?.status;
+      final observed = CrossSessionWakeupGate.computeObservedCompletedTurn(
+        totalTurns: totalTurns,
+        status: effectiveStatus,
+      );
+      if (observed > 0) {
         wakeupGate.recordObservation(
           parentSessionId: cleanCaller,
           childNodeId: '',
           childSessionId: sessionId,
           observedMainlineEpoch: mainlineEpoch,
-          observedTurnIndex: observedCompleted,
+          observedTurnIndex: observed,
         );
         await _sendLocalWakeupControl(
           action: 'observe',
           parentSessionId: cleanCaller,
           childSessionId: sessionId,
           observedMainlineEpoch: mainlineEpoch,
-          observedTurnIndex: observedCompleted,
+          observedTurnIndex: observed,
         );
       }
     }
-    return result;
+
+    return McpToolResult.ok(<String, Object?>{
+      'ok': true,
+      'nodeId': kLocalPhoneNodeId,
+      'scope': normalizedScope.isEmpty ? 'mainline' : normalizedScope,
+      'branchId': ?cleanBranchId,
+      'session': header != null
+          ? _serializeHubSession(header)
+          : <String, Object?>{'id': sessionId, 'nodeId': kLocalPhoneNodeId},
+      'totalEntries': visible.length,
+      'totalTurns': totalTurns,
+      'mainlineEpoch': header?.mainlineEpoch ?? 0,
+      'returnedFromIndex': startIndex,
+      'nextEntryIndex': nextIndex,
+      'hasMore': hasMore,
+      'entries': serialized,
+      if (includePlan) 'plan': effectivePlan,
+      if (includeDiffs)
+        'diffs': _extractDiffSummaries(
+          visible,
+          includeContent: false,
+          maxChars: 6000,
+        ),
+    });
   }
 
   @override
@@ -1137,22 +910,25 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
     String? callerSessionId,
   }) async {
     final cleanQuery = query.trim();
-    final cleanProject = _nonEmptyString(projectId);
+    final cleanProject = _nonEmpty(projectId);
     final effectiveLimit = (limit ?? 20).clamp(1, 100);
-    final localResult = _searchLocalSessions(
+    final localHits = _searchLocalSessions(
       query: cleanQuery,
       projectId: cleanProject,
       limit: effectiveLimit,
     );
-    if (!allNodes || !localResult.isSuccess) return localResult;
+    if (!allNodes) {
+      return McpToolResult.ok(<String, Object?>{
+        'ok': true,
+        'nodeId': kLocalPhoneNodeId,
+        'query': cleanQuery,
+        'projectId': ?cleanProject,
+        'totalHits': localHits.length,
+        'hits': localHits,
+      });
+    }
 
-    final combinedHits = <Map<String, Object?>>[
-      if (localResult.body['hits'] is List)
-        ...(localResult.body['hits']! as List)
-            .whereType<Map<Object?, Object?>>()
-            .map((m) => m.map((k, v) => MapEntry(k.toString(), v))),
-    ];
-
+    final combined = List<Map<String, Object?>>.of(localHits);
     final remoteNodes = _getAllNodes()
         .where((n) => localNodeIdentity.isRemote(n.nodeId) && n.online)
         .toList(growable: false);
@@ -1162,52 +938,38 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
         'projectId': ?cleanProject,
         'limit': effectiveLimit,
         'scope': scope,
-        if (branchId != null && branchId.trim().isNotEmpty)
-          'branchId': branchId.trim(),
+        if (_nonEmpty(branchId) != null) 'branchId': _nonEmpty(branchId),
       };
-      final remoteResults = await Future.wait(
+      final results = await Future.wait(
         remoteNodes.map(
           (node) => callRemoteMcpTool(
             nodeId: node.nodeId,
             toolName: 'polyglot_search_sessions',
             args: remoteArgs,
             callerSessionId: callerSessionId,
-          )
-              .then((res) => (node: node, res: res))
-              .catchError(
-                (_) => (
-                  node: node,
-                  res: McpToolResult.error(
-                    HttpStatus.badGateway,
-                    'Remote search failed',
-                  ),
-                ),
-              ),
+          ).then((res) => (node: node, res: res)),
         ),
       );
-      for (final item in remoteResults) {
+      for (final item in results) {
         if (!item.res.isSuccess) continue;
         final rawHits = item.res.body['hits'];
         if (rawHits is! List) continue;
-        for (final h in rawHits) {
-          if (h is Map<Object?, Object?>) {
-            combinedHits.add(<String, Object?>{
-              ...h.map((k, v) => MapEntry(k.toString(), v)),
-              'nodeId': item.node.nodeId,
-              'nodeName': item.node.name,
-            });
-          }
+        for (final h in rawHits.whereType<Map<Object?, Object?>>()) {
+          combined.add(<String, Object?>{
+            ...h.map((k, v) => MapEntry(k.toString(), v)),
+            'nodeId': item.node.nodeId,
+            'nodeName': item.node.name,
+          });
         }
       }
     }
-
-    _sortByUpdatedAtDesc(combinedHits);
+    _sortByUpdatedAtDesc(combined);
     return McpToolResult.ok(<String, Object?>{
       'ok': true,
       'nodeId': 'all',
       'query': cleanQuery,
-      'totalHits': combinedHits.length,
-      'hits': combinedHits.take(effectiveLimit).toList(growable: false),
+      'totalHits': combined.length,
+      'hits': combined.take(effectiveLimit).toList(growable: false),
     });
   }
 
@@ -1217,9 +979,7 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
     bool includeContent = false,
     int? maxCharsPerDiff,
   }) async {
-    final record =
-        _localAcpd?.sessionStore.loadRecord(sessionId) ??
-        _localAcpd?.sessionStore.records[sessionId];
+    final record = _loadLocalRecord(sessionId);
     final mirror = _getMirrors().mirrorFor(kLocalPhoneNodeId, sessionId);
     if (record == null && mirror == null) {
       return McpToolResult.error(
@@ -1227,21 +987,14 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
         'Session not found: $sessionId',
       );
     }
-    final rawEntries = (record != null && record.entries.isNotEmpty)
-        ? record.entries
-        : (mirror != null && mirror.entries.isNotEmpty)
-        ? mirror.entries.map(_mirrorEntryToRawMap).toList(growable: false)
-        : const <Map<String, Object?>>[];
-    final maxChars = (maxCharsPerDiff ?? 6000).clamp(256, 24000);
     final diffs = _extractDiffSummaries(
-      rawEntries,
+      _rawEntriesFor(record: record, mirror: mirror),
       includeContent: includeContent,
-      maxChars: maxChars,
+      maxChars: (maxCharsPerDiff ?? 6000).clamp(256, 24000),
     );
     return McpToolResult.ok(<String, Object?>{
       'ok': true,
       'nodeId': kLocalPhoneNodeId,
-      'nodeName': _resolveNodeName(kLocalPhoneNodeId),
       'sessionId': sessionId,
       'sessionTitle': mirror?.header?.title ?? record?.title ?? 'Local Session',
       'workspacePath':
@@ -1270,18 +1023,15 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
     bool select = false,
     bool isRemoteCaller = false,
   }) async {
-    final trimmedPrompt = prompt.trim();
-    var targetSessionId = _nonEmptyString(sessionId);
-    final cleanCallerNode = _nonEmptyString(callerNodeId);
+    var targetSid = _nonEmpty(sessionId);
+    final cleanCallerNode = _nonEmpty(callerNodeId);
     final hasRemoteCallerNode =
         cleanCallerNode != null && localNodeIdentity.isRemote(cleanCallerNode);
-    final effectiveIsRemoteCaller = isRemoteCaller || hasRemoteCallerNode;
-    final cleanCallerSid = _nonEmptyString(callerSessionId);
-    final hasCallerSid = cleanCallerSid != null;
-    final cleanDispatchId = _nonEmptyString(dispatchId);
+    final effectiveIsRemote = isRemoteCaller || hasRemoteCallerNode;
+    final cleanCallerSid = _nonEmpty(callerSessionId);
     final effectiveDispatchId =
-        cleanDispatchId ??
-        ((hasCallerSid && !effectiveIsRemoteCaller)
+        _nonEmpty(dispatchId) ??
+        ((cleanCallerSid != null && !effectiveIsRemote)
             ? CrossSessionWakeupGate.generateDispatchId()
             : null);
     final notifyParent =
@@ -1293,20 +1043,20 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
         );
 
     var createdNew = false;
-    if (targetSessionId == null) {
+    if (targetSid == null) {
       try {
         final created = await _createRemoteSession(
           nodeId: kLocalPhoneNodeId,
-          agentId: _nonEmptyString(agentId),
-          projectId: _nonEmptyString(projectId),
-          workspacePath: _nonEmptyString(workspacePath),
-          title: _nonEmptyString(title),
+          agentId: _nonEmpty(agentId),
+          projectId: _nonEmpty(projectId),
+          workspacePath: _nonEmpty(workspacePath),
+          title: _nonEmpty(title),
           bypassPermissions: effectiveBypassPermissions ?? false,
           parentSessionId: cleanCallerSid,
           parentNodeId: hasRemoteCallerNode ? cleanCallerNode : null,
           notifyParentOnComplete: notifyParent,
         );
-        targetSessionId = created.id;
+        targetSid = created.id;
         createdNew = true;
       } catch (err) {
         return McpToolResult.error(
@@ -1314,22 +1064,24 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
           'Failed creating target local session: $err',
         );
       }
-    } else if (!hasLocalSession(targetSessionId)) {
+    } else if (!hasLocalSession(targetSid)) {
       return McpToolResult.error(
         HttpStatus.notFound,
-        'Target session not found: $targetSessionId',
+        'Target session not found: $targetSid',
       );
     }
 
-    final baseTurnCount = _countLocalMainlineTurns(targetSessionId);
+    final baseTurns = _countLocalMainlineTurns(targetSid);
     final isLocalParentDispatch =
-        hasCallerSid && !effectiveIsRemoteCaller && effectiveDispatchId != null;
+        cleanCallerSid != null &&
+        !effectiveIsRemote &&
+        effectiveDispatchId != null;
     if (isLocalParentDispatch) {
       wakeupGate.registerDispatch(
         dispatchId: effectiveDispatchId,
         parentSessionId: cleanCallerSid,
         childNodeId: '',
-        childSessionId: targetSessionId,
+        childSessionId: targetSid,
         waitForTurn: waitForTurn,
       );
       await _sendLocalWakeupControl(
@@ -1337,15 +1089,15 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
         parentSessionId: cleanCallerSid,
         dispatchId: effectiveDispatchId,
         waitForTurn: waitForTurn,
-        childSessionId: targetSessionId,
+        childSessionId: targetSid,
       );
     }
 
     try {
       await _sendMessage(
         nodeId: kLocalPhoneNodeId,
-        sessionId: targetSessionId,
-        rawInput: trimmedPrompt,
+        sessionId: targetSid,
+        rawInput: prompt.trim(),
         sourceNodeId: hasRemoteCallerNode ? cleanCallerNode : null,
         sourceSessionId: cleanCallerSid,
         notifyParentOnComplete: notifyParent,
@@ -1359,7 +1111,7 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
           parentSessionId: cleanCallerSid,
           dispatchId: effectiveDispatchId,
           completed: false,
-          childSessionId: targetSessionId,
+          childSessionId: targetSid,
         );
       }
       return McpToolResult.error(
@@ -1373,18 +1125,17 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
     int? childTurnIndex;
     int? childMainlineEpoch;
     if (waitForTurn) {
-      final effectiveTimeoutSec = (timeoutSec ?? 120).clamp(5, 600);
       try {
         reply = await _waitForLocalTurnCompletion(
-          sessionId: targetSessionId,
-          timeout: Duration(seconds: effectiveTimeoutSec),
-          baseTurnCount: baseTurnCount,
+          sessionId: targetSid,
+          timeout: Duration(seconds: (timeoutSec ?? 120).clamp(5, 600)),
+          baseTurnCount: baseTurns,
         );
-        final currentTurns = _countLocalMainlineTurns(targetSessionId);
-        completed = reply != null && currentTurns > baseTurnCount;
+        final currentTurns = _countLocalMainlineTurns(targetSid);
+        completed = reply != null && currentTurns > baseTurns;
         childTurnIndex = completed ? currentTurns : null;
         childMainlineEpoch = childTurnIndex != null
-            ? _localMainlineEpoch(targetSessionId)
+            ? _localMainlineEpoch(targetSid)
             : null;
       } finally {
         if (isLocalParentDispatch) {
@@ -1392,7 +1143,7 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
             dispatchId: effectiveDispatchId,
             completed: completed,
             childNodeId: '',
-            childSessionId: targetSessionId,
+            childSessionId: targetSid,
             observedMainlineEpoch: childMainlineEpoch,
             observedTurnIndex: childTurnIndex,
           );
@@ -1401,7 +1152,7 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
             parentSessionId: cleanCallerSid,
             dispatchId: effectiveDispatchId,
             completed: completed,
-            childSessionId: targetSessionId,
+            childSessionId: targetSid,
             observedMainlineEpoch: childMainlineEpoch,
             observedTurnIndex: childTurnIndex,
           );
@@ -1412,8 +1163,7 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
     return McpToolResult.ok(<String, Object?>{
       'ok': true,
       'nodeId': kLocalPhoneNodeId,
-      'nodeName': _resolveNodeName(kLocalPhoneNodeId),
-      'sessionId': targetSessionId,
+      'sessionId': targetSid,
       'created': createdNew,
       'dispatched': true,
       'dispatchId': ?effectiveDispatchId,
@@ -1428,7 +1178,7 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
   }
 
   // ---------------------------------------------------------------------------
-  // ADR 0007 Mobile Side-Branch Tools (PLG-74: full on-device execution)
+  // ADR 0007 Mobile Side-Branch Tools (PLG-74)
   // ---------------------------------------------------------------------------
 
   @override
@@ -1449,16 +1199,14 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
         'Session "$sessionId" not found.',
       );
     }
-
-    final configuredIds = (_localAcpd?.localNode?.agents ??
-            const <HubRemoteAgent>[])
-        .map((a) => a.id.trim())
-        .where((id) => id.isNotEmpty)
-        .toSet();
+    final configuredIds =
+        (_localAcpd?.localNode?.agents ?? const <HubRemoteAgent>[])
+            .map((a) => a.id.trim())
+            .where((id) => id.isNotEmpty)
+            .toSet();
     final specs = <PdaBranchTargetSpec>[];
     for (final raw in targets) {
-      final aid = _nonEmptyString(raw['agentProfileId']) ??
-          _nonEmptyString(raw['agentId']);
+      final aid = _nonEmpty(raw['agentProfileId']);
       if (aid == null) continue;
       if (configuredIds.isNotEmpty && !configuredIds.contains(aid)) {
         return McpToolResult.error(
@@ -1467,23 +1215,20 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
           'Available agents: ${configuredIds.join(', ')}.',
         );
       }
-      final configOverrides = <String, String>{};
-      final rawCfg = raw['configOverrides'];
-      if (rawCfg is Map) {
-        for (final entry in rawCfg.entries) {
-          final k = entry.key?.toString().trim() ?? '';
-          final v = entry.value?.toString().trim() ?? '';
-          if (k.isNotEmpty && v.isNotEmpty) {
-            configOverrides[k] = v;
-          }
+      final overrides = <String, String>{};
+      if (raw['configOverrides'] is Map) {
+        for (final e in (raw['configOverrides']! as Map).entries) {
+          final k = e.key?.toString().trim() ?? '';
+          final v = e.value?.toString().trim() ?? '';
+          if (k.isNotEmpty && v.isNotEmpty) overrides[k] = v;
         }
       }
       specs.add(
         PdaBranchTargetSpec(
           agentProfileId: aid,
-          title: _nonEmptyString(raw['title']),
+          title: _nonEmpty(raw['title']),
           bypassPermissions: raw['bypassPermissions'] == true,
-          configOverrides: configOverrides,
+          configOverrides: overrides,
         ),
       );
     }
@@ -1498,11 +1243,11 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
         HttpStatus.badRequest,
         'max_fanout_targets_exceeded',
         'At most $kDefaultMaxFanoutTargets targets are permitted per '
-        'polyglot_branch_fanout call.',
+            'polyglot_branch_fanout call.',
       );
     }
 
-    final cleanPolicy = _nonEmptyString(returnPolicy)?.toLowerCase();
+    final cleanPolicy = _nonEmpty(returnPolicy)?.toLowerCase();
     final effectivePolicy =
         (cleanPolicy == 'direct' ||
             cleanPolicy == 'manual' ||
@@ -1512,12 +1257,11 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
     final effectiveAutoLand = autoLand ?? (effectivePolicy == 'direct');
 
     try {
-      final localAcpd = _requireLocalAcpd();
-      final branches = await localAcpd.broadcastBranches(
+      final branches = await _requireLocalAcpd().broadcastBranches(
         sessionId: sessionId,
         prompt: prompt,
         targets: specs,
-        anchorEntryId: _nonEmptyString(anchorEntryId),
+        anchorEntryId: _nonEmpty(anchorEntryId),
         autoLand: effectiveAutoLand,
         returnPolicy: effectivePolicy,
         fanoutDepth: fanoutDepth,
@@ -1527,20 +1271,13 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
 
       var timedOut = false;
       if (waitForCompletion && branches.isNotEmpty) {
-        final targetIds = branches.map((b) => b.branchId).toSet();
-        final effectiveTimeoutSec = (timeoutSec ?? 120).clamp(5, 300);
         timedOut = await _waitForLocalBranchesSettled(
           sessionId: sessionId,
-          branchIds: targetIds,
-          timeout: Duration(seconds: effectiveTimeoutSec),
+          branchIds: branches.map((b) => b.branchId).toSet(),
+          timeout: Duration(seconds: (timeoutSec ?? 120).clamp(5, 300)),
         );
       }
 
-      final projected = _projectFanoutBranches(
-        sessionId: sessionId,
-        createdBranches: branches,
-        waitForCompletion: waitForCompletion,
-      );
       return McpToolResult.ok(<String, Object?>{
         'ok': true,
         'sessionId': sessionId,
@@ -1548,7 +1285,11 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
         'returnPolicy': effectivePolicy,
         if (waitForCompletion) 'waitedForCompletion': true,
         if (timedOut) 'timedOut': true,
-        'branches': projected,
+        'branches': _projectFanoutBranches(
+          sessionId: sessionId,
+          createdBranches: branches,
+          waitForCompletion: waitForCompletion,
+        ),
       });
     } on HubRelayException catch (err) {
       return _branchExceptionToResult(err);
@@ -1579,7 +1320,7 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
         summaryText: summary,
         disposeUpstream: disposeUpstream,
         switchAdopted: switchAdopted,
-        landedBy: _nonEmptyString(landedBy) ?? 'agent',
+        landedBy: _nonEmpty(landedBy) ?? 'agent',
       );
       return McpToolResult.ok(<String, Object?>{
         'ok': true,
@@ -1666,6 +1407,49 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
   // Internal Helpers
   // ---------------------------------------------------------------------------
 
+  LocalSessionRecord? _loadLocalRecord(String sessionId) =>
+      _localAcpd?.sessionStore.loadRecord(sessionId) ??
+      _localAcpd?.sessionStore.records[sessionId];
+
+  HubRemoteSession? _resolveLocalHeader(
+    String sessionId, {
+    required RemoteSessionMirror? mirror,
+    required LocalSessionRecord? record,
+  }) {
+    if (mirror?.header != null) return mirror!.header;
+    final local = _localAcpd?.localNode;
+    if (local != null) {
+      for (final s in local.sessions) {
+        if (s.id == sessionId) return s;
+      }
+    }
+    if (record == null) return null;
+    return HubRemoteSession(
+      id: record.sessionId,
+      nodeId: kLocalPhoneNodeId,
+      title: record.effectiveTitle.trim().isNotEmpty
+          ? record.effectiveTitle.trim()
+          : 'Local Session',
+      agentId: record.agentId,
+      status: 'idle',
+      workspacePath: record.workspacePath,
+      projectId: record.projectId,
+      entryCount: record.entries.length,
+      updatedAt: record.sortTimestamp(),
+    );
+  }
+
+  List<Map<String, Object?>> _rawEntriesFor({
+    required LocalSessionRecord? record,
+    required RemoteSessionMirror? mirror,
+  }) {
+    if (record != null && record.entries.isNotEmpty) return record.entries;
+    if (mirror != null && mirror.entries.isNotEmpty) {
+      return mirror.entries.map(_mirrorEntryToRawMap).toList(growable: false);
+    }
+    return const <Map<String, Object?>>[];
+  }
+
   McpToolResult _branchExceptionToResult(HubRelayException err) {
     final code = err.code?.trim() ?? '';
     final status = switch (code) {
@@ -1696,7 +1480,6 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
       sessionId,
       trigger: HubSubscribeTrigger.auto,
     );
-
     bool allSettled() {
       final branches = _getMirrors().sideBranchesFor(
         kLocalPhoneNodeId,
@@ -1706,23 +1489,20 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
       final byId = <String, PdaSideBranch>{
         for (final b in branches) b.branchId: b,
       };
-      for (final id in branchIds) {
+      return branchIds.every((id) {
         final b = byId[id];
-        if (b == null) return false;
-        if (b.isActive && b.isRunning) return false;
-      }
-      return true;
+        return b != null && (!b.isActive || !b.isRunning);
+      });
     }
 
     if (allSettled()) return false;
     final completer = Completer<bool>();
-    late final VoidCallback listener;
-    listener = () {
-      if (completer.isCompleted || _isDisposed()) return;
-      if (allSettled()) {
+    void listener() {
+      if (!completer.isCompleted && !_isDisposed() && allSettled()) {
         completer.complete(false);
       }
-    };
+    }
+
     final slice = _sessionListenableFor(kLocalPhoneNodeId, sessionId);
     slice.addListener(listener);
     listener();
@@ -1738,76 +1518,101 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
     required List<PdaSideBranch> createdBranches,
     required bool waitForCompletion,
   }) {
-    final branches = _getMirrors().sideBranchesFor(
-      kLocalPhoneNodeId,
-      sessionId,
-    );
     final latestById = <String, PdaSideBranch>{
-      for (final b in branches) b.branchId: b,
+      for (final b in _getMirrors().sideBranchesFor(
+        kLocalPhoneNodeId,
+        sessionId,
+      ))
+        b.branchId: b,
     };
     return createdBranches
         .map((created) {
-          final latest = latestById[created.branchId] ?? created;
-          final map = <String, Object?>{
-            'branchId': latest.branchId,
-            'anchorEntryId': latest.anchorEntryId,
-            'agentProfileId': latest.agentProfileId,
-            'status': latest.status,
-            'mainlineEpoch': latest.mainlineEpoch,
-            if (latest.title != null) 'title': latest.title,
-            if (latest.summaryEntryId != null)
-              'summaryEntryId': latest.summaryEntryId,
-            if (latest.mergeGroupId != null)
-              'mergeGroupId': latest.mergeGroupId,
-            if (latest.returnPolicy != null)
-              'returnPolicy': latest.returnPolicy,
-            if (latest.landedBy != null) 'landedBy': latest.landedBy,
-            if (latest.turnStatus != null) 'turnStatus': latest.turnStatus,
-            'hasUnlandedUpdates': latest.hasUnlandedUpdates,
-            if (latest.createdAt != null) 'createdAt': latest.createdAt,
-            if (latest.updatedAt != null) 'updatedAt': latest.updatedAt,
+          final b = latestById[created.branchId] ?? created;
+          final reply = waitForCompletion
+              ? _extractLastReply(sessionId, branchId: b.branchId)
+              : null;
+          return <String, Object?>{
+            'branchId': b.branchId,
+            'anchorEntryId': b.anchorEntryId,
+            'agentProfileId': b.agentProfileId,
+            'status': b.status,
+            'mainlineEpoch': b.mainlineEpoch,
+            if (b.title != null) 'title': b.title,
+            if (b.summaryEntryId != null) 'summaryEntryId': b.summaryEntryId,
+            if (b.mergeGroupId != null) 'mergeGroupId': b.mergeGroupId,
+            if (b.returnPolicy != null) 'returnPolicy': b.returnPolicy,
+            if (b.landedBy != null) 'landedBy': b.landedBy,
+            if (b.turnStatus != null) 'turnStatus': b.turnStatus,
+            'hasUnlandedUpdates': b.hasUnlandedUpdates,
+            if (b.createdAt != null) 'createdAt': b.createdAt,
+            if (b.updatedAt != null) 'updatedAt': b.updatedAt,
+            if (reply != null && reply.isNotEmpty) 'reply': reply,
           };
-          if (waitForCompletion) {
-            final reply = _extractLastBranchReply(sessionId, latest.branchId);
-            if (reply != null && reply.isNotEmpty) {
-              map['reply'] = reply;
-            }
-          }
-          return map;
         })
         .toList(growable: false);
   }
 
-  String? _extractLastBranchReply(String sessionId, String branchId) {
-    final mirror = _getMirrors().mirrorFor(kLocalPhoneNodeId, sessionId);
-    if (mirror != null) {
-      for (var i = mirror.entries.length - 1; i >= 0; i--) {
-        final e = mirror.entries[i];
-        if (e.detached || e.branchId != branchId) continue;
-        if ((e.type == 'assistant_message' ||
-                e.type == 'agent_message' ||
-                e.type == 'assistant') &&
-            e.text.trim().isNotEmpty) {
-          return e.text.trim();
-        }
+  String? _extractLastReply(String sessionId, {String? branchId}) {
+    final entries = _rawEntriesFor(
+      record: _localAcpd?.sessionStore.getLoadedRecord(sessionId),
+      mirror: _getMirrors().mirrorFor(kLocalPhoneNodeId, sessionId),
+    );
+    for (var i = entries.length - 1; i >= 0; i--) {
+      final e = entries[i];
+      if (e['detached'] == true || e['branchId'] != branchId) continue;
+      if (branchId == null &&
+          e['turnMeta'] is Map &&
+          (e['turnMeta']! as Map)['origin'] == 'host') {
+        continue;
       }
-    }
-    final rec = _localAcpd?.sessionStore.getLoadedRecord(sessionId);
-    if (rec != null) {
-      for (var i = rec.entries.length - 1; i >= 0; i--) {
-        final e = rec.entries[i];
-        if (e['detached'] == true || e['branchId'] != branchId) continue;
-        final t = _nonEmptyString(e['type']);
-        final txt = _nonEmptyString(e['text']);
-        if ((t == 'assistant_message' ||
-                t == 'agent_message' ||
-                t == 'assistant') &&
-            txt != null) {
-          return txt;
-        }
+      final type = (e['type'] as String?) ?? '';
+      if (isAssistantTranscriptEntryType(type)) {
+        final txt = _nonEmpty(e['text']);
+        if (txt != null) return txt;
       }
+      if (branchId == null && isUserTranscriptEntryType(type)) break;
     }
     return null;
+  }
+
+  Future<String?> _waitForLocalTurnCompletion({
+    required String sessionId,
+    required Duration timeout,
+    int baseTurnCount = 0,
+  }) async {
+    if (_isDisposed()) return null;
+    _subscribeSession(
+      kLocalPhoneNodeId,
+      sessionId,
+      trigger: HubSubscribeTrigger.auto,
+    );
+    final completer = Completer<String?>();
+    var sawStart = false;
+    void listener() {
+      if (completer.isCompleted || _isDisposed()) return;
+      if (_countLocalMainlineTurns(sessionId) > baseTurnCount) sawStart = true;
+      final resolved = _resolveRunStatus(kLocalPhoneNodeId, sessionId);
+      final rt = _runtimeStateFor(kLocalPhoneNodeId, sessionId);
+      if (rt.isQueuePaused && !sawStart && !resolved.isActive) {
+        completer.complete(null);
+        return;
+      }
+      if (sawStart &&
+          !resolved.isActive &&
+          (resolved.phase == PdaRunPhase.idle ||
+              resolved.phase == PdaRunPhase.error)) {
+        completer.complete(_extractLastReply(sessionId) ?? '');
+      }
+    }
+
+    final slice = _sessionListenableFor(kLocalPhoneNodeId, sessionId);
+    slice.addListener(listener);
+    listener();
+    try {
+      return await completer.future.timeout(timeout, onTimeout: () => null);
+    } finally {
+      slice.removeListener(listener);
+    }
   }
 
   Future<void> _sendLocalWakeupControl({
@@ -1834,417 +1639,7 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
       ) ??
       Future<void>.value();
 
-  Future<void> _applyInitialReasoningEffortBestEffort({
-    required String sessionId,
-    required String reasoningEffort,
-  }) async {
-    final option = McpReasoningEffortResolver.findReasoningEffortOption(
-      sessionConfigOptionsFor(sessionId),
-    );
-    if (option == null) return;
-    final allowed = option.options
-        .where(
-          (c) => !McpReasoningEffortResolver.isDisablingReasoningEffort(
-            c.value,
-            label: c.name,
-          ),
-        )
-        .toList(growable: false);
-    final matched = McpReasoningEffortResolver.matchChoice(
-      allowed,
-      reasoningEffort,
-    );
-    if (matched == null) return;
-    try {
-      await setSessionConfigOption(
-        sessionId: sessionId,
-        configId: option.id,
-        value: matched.value,
-      );
-    } catch (_) {
-      // Best-effort override; reasoningEffort was already seeded on create.
-    }
-  }
-
-  Future<McpToolResult> _executeRemoteReasoningEffortFallback({
-    required String nodeId,
-    required String sessionId,
-    required Object? rawEffort,
-  }) async {
-    String? requestedEffort;
-    if (rawEffort != null) {
-      if ((rawEffort is num && rawEffort == 0) || rawEffort == false) {
-        requestedEffort = rawEffort.toString();
-      } else if (rawEffort is! String || rawEffort.trim().isEmpty) {
-        return McpToolResult.codedError(
-          HttpStatus.badRequest,
-          'invalid_request',
-          'Argument "effort" must be a non-empty string when provided.',
-        );
-      } else {
-        requestedEffort = rawEffort.trim();
-      }
-    }
-    final option = McpReasoningEffortResolver.findReasoningEffortOption(
-      _sessionConfigOptionsFor(nodeId, sessionId),
-    );
-    if (option == null) {
-      return McpToolResult(
-        statusCode: HttpStatus.unprocessableEntity,
-        body: <String, Object?>{
-          'ok': false,
-          'code': 'unsupported',
-          'reason': 'unsupported',
-          'nodeId': nodeId,
-          'sessionId': sessionId,
-          'error':
-              'Session "$sessionId" does not expose a reasoning effort config option.',
-        },
-      );
-    }
-    final allowed = option.options
-        .where(
-          (c) => !McpReasoningEffortResolver.isDisablingReasoningEffort(
-            c.value,
-            label: c.name,
-          ),
-        )
-        .toList(growable: false);
-    final available = allowed.map((c) => c.value).toList(growable: false);
-    if (requestedEffort == null) {
-      return McpToolResult.ok(<String, Object?>{
-        'ok': true,
-        'nodeId': nodeId,
-        'sessionId': sessionId,
-        'optionId': option.id,
-        'current': option.currentValue,
-        'available': available,
-      });
-    }
-    if (McpReasoningEffortResolver.isDisablingReasoningEffort(
-      requestedEffort,
-    )) {
-      return McpToolResult(
-        statusCode: HttpStatus.badRequest,
-        body: <String, Object?>{
-          'ok': false,
-          'code': 'lower_bound_rejected',
-          'reason': 'lower_bound_rejected',
-          'nodeId': nodeId,
-          'sessionId': sessionId,
-          'optionId': option.id,
-          'current': option.currentValue,
-          'available': available,
-          'error':
-              'Disabling reasoning effort ("$requestedEffort") is not allowed.',
-        },
-      );
-    }
-    final matched = McpReasoningEffortResolver.matchChoice(
-      allowed,
-      requestedEffort,
-    );
-    if (matched == null) {
-      return McpToolResult(
-        statusCode: HttpStatus.badRequest,
-        body: <String, Object?>{
-          'ok': false,
-          'code': 'invalid_effort',
-          'reason': 'invalid_effort',
-          'nodeId': nodeId,
-          'sessionId': sessionId,
-          'optionId': option.id,
-          'current': option.currentValue,
-          'available': available,
-          'error':
-              'Unsupported reasoning effort "$requestedEffort" for option '
-              '"${option.id}". Available values: ${available.join(', ')}.',
-        },
-      );
-    }
-    final previous = option.currentValue;
-    try {
-      await _setSessionConfig(
-        nodeId: nodeId,
-        sessionId: sessionId,
-        configId: option.id,
-        value: matched.value,
-      );
-    } catch (err) {
-      return McpToolResult.codedError(
-        HttpStatus.badGateway,
-        'config_update_failed',
-        'Failed updating reasoning effort on "$sessionId": $err',
-      );
-    }
-    return McpToolResult.ok(<String, Object?>{
-      'ok': true,
-      'nodeId': nodeId,
-      'sessionId': sessionId,
-      'optionId': option.id,
-      'previous': previous,
-      'current': matched.value,
-      'changed': matched.value != previous,
-      'available': available,
-    });
-  }
-
-  Future<McpToolResult> _readRemoteSessionFallback({
-    required String nodeId,
-    required String sessionId,
-    required Map<String, Object?> args,
-    String? callerSessionId,
-  }) async {
-    final maxEntries = (args['maxEntries'] is num
-            ? (args['maxEntries']! as num).toInt()
-            : 80)
-        .clamp(1, 200);
-    final tailTurns = (args['tailTurns'] is num
-            ? (args['tailTurns']! as num).toInt()
-            : 12)
-        .clamp(1, 100);
-    final fromEntry = args['fromEntry'] is num
-        ? (args['fromEntry']! as num).toInt()
-        : null;
-    final maxChars = (args['maxCharsPerEntry'] is num
-            ? (args['maxCharsPerEntry']! as num).toInt()
-            : 8000)
-        .clamp(256, 32000);
-
-    final mirror = _getMirrors().mirrorFor(nodeId, sessionId);
-    var hasCompleteHistory = false;
-    List<Map<String, Object?>> rawEntries = const <Map<String, Object?>>[];
-    if (mirror != null && mirror.entries.isNotEmpty) {
-      rawEntries = mirror.entries
-          .map(_mirrorEntryToRawMap)
-          .toList(growable: false);
-      hasCompleteHistory = !mirror.hasMoreBefore;
-    } else {
-      final page = await _fetchRemoteEntriesFallback(
-        nodeId: nodeId,
-        sessionId: sessionId,
-        limit: maxEntries,
-      );
-      if (page != null && page.entries.isNotEmpty) {
-        rawEntries = page.entries
-            .map((e) => e.toJson())
-            .toList(growable: false);
-        hasCompleteHistory = !page.hasMoreBefore;
-      }
-    }
-
-    HubRemoteSession? header = mirror?.header;
-    if (header == null) {
-      for (final node in _getAllNodes()) {
-        if (node.nodeId != nodeId) continue;
-        for (final s in node.sessions) {
-          if (s.id == sessionId) {
-            header = s;
-            break;
-          }
-        }
-      }
-    }
-
-    final result = _buildReadSessionPayload(
-      nodeId: nodeId,
-      sessionId: sessionId,
-      header: header,
-      rawEntries: rawEntries,
-      plan: _runtimeStateFor(nodeId, sessionId).plan,
-      tailTurns: tailTurns,
-      fromEntry: fromEntry,
-      maxEntries: maxEntries,
-      includeThoughts: args['includeThoughts'] == true,
-      includeToolOutput: args['includeToolOutput'] == true,
-      includePlan: args['includePlan'] is bool
-          ? args['includePlan']! as bool
-          : true,
-      includeDiffs: args['includeDiffs'] == true,
-      maxCharsPerEntry: maxChars,
-      scope: _nonEmptyString(args['scope'])?.toLowerCase() ?? 'mainline',
-      branchId: _nonEmptyString(args['branchId']),
-    );
-
-    final cleanCaller = _nonEmptyString(callerSessionId);
-    final scope = _nonEmptyString(args['scope'])?.toLowerCase() ?? '';
-    if (cleanCaller != null &&
-        (scope.isEmpty || scope == 'mainline') &&
-        hasCompleteHistory &&
-        result.body['hasMore'] != true) {
-      final totalTurns = result.body['totalTurns'] is num
-          ? (result.body['totalTurns']! as num).toInt()
-          : 0;
-      final mainlineEpoch = header?.mainlineEpoch ?? 0;
-      final observed = CrossSessionWakeupGate.computeObservedCompletedTurn(
-        totalTurns: totalTurns,
-        status: header?.status,
-      );
-      if (observed > 0) {
-        wakeupGate.recordObservation(
-          parentSessionId: cleanCaller,
-          childNodeId: nodeId,
-          childSessionId: sessionId,
-          observedMainlineEpoch: mainlineEpoch,
-          observedTurnIndex: observed,
-        );
-        await _sendLocalWakeupControl(
-          action: 'observe',
-          parentSessionId: cleanCaller,
-          childNodeId: nodeId,
-          childSessionId: sessionId,
-          observedMainlineEpoch: mainlineEpoch,
-          observedTurnIndex: observed,
-        );
-      }
-    }
-    return result;
-  }
-
-  Future<SessionEntriesPageResult?> _fetchRemoteEntriesFallback({
-    required String nodeId,
-    required String sessionId,
-    int limit = 80,
-  }) async {
-    final router = _getDirectRouter?.call();
-    final reachable = router != null
-        ? router.isNodeReachable(nodeId)
-        : _getTransport().isConnected;
-    if (!reachable) return null;
-    try {
-      return router != null
-          ? await router.fetchRemoteSessionEntriesPage(
-              nodeId: nodeId,
-              sessionId: sessionId,
-              maxEntries: limit,
-            )
-          : await _getTransport().fetchRemoteSessionEntriesPage(
-              nodeId: nodeId,
-              sessionId: sessionId,
-              maxEntries: limit,
-            );
-    } catch (_) {
-      return null;
-    }
-  }
-
-  Future<String?> _waitForLocalTurnCompletion({
-    required String sessionId,
-    required Duration timeout,
-    int baseTurnCount = 0,
-  }) async {
-    if (_isDisposed()) return null;
-    _subscribeSession(
-      kLocalPhoneNodeId,
-      sessionId,
-      trigger: HubSubscribeTrigger.auto,
-    );
-    final completer = Completer<String?>();
-    var sawOurTurnStart = false;
-
-    int countMainlineUserTurns() {
-      final rec = _localAcpd?.sessionStore.records[sessionId];
-      if (rec != null && rec.entries.isNotEmpty) {
-        var count = 0;
-        for (final e in rec.entries) {
-          if (e['detached'] == true || e['branchId'] != null) continue;
-          if (_isMainlineNonHostUserPrompt(e)) count++;
-        }
-        return count;
-      }
-      final mirror = _getMirrors().mirrorFor(kLocalPhoneNodeId, sessionId);
-      if (mirror != null && mirror.entries.isNotEmpty) {
-        var count = 0;
-        for (final e in mirror.entries) {
-          if (e.detached || e.branchId != null) continue;
-          if (e.type != 'user_prompt' &&
-              e.type != 'user_message' &&
-              e.type != 'user') {
-            continue;
-          }
-          if (e.turnMeta?.isHost == true) continue;
-          count++;
-        }
-        return count;
-      }
-      return 0;
-    }
-
-    String? extractLastReply() {
-      final mirror = _getMirrors().mirrorFor(kLocalPhoneNodeId, sessionId);
-      if (mirror != null) {
-        for (var i = mirror.entries.length - 1; i >= 0; i--) {
-          final e = mirror.entries[i];
-          if (e.detached || e.branchId != null) continue;
-          if (e.turnMeta?.isHost == true) continue;
-          if ((e.type == 'assistant_message' ||
-                  e.type == 'agent_message' ||
-                  e.type == 'assistant') &&
-              e.text.trim().isNotEmpty) {
-            return e.text.trim();
-          }
-          if (e.type == 'user_prompt' ||
-              e.type == 'user_message' ||
-              e.type == 'user') {
-            break;
-          }
-        }
-      }
-      final rec = _localAcpd?.sessionStore.getLoadedRecord(sessionId);
-      if (rec != null) {
-        for (var i = rec.entries.length - 1; i >= 0; i--) {
-          final e = rec.entries[i];
-          if (e['detached'] == true || e['branchId'] != null) continue;
-          final tm = e['turnMeta'];
-          if (tm is Map && tm['origin'] == 'host') continue;
-          final t = _nonEmptyString(e['type']);
-          final txt = _nonEmptyString(e['text']);
-          if ((t == 'assistant_message' ||
-                  t == 'agent_message' ||
-                  t == 'assistant') &&
-              txt != null) {
-            return txt;
-          }
-          if (t == 'user_prompt' || t == 'user_message' || t == 'user') {
-            break;
-          }
-        }
-      }
-      return null;
-    }
-
-    late final VoidCallback listener;
-    listener = () {
-      if (completer.isCompleted || _isDisposed()) return;
-      final currentTurns = countMainlineUserTurns();
-      if (currentTurns > baseTurnCount) {
-        sawOurTurnStart = true;
-      }
-      final resolved = _resolveRunStatus(kLocalPhoneNodeId, sessionId);
-      final rt = _runtimeStateFor(kLocalPhoneNodeId, sessionId);
-      if (rt.isQueuePaused && !sawOurTurnStart && !resolved.isActive) {
-        completer.complete(null);
-        return;
-      }
-      if (sawOurTurnStart &&
-          !resolved.isActive &&
-          (resolved.phase == PdaRunPhase.idle ||
-              resolved.phase == PdaRunPhase.error)) {
-        completer.complete(extractLastReply() ?? '');
-      }
-    };
-
-    final slice = _sessionListenableFor(kLocalPhoneNodeId, sessionId);
-    slice.addListener(listener);
-    listener();
-    try {
-      return await completer.future.timeout(timeout, onTimeout: () => null);
-    } finally {
-      slice.removeListener(listener);
-    }
-  }
-
-  Future<void> _recordRemoteMcpWakeupOutcome({
+  Future<void> _recordRemoteWakeupOutcome({
     required String toolName,
     required String nodeId,
     required String callerSessionId,
@@ -2254,8 +1649,9 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
     required int statusCode,
     required Map<String, Object?> body,
   }) async {
+    final isOk = statusCode >= 200 && statusCode < 300;
+    final sessionMap = body['session'] is Map ? body['session']! as Map : null;
     if (toolName == 'polyglot_send_to_session' && dispatchId != null) {
-      final isOk = statusCode >= 200 && statusCode < 300;
       if (!isOk && body['dispatched'] != true) {
         wakeupGate.cancelPendingDispatch(dispatchId);
         await _sendLocalWakeupControl(
@@ -2269,16 +1665,13 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
       }
       if (!waitForTurn) return;
       final completed = isOk && body['completed'] == true;
-      final sessionMap = body['session'] is Map
-          ? body['session']! as Map
-          : null;
       final childSid =
-          _nonEmptyString(body['sessionId']) ??
-          _nonEmptyString(sessionMap?['id']) ??
-          _nonEmptyString(args['sessionId']) ??
-          _nonEmptyString(args['id']);
-      final rawTurnIdx = body['childTurnIndex'];
-      final turnIdx = rawTurnIdx is num ? rawTurnIdx.toInt() : null;
+          _nonEmpty(body['sessionId']) ??
+          _nonEmpty(sessionMap?['id']) ??
+          _nonEmpty(args['sessionId']);
+      final turnIdx = body['childTurnIndex'] is num
+          ? (body['childTurnIndex']! as num).toInt()
+          : null;
       final rawEpoch =
           body['childMainlineEpoch'] ??
           body['mainlineEpoch'] ??
@@ -2296,30 +1689,23 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
       return;
     }
 
-    if (toolName == 'polyglot_read_session' &&
-        statusCode >= 200 &&
-        statusCode < 300) {
-      final scope = _nonEmptyString(args['scope'])?.toLowerCase();
-      if (scope != null && scope != 'mainline') return;
-      if (body['hasMore'] == true) return;
-      final sessionMap = body['session'] is Map
-          ? body['session']! as Map
-          : null;
+    if (toolName == 'polyglot_read_session' && isOk) {
+      final scope = _nonEmpty(args['scope'])?.toLowerCase();
+      if ((scope != null && scope != 'mainline') || body['hasMore'] == true) {
+        return;
+      }
       final childSid =
-          _nonEmptyString(sessionMap?['id']) ??
-          _nonEmptyString(args['id']) ??
-          _nonEmptyString(args['sessionId']) ??
-          '';
-      final rawTotalTurns = body['totalTurns'];
-      final totalTurns = rawTotalTurns is num ? rawTotalTurns.toInt() : 0;
+          _nonEmpty(sessionMap?['id']) ?? _nonEmpty(args['id']) ?? '';
+      final totalTurns = body['totalTurns'] is num
+          ? (body['totalTurns']! as num).toInt()
+          : 0;
       final rawEpoch = body['mainlineEpoch'] ?? sessionMap?['mainlineEpoch'];
       final epoch = rawEpoch is num && rawEpoch.toInt() >= 0
           ? rawEpoch.toInt()
           : 0;
-      final status = _nonEmptyString(sessionMap?['status']);
       final observed = CrossSessionWakeupGate.computeObservedCompletedTurn(
         totalTurns: totalTurns,
-        status: status,
+        status: _nonEmpty(sessionMap?['status']),
       );
       if (childSid.isNotEmpty && observed > 0) {
         wakeupGate.recordObservation(
@@ -2368,9 +1754,7 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
       observedMainlineEpoch: observedMainlineEpoch,
       observedTurnIndex: observedTurnIndex,
     );
-    if (parked != null) {
-      _deliverParkedChildCompleted(parked);
-    }
+    if (parked != null) _deliverParkedChildCompleted(parked);
   }
 
   List<Map<String, Object?>> _collectLocalSessionMaps({
@@ -2381,67 +1765,64 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
     final byId = <String, Map<String, Object?>>{};
     final store = _localAcpd?.sessionStore;
     if (store != null) {
-      for (final entry in store.indexEntries.values) {
-        byId[entry.sessionId] = <String, Object?>{
-          'id': entry.sessionId,
+      for (final e in store.indexEntries.values) {
+        byId[e.sessionId] = <String, Object?>{
+          'id': e.sessionId,
           'nodeId': kLocalPhoneNodeId,
-          'title': entry.effectiveTitle.trim().isNotEmpty
-              ? entry.effectiveTitle.trim()
+          'title': e.effectiveTitle.trim().isNotEmpty
+              ? e.effectiveTitle.trim()
               : 'Local Session',
-          'agentId': entry.agentId,
+          'agentId': e.agentId,
           'status': 'idle',
-          'pinned': entry.pinned,
-          if (entry.projectId != null) 'projectId': entry.projectId,
-          'workspacePath': entry.workspacePath,
-          'entryCount': entry.entryCount,
-          'updatedAt': entry.sortTimestamp().toIso8601String(),
+          'pinned': e.pinned,
+          if (e.projectId != null) 'projectId': e.projectId,
+          'workspacePath': e.workspacePath,
+          'entryCount': e.entryCount,
+          'updatedAt': e.sortTimestamp().toIso8601String(),
         };
       }
-      for (final rec in store.records.values) {
-        if (byId.containsKey(rec.sessionId)) continue;
-        byId[rec.sessionId] = <String, Object?>{
-          'id': rec.sessionId,
-          'nodeId': kLocalPhoneNodeId,
-          'title': rec.effectiveTitle.trim().isNotEmpty
-              ? rec.effectiveTitle.trim()
-              : 'Local Session',
-          'agentId': rec.agentId,
-          'status': 'idle',
-          'pinned': rec.pinned,
-          if (rec.projectId != null) 'projectId': rec.projectId,
-          'workspacePath': rec.workspacePath,
-          'entryCount': rec.entries.length,
-          'updatedAt': rec.sortTimestamp().toIso8601String(),
-        };
+      for (final r in store.records.values) {
+        byId.putIfAbsent(
+          r.sessionId,
+          () => <String, Object?>{
+            'id': r.sessionId,
+            'nodeId': kLocalPhoneNodeId,
+            'title': r.effectiveTitle.trim().isNotEmpty
+                ? r.effectiveTitle.trim()
+                : 'Local Session',
+            'agentId': r.agentId,
+            'status': 'idle',
+            'pinned': r.pinned,
+            if (r.projectId != null) 'projectId': r.projectId,
+            'workspacePath': r.workspacePath,
+            'entryCount': r.entries.length,
+            'updatedAt': r.sortTimestamp().toIso8601String(),
+          },
+        );
       }
     }
-
-    final local = _localAcpd?.localNode;
-    if (local != null) {
-      for (final s in local.sessions) {
-        final prev = byId[s.id];
-        byId[s.id] = <String, Object?>{
-          ...?prev,
-          ..._serializeHubSession(s),
-          'nodeId': kLocalPhoneNodeId,
-          'pinned': prev?['pinned'] ?? s.pinned,
-        };
-      }
+    for (final s in _localAcpd?.localNode?.sessions ?? const <HubRemoteSession>[]) {
+      final prev = byId[s.id];
+      byId[s.id] = <String, Object?>{
+        ...?prev,
+        ..._serializeHubSession(s),
+        'nodeId': kLocalPhoneNodeId,
+        'pinned': prev?['pinned'] ?? s.pinned,
+      };
     }
-
-    final list = byId.values.where((s) {
-      if (projectId != null && s['projectId'] != projectId) return false;
-      if (workspacePath != null && s['workspacePath'] != workspacePath) {
-        return false;
-      }
-      if (pinned != null && (s['pinned'] == true) != pinned) return false;
-      return true;
-    }).toList();
+    final list = byId.values
+        .where(
+          (s) =>
+              (projectId == null || s['projectId'] == projectId) &&
+              (workspacePath == null || s['workspacePath'] == workspacePath) &&
+              (pinned == null || (s['pinned'] == true) == pinned),
+        )
+        .toList();
     _sortByUpdatedAtDesc(list);
     return list;
   }
 
-  McpToolResult _searchLocalSessions({
+  List<Map<String, Object?>> _searchLocalSessions({
     required String query,
     String? projectId,
     required int limit,
@@ -2452,324 +1833,131 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
         .where((t) => t.isNotEmpty)
         .toList(growable: false);
     final store = _localAcpd?.sessionStore;
+    if (store == null) return const <Map<String, Object?>>[];
     final candidates =
         <
           ({
-            String sessionId,
+            String id,
             String title,
             String? projectId,
             String workspacePath,
             String agentId,
             DateTime sortTs,
-            LocalSessionRecord? loadedRecord,
+            LocalSessionRecord? loaded,
           })
-        >[];
-    final seenIds = <String>{};
-    if (store != null) {
-      for (final entry in store.indexEntries.values) {
-        seenIds.add(entry.sessionId);
-        candidates.add((
-          sessionId: entry.sessionId,
-          title: entry.effectiveTitle.trim(),
-          projectId: entry.projectId,
-          workspacePath: entry.workspacePath,
-          agentId: entry.agentId,
-          sortTs: entry.sortTimestamp(),
-          loadedRecord: store.records[entry.sessionId],
-        ));
-      }
-      for (final rec in store.records.values) {
-        if (!seenIds.add(rec.sessionId)) continue;
-        candidates.add((
-          sessionId: rec.sessionId,
-          title: rec.effectiveTitle.trim(),
-          projectId: rec.projectId,
-          workspacePath: rec.workspacePath,
-          agentId: rec.agentId,
-          sortTs: rec.sortTimestamp(),
-          loadedRecord: rec,
-        ));
-      }
-    }
-    candidates.sort((a, b) => b.sortTs.compareTo(a.sortTs));
+        >[
+          for (final e in store.indexEntries.values)
+            (
+              id: e.sessionId,
+              title: e.effectiveTitle.trim(),
+              projectId: e.projectId,
+              workspacePath: e.workspacePath,
+              agentId: e.agentId,
+              sortTs: e.sortTimestamp(),
+              loaded: store.records[e.sessionId],
+            ),
+          for (final r in store.records.values)
+            if (!store.indexEntries.containsKey(r.sessionId))
+              (
+                id: r.sessionId,
+                title: r.effectiveTitle.trim(),
+                projectId: r.projectId,
+                workspacePath: r.workspacePath,
+                agentId: r.agentId,
+                sortTs: r.sortTimestamp(),
+                loaded: r,
+              ),
+        ]..sort((a, b) => b.sortTs.compareTo(a.sortTs));
 
     final hits = <Map<String, Object?>>[];
-    for (final cand in candidates) {
-      if (projectId != null && cand.projectId != projectId) continue;
-      var matchCount = 0;
-      String? bestSnippet;
-      String? matchedEntryId;
-
-      if (_matchesAllTokens(cand.title.toLowerCase(), tokens)) {
-        matchCount++;
-        bestSnippet = cand.title;
+    for (final c in candidates) {
+      if (projectId != null && c.projectId != projectId) continue;
+      var matches = 0;
+      String? snippet;
+      String? entryId;
+      if (_matchesAll(c.title.toLowerCase(), tokens)) {
+        matches++;
+        snippet = c.title;
       }
-
-      final rec =
-          cand.loadedRecord ?? store?.readRecordTransient(cand.sessionId);
+      final rec = c.loaded ?? store.readRecordTransient(c.id);
       if (rec != null) {
         for (final entry in rec.entries) {
           if (entry['detached'] == true) continue;
-          final text = _extractEntrySearchableText(entry);
-          if (text.isEmpty) continue;
-          if (_matchesAllTokens(text.toLowerCase(), tokens)) {
-            matchCount++;
-            bestSnippet ??= _buildSnippet(text, tokens.first);
-            matchedEntryId ??= entry['id'] as String?;
+          final text = _searchableText(entry);
+          if (text.isNotEmpty && _matchesAll(text.toLowerCase(), tokens)) {
+            matches++;
+            snippet ??= _buildSnippet(text, tokens.first);
+            entryId ??= entry['id'] as String?;
           }
         }
       }
-
-      if (matchCount > 0) {
+      if (matches > 0) {
         hits.add(<String, Object?>{
           'nodeId': kLocalPhoneNodeId,
-          'sessionId': cand.sessionId,
-          'sessionTitle': cand.title.isNotEmpty
-              ? cand.title
-              : 'Local Session',
-          if (cand.projectId != null) 'projectId': cand.projectId,
-          'workspacePath': cand.workspacePath,
-          'activeAgentId': cand.agentId,
-          'entryId': ?matchedEntryId,
-          'snippet': bestSnippet ?? '',
-          'matchCount': matchCount,
-          'updatedAt': cand.sortTs.toIso8601String(),
+          'sessionId': c.id,
+          'sessionTitle': c.title.isNotEmpty ? c.title : 'Local Session',
+          if (c.projectId != null) 'projectId': c.projectId,
+          'workspacePath': c.workspacePath,
+          'activeAgentId': c.agentId,
+          'entryId': ?entryId,
+          'snippet': snippet ?? '',
+          'matchCount': matches,
+          'updatedAt': c.sortTs.toIso8601String(),
         });
         if (hits.length >= limit) break;
       }
     }
-
-    return McpToolResult.ok(<String, Object?>{
-      'ok': true,
-      'nodeId': kLocalPhoneNodeId,
-      'query': query,
-      'projectId': ?projectId,
-      'totalHits': hits.length,
-      'hits': hits,
-    });
-  }
-
-  McpToolResult _buildReadSessionPayload({
-    required String nodeId,
-    required String sessionId,
-    required HubRemoteSession? header,
-    required List<Map<String, Object?>> rawEntries,
-    required List<Map<String, Object?>> plan,
-    required int tailTurns,
-    required int? fromEntry,
-    required int maxEntries,
-    required bool includeThoughts,
-    required bool includeToolOutput,
-    required bool includePlan,
-    required bool includeDiffs,
-    required int maxCharsPerEntry,
-    required String scope,
-    required String? branchId,
-  }) {
-    final visibleEntries = rawEntries.where((e) {
-      if (scope == 'all_including_detached') return true;
-      if (e['detached'] == true) return false;
-      if (scope == 'branch' && branchId != null) {
-        return e['branchId'] == branchId;
-      }
-      return e['branchId'] == null;
-    }).toList(growable: false);
-
-    final turnIndices = List<int>.filled(visibleEntries.length, 0);
-    final turnStartOffsets = <int>[];
-    var currentTurn = 0;
-    for (var i = 0; i < visibleEntries.length; i++) {
-      if (_isMainlineNonHostUserPrompt(visibleEntries[i])) {
-        currentTurn++;
-        turnStartOffsets.add(i);
-      }
-      turnIndices[i] = currentTurn;
-    }
-
-    int startIndex;
-    if (fromEntry != null) {
-      startIndex = fromEntry.clamp(0, visibleEntries.length);
-    } else if (turnStartOffsets.length > tailTurns) {
-      startIndex = turnStartOffsets[turnStartOffsets.length - tailTurns];
-    } else {
-      startIndex = 0;
-    }
-
-    final serialized = <Map<String, Object?>>[];
-    var nextIndex = startIndex;
-    for (var i = startIndex; i < visibleEntries.length; i++) {
-      nextIndex = i + 1;
-      final raw = visibleEntries[i];
-      final type = (raw['type'] as String?) ?? '';
-      if (!includeThoughts &&
-          (type == 'thought' || type == 'agent_thought')) {
-        continue;
-      }
-      if ((type == 'local_shell' || type == 'shell_command') &&
-          raw['sharedWithAgent'] == false) {
-        continue;
-      }
-      serialized.add(
-        _serializeTranscriptEntry(
-          raw,
-          index: i,
-          turnIndex: turnIndices[i],
-          includeToolOutput: includeToolOutput,
-          maxChars: maxCharsPerEntry,
-        ),
-      );
-      if (serialized.length >= maxEntries) break;
-    }
-
-    final resolvedNodeName = _resolveNodeName(nodeId);
-    final payload = <String, Object?>{
-      'ok': true,
-      'nodeId': nodeId,
-      if (resolvedNodeName.isNotEmpty) 'nodeName': resolvedNodeName,
-      'scope': scope,
-      'branchId': ?branchId,
-      'session': header != null
-          ? _serializeHubSession(header)
-          : <String, Object?>{'id': sessionId, 'nodeId': nodeId},
-      'totalEntries': visibleEntries.length,
-      'totalTurns': currentTurn,
-      'mainlineEpoch': header?.mainlineEpoch ?? 0,
-      'returnedFromIndex': startIndex,
-      'nextEntryIndex': nextIndex,
-      'hasMore': nextIndex < visibleEntries.length,
-      'entries': serialized,
-    };
-    if (includePlan) payload['plan'] = plan;
-    if (includeDiffs) {
-      payload['diffs'] = _extractDiffSummaries(
-        visibleEntries,
-        includeContent: false,
-        maxChars: 6000,
-      );
-    }
-    return McpToolResult.ok(payload);
+    return hits;
   }
 
   int _countLocalMainlineTurns(String sessionId) {
-    final record =
-        _localAcpd?.sessionStore.loadRecord(sessionId) ??
-        _localAcpd?.sessionStore.records[sessionId];
-    final mirror = _getMirrors().mirrorFor(kLocalPhoneNodeId, sessionId);
-    final List<Map<String, Object?>> rawEntries;
-    if (record != null && record.entries.isNotEmpty) {
-      rawEntries = record.entries;
-    } else if (mirror != null && mirror.entries.isNotEmpty) {
-      rawEntries = mirror.entries
-          .map(_mirrorEntryToRawMap)
-          .toList(growable: false);
-    } else {
-      return 0;
-    }
+    final entries = _rawEntriesFor(
+      record: _loadLocalRecord(sessionId),
+      mirror: _getMirrors().mirrorFor(kLocalPhoneNodeId, sessionId),
+    );
     var count = 0;
-    for (final entry in rawEntries) {
-      if (entry['detached'] == true || entry['branchId'] != null) continue;
-      if (_isMainlineNonHostUserPrompt(entry)) count++;
+    for (final e in entries) {
+      if (isMainlineRawTranscriptEntry(e) && _isMainlineUserPrompt(e)) count++;
     }
     return count;
   }
 
   int _localMainlineEpoch(String sessionId) {
-    final mirrorEpoch =
-        _getMirrors().mirrorFor(kLocalPhoneNodeId, sessionId)?.header?.mainlineEpoch ??
+    var epoch =
+        _getMirrors()
+            .mirrorFor(kLocalPhoneNodeId, sessionId)
+            ?.header
+            ?.mainlineEpoch ??
         0;
-    var inventoryEpoch = 0;
-    final local = _localAcpd?.localNode;
-    if (local != null) {
-      for (final s in local.sessions) {
-        if (s.id == sessionId) {
-          inventoryEpoch = s.mainlineEpoch;
-          break;
-        }
+    for (final s in _localAcpd?.localNode?.sessions ?? const <HubRemoteSession>[]) {
+      if (s.id == sessionId && s.mainlineEpoch > epoch) {
+        epoch = s.mainlineEpoch;
       }
     }
-    return mirrorEpoch >= inventoryEpoch ? mirrorEpoch : inventoryEpoch;
+    return epoch;
   }
 
-  String _resolveNodeName(String nodeId) {
-    if (localNodeIdentity.matchesExplicit(nodeId)) {
-      final clean = _getLocalDeviceName().trim();
-      return clean.isNotEmpty ? clean : kLocalPhoneNodeName;
-    }
-    for (final node in _getAllNodes()) {
-      if (node.nodeId == nodeId && node.name.trim().isNotEmpty) {
-        return node.name.trim();
-      }
-    }
-    return '';
-  }
+  static bool _isMainlineUserPrompt(Map<String, Object?> entry) =>
+      isUserTranscriptEntryType((entry['type'] as String?) ?? '') &&
+      !(entry['turnMeta'] is Map &&
+          (entry['turnMeta']! as Map)['origin'] == 'host');
 
-  static ({String? initialPrompt, String? reasoningEffort, McpToolResult? error})
-  _parseCreateSessionOptionalArgs(Map<String, Object?> args) {
-    String? initialPrompt;
-    final rawPrompt = args['initialPrompt'];
-    if (rawPrompt != null) {
-      if (rawPrompt is! String) {
-        return (
-          initialPrompt: null,
-          reasoningEffort: null,
-          error: McpToolResult.error(
-            HttpStatus.badRequest,
-            'Argument "initialPrompt" must be a string when provided.',
-          ),
-        );
-      }
-      final clean = rawPrompt.trim();
-      if (clean.isNotEmpty) initialPrompt = clean;
-    }
-
-    String? reasoningEffort;
-    final rawEffort = args['reasoningEffort'];
-    if (rawEffort != null) {
-      if (rawEffort is! String) {
-        return (
-          initialPrompt: null,
-          reasoningEffort: null,
-          error: McpToolResult.error(
-            HttpStatus.badRequest,
-            'Argument "reasoningEffort" must be a string when provided.',
-          ),
-        );
-      }
-      final clean = rawEffort.trim();
-      if (clean.isNotEmpty) {
-        if (McpReasoningEffortResolver.isDisablingReasoningEffort(clean)) {
-          return (
-            initialPrompt: null,
-            reasoningEffort: null,
-            error: McpToolResult.error(
-              HttpStatus.badRequest,
-              'Disabling reasoning effort ("$clean") is not allowed. '
-              'Choose "low" or above.',
-            ),
-          );
-        }
-        reasoningEffort = clean;
-      }
-    }
-
-    return (
-      initialPrompt: initialPrompt,
-      reasoningEffort: reasoningEffort,
-      error: null,
-    );
-  }
-
-  static bool _isMainlineNonHostUserPrompt(Map<String, Object?> entry) {
-    final t = (entry['type'] as String?) ?? '';
-    if (t != 'user_prompt' && t != 'user_message' && t != 'user') {
-      return false;
-    }
-    final turnMeta = entry['turnMeta'];
-    if (turnMeta is Map && turnMeta['origin'] == 'host') {
-      return false;
-    }
-    return true;
-  }
+  static Map<String, Object?> _serializeProject(HubRemoteProject proj) =>
+      <String, Object?>{
+        'id': proj.id,
+        'name': proj.displayName,
+        'rootPath': proj.rootPath,
+        'isGitRepo': proj.isGitRepo,
+        'workspaces': <Map<String, Object?>>[
+          for (final ws in proj.workspaces)
+            <String, Object?>{
+              'path': ws.path,
+              'kind': ws.kind,
+              'displayLabel': ws.displayLabel,
+              if (ws.branch != null) 'branch': ws.branch,
+            },
+        ],
+      };
 
   static Map<String, Object?> _serializeHubSession(HubRemoteSession s) =>
       <String, Object?>{
@@ -2799,8 +1987,6 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
     if (e.output != null) 'output': e.output,
     if (e.command != null) 'command': e.command,
     if (e.exitCode != null) 'exitCode': e.exitCode,
-    'isStreaming': e.isStreaming,
-    'isRunning': e.isRunning,
     'sharedWithAgent': e.sharedWithAgent,
     if (e.detached) 'detached': true,
     if (e.branchId != null) 'branchId': e.branchId,
@@ -2808,7 +1994,7 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
     'timestamp': e.timestamp.toUtc().toIso8601String(),
   };
 
-  static Map<String, Object?> _serializeTranscriptEntry(
+  static Map<String, Object?> _serializeEntry(
     Map<String, Object?> raw, {
     required int index,
     required int turnIndex,
@@ -2823,14 +2009,17 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
       'type': type,
       if (raw['timestamp'] != null) 'timestamp': raw['timestamp'],
     };
-
     if (type == 'tool_call') {
       if (raw['title'] != null) out['title'] = raw['title'];
       if (raw['kind'] != null) out['kind'] = raw['kind'];
       if (raw['status'] != null) out['status'] = raw['status'];
       if (includeToolOutput) {
-        final rawOut = _extractToolOutputText(raw);
-        if (rawOut.isNotEmpty) {
+        final rawOut = extractToolCallOutput(
+          existingOutput: raw['output'] as String?,
+          rawOutput: raw['rawOutput'],
+          content: raw['content'],
+        );
+        if (rawOut != null && rawOut.isNotEmpty) {
           final (text, truncated) = _truncate(rawOut, maxChars);
           out['output'] = text;
           if (truncated) out['truncated'] = true;
@@ -2838,8 +2027,7 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
       }
       return out;
     }
-
-    if (type == 'local_shell' || type == 'shell_command') {
+    if (isShellTranscriptEntryType(type)) {
       if (raw['command'] != null) out['command'] = raw['command'];
       if (raw['exitCode'] != null) out['exitCode'] = raw['exitCode'];
       if (includeToolOutput) {
@@ -2854,52 +2042,10 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
       }
       return out;
     }
-
-    final rawText =
-        (raw['text'] as String?) ?? (raw['content'] as String?) ?? '';
-    final (text, truncated) = _truncate(rawText, maxChars);
+    final (text, truncated) = _truncate((raw['text'] as String?) ?? '', maxChars);
     out['text'] = text;
     if (truncated) out['truncated'] = true;
     return out;
-  }
-
-  static String _extractToolOutputText(Map<String, Object?> raw) {
-    final direct = raw['output'];
-    if (direct is String && direct.isNotEmpty) return direct;
-    final rawOutput = raw['rawOutput'];
-    if (rawOutput is String && rawOutput.isNotEmpty) return rawOutput;
-    if (rawOutput is Map) return jsonEncode(rawOutput);
-    final content = raw['content'];
-    if (content is List) {
-      final parts = <String>[];
-      for (final item in content) {
-        if (item is Map) {
-          final text = item['text'];
-          if (text is String && text.isNotEmpty) parts.add(text);
-        }
-      }
-      return parts.join('\n');
-    }
-    return '';
-  }
-
-  static String _extractEntrySearchableText(Map<String, Object?> raw) {
-    final buf = StringBuffer();
-    for (final key in const <String>[
-      'text',
-      'title',
-      'command',
-      'output',
-      'stdout',
-      'stderr',
-    ]) {
-      final v = raw[key];
-      if (v is String && v.isNotEmpty) {
-        if (buf.isNotEmpty) buf.write(' ');
-        buf.write(v);
-      }
-    }
-    return buf.toString();
   }
 
   static List<Map<String, Object?>> _extractDiffSummaries(
@@ -2913,8 +2059,7 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
       final content = entry['content'];
       if (content is! List) continue;
       for (final item in content) {
-        if (item is! Map) continue;
-        if (item['type'] != 'diff') continue;
+        if (item is! Map || item['type'] != 'diff') continue;
         final path = (item['path'] as String?) ?? '';
         final oldText = item['oldText'] as String?;
         final newText = (item['newText'] as String?) ?? '';
@@ -2938,6 +2083,25 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
     return diffs;
   }
 
+  static String _searchableText(Map<String, Object?> raw) {
+    final buf = StringBuffer();
+    for (final key in const <String>[
+      'text',
+      'title',
+      'command',
+      'output',
+      'stdout',
+      'stderr',
+    ]) {
+      final v = raw[key];
+      if (v is String && v.isNotEmpty) {
+        if (buf.isNotEmpty) buf.write(' ');
+        buf.write(v);
+      }
+    }
+    return buf.toString();
+  }
+
   static void _sortByUpdatedAtDesc(List<Map<String, Object?>> list) {
     list.sort((a, b) {
       final ta =
@@ -2950,12 +2114,8 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
     });
   }
 
-  static bool _matchesAllTokens(String haystackLower, List<String> tokens) {
-    for (final token in tokens) {
-      if (!haystackLower.contains(token)) return false;
-    }
-    return true;
-  }
+  static bool _matchesAll(String haystackLower, List<String> tokens) =>
+      tokens.every(haystackLower.contains);
 
   static String _buildSnippet(String text, String firstTokenLower) {
     final clean = text.replaceAll(RegExp(r'\s+'), ' ').trim();
@@ -2965,17 +2125,15 @@ final class PdaControllerMcpDelegate extends McpHostDelegate {
     }
     final start = (idx - 50).clamp(0, clean.length);
     final end = (start + 160).clamp(start, clean.length);
-    final prefix = start > 0 ? '…' : '';
-    final suffix = end < clean.length ? '…' : '';
-    return '$prefix${clean.substring(start, end)}$suffix';
+    return '${start > 0 ? '…' : ''}${clean.substring(start, end)}${end < clean.length ? '…' : ''}';
   }
 
-  static (String, bool) _truncate(String input, int maxChars) {
-    if (input.length <= maxChars) return (input, false);
-    return ('${input.substring(0, maxChars)}\n…[truncated]', true);
-  }
+  static (String, bool) _truncate(String input, int maxChars) =>
+      input.length <= maxChars
+      ? (input, false)
+      : ('${input.substring(0, maxChars)}\n…[truncated]', true);
 
-  static String? _nonEmptyString(Object? value) {
+  static String? _nonEmpty(Object? value) {
     if (value is! String) return null;
     final trimmed = value.trim();
     return trimmed.isEmpty ? null : trimmed;
