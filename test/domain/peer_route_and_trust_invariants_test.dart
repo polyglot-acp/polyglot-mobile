@@ -451,7 +451,7 @@ void main() {
             peerPublicKey: peerA.publicKeyHex,
             directHints: PeerDirectHints(
               lanAddrs: const <String>['192.0.2.10:8443', '192.0.2.11:8443'],
-              irohEndpointId: 'iroh-endpoint-a',
+              irohEndpointId: peerA.publicKeyHex,
               certFingerprint: 'aaaa2222',
             ),
           ),
@@ -470,7 +470,25 @@ void main() {
           recA.lanAddrsForSubnet('wifi-home'),
           equals(const <String>['192.0.2.10:8443', '192.0.2.11:8443']),
         );
-        expect(recA.irohEndpointId, equals('iroh-endpoint-a'));
+        expect(recA.irohEndpointId, equals(peerA.publicKeyHex));
+
+        // Poisoned/mismatched irohEndpointId presence hints must be ignored.
+        final poisonedRes = await store.absorbNodeInfo(
+          HubNodeInfo(
+            nodeId: 'node-mac-1',
+            deviceId: 'dev-a',
+            name: 'MacBook',
+            kind: 'desktop',
+            peerPublicKey: peerA.publicKeyHex,
+            directHints: PeerDirectHints(irohEndpointId: peerB.publicKeyHex),
+          ),
+          subnetKey: 'wifi-home',
+        );
+        expect(poisonedRes.updated, isFalse);
+        expect(
+          store.byNodeId('node-mac-1')!.irohEndpointId,
+          equals(peerA.publicKeyHex),
+        );
 
         // Sync epoch 5 revoking dev-b (omitted from authoritative list).
         final revokeRes = await store.reconcileTrustedPeers(
@@ -1314,7 +1332,7 @@ void main() {
                       'peerPublicKey': peerNodeIdentity.publicKeyHex,
                       'directHints': <String, Object?>{
                         'lanAddrs': const <String>['192.0.2.99:8443'],
-                        'irohEndpointId': 'iroh-ws-01',
+                        'irohEndpointId': peerNodeIdentity.publicKeyHex,
                         'certFingerprint': 'deadbeef01',
                       },
                     },
@@ -1368,7 +1386,7 @@ void main() {
         final trustedNode = ctrl.peerTrustStore.byNodeId('node-workstation');
         expect(trustedNode, isNotNull);
         expect(trustedNode!.allLanAddrs, contains('192.0.2.99:8443'));
-        expect(trustedNode.irohEndpointId, equals('iroh-ws-01'));
+        expect(trustedNode.irohEndpointId, equals(peerNodeIdentity.publicKeyHex));
         expect(trustedNode.certFingerprint, equals('deadbeef01'));
 
         // P1 #6: Managed fallbackLink reuses the single /v1/ws connection;

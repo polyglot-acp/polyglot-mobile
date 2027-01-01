@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:meta/meta.dart';
 import 'package:polyglot_core/polyglot_core.dart';
+import 'package:polyglot_iroh_transport/polyglot_iroh_transport.dart';
 
 import 'pda_diagnostics_log.dart';
 
@@ -165,6 +166,17 @@ bool _isDirectBinaryFailoverError(Object err) {
       err is HandshakeException ||
       err is TimeoutException ||
       err is StateError) {
+    return true;
+  }
+  if (err is IrohTransportException) {
+    final code = err.code?.trim().toLowerCase();
+    if (code == 'peer_revoked' ||
+        code == 'peer_identity_mismatch' ||
+        code == 'invalid_peer_identity' ||
+        code == 'frame_too_large' ||
+        code == 'payload_too_large') {
+      return false;
+    }
     return true;
   }
   if (err is HubRelayException) {

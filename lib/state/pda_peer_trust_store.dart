@@ -789,6 +789,7 @@ final class PdaPeerTrustStore {
       final hints = node.directHints;
       if (hints != null && hints.isNotEmpty) {
         if (hints.irohEndpointId != null &&
+            hints.irohEndpointId == updatedRecord.peerPublicKey &&
             hints.irohEndpointId != updatedRecord.irohEndpointId) {
           updatedRecord = updatedRecord.copyWith(
             irohEndpointId: hints.irohEndpointId,

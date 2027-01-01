@@ -118,6 +118,19 @@ jobs:
         if: steps.scope.outputs.build_apk == 'true'
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Ensure Android NDK 29.0.14206865 is installed (iroh_flutter cargokit)
+        if: steps.scope.outputs.build_apk == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          NDK_VERSION="29.0.14206865"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [[ ! -f "${SDK_ROOT}/ndk/${NDK_VERSION}/package.xml" ]]; then
+            SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+            yes | "${SDKMANAGER}" --licenses >/dev/null || true
+            "${SDKMANAGER}" "ndk;${NDK_VERSION}"
+          fi
+
       - name: Build Android debug APK
         if: steps.scope.outputs.build_apk == 'true'
         run: flutter build apk --debug

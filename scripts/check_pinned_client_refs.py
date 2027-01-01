@@ -135,7 +135,7 @@ def github_get_json(url: str, token: str | None) -> object:
 
 
 def check_upstream_lag(pinned_sha: str, token: str | None) -> None:
-    """Warn (without failing) if upstream main has newer commits touching the 3 packages."""
+    """Warn (without failing) if upstream main has newer commits touching the 5 packages."""
     compare_url = (
         f"https://api.github.com/repos/{UPSTREAM_REPO}/compare/"
         f"{pinned_sha}...{UPSTREAM_BRANCH}"

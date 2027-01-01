@@ -974,7 +974,7 @@ final class PdaConnectionCoordinator {
     final coordinator = _getPeerRouteCoordinator();
     final directRouter = _getDirectRouter();
     final irohNodeIds = <String>[
-      for (final nodeId in _activeDirectLinkNodeIds)
+      for (final nodeId in _collectRemotePeerNodeIds(_getTransport()))
         if (coordinator.activeLinkFor(nodeId)?.kind == HubTransportKind.irohP2p)
           nodeId,
     ];

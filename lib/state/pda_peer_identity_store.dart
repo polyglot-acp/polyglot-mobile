@@ -279,12 +279,20 @@ final class PdaPeerIdentity {
   /// `try/finally` block immediately after passing it to the transport layer.
   Future<Uint8List> extractTransportSeedBytes() async {
     final raw = await _keyPair.extractPrivateKeyBytes();
-    if (raw.length != _kEd25519SeedBytes) {
-      throw StateError(
-        'Unexpected Ed25519 private seed length (${raw.length}).',
-      );
+    try {
+      if (raw.length != _kEd25519SeedBytes) {
+        throw StateError(
+          'Unexpected Ed25519 private seed length (${raw.length}).',
+        );
+      }
+      return Uint8List.fromList(raw);
+    } finally {
+      try {
+        raw.fillRange(0, raw.length, 0);
+      } catch (_) {
+        // Best-effort zeroization if the backing list is unmodifiable.
+      }
     }
-    return Uint8List.fromList(raw);
   }
 
   Future<String> _signToHex(List<int> message) async {

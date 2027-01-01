@@ -38,6 +38,8 @@ const String _kOtherPeerKey =
 
 const String _kRelayExampleUrl = 'https://relay.example.com';
 const String _kRelayAltUrl = 'https://relay-alt.example.com:8443';
+const String _kRelayAUrl = 'https://relay-a.example.com';
+const String _kRelayBUrl = 'https://relay-b.example.com';
 
 final class _FakeLanNetworkBridge implements LanNetworkPlatformBridge {
   final StreamController<String> _networkController =
@@ -100,6 +102,47 @@ final class _AlwaysFailingLanConnector implements HubTransportConnector {
     connectCalls++;
     throw const SocketException('Simulated LAN AP isolation');
   }
+}
+
+/// Spy wrapper around [PdaPeerIdentityStore] capturing the exact seed buffers
+/// returned by [extractTransportSeedBytes] so tests can verify `try/finally`
+/// zeroization on both success and bind-error paths.
+final class _SpySeedPeerIdentityStore implements PdaPeerIdentityStore {
+  _SpySeedPeerIdentityStore(this._inner);
+
+  final PdaPeerIdentityStore _inner;
+  final List<Uint8List> extractedSeedBuffers = <Uint8List>[];
+
+  @override
+  PdaPeerIdentity? get cachedIdentity => _inner.cachedIdentity;
+
+  @override
+  Future<PdaPeerIdentity> loadOrCreate() => _inner.loadOrCreate();
+
+  @override
+  Future<String> getPublicKeyHex() => _inner.getPublicKeyHex();
+
+  @override
+  Future<String> signPairKeyProof(String pairingCode) =>
+      _inner.signPairKeyProof(pairingCode);
+
+  @override
+  Future<String> signPeerKeyProof(String deviceId) =>
+      _inner.signPeerKeyProof(deviceId);
+
+  @override
+  Future<String> signDirectTranscript(Uint8List transcript) =>
+      _inner.signDirectTranscript(transcript);
+
+  @override
+  Future<Uint8List> extractTransportSeedBytes() async {
+    final seed = await _inner.extractTransportSeedBytes();
+    extractedSeedBuffers.add(seed);
+    return seed;
+  }
+
+  @override
+  Future<void> clear() => _inner.clear();
 }
 
 /// Pure-memory bidirectional QUIC stream pair for deterministic iroh tests.
@@ -187,15 +230,18 @@ final class _FakeIrohConnection implements IrohConnectionHandle {
   final String remoteEndpointId;
 
   late final _FakeIrohConnection _peer;
-  List<IrohPathSnapshot> _paths;
+  final List<IrohPathSnapshot> _paths;
   final StreamController<List<IrohPathSnapshot>> _pathsController =
       StreamController<List<IrohPathSnapshot>>.broadcast();
   final Queue<_FakeIrohBiStream> _incomingStreams = Queue<_FakeIrohBiStream>();
   final Queue<Completer<IrohBiStream?>> _acceptWaiters =
       Queue<Completer<IrohBiStream?>>();
   final List<_FakeIrohBiStream> _openedStreams = <_FakeIrohBiStream>[];
+  final Completer<void> _closedCompleter = Completer<void>();
   bool _closed = false;
   String? closeReason;
+
+  Future<void> get onClosed => _closedCompleter.future;
 
   @override
   List<IrohPathSnapshot> get paths => _paths;
@@ -205,14 +251,6 @@ final class _FakeIrohConnection implements IrohConnectionHandle {
 
   @override
   bool get isClosed => _closed;
-
-  void emitPaths(List<IrohPathSnapshot> next) {
-    if (_closed) return;
-    _paths = List<IrohPathSnapshot>.unmodifiable(next);
-    if (!_pathsController.isClosed) {
-      _pathsController.add(_paths);
-    }
-  }
 
   @override
   Future<IrohBiStream> openBiStream() async {
@@ -274,6 +312,9 @@ final class _FakeIrohConnection implements IrohConnectionHandle {
     if (!_pathsController.isClosed) {
       await _pathsController.close();
     }
+    if (!_closedCompleter.isCompleted) {
+      _closedCompleter.complete();
+    }
     if (!_peer._closed) {
       await _peer.close(code: code, reason: reason);
     }
@@ -299,6 +340,8 @@ final class _FakeIrohEndpoint implements IrohEndpointHandle {
     required this.localEndpointId,
     required this.config,
     required this.onDial,
+    this.onDialRecorded,
+    this.onNetworkChangeNotified,
   });
 
   @override
@@ -310,12 +353,19 @@ final class _FakeIrohEndpoint implements IrohEndpointHandle {
     _RecordedIrohDial call,
   )
   onDial;
+  final void Function(_FakeIrohEndpoint endpoint, int dialCount)?
+  onDialRecorded;
+  final void Function(_FakeIrohEndpoint endpoint, int notifyCount)?
+  onNetworkChangeNotified;
 
   final StreamController<IrohConnectionHandle> _incoming =
       StreamController<IrohConnectionHandle>.broadcast();
   final List<_RecordedIrohDial> dialCalls = <_RecordedIrohDial>[];
+  final Completer<void> _closedCompleter = Completer<void>();
   int notifyNetworkChangedCount = 0;
   bool closed = false;
+
+  Future<void> get onClosed => _closedCompleter.future;
 
   @override
   Stream<IrohConnectionHandle> get incomingConnections => _incoming.stream;
@@ -340,12 +390,14 @@ final class _FakeIrohEndpoint implements IrohEndpointHandle {
       directAddrs: List<String>.unmodifiable(directAddrs),
     );
     dialCalls.add(call);
+    onDialRecorded?.call(this, dialCalls.length);
     return onDial(this, call);
   }
 
   @override
   Future<void> notifyNetworkChanged() async {
     notifyNetworkChangedCount++;
+    onNetworkChangeNotified?.call(this, notifyNetworkChangedCount);
   }
 
   @override
@@ -355,17 +407,36 @@ final class _FakeIrohEndpoint implements IrohEndpointHandle {
     if (!_incoming.isClosed) {
       await _incoming.close();
     }
+    if (!_closedCompleter.isCompleted) {
+      _closedCompleter.complete();
+    }
   }
 }
 
 final class _FakeIrohBackend implements IrohTransportBackend {
-  _FakeIrohBackend({this.onDial});
+  _FakeIrohBackend({
+    this.onBind,
+    this.onDial,
+    this.onDialRecorded,
+    this.onNetworkChangeNotified,
+  });
+
+  Future<IrohEndpointHandle> Function(
+    IrohEndpointConfig config,
+    Future<IrohEndpointHandle> Function() defaultBind,
+  )?
+  onBind;
 
   Future<IrohConnectionHandle> Function(
     _FakeIrohEndpoint endpoint,
     _RecordedIrohDial call,
   )?
   onDial;
+
+  final void Function(_FakeIrohEndpoint endpoint, int dialCount)?
+  onDialRecorded;
+  final void Function(_FakeIrohEndpoint endpoint, int notifyCount)?
+  onNetworkChangeNotified;
 
   final List<IrohEndpointConfig> bindConfigs = <IrohEndpointConfig>[];
   final List<_FakeIrohEndpoint> boundEndpoints = <_FakeIrohEndpoint>[];
@@ -374,38 +445,48 @@ final class _FakeIrohBackend implements IrohTransportBackend {
   Future<IrohEndpointHandle> bind(IrohEndpointConfig config) async {
     config.validate(requireRelayWhenPublicDisabled: true);
     bindConfigs.add(config);
-    final epId = config.endpointId ?? _kOtherPeerKey;
-    final ep = _FakeIrohEndpoint(
-      localEndpointId: epId,
-      config: config,
-      onDial: (endpoint, call) async {
-        final handler = onDial;
-        if (handler != null) {
-          return handler(endpoint, call);
-        }
-        final pair = _FakeIrohConnection.createPair(
-          clientEndpointId: endpoint.localEndpointId,
-          serverEndpointId: call.remoteEndpointId,
-          initialClientPaths: <IrohPathSnapshot>[
-            IrohPathSnapshot(
-              isDirect: true,
-              rttMs: 14,
-              remoteAddr: '198.51.100.20:41641',
-              observedAt: DateTime.utc(2026, 12, 25, 10),
-            ),
-          ],
-        );
-        return pair.client;
-      },
-    );
-    boundEndpoints.add(ep);
-    return ep;
+    Future<IrohEndpointHandle> defaultBind() async {
+      final epId = config.endpointId ?? _kOtherPeerKey;
+      final ep = _FakeIrohEndpoint(
+        localEndpointId: epId,
+        config: config,
+        onDialRecorded: onDialRecorded,
+        onNetworkChangeNotified: onNetworkChangeNotified,
+        onDial: (endpoint, call) async {
+          final handler = onDial;
+          if (handler != null) {
+            return handler(endpoint, call);
+          }
+          final pair = _FakeIrohConnection.createPair(
+            clientEndpointId: endpoint.localEndpointId,
+            serverEndpointId: call.remoteEndpointId,
+            initialClientPaths: <IrohPathSnapshot>[
+              IrohPathSnapshot(
+                isDirect: true,
+                rttMs: 14,
+                remoteAddr: '198.51.100.20:41641',
+                observedAt: DateTime.utc(2026, 12, 25, 10),
+              ),
+            ],
+          );
+          return pair.client;
+        },
+      );
+      boundEndpoints.add(ep);
+      return ep;
+    }
+
+    final bindHandler = onBind;
+    if (bindHandler != null) {
+      return bindHandler(config, defaultBind);
+    }
+    return defaultBind();
   }
 }
 
-/// Minimal loopback `polyglot-server` stub supporting `/v1/ws` + `/v1/nodes` +
-/// `/v1/devices/me/peer-key` + `/v1/devices/trusted-peers` so `PdaController`
-/// exercises authentic Relay WS fallback & authoritative revocation sync.
+/// Minimal loopback `polyglot-server` stub supporting `/v1/ws`, `/v1/nodes`,
+/// `/v1/devices/me/peer-key`, `/v1/devices/trusted-peers`, chunked Relay HTTP
+/// uploads (with `resumeOffset` tracking), and raw file HTTP downloads.
 final class _TestRelayHubServer {
   _TestRelayHubServer._(this._server, {required this.initialPeers})
     : trustedPeers = List<Map<String, Object?>>.from(initialPeers);
@@ -414,11 +495,15 @@ final class _TestRelayHubServer {
     required List<Map<String, Object?>> trustedPeers,
     int revocationEpoch = 1,
     List<Map<String, Object?>> nodes = const <Map<String, Object?>>[],
+    int Function(String transferId)? relayResumeOffsetFor,
+    int relayChunkSize = 1024,
   }) async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final hub = _TestRelayHubServer._(server, initialPeers: trustedPeers)
       ..revocationEpoch = revocationEpoch
-      ..nodes = List<Map<String, Object?>>.from(nodes);
+      ..nodes = List<Map<String, Object?>>.from(nodes)
+      ..relayResumeOffsetFor = relayResumeOffsetFor
+      ..relayChunkSize = relayChunkSize;
     hub._listen();
     return hub;
   }
@@ -428,7 +513,12 @@ final class _TestRelayHubServer {
   List<Map<String, Object?>> trustedPeers;
   List<Map<String, Object?>> nodes = <Map<String, Object?>>[];
   int revocationEpoch = 1;
+  int relayChunkSize = 1024;
+  int Function(String transferId)? relayResumeOffsetFor;
   int relayUploadRequests = 0;
+  final List<({String transferId, int offset, Uint8List bytes, bool isLast})>
+  relayUploadedChunks =
+      <({String transferId, int offset, Uint8List bytes, bool isLast})>[];
   int relayRawFileRequests = 0;
   final List<HubEnvelope> relayReceivedEnvelopes = <HubEnvelope>[];
   final List<WebSocket> _sockets = <WebSocket>[];
@@ -457,6 +547,43 @@ final class _TestRelayHubServer {
                     payload: <String, Object?>{
                       'detail': 'up_to_date',
                       'sessionId': env.payload['sessionId'],
+                    },
+                  ).toJson(),
+                ),
+              );
+            } else if (env.type == HubMessageType.nodeFileTransferInit) {
+              final transferId = (env.payload['transferId'] as String?) ?? '';
+              final resumeOffset = relayResumeOffsetFor?.call(transferId) ?? 0;
+              ws.add(
+                jsonEncode(
+                  HubEnvelope(
+                    type: HubMessageType.ack,
+                    nodeId: env.nodeId,
+                    correlationId: env.id,
+                    payload: <String, Object?>{
+                      'transferId': transferId,
+                      'chunkSize': relayChunkSize,
+                      'maxBytes': 1024 * 1024,
+                      'resumeOffset': resumeOffset,
+                    },
+                  ).toJson(),
+                ),
+              );
+            } else if (env.type == HubMessageType.nodeFileTransferCommit) {
+              ws.add(
+                jsonEncode(
+                  HubEnvelope(
+                    type: HubMessageType.ack,
+                    nodeId: env.nodeId,
+                    correlationId: env.id,
+                    payload: <String, Object?>{
+                      'ok': true,
+                      'file': <String, Object?>{
+                        'resolvedPath': '/workspace/demo/.polyglot/failover.bin',
+                        'displayName': 'failover.bin',
+                        'mimeType': 'application/octet-stream',
+                        'byteSize': 16,
+                      },
                     },
                   ).toJson(),
                 ),
@@ -500,14 +627,31 @@ final class _TestRelayHubServer {
 
       if (path.contains('/transfers/')) {
         relayUploadRequests++;
-        await req.drain<void>();
+        final segments = req.uri.pathSegments;
+        final transferIdx = segments.indexOf('transfers');
+        final transferId =
+            (transferIdx >= 0 && transferIdx + 1 < segments.length)
+            ? segments[transferIdx + 1]
+            : 't-relay';
+        final offset = int.tryParse(req.uri.queryParameters['offset'] ?? '') ?? 0;
+        final isLast = req.uri.queryParameters['isLast'] == 'true';
+        final builder = BytesBuilder(copy: false);
+        await for (final chunk in req) {
+          builder.add(chunk);
+        }
+        final bytes = builder.takeBytes();
+        relayUploadedChunks.add((
+          transferId: transferId,
+          offset: offset,
+          bytes: bytes,
+          isLast: isLast,
+        ));
         req.response.statusCode = HttpStatus.ok;
         req.response.headers.contentType = ContentType.json;
         req.response.write(
           jsonEncode(<String, Object?>{
-            'transferId': 't-relay',
-            'receivedBytes': 4,
-            'nextOffset': 4,
+            'transferId': transferId,
+            'receivedOffset': offset + bytes.length,
           }),
         );
         await req.response.close();
@@ -536,8 +680,8 @@ final class _TestRelayHubServer {
   }
 }
 
-/// Starts a lightweight server-side peer over a [_FakeIrohConnection] using the
-/// real `polyglot_iroh_transport` wire framing (`IrohHubFrameChannel` +
+/// Server-side peer over a [_FakeIrohConnection] using the real
+/// `polyglot_iroh_transport` wire framing (`IrohHubFrameChannel` +
 /// `IrohDirectPeerListener`) so mobile E2E RPC, deltas, and QUIC binary
 /// uploads/downloads are tested against the authentic wire protocol.
 final class _FakeDesktopIrohPeer {
@@ -576,6 +720,8 @@ final class _FakeDesktopIrohPeer {
   receivedUploads = <({IrohBinaryRequestHeader header, Uint8List chunkBytes})>[];
   final List<IrohBinaryRequestHeader> receivedRawReads =
       <IrohBinaryRequestHeader>[];
+  final Completer<HubFrameChannel> controlChannelReady =
+      Completer<HubFrameChannel>();
   IrohDirectPeerListener? _listener;
   _FakeIrohEndpoint? _serverEndpoint;
   final List<StreamSubscription<HubEnvelope>> _subs =
@@ -595,6 +741,9 @@ final class _FakeDesktopIrohPeer {
         endpoint: _serverEndpoint!,
         trustCache: trustCache,
         onPeerConnected: (IrohInboundPeerSession session) {
+          if (!controlChannelReady.isCompleted) {
+            controlChannelReady.complete(session.frameChannel);
+          }
           _subs.add(
             session.frameChannel.incoming.listen((HubEnvelope env) {
               receivedControlEnvelopes.add(env);
@@ -643,6 +792,158 @@ final class _FakeDesktopIrohPeer {
     _subs.clear();
     await _listener?.stop();
     await _serverEndpoint?.close();
+  }
+}
+
+/// Programmable [HubBinaryTransferChannel] for testing `IrohTransportException`
+/// / `IrohFramingException` failover directly inside `PdaDirectTransportRouter`.
+final class _ScriptedIrohBinaryChannel implements HubBinaryTransferChannel {
+  _ScriptedIrohBinaryChannel({this.onUploadChunk, this.onFetchRaw});
+
+  @override
+  HubTransportKind get kind => HubTransportKind.irohP2p;
+
+  final Future<HubFileTransferChunkResult> Function({
+    required String nodeId,
+    required String transferId,
+    required int offset,
+    required List<int> chunkBytes,
+    required bool isLast,
+    HubRelayCancellationToken? cancelToken,
+  })?
+  onUploadChunk;
+
+  final Future<HubRemoteFileBytesResult> Function({
+    required String nodeId,
+    String? path,
+    String? workspacePath,
+  })?
+  onFetchRaw;
+
+  @override
+  Future<HubFileTransferChunkResult> uploadChunk({
+    required String nodeId,
+    required String transferId,
+    required int offset,
+    required List<int> chunkBytes,
+    bool isLast = false,
+    HubRelayCancellationToken? cancelToken,
+  }) {
+    final fn = onUploadChunk;
+    if (fn != null) {
+      return fn(
+        nodeId: nodeId,
+        transferId: transferId,
+        offset: offset,
+        chunkBytes: chunkBytes,
+        isLast: isLast,
+        cancelToken: cancelToken,
+      );
+    }
+    return Future<HubFileTransferChunkResult>.value(
+      HubFileTransferChunkResult(
+        transferId: transferId,
+        receivedOffset: offset + chunkBytes.length,
+      ),
+    );
+  }
+
+  @override
+  Future<HubRemoteFileBytesResult> fetchRawStream({
+    required String nodeId,
+    String? path,
+    String? workspacePath,
+    String? sessionId,
+    String? entryId,
+    String? assetId,
+    String? traceEntryId,
+    int? maxWidth,
+    String? ifNoneMatch,
+    int? maxBytes,
+    Duration? timeout,
+    HubRelayCancellationToken? cancelToken,
+  }) {
+    final fn = onFetchRaw;
+    if (fn != null) {
+      return fn(nodeId: nodeId, path: path, workspacePath: workspacePath);
+    }
+    throw const IrohTransportException('unimplemented', code: 'stream_reset');
+  }
+}
+
+/// Minimal in-memory [HubFrameChannel] pinned to a single node for
+/// deterministic `HubTransportKind.irohP2p` binary-failover tests.
+final class _ScriptedIrohFrameChannel implements HubFrameChannel {
+  _ScriptedIrohFrameChannel({
+    required this.channelId,
+    required this.pinnedNodeId,
+    required this.onSend,
+  });
+
+  @override
+  final String channelId;
+
+  @override
+  HubTransportKind get kind => HubTransportKind.irohP2p;
+
+  @override
+  final String? pinnedNodeId;
+
+  final void Function(HubEnvelope env, _ScriptedIrohFrameChannel ch) onSend;
+
+  final StreamController<HubEnvelope> _incoming =
+      StreamController<HubEnvelope>.broadcast();
+  final StreamController<HubLinkHealth> _health =
+      StreamController<HubLinkHealth>.broadcast();
+  bool _open = true;
+
+  @override
+  bool get isOpen => _open;
+
+  @override
+  Stream<HubEnvelope> get incoming => _incoming.stream;
+
+  @override
+  Stream<HubLinkHealth> get healthStream => _health.stream;
+
+  void emitIncoming(HubEnvelope env) {
+    if (!_incoming.isClosed) {
+      _incoming.add(env);
+    }
+  }
+
+  @override
+  void sendEncoded(
+    String encodedJson, {
+    int maxFrameBytes = kDefaultHubMaxOutboundFrameBytes,
+  }) {
+    if (!_open) {
+      throw const IrohTransportException(
+        'Scripted iroh frame channel closed.',
+        code: 'connection_closed',
+      );
+    }
+    final decoded = jsonDecode(encodedJson) as Map<String, Object?>;
+    onSend(HubEnvelope.fromJson(decoded), this);
+  }
+
+  @override
+  Future<void> close([int? code, String? reason]) async {
+    if (!_open) return;
+    _open = false;
+    if (!_health.isClosed) {
+      _health.add(
+        HubLinkHealth(
+          kind: HubTransportKind.irohP2p,
+          connected: false,
+          failureReason: reason ?? 'closed',
+        ),
+      );
+      await _health.close();
+    }
+    if (!_incoming.isClosed) {
+      await _incoming.close();
+    }
   }
 }
 
@@ -696,13 +997,14 @@ void main() {
         equals('https://relay.example.com:8443/'),
       );
 
-      // Fail-closed rejections: non-HTTPS, credentials/@, query, fragment, port 0, missing host.
       expect(
         PdaSettings.tryNormalizeIrohRelayUrl('http://relay.example.com'),
         isNull,
       );
       expect(
-        PdaSettings.tryNormalizeIrohRelayUrl('https://user:pass@relay.example.com'),
+        PdaSettings.tryNormalizeIrohRelayUrl(
+          'https://user:pass@relay.example.com',
+        ),
         isNull,
       );
       expect(
@@ -745,9 +1047,9 @@ void main() {
     });
   });
 
-  group('PdaIrohRouteBridge security, privacy & Web invariants', () {
+  group('PdaIrohRouteBridge security, pooling, seed zeroization & Web guard', () {
     test(
-      'fail-closed privacy: refuses to bind or dial when irohRelayUrl is absent or invalid',
+      'fail-closed privacy: refuses absent/invalid relay URL AND invalid explicit override never falls through to peer hints (P2-2)',
       () async {
         final identityStore = MemoryPdaPeerIdentityStore(
           initialSeed: _seed(0x11),
@@ -776,7 +1078,6 @@ void main() {
             peerPublicKey: _kDesktopPeerKey,
             directHints: PeerDirectHints(
               irohEndpointId: _kDesktopPeerKey,
-              // Invalid http:// hint must be ignored by trust absorption too.
               irohRelayUrl: 'http://relay.example.com',
             ),
           ),
@@ -796,9 +1097,7 @@ void main() {
         final candidateNoRelay = PeerRouteCandidate(
           nodeId: 'desktop-1',
           peerPublicKey: _kDesktopPeerKey,
-          directHints: PeerDirectHints(
-            irohEndpointId: _kDesktopPeerKey,
-          ),
+          directHints: PeerDirectHints(irohEndpointId: _kDesktopPeerKey),
         );
 
         expect(bridge.canConnect(candidateNoRelay), isFalse);
@@ -808,9 +1107,22 @@ void main() {
         );
         expect(fakeBackend.bindConfigs, isEmpty);
 
-        // Even with invalid configured URL, still refuses to bind.
-        configuredRelayUrl = 'http://relay.example.com';
-        expect(bridge.canConnect(candidateNoRelay), isFalse);
+        // P2-2: Invalid explicit override MUST fail closed even when candidate
+        // advertises a valid https:// peer hint.
+        configuredRelayUrl = 'http://invalid-override.example.com';
+        final candidateWithValidHint = PeerRouteCandidate(
+          nodeId: 'desktop-1',
+          peerPublicKey: _kDesktopPeerKey,
+          directHints: PeerDirectHints(
+            irohEndpointId: _kDesktopPeerKey,
+            irohRelayUrl: _kRelayExampleUrl,
+          ),
+        );
+        expect(bridge.canConnect(candidateWithValidHint), isFalse);
+        await expectLater(
+          bridge.connect(candidateWithValidHint, trigger: ProbeTrigger.manual),
+          throwsA(isA<IrohTransportException>()),
+        );
         expect(fakeBackend.bindConfigs, isEmpty);
 
         // With valid https:// override, binds strictly with allowDefaultPublicRelays == false.
@@ -833,6 +1145,254 @@ void main() {
           boundConfig.endpointId,
           equals(await identityStore.getPublicKeyHex()),
         );
+      },
+    );
+
+    test(
+      'seed zeroization: wipes extracted Ed25519 seed buffer on BOTH bind success and bind error (P2-5)',
+      () async {
+        final spyIdentity = _SpySeedPeerIdentityStore(
+          MemoryPdaPeerIdentityStore(initialSeed: _seed(0x15)),
+        );
+        final tempDir = await Directory.systemTemp.createTemp('plg43_zero_');
+        addTearDown(() => tempDir.delete(recursive: true));
+        final trustStore = PdaPeerTrustStore(
+          directoryProvider: () async => tempDir,
+        );
+        await trustStore.reconcileTrustedPeers(
+          peers: const <HubTrustedPeer>[
+            HubTrustedPeer(
+              deviceId: 'desktop-1',
+              peerPublicKey: _kDesktopPeerKey,
+            ),
+          ],
+          revocationEpoch: 1,
+        );
+
+        var failNextBind = true;
+        final fakeBackend = _FakeIrohBackend(
+          onBind: (config, defaultBind) async {
+            if (failNextBind) {
+              failNextBind = false;
+              throw const IrohTransportException(
+                'Simulated native bind error',
+                code: 'bind_failed',
+              );
+            }
+            return defaultBind();
+          },
+        );
+
+        final bridge = PdaIrohRouteBridge(
+          peerIdentityStore: spyIdentity,
+          peerTrustStore: trustStore,
+          getConfiguredIrohRelayUrl: () => _kRelayExampleUrl,
+          backend: fakeBackend,
+          isWebOverride: false,
+        );
+        addTearDown(bridge.dispose);
+
+        final candidate = PeerRouteCandidate(
+          nodeId: 'desktop-1',
+          peerPublicKey: _kDesktopPeerKey,
+          directHints: PeerDirectHints(
+            irohEndpointId: _kDesktopPeerKey,
+            irohRelayUrl: _kRelayExampleUrl,
+          ),
+        );
+
+        // 1. Bind error path zeroes seed buffer in finally.
+        await expectLater(
+          bridge.connect(candidate, trigger: ProbeTrigger.manual),
+          throwsA(
+            isA<IrohTransportException>().having(
+              (e) => e.code,
+              'code',
+              'bind_failed',
+            ),
+          ),
+        );
+        expect(spyIdentity.extractedSeedBuffers, hasLength(1));
+        expect(
+          spyIdentity.extractedSeedBuffers[0].every((b) => b == 0),
+          isTrue,
+        );
+
+        // 2. Bind success path also zeroes seed buffer in finally.
+        final link = await bridge.connect(
+          candidate,
+          trigger: ProbeTrigger.manual,
+        );
+        addTearDown(() => link.close());
+        expect(spyIdentity.extractedSeedBuffers, hasLength(2));
+        expect(
+          spyIdentity.extractedSeedBuffers[1].every((b) => b == 0),
+          isTrue,
+        );
+      },
+    );
+
+    test(
+      'P1-2 multi-peer relay pooling: distinct relay URLs stay isolated without knocking each other offline',
+      () async {
+        final identityStore = MemoryPdaPeerIdentityStore(
+          initialSeed: _seed(0x18),
+        );
+        final tempDir = await Directory.systemTemp.createTemp('plg43_pool_');
+        addTearDown(() => tempDir.delete(recursive: true));
+        final trustStore = PdaPeerTrustStore(
+          directoryProvider: () async => tempDir,
+        );
+        await trustStore.reconcileTrustedPeers(
+          peers: const <HubTrustedPeer>[
+            HubTrustedPeer(
+              deviceId: 'desktop-a',
+              peerPublicKey: _kDesktopPeerKey,
+            ),
+            HubTrustedPeer(
+              deviceId: 'desktop-b',
+              peerPublicKey: _kOtherPeerKey,
+            ),
+          ],
+          revocationEpoch: 1,
+        );
+
+        final fakeBackend = _FakeIrohBackend();
+        final bridge = PdaIrohRouteBridge(
+          peerIdentityStore: identityStore,
+          peerTrustStore: trustStore,
+          getConfiguredIrohRelayUrl: () => '',
+          backend: fakeBackend,
+          isWebOverride: false,
+        );
+        addTearDown(bridge.dispose);
+
+        final candA = PeerRouteCandidate(
+          nodeId: 'desktop-a',
+          peerPublicKey: _kDesktopPeerKey,
+          directHints: PeerDirectHints(
+            irohEndpointId: _kDesktopPeerKey,
+            irohRelayUrl: _kRelayAUrl,
+          ),
+        );
+        final candB = PeerRouteCandidate(
+          nodeId: 'desktop-b',
+          peerPublicKey: _kOtherPeerKey,
+          directHints: PeerDirectHints(
+            irohEndpointId: _kOtherPeerKey,
+            irohRelayUrl: _kRelayBUrl,
+          ),
+        );
+
+        // Concurrent dials to peers on distinct self-hosted relays.
+        final links = await Future.wait<HubBoundLink>(<Future<HubBoundLink>>[
+          bridge.connect(candA, trigger: ProbeTrigger.manual),
+          bridge.connect(candB, trigger: ProbeTrigger.manual),
+        ]);
+        addTearDown(() async {
+          for (final l in links) {
+            await l.close();
+          }
+        });
+
+        expect(links[0].isOpen, isTrue);
+        expect(links[1].isOpen, isTrue);
+        expect(fakeBackend.boundEndpoints, hasLength(2));
+        expect(bridge.boundRelayUrls, equals(<String>{_kRelayAUrl, _kRelayBUrl}));
+        expect(fakeBackend.boundEndpoints[0].closed, isFalse);
+        expect(fakeBackend.boundEndpoints[1].closed, isFalse);
+
+        // Re-dialing relay-a reuses the existing pooled endpoint (no 3rd bind).
+        final linkA2 = await bridge.connect(candA, trigger: ProbeTrigger.manual);
+        addTearDown(() => linkA2.close());
+        expect(fakeBackend.boundEndpoints, hasLength(2));
+
+        // notifyNetworkChanged() propagates to ALL pooled endpoints.
+        await bridge.notifyNetworkChanged();
+        expect(fakeBackend.boundEndpoints[0].notifyNetworkChangedCount, equals(1));
+        expect(fakeBackend.boundEndpoints[1].notifyNetworkChangedCount, equals(1));
+
+        // closeEndpoint() closes ALL pooled endpoints cleanly.
+        await bridge.closeEndpoint(reason: 'test_close');
+        expect(fakeBackend.boundEndpoints[0].closed, isTrue);
+        expect(fakeBackend.boundEndpoints[1].closed, isTrue);
+        expect(bridge.hasBoundEndpoint, isFalse);
+      },
+    );
+
+    test(
+      'P1-2 generation fencing: closeEndpoint() / dispose() racing in-flight bind() closes late endpoint without leak',
+      () async {
+        final identityStore = MemoryPdaPeerIdentityStore(
+          initialSeed: _seed(0x19),
+        );
+        final tempDir = await Directory.systemTemp.createTemp('plg43_race_');
+        addTearDown(() => tempDir.delete(recursive: true));
+        final trustStore = PdaPeerTrustStore(
+          directoryProvider: () async => tempDir,
+        );
+        await trustStore.reconcileTrustedPeers(
+          peers: const <HubTrustedPeer>[
+            HubTrustedPeer(
+              deviceId: 'desktop-1',
+              peerPublicKey: _kDesktopPeerKey,
+            ),
+          ],
+          revocationEpoch: 1,
+        );
+
+        final bindEntered = Completer<void>();
+        final releaseBind = Completer<void>();
+        final fakeBackend = _FakeIrohBackend(
+          onBind: (config, defaultBind) async {
+            if (!bindEntered.isCompleted) bindEntered.complete();
+            await releaseBind.future;
+            return defaultBind();
+          },
+        );
+
+        final bridge = PdaIrohRouteBridge(
+          peerIdentityStore: identityStore,
+          peerTrustStore: trustStore,
+          getConfiguredIrohRelayUrl: () => _kRelayExampleUrl,
+          backend: fakeBackend,
+          isWebOverride: false,
+        );
+        addTearDown(bridge.dispose);
+
+        final candidate = PeerRouteCandidate(
+          nodeId: 'desktop-1',
+          peerPublicKey: _kDesktopPeerKey,
+          directHints: PeerDirectHints(
+            irohEndpointId: _kDesktopPeerKey,
+            irohRelayUrl: _kRelayExampleUrl,
+          ),
+        );
+
+        final connectFuture = bridge.connect(
+          candidate,
+          trigger: ProbeTrigger.manual,
+        );
+        await bindEntered.future;
+
+        // Race closeEndpoint() while native bind() is still awaiting.
+        final closeFuture = bridge.closeEndpoint(reason: 'unpaired');
+        final connectRejected = expectLater(
+          connectFuture,
+          throwsA(
+            isA<IrohTransportException>().having(
+              (e) => e.code,
+              'code',
+              'endpoint_closed',
+            ),
+          ),
+        );
+        releaseBind.complete();
+
+        await Future.wait<void>(<Future<void>>[closeFuture, connectRejected]);
+        expect(fakeBackend.boundEndpoints, hasLength(1));
+        expect(fakeBackend.boundEndpoints.single.closed, isTrue);
+        expect(bridge.hasBoundEndpoint, isFalse);
       },
     );
 
@@ -867,7 +1427,6 @@ void main() {
         );
         addTearDown(bridge.dispose);
 
-        // 1. Untrusted node rejected.
         final untrustedCandidate = PeerRouteCandidate(
           nodeId: 'unknown-node',
           peerPublicKey: _kOtherPeerKey,
@@ -882,7 +1441,6 @@ void main() {
           throwsA(isA<IrohTransportException>()),
         );
 
-        // 2. Trusted node with spoofed/mismatched irohEndpointId != trusted.peerPublicKey rejected.
         final mismatchedCandidate = PeerRouteCandidate(
           nodeId: 'desktop-1',
           peerPublicKey: _kDesktopPeerKey,
@@ -897,7 +1455,6 @@ void main() {
           throwsA(isA<IrohTransportException>()),
         );
 
-        // 3. Revoked peer rejected.
         await trustStore.reconcileTrustedPeers(
           peers: const <HubTrustedPeer>[],
           revocationEpoch: 2,
@@ -978,7 +1535,6 @@ void main() {
         await bridge.dispose();
         expect(factoryInvoked, isFalse);
 
-        // Controller on Web also skips registering irohRouteBridge cleanly.
         final ctrl = _createTestController(
           initialSettings: const PdaSettings(irohRelayUrl: _kRelayExampleUrl),
           identityStore: identityStore,
@@ -1046,13 +1602,13 @@ void main() {
         );
         addTearDown(hub.close);
 
-        HubFrameChannel? desktopControlChannel;
+        final promptReceived = Completer<HubEnvelope>();
+        final subscribeHandled = Completer<void>();
         final desktopPeer = _FakeDesktopIrohPeer(
           nodeId: 'desktop-1',
           desktopPublicKey: _kDesktopPeerKey,
           mobilePublicKey: mobilePubKey,
           onControlFrame: (env, ch) {
-            desktopControlChannel = ch;
             if (env.type == HubMessageType.sessionSubscribe) {
               ch.sendEncoded(
                 jsonEncode(
@@ -1076,7 +1632,9 @@ void main() {
                   ).toJson(),
                 ),
               );
+              if (!subscribeHandled.isCompleted) subscribeHandled.complete();
             } else if (env.type == HubMessageType.promptSend) {
+              if (!promptReceived.isCompleted) promptReceived.complete(env);
               ch.sendEncoded(
                 jsonEncode(
                   HubEnvelope(
@@ -1165,9 +1723,7 @@ void main() {
         await ctrl.init(autoConnect: false);
         await ctrl.connect();
         await ctrl.syncPeerIdentityAndTrust(force: true);
-        await pumpEventQueue();
 
-        // Confirm trust store absorbed peer's advertised https:// irohRelayUrl.
         expect(
           trustStore.byNodeId('desktop-1')?.irohRelayUrl,
           equals(_kRelayExampleUrl),
@@ -1185,6 +1741,7 @@ void main() {
           ctrl.activeTransportKindFor('desktop-1'),
           equals(HubTransportKind.irohP2p),
         );
+        final desktopControlChannel = await desktopPeer.controlChannelReady.future;
         expect(fakeBackend.boundEndpoints.single.dialCalls, hasLength(1));
         expect(
           fakeBackend.boundEndpoints.single.dialCalls.single.relayUrl,
@@ -1197,15 +1754,8 @@ void main() {
           sessionId: 'sess-1',
           rawInput: 'Hello Over Iroh',
         );
-        await pumpEventQueue();
-        expect(
-          desktopPeer.receivedControlEnvelopes.any(
-            (e) =>
-                e.type == HubMessageType.promptSend &&
-                e.payload['prompt'] == 'Hello Over Iroh',
-          ),
-          isTrue,
-        );
+        final receivedPrompt = await promptReceived.future;
+        expect(receivedPrompt.payload['prompt'], equals('Hello Over Iroh'));
         expect(
           hub.relayReceivedEnvelopes.where(
             (e) => e.type == HubMessageType.promptSend,
@@ -1214,13 +1764,36 @@ void main() {
         );
 
         // 2. Inbound session.delta pushed over iroh control stream updates mirror.
+        final snapshotApplied = Completer<void>();
+        final deltaApplied = Completer<void>();
+        final sessionListenable = ctrl.sessionListenableFor(
+          'desktop-1',
+          'sess-1',
+        );
+        void onSessionUpdate() {
+          final m = ctrl.mirrorFor('desktop-1', 'sess-1');
+          if (m != null && m.isSubscribed && !snapshotApplied.isCompleted) {
+            snapshotApplied.complete();
+          }
+          if (m != null &&
+              m.entries.any((e) => e.text == 'Streamed via iroh QUIC') &&
+              !deltaApplied.isCompleted) {
+            deltaApplied.complete();
+          }
+        }
+
+        sessionListenable.addListener(onSessionUpdate);
+        addTearDown(() => sessionListenable.removeListener(onSessionUpdate));
+
         ctrl.subscribeSession(
           'desktop-1',
           'sess-1',
           trigger: HubSubscribeTrigger.manual,
         );
-        await pumpEventQueue();
-        desktopControlChannel!.sendEncoded(
+        await subscribeHandled.future;
+        await snapshotApplied.future;
+
+        desktopControlChannel.sendEncoded(
           jsonEncode(
             HubEnvelope(
               type: HubMessageType.sessionDelta,
@@ -1243,13 +1816,7 @@ void main() {
             ).toJson(),
           ),
         );
-        await pumpEventQueue();
-        final mirror = ctrl.mirrorFor('desktop-1', 'sess-1');
-        expect(mirror, isNotNull);
-        expect(
-          mirror!.entries.any((e) => e.text == 'Streamed via iroh QUIC'),
-          isTrue,
-        );
+        await deltaApplied.future;
 
         // 3. Binary attachment upload over IrohBinaryTransferChannel (zero Relay HTTP).
         final uploaded = await ctrl.uploadAttachmentToRemoteNode(
@@ -1284,6 +1851,256 @@ void main() {
     );
 
     test(
+      'P1-1 binary failover: mid-upload & mid-download IrohTransportException/IrohFramingException fail over to Relay HTTP with resumeOffset reconciliation',
+      () async {
+        final prevOverrides = HttpOverrides.current;
+        HttpOverrides.global = null;
+        addTearDown(() => HttpOverrides.global = prevOverrides);
+
+        final identityStore = MemoryPdaPeerIdentityStore(
+          initialSeed: _seed(0x46),
+        );
+        final tempDir = await Directory.systemTemp.createTemp('plg43_binfail_');
+        addTearDown(() => tempDir.delete(recursive: true));
+        final trustStore = PdaPeerTrustStore(
+          directoryProvider: () async => tempDir,
+        );
+
+        final chunk1Size = 16 * 1024;
+        final chunk2Size = 4 * 1024;
+        final payload = Uint8List.fromList(
+          List<int>.generate(
+            chunk1Size + chunk2Size,
+            (i) => (i < chunk1Size) ? 0x41 : 0x42,
+          ),
+        );
+        var directCommittedOffset = 0;
+
+        final hub = await _TestRelayHubServer.start(
+          trustedPeers: <Map<String, Object?>>[
+            <String, Object?>{
+              'deviceId': 'desktop-1',
+              'peerPublicKey': _kDesktopPeerKey,
+              'name': 'Desktop',
+              'role': 'host',
+            },
+          ],
+          nodes: <Map<String, Object?>>[
+            <String, Object?>{
+              'nodeId': 'desktop-1',
+              'deviceId': 'desktop-1',
+              'name': 'Desktop',
+              'kind': 'desktop',
+              'online': true,
+              'peerPublicKey': _kDesktopPeerKey,
+            },
+          ],
+          relayChunkSize: chunk1Size,
+          relayResumeOffsetFor: (_) => directCommittedOffset,
+        );
+        addTearDown(hub.close);
+
+        final ctrl = _createTestController(
+          initialSettings: PdaSettings(
+            serverUrl: hub.baseUrl,
+            token: 'test-token',
+            deviceId: 'mobile-phone',
+            deviceName: 'Test Phone',
+          ),
+          identityStore: identityStore,
+          trustStore: trustStore,
+          fileBytesReaderOverride: (_) async => payload,
+        );
+        addTearDown(ctrl.dispose);
+
+        await ctrl.init(autoConnect: false);
+        await ctrl.connect();
+        await ctrl.syncPeerIdentityAndTrust(force: true);
+
+        // Attach a scripted irohP2p link whose chunk #2 throws
+        // IrohFramingException(code: 'truncated_payload') and whose raw read
+        // throws IrohTransportException(code: 'stream_reset').
+        var directChunkAttempts = 0;
+        var directRawFetchAttempts = 0;
+        var throwNonFailoverOnUpload = false;
+        final scriptedBinary = _ScriptedIrohBinaryChannel(
+          onUploadChunk: ({
+            required nodeId,
+            required transferId,
+            required offset,
+            required chunkBytes,
+            required isLast,
+            cancelToken,
+          }) async {
+            directChunkAttempts++;
+            if (throwNonFailoverOnUpload) {
+              throw const IrohTransportException(
+                'Payload too large',
+                code: 'payload_too_large',
+              );
+            }
+            if (offset == 0) {
+              directCommittedOffset = chunkBytes.length;
+              return HubFileTransferChunkResult(
+                transferId: transferId,
+                receivedOffset: directCommittedOffset,
+              );
+            }
+            throw const IrohFramingException(
+              'QUIC stream truncated mid-chunk',
+              code: 'truncated_payload',
+            );
+          },
+          onFetchRaw: ({required nodeId, path, workspacePath}) async {
+            directRawFetchAttempts++;
+            throw const IrohTransportException(
+              'QUIC stream reset mid-download',
+              code: 'stream_reset',
+            );
+          },
+        );
+        _ScriptedIrohFrameChannel makeScriptedFrame(String id) =>
+            _ScriptedIrohFrameChannel(
+              channelId: id,
+              pinnedNodeId: 'desktop-1',
+              onSend: (env, ch) {
+                if (env.type == HubMessageType.nodeFileTransferInit) {
+                  ch.emitIncoming(
+                    HubEnvelope(
+                      type: HubMessageType.ack,
+                      nodeId: 'desktop-1',
+                      correlationId: env.id,
+                      payload: <String, Object?>{
+                        'transferId': env.payload['transferId'],
+                        'chunkSize': chunk1Size,
+                        'maxBytes': 1024 * 1024,
+                        'resumeOffset': directCommittedOffset,
+                      },
+                    ),
+                  );
+                } else if (env.type == HubMessageType.nodeFileTransferCommit) {
+                  ch.emitIncoming(
+                    HubEnvelope(
+                      type: HubMessageType.ack,
+                      nodeId: 'desktop-1',
+                      correlationId: env.id,
+                      payload: <String, Object?>{
+                        'ok': true,
+                        'file': <String, Object?>{
+                          'resolvedPath':
+                              '/workspace/demo/.polyglot/failover.bin',
+                          'displayName': 'failover.bin',
+                          'mimeType': 'application/octet-stream',
+                          'byteSize': 16,
+                        },
+                      },
+                    ),
+                  );
+                }
+              },
+            );
+
+        expect(
+          await ctrl.peerRouteCoordinator.switchToLink(
+            nodeId: 'desktop-1',
+            newLink: HubBoundLink(
+              frameChannel: makeScriptedFrame('iroh-scripted-failover-1'),
+              binaryChannel: scriptedBinary,
+              nodeId: 'desktop-1',
+            ),
+            trigger: ProbeTrigger.manual,
+          ),
+          isTrue,
+        );
+
+        // 1. Mid-upload IrohFramingException fails over to Relay HTTP and
+        //    reconciles resumeOffset = 16 KiB so only the remaining 4 KiB upload.
+        final uploaded = await ctrl.uploadAttachmentToRemoteNode(
+          nodeId: 'desktop-1',
+          sessionId: 'sess-1',
+          localPath: '/tmp/failover.bin',
+          filename: 'failover.bin',
+          transferId: 'xfer-failover-1',
+        );
+        expect(directChunkAttempts, equals(2));
+        expect(
+          uploaded.resolvedPath,
+          equals('/workspace/demo/.polyglot/failover.bin'),
+        );
+        expect(hub.relayUploadedChunks, hasLength(1));
+        expect(hub.relayUploadedChunks.single.offset, equals(chunk1Size));
+        expect(hub.relayUploadedChunks.single.bytes.length, equals(chunk2Size));
+        expect(
+          hub.relayUploadedChunks.single.bytes.every((b) => b == 0x42),
+          isTrue,
+        );
+        expect(hub.relayUploadedChunks.single.isLast, isTrue);
+
+        // 2. Re-attach fresh live iroh link and verify mid-download
+        //    IrohTransportException hits iroh first then fails over cleanly to
+        //    Relay HTTP.
+        expect(
+          await ctrl.peerRouteCoordinator.switchToLink(
+            nodeId: 'desktop-1',
+            newLink: HubBoundLink(
+              frameChannel: makeScriptedFrame('iroh-scripted-failover-2'),
+              binaryChannel: scriptedBinary,
+              nodeId: 'desktop-1',
+            ),
+            trigger: ProbeTrigger.manual,
+          ),
+          isTrue,
+        );
+        final downloaded = await ctrl.fetchRemoteFileBytes(
+          nodeId: 'desktop-1',
+          path: 'README.md',
+          workspacePath: '/workspace/demo',
+        );
+        expect(directRawFetchAttempts, equals(1));
+        expect(utf8.decode(downloaded.bytes), equals('from-relay-http'));
+        expect(hub.relayRawFileRequests, equals(1));
+
+        // 3. Re-attach fresh live iroh link and verify semantic/security
+        //    IrohTransportException codes (e.g. payload_too_large) do NOT
+        //    silently fail over to Relay HTTP.
+        directCommittedOffset = 0;
+        throwNonFailoverOnUpload = true;
+        expect(
+          await ctrl.peerRouteCoordinator.switchToLink(
+            nodeId: 'desktop-1',
+            newLink: HubBoundLink(
+              frameChannel: makeScriptedFrame('iroh-scripted-failover-3'),
+              binaryChannel: scriptedBinary,
+              nodeId: 'desktop-1',
+            ),
+            trigger: ProbeTrigger.manual,
+          ),
+          isTrue,
+        );
+        final relayUploadsBefore = hub.relayUploadRequests;
+        final directAttemptsBefore = directChunkAttempts;
+        await expectLater(
+          ctrl.uploadAttachmentToRemoteNode(
+            nodeId: 'desktop-1',
+            sessionId: 'sess-1',
+            localPath: '/tmp/oversize.bin',
+            filename: 'oversize.bin',
+            transferId: 'xfer-oversize-1',
+          ),
+          throwsA(
+            isA<IrohTransportException>().having(
+              (e) => e.code,
+              'code',
+              'payload_too_large',
+            ),
+          ),
+        );
+        expect(directChunkAttempts, equals(directAttemptsBefore + 1));
+        expect(hub.relayUploadRequests, equals(relayUploadsBefore));
+      },
+    );
+
+    test(
       '3s Direct UDP upgrade timeout closes iroh connection and stays on Relay WS (FakeAsync)',
       () {
         fakeAsync((async) {
@@ -1305,7 +2122,6 @@ void main() {
               final pair = _FakeIrohConnection.createPair(
                 clientEndpointId: endpoint.localEndpointId,
                 serverEndpointId: call.remoteEndpointId,
-                // Stays Relay-only forever -> must time out after 3.0 s.
                 initialClientPaths: <IrohPathSnapshot>[
                   IrohPathSnapshot(
                     isDirect: false,
@@ -1320,7 +2136,6 @@ void main() {
             },
           );
 
-          // Pre-seed trust record synchronously inside FakeAsync.
           trustStore.cache.upsert(
             PeerTrustRecord(
               nodeId: 'desktop-1',
@@ -1347,7 +2162,6 @@ void main() {
             clock: fakeClock,
           );
 
-          // Install an always-warm Relay WS fallback link.
           final relayFallback = _FakeRelayFallbackChannel();
           coordinator.setFallbackLink(
             HubBoundLink(frameChannel: relayFallback),
@@ -1370,22 +2184,21 @@ void main() {
                 .then((link) => resolvedLink = link),
           );
 
-          // Flush bind + dial microtasks; connection exists and is still Relay-only.
           async.flushMicrotasks();
           expect(createdClientConn, isNotNull);
           expect(createdClientConn!.isClosed, isFalse);
 
-          // Before 3.0 s: still awaiting Direct UDP upgrade.
           async.elapse(const Duration(milliseconds: 2999));
           expect(createdClientConn!.isClosed, isFalse);
           expect(resolvedLink, isNull);
 
-          // At 3.0 s: iroh connection is actively closed (no double-relaying)
-          // and PeerRouteCoordinator stays seamlessly on Relay WS fallback.
           async.elapse(const Duration(milliseconds: 1));
           async.flushMicrotasks();
           expect(createdClientConn!.isClosed, isTrue);
-          expect(createdClientConn!.closeReason, equals('direct_upgrade_timeout'));
+          expect(
+            createdClientConn!.closeReason,
+            equals('direct_upgrade_timeout'),
+          );
           expect(resolvedLink, isNotNull);
           expect(resolvedLink!.kind, equals(HubTransportKind.relayWs));
           expect(
@@ -1436,7 +2249,24 @@ void main() {
           ),
         );
 
-        final fakeBackend = _FakeIrohBackend();
+        final firstNetNotify = Completer<void>();
+        final secondNetNotify = Completer<void>();
+        final secondDialObserved = Completer<void>();
+
+        final fakeBackend = _FakeIrohBackend(
+          onNetworkChangeNotified: (_, count) {
+            if (count == 1 && !firstNetNotify.isCompleted) {
+              firstNetNotify.complete();
+            } else if (count == 2 && !secondNetNotify.isCompleted) {
+              secondNetNotify.complete();
+            }
+          },
+          onDialRecorded: (_, count) {
+            if (count >= 2 && !secondDialObserved.isCompleted) {
+              secondDialObserved.complete();
+            }
+          },
+        );
         final lanBridge = _FakeLanNetworkBridge();
         final ctrl = _createTestController(
           initialSettings: const PdaSettings(irohRelayUrl: _kRelayExampleUrl),
@@ -1460,13 +2290,16 @@ void main() {
 
         // Wi-Fi -> 5G OS network callback triggers notifyNetworkChanged + probe.
         lanBridge.emitNetworkChange('cellular:5g');
-        await pumpEventQueue();
+        await Future.wait<void>(<Future<void>>[
+          firstNetNotify.future,
+          secondDialObserved.future,
+        ]);
         expect(ep.notifyNetworkChangedCount, equals(1));
         expect(ep.dialCalls.length, greaterThanOrEqualTo(2));
 
         // App resume also nudges iroh endpoint to refresh UDP paths.
         ctrl.handleAppResumed();
-        await pumpEventQueue();
+        await secondNetNotify.future;
         expect(ep.notifyNetworkChangedCount, equals(2));
       },
     );
@@ -1583,16 +2416,15 @@ void main() {
         await ctrl.init(autoConnect: false);
         await ctrl.connect();
         await ctrl.syncPeerIdentityAndTrust(force: true);
-        await pumpEventQueue();
 
         final link = await ctrl.probePeerRoute(
           'desktop-1',
           trigger: ProbeTrigger.manual,
         );
         expect(link?.kind, equals(HubTransportKind.irohP2p));
+        await desktopPeer.controlChannelReady.future;
         expect(activeConn!.isClosed, isFalse);
 
-        // Begin in-flight attachment upload over iroh.
         final uploadFuture = ctrl.uploadAttachmentToRemoteNode(
           nodeId: 'desktop-1',
           sessionId: 'sess-1',
@@ -1602,7 +2434,6 @@ void main() {
         );
         await uploadStarted.future;
 
-        // Server revokes desktop-1 at epoch 2.
         hub.revocationEpoch = 2;
         hub.trustedPeers = <Map<String, Object?>>[];
         final uploadErrorFuture = expectLater(
@@ -1616,7 +2447,10 @@ void main() {
           ),
         );
         await ctrl.syncPeerIdentityAndTrust(force: true);
-        await uploadErrorFuture;
+        await Future.wait<void>(<Future<void>>[
+          uploadErrorFuture,
+          activeConn!.onClosed,
+        ]);
 
         expect(activeConn!.isClosed, isTrue);
         expect(hub.relayUploadRequests, equals(0));
@@ -1703,6 +2537,10 @@ void main() {
 
         // Changing irohRelayUrl tears down active link & closes old endpoint.
         await ctrl.setIrohRelayUrl(_kRelayAltUrl);
+        await Future.wait<void>(<Future<void>>[
+          ep1.onClosed,
+          createdConns.first.onClosed,
+        ]);
         expect(ep1.closed, isTrue);
         expect(createdConns.first.isClosed, isTrue);
         expect(ctrl.irohRouteBridge!.hasBoundEndpoint, isFalse);
@@ -1720,6 +2558,10 @@ void main() {
 
         // unpair() closes endpoint and active link cleanly.
         await ctrl.unpair();
+        await Future.wait<void>(<Future<void>>[
+          ep2.onClosed,
+          createdConns[1].onClosed,
+        ]);
         expect(ep2.closed, isTrue);
         expect(createdConns[1].isClosed, isTrue);
         expect(ctrl.irohRouteBridge!.hasBoundEndpoint, isFalse);
@@ -1754,7 +2596,7 @@ void main() {
         expect(ep3.closed, isFalse);
 
         ctrl.dispose();
-        await pumpEventQueue();
+        await ep3.onClosed;
         expect(ep3.closed, isTrue);
       },
     );

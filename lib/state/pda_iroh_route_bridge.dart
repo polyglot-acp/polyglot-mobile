@@ -43,10 +43,12 @@ String _encodeLowerHex(Uint8List bytes) {
 /// 2. **Strict `PeerTrustCache` authority:** Refuses to dial untrusted or
 ///    revoked peers and requires `irohEndpointId == trusted.peerPublicKey`
 ///    across every async boundary.
-/// 3. **Lazy single-endpoint binding with seed zeroization:** Binds ONE local
-///    [IrohEndpointHandle] on first valid dial using Mobile's hardware-backed
-///    Ed25519 identity from [PdaPeerIdentityStore], wiping temporary seed byte
-///    buffers in `try/finally`. Never touches FFI on Web or when disabled.
+/// 3. **Lazy per-relay endpoint pooling with seed zeroization:** Lazily binds
+///    ONE local [IrohEndpointHandle] per normalized self-hosted `irohRelayUrl`
+///    (so same-relay peers share a single endpoint while distinct relays never
+///    tear down each other's live connections), using Mobile's hardware-backed
+///    Ed25519 identity from [PdaPeerIdentityStore] and wiping temporary seed
+///    byte buffers in `try/finally`. Never touches FFI on Web or when disabled.
 /// 4. **3.0 s Direct UDP upgrade budget:** Delegates QUIC dialing and Direct
 ///    path monitoring to [IrohHubTransportConnector], closing relay-only
 ///    connections on timeout to avoid double-relaying.
@@ -101,8 +103,8 @@ final class PdaIrohRouteBridge implements HubTransportConnector {
   final int? maxAcceptableRttMs;
 
   IrohTransportBackend? _backend;
-  IrohEndpointHandle? _endpoint;
-  String? _boundRelayUrl;
+  final Map<String, IrohEndpointHandle> _endpointsByRelay =
+      <String, IrohEndpointHandle>{};
   String? _boundLocalEndpointId;
   int _endpointGeneration = 0;
   Future<void>? _endpointOp;
@@ -115,12 +117,19 @@ final class PdaIrohRouteBridge implements HubTransportConnector {
   /// Web or after [dispose]).
   bool get isEnabled => _enabled && !_isWeb && !_disposed;
 
-  /// Whether a local [IrohEndpointHandle] is currently bound.
-  bool get hasBoundEndpoint => !_disposed && _endpoint != null;
+  /// Whether at least one local [IrohEndpointHandle] is currently bound.
+  bool get hasBoundEndpoint => !_disposed && _endpointsByRelay.isNotEmpty;
 
-  /// Active self-hosted `https://` `iroh-relay` URL of the currently bound
-  /// endpoint, or `null` when unbound.
-  String? get boundRelayUrl => hasBoundEndpoint ? _boundRelayUrl : null;
+  /// Unmodifiable set of self-hosted `https://` `iroh-relay` URLs that
+  /// currently have a bound endpoint in the pool.
+  Set<String> get boundRelayUrls => _disposed
+      ? const <String>{}
+      : Set<String>.unmodifiable(_endpointsByRelay.keys);
+
+  /// Primary active self-hosted `https://` `iroh-relay` URL, or `null` when
+  /// unbound.
+  String? get boundRelayUrl =>
+      hasBoundEndpoint ? _endpointsByRelay.keys.first : null;
 
   /// Bound local Ed25519 `EndpointId` (64 lowercase hex), or `null` when
   /// unbound.
@@ -172,12 +181,14 @@ final class PdaIrohRouteBridge implements HubTransportConnector {
 
     final startTime = _clock();
     final startGen = _endpointGeneration;
-    final endpoint = await _ensureBoundEndpoint(
+    final bound = await _ensureBoundEndpoint(
       relayUrl: resolved.relayUrl,
       expectedGeneration: startGen,
     );
+    final endpoint = bound.endpoint;
+    final activeGen = bound.generation;
 
-    if (_disposed || _endpointGeneration != startGen) {
+    if (_disposed || _endpointGeneration != activeGen) {
       throw const IrohTransportException(
         'iroh endpoint was closed or rebound while preparing dial.',
         code: 'endpoint_closed',
@@ -221,7 +232,7 @@ final class PdaIrohRouteBridge implements HubTransportConnector {
     );
 
     if (_disposed ||
-        _endpointGeneration != startGen ||
+        _endpointGeneration != activeGen ||
         !_isPeerStillTrusted(resolved.nodeId, resolved.trustedPublicKey)) {
       await _safeCloseLink(link, reason: 'iroh_endpoint_invalidated');
       throw const IrohTransportException(
@@ -233,41 +244,48 @@ final class PdaIrohRouteBridge implements HubTransportConnector {
     return link;
   }
 
-  /// Notifies the bound `iroh 1.7` endpoint of an OS network transition
-  /// (Wi-Fi ↔ 5G switch, IP change, or app resume) so UDP path probing
-  /// refreshes immediately. Safe no-op when unbound or on Web.
+  /// Notifies all active bound `iroh 1.7` endpoints of an OS network
+  /// transition (Wi-Fi ↔ 5G switch, IP change, or app resume) so UDP path
+  /// probing refreshes immediately. Safe no-op when unbound or on Web.
   Future<void> notifyNetworkChanged() async {
     if (!isEnabled) return;
-    final ep = _endpoint;
-    if (ep == null) return;
-    try {
-      await ep.notifyNetworkChanged();
-      _diagnosticsLog.debug(
-        'route',
-        'Notified iroh endpoint of OS network change',
-      );
-    } catch (err) {
-      _diagnosticsLog.warn(
-        'route',
-        'Failed notifying iroh endpoint of network change: $err',
-      );
-    }
+    final endpoints = _endpointsByRelay.values.toList(growable: false);
+    if (endpoints.isEmpty) return;
+    await Future.wait<void>(<Future<void>>[
+      for (final ep in endpoints)
+        ep.notifyNetworkChanged().then<void>(
+          (_) {
+            _diagnosticsLog.debug(
+              'route',
+              'Notified iroh endpoint of OS network change',
+            );
+          },
+          onError: (Object err) {
+            _diagnosticsLog.warn(
+              'route',
+              'Failed notifying iroh endpoint of network change: $err',
+            );
+          },
+        ),
+    ]);
   }
 
-  /// Immediately invalidates in-flight dials and closes the currently bound
-  /// [IrohEndpointHandle] (used on `unpair()`, `disconnect()`, and
+  /// Immediately invalidates in-flight dials and closes all currently bound
+  /// [IrohEndpointHandle]s (used on `unpair()`, `disconnect()`, and
   /// `irohRelayUrl` changes).
   Future<void> closeEndpoint({String reason = 'closed'}) {
     _endpointGeneration++;
-    return _enqueueEndpointOp(() => _closeEndpointInternal(reason: reason));
+    return _enqueueEndpointOp(() => _closeAllEndpointsInternal(reason: reason));
   }
 
-  /// Permanently disposes this bridge and closes any bound native endpoint.
+  /// Permanently disposes this bridge and closes all bound native endpoints.
   Future<void> dispose() {
     if (_disposed) return _endpointOp ?? Future<void>.value();
     _disposed = true;
     _endpointGeneration++;
-    return _enqueueEndpointOp(() => _closeEndpointInternal(reason: 'disposed'));
+    return _enqueueEndpointOp(
+      () => _closeAllEndpointsInternal(reason: 'disposed'),
+    );
   }
 
   bool _isPeerStillTrusted(String nodeId, String expectedPubKey) {
@@ -341,11 +359,10 @@ final class PdaIrohRouteBridge implements HubTransportConnector {
     String? candidateRelayUrl,
     String? trustedRelayUrl,
   }) {
-    final configured = PdaSettings.tryNormalizeIrohRelayUrl(
-      _getConfiguredIrohRelayUrl(),
-    );
-    if (configured != null && configured.isNotEmpty) {
-      return configured;
+    final rawConfigured = _getConfiguredIrohRelayUrl().trim();
+    if (rawConfigured.isNotEmpty) {
+      final configured = PdaSettings.tryNormalizeIrohRelayUrl(rawConfigured);
+      return (configured != null && configured.isNotEmpty) ? configured : null;
     }
     final fromCandidate = PdaSettings.tryNormalizeIrohRelayUrl(
       candidateRelayUrl,
@@ -360,20 +377,20 @@ final class PdaIrohRouteBridge implements HubTransportConnector {
     return null;
   }
 
-  Future<IrohEndpointHandle> _ensureBoundEndpoint({
+  Future<({IrohEndpointHandle endpoint, int generation})> _ensureBoundEndpoint({
     required String relayUrl,
     required int expectedGeneration,
   }) {
-    final completer = Completer<IrohEndpointHandle>();
+    final completer = Completer<({IrohEndpointHandle endpoint, int generation})>();
     unawaited(
       _enqueueEndpointOp(() async {
         try {
-          final endpoint = await _ensureBoundEndpointLocked(
+          final bound = await _ensureBoundEndpointLocked(
             relayUrl: relayUrl,
             expectedGeneration: expectedGeneration,
           );
           if (!completer.isCompleted) {
-            completer.complete(endpoint);
+            completer.complete(bound);
           }
         } catch (err, st) {
           if (!completer.isCompleted) {
@@ -385,7 +402,8 @@ final class PdaIrohRouteBridge implements HubTransportConnector {
     return completer.future;
   }
 
-  Future<IrohEndpointHandle> _ensureBoundEndpointLocked({
+  Future<({IrohEndpointHandle endpoint, int generation})>
+  _ensureBoundEndpointLocked({
     required String relayUrl,
     required int expectedGeneration,
   }) async {
@@ -412,24 +430,28 @@ final class PdaIrohRouteBridge implements HubTransportConnector {
       );
     }
 
-    final existing = _endpoint;
-    if (existing != null &&
-        _boundRelayUrl == normalizedRelay &&
-        _boundLocalEndpointId == identity.publicKeyHex) {
-      return existing;
-    }
-
-    if (existing != null) {
-      await _closeEndpointInternal(reason: 'rebind');
-      if (_disposed || _endpointGeneration != expectedGeneration) {
+    var activeGen = expectedGeneration;
+    if (_endpointsByRelay.isNotEmpty &&
+        _boundLocalEndpointId != identity.publicKeyHex) {
+      // Local Ed25519 identity changed: bump generation to fence prior in-flight
+      // dials and tear down all pooled endpoints bound to the previous seed.
+      _endpointGeneration++;
+      activeGen = _endpointGeneration;
+      await _closeAllEndpointsInternal(reason: 'identity_rotated');
+      if (_disposed || _endpointGeneration != activeGen) {
         throw const IrohTransportException(
-          'iroh endpoint rebind aborted.',
+          'iroh endpoint rebind aborted after identity rotation.',
           code: 'endpoint_closed',
         );
       }
     }
 
-    final seedBytes = await identity.extractTransportSeedBytes();
+    final existing = _endpointsByRelay[normalizedRelay];
+    if (existing != null && _boundLocalEndpointId == identity.publicKeyHex) {
+      return (endpoint: existing, generation: activeGen);
+    }
+
+    final seedBytes = await _peerIdentityStore.extractTransportSeedBytes();
     final String seedHex;
     try {
       seedHex = _encodeLowerHex(seedBytes);
@@ -450,7 +472,7 @@ final class PdaIrohRouteBridge implements HubTransportConnector {
     final backend = _backend ??= _backendFactory();
     final bound = await backend.bind(config);
 
-    if (_disposed || _endpointGeneration != expectedGeneration) {
+    if (_disposed || _endpointGeneration != activeGen) {
       await _safeCloseEndpoint(bound);
       throw const IrohTransportException(
         'iroh endpoint invalidated during native bind.',
@@ -466,25 +488,31 @@ final class PdaIrohRouteBridge implements HubTransportConnector {
       );
     }
 
-    _endpoint = bound;
-    _boundRelayUrl = normalizedRelay;
+    _endpointsByRelay[normalizedRelay] = bound;
     _boundLocalEndpointId = identity.publicKeyHex;
     _diagnosticsLog.info(
       'route',
       'Bound iroh P2P endpoint (${identity.publicKeyHex.substring(0, 8)}...) '
           'with self-hosted relay $normalizedRelay',
     );
-    return bound;
+    return (endpoint: bound, generation: activeGen);
   }
 
-  Future<void> _closeEndpointInternal({required String reason}) async {
-    final prev = _endpoint;
-    _endpoint = null;
-    _boundRelayUrl = null;
+  Future<void> _closeAllEndpointsInternal({required String reason}) async {
+    if (_endpointsByRelay.isEmpty) {
+      _boundLocalEndpointId = null;
+      return;
+    }
+    final endpoints = _endpointsByRelay.values.toList(growable: false);
+    _endpointsByRelay.clear();
     _boundLocalEndpointId = null;
-    if (prev == null) return;
-    await _safeCloseEndpoint(prev);
-    _diagnosticsLog.debug('route', 'Closed iroh P2P endpoint (reason=$reason)');
+    await Future.wait<void>(<Future<void>>[
+      for (final ep in endpoints) _safeCloseEndpoint(ep),
+    ]);
+    _diagnosticsLog.debug(
+      'route',
+      'Closed ${endpoints.length} iroh P2P endpoint(s) (reason=$reason)',
+    );
   }
 
   Future<void> _enqueueEndpointOp(Future<void> Function() action) {
