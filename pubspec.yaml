@@ -13,19 +13,20 @@ dependencies:
   acp:
     git:
       url: https://github.com/polyglot-acp/polyglot-client.git
-      ref: c2b7d2b9763541f75af4b42439ef776e33517ae0
+      ref: 654ea168648a83211414ebf9775b9ff14a181f55
       path: packages/acp
   polyglot_core:
     git:
       url: https://github.com/polyglot-acp/polyglot-client.git
-      ref: c2b7d2b9763541f75af4b42439ef776e33517ae0
+      ref: 654ea168648a83211414ebf9775b9ff14a181f55
       path: packages/polyglot_core
   polyglot_ui_kit:
     git:
       url: https://github.com/polyglot-acp/polyglot-client.git
-      ref: c2b7d2b9763541f75af4b42439ef776e33517ae0
+      ref: 654ea168648a83211414ebf9775b9ff14a181f55
       path: packages/polyglot_ui_kit
   crypto: ^3.0.6
+  cryptography: ^2.7.0
   gpt_markdown: ^1.4.2
   material_ui: ^1.1.0
   meta: ^1.16.0
@@ -33,6 +34,7 @@ dependencies:
   path_provider: ^2.1.5
 
 dev_dependencies:
+  fake_async: ^1.3.1
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0

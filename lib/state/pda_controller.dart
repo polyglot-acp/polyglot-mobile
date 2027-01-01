@@ -22,6 +22,8 @@ import 'pda_envelope_router.dart';
 import 'pda_keep_alive_coordinator.dart';
 import 'pda_keep_alive_workload_tracker.dart';
 import 'pda_mcp_server.dart';
+import 'pda_peer_identity_store.dart';
+import 'pda_peer_trust_store.dart';
 import 'pda_project_service.dart';
 import 'pda_relay_host_bridge.dart';
 import 'pda_remote_detail_manager.dart';
@@ -68,6 +70,11 @@ final class PdaController extends ChangeNotifier {
     PdaVoiceAudioBridge? voiceAudioBridge,
     MobileKnowledgeService? knowledgeService,
     Future<Directory> Function()? knowledgeSupportDirProvider,
+    PdaPeerIdentityStore? peerIdentityStore,
+    PdaPeerTrustStore? peerTrustStore,
+    PdaPeerTrustSyncClient? peerTrustSyncClient,
+    PeerRouteCoordinator? peerRouteCoordinator,
+    Duration handoverVerifyTimeout = const Duration(seconds: 5),
     this.remoteFileUploaderOverride,
     this.remoteFileAborterOverride,
     this.remoteFileBytesFetcherOverride,
@@ -480,6 +487,9 @@ final class PdaController extends ChangeNotifier {
           _sessionDispatcher.cancelSettledWatchdogs(event),
       syncKeepAliveWorkload: _syncKeepAliveWorkload,
     );
+    _peerIdentityStore = peerIdentityStore ?? FilePdaPeerIdentityStore();
+    _peerTrustStore = peerTrustStore ?? PdaPeerTrustStore(clock: resolvedClock);
+    _peerTrustSyncClient = peerTrustSyncClient ?? PdaPeerTrustSyncClient();
     _connectionCoordinator = PdaConnectionCoordinator(
       localAcpd: _localAcpd,
       mirrors: _mirrors,
@@ -490,6 +500,11 @@ final class PdaController extends ChangeNotifier {
       keepAlive: _keepAlive,
       phoneUse: _phoneUse,
       selfUpdater: _selfUpdater,
+      peerIdentityStore: _peerIdentityStore,
+      peerTrustStore: _peerTrustStore,
+      peerTrustSyncClient: _peerTrustSyncClient,
+      getPeerRouteCoordinator: () => _peerRouteCoordinator,
+      usesExternalRouteCoordinator: peerRouteCoordinator != null,
       isDisposed: () => _disposed,
       getSettings: () => _settingsController.settings,
       replaceSettings: _settingsController.replaceSettings,
@@ -500,6 +515,8 @@ final class PdaController extends ChangeNotifier {
       resetRelayHostConnectionState: ({clearRoleError = false}) =>
           _relayHostBridge.resetConnectionState(clearRoleError: clearRoleError),
       sendRemoteSubscribe: _envelopeRouter.sendRemoteSubscribe,
+      handleSubscribeUpToDate: _envelopeRouter.handleSubscribeUpToDate,
+      handleRemoteHubEnvelope: _envelopeRouter.handleRemoteHubEnvelope,
       syncKeepAliveWorkload: _syncKeepAliveWorkload,
       trackContainerInstall: (action) =>
           _keepAliveTracker.trackContainerInstall(action),
@@ -509,7 +526,39 @@ final class PdaController extends ChangeNotifier {
       handleVoiceBackgrounded: _voiceCoordinator.handleAppBackgrounded,
       notifyNodesChanged: _notifyNodesChanged,
       notifySettingsChanged: _notifySettingsChanged,
+      handoverVerifyTimeout: handoverVerifyTimeout,
     );
+    if (peerRouteCoordinator != null) {
+      _peerRouteCoordinator = peerRouteCoordinator;
+      _ownsPeerRouteCoordinator = false;
+    } else {
+      _peerRouteCoordinator = PeerRouteCoordinator(
+        connectors: <HubTransportConnector>[
+          RelayWsHubConnector(
+            client: relayClient,
+            configProvider: () {
+              final s = _settingsController.settings;
+              if (!s.isPaired) return null;
+              return (serverUrl: s.serverUrl, token: s.token);
+            },
+            clock: resolvedClock,
+          ),
+        ],
+        verifyHandover: _connectionCoordinator.verifyPeerHandover,
+        clock: resolvedClock,
+      );
+      _ownsPeerRouteCoordinator = true;
+    }
+    _routeSwitchSub = _peerRouteCoordinator.routeSwitches.listen((event) {
+      if (_disposed) return;
+      _diagnosticsLog.info(
+        'route',
+        'Route switched for ${event.nodeId}: '
+            '${event.previousKind?.wireValue ?? 'none'} -> ${event.activeKind.wireValue} '
+            '(trigger=${event.trigger.wireValue})',
+      );
+      _notifyNodesChanged();
+    });
     _transport = HubClientTransport(
       client: relayClient,
       autoReconnect: autoReconnect,
@@ -525,6 +574,7 @@ final class PdaController extends ChangeNotifier {
           'sync',
           'Hub connected (${config.serverUrl}, reconnect=$isAutoReconnect, shareNode=${config.registerAsNode})',
         );
+        unawaited(_connectionCoordinator.syncPeerIdentityAndTrust());
         if (config.registerAsNode) {
           unawaited(_relayHostBridge.registerWithHub());
         }
@@ -766,6 +816,12 @@ final class PdaController extends ChangeNotifier {
   late final bool _ownsKeepAlive;
   late final PhoneUseService _phoneUse;
   late final bool _ownsPhoneUse;
+  late final PdaPeerIdentityStore _peerIdentityStore;
+  late final PdaPeerTrustStore _peerTrustStore;
+  late final PdaPeerTrustSyncClient _peerTrustSyncClient;
+  late final PeerRouteCoordinator _peerRouteCoordinator;
+  late final bool _ownsPeerRouteCoordinator;
+  late final StreamSubscription<PeerRouteSwitchedEvent> _routeSwitchSub;
 
   @visibleForTesting
   int get keepAliveSyncCountForTesting => _keepAliveTracker.syncCount;
@@ -861,6 +917,7 @@ final class PdaController extends ChangeNotifier {
     );
     final tenantReady = _connectionCoordinator.configureKnowledgeTenant();
     unawaited(tenantReady);
+    unawaited(_peerTrustStore.load());
     unawaited(_voiceCoordinator.initVoiceState());
     unawaited(_keepAlive.refreshPlatformStatus());
     unawaited(_phoneUse.refreshStatus());
@@ -989,6 +1046,45 @@ final class PdaController extends ChangeNotifier {
       _connectionCoordinator.handleAppBackgrounded();
   void handleAppResumed() => _connectionCoordinator.handleAppResumed();
   void clearActionError() => _connectionCoordinator.clearActionError();
+
+  // --- PLG-41 Peer Identity, Trust Cache & Route Coordinator delegation ---
+
+  PdaPeerIdentityStore get peerIdentityStore => _peerIdentityStore;
+  PdaPeerTrustStore get peerTrustStore => _peerTrustStore;
+  PeerRouteCoordinator get peerRouteCoordinator => _peerRouteCoordinator;
+  Stream<PeerRouteSwitchedEvent> get peerRouteSwitches =>
+      _peerRouteCoordinator.routeSwitches;
+
+  /// Registers a pluggable transport connector (for example `PLG-42` LAN
+  /// Direct or `PLG-43` iroh P2P) on [peerRouteCoordinator].
+  void registerTransportConnector(HubTransportConnector connector) =>
+      _connectionCoordinator.registerTransportConnector(connector);
+
+  /// Returns the currently active [HubTransportKind] serving [nodeId].
+  HubTransportKind? activeTransportKindFor(String nodeId) =>
+      _connectionCoordinator.activeTransportKindFor(nodeId);
+
+  /// Triggers an event-driven route probe for [nodeId] using live Hub hints
+  /// merged with offline [PeerTrustCache] endpoints.
+  Future<HubBoundLink?> probePeerRoute(
+    String nodeId, {
+    ProbeTrigger trigger = ProbeTrigger.manual,
+    bool bypassNegativeCache = false,
+  }) => _connectionCoordinator.probePeerRoute(
+    nodeId,
+    trigger: trigger,
+    bypassNegativeCache: bypassNegativeCache,
+  );
+
+  /// Uploads this device's Ed25519 public key (PoP) and reconciles the local
+  /// [PeerTrustCache] with `polyglot-server`.
+  Future<void> syncPeerIdentityAndTrust({bool force = false}) =>
+      _connectionCoordinator.syncPeerIdentityAndTrust(force: force);
+
+  /// Handles an OS network transition (Wi-Fi/cellular handoff): clears
+  /// AP-isolation negative caches and triggers event-driven route probing.
+  void handleNetworkChanged(String networkKey) =>
+      _connectionCoordinator.handleNetworkChanged(networkKey);
 
   // --- Settings & Room Pack delegation ---
 
@@ -1712,6 +1808,10 @@ final class PdaController extends ChangeNotifier {
     _knowledgeSyncPort.dispose();
     unawaited(_localChangeSub?.cancel());
     unawaited(_localEnvelopeSub?.cancel());
+    unawaited(_routeSwitchSub.cancel());
+    if (_ownsPeerRouteCoordinator) {
+      unawaited(_peerRouteCoordinator.dispose());
+    }
     _remoteDetailManager.clearAll();
     _mirrors.dispose();
     _slices.dispose();

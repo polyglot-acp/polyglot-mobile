@@ -88,6 +88,8 @@ Headless application state, session mirror, in-process `libacpd_ffi.so` engine a
 ### Settings, Media, Security & Platform Utilities
 - `pda_settings_store.dart` — Persisted pairing credentials, theme/accent, UI mode, and per-model auto-compaction policy store.
 - `pda_secret_store.dart` — `AndroidKeyStore` AES-256-GCM platform-channel cipher and in-memory test cipher for encrypted secrets.
+- `pda_peer_identity_store.dart` — Keystore-backed persistent Ed25519 device identity (`PdaSecretCipher`), canonical PoP signing (`polyglot-pair-key-v1:` / `polyglot-peer-key-v1:`), and direct-transcript signing for `PLG-41`/`PLG-42`.
+- `pda_peer_trust_store.dart` — Atomic file-backed `PeerTrustCache` persistence, monotonic `revocationEpoch` pruning, `HubNodeInfo` direct-hint absorption, and `polyglot-server` peer-key / trusted-peers HTTP sync with 404/405 legacy graceful downgrade.
 - `pda_keep_alive_coordinator.dart` — Android foreground-service / wake-lock sleep-tier coordinator with post-turn cooldown.
 - `pda_self_updater.dart` — Installed APK version inspection and GitHub Releases manifest self-update checker/installer.
 - `pda_app_version_info.dart` — Leaf installed-APK version value object shared by `PdaSelfUpdater` and `PdaDiagnosticsLog`.

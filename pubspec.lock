@@ -5,8 +5,8 @@ packages:
     dependency: "direct main"
     description:
       path: "packages/acp"
-      ref: c2b7d2b9763541f75af4b42439ef776e33517ae0
-      resolved-ref: c2b7d2b9763541f75af4b42439ef776e33517ae0
+      ref: "654ea168648a83211414ebf9775b9ff14a181f55"
+      resolved-ref: "654ea168648a83211414ebf9775b9ff14a181f55"
       url: "https://github.com/polyglot-acp/polyglot-client.git"
     source: git
     version: "0.3.0"
@@ -82,6 +82,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "3.0.8"
+  cryptography:
+    dependency: "direct main"
+    description:
+      name: cryptography
+      sha256: "3eda3029d34ec9095a27a198ac9785630fe525c0eb6a49f3d575272f8e792ef0"
+      url: "https://pub.dev"
+    source: hosted
+    version: "2.9.0"
   csslib:
     dependency: transitive
     description:
@@ -115,7 +123,7 @@ packages:
     source: hosted
     version: "0.5.0"
   fake_async:
-    dependency: transitive
+    dependency: "direct dev"
     description:
       name: fake_async
       sha256: "5368f224a74523e8d2e7399ea1638b37aecfca824a3cc4dfdf77bf1fa905ac44"
@@ -469,8 +477,8 @@ packages:
     dependency: "direct main"
     description:
       path: "packages/polyglot_core"
-      ref: c2b7d2b9763541f75af4b42439ef776e33517ae0
-      resolved-ref: c2b7d2b9763541f75af4b42439ef776e33517ae0
+      ref: "654ea168648a83211414ebf9775b9ff14a181f55"
+      resolved-ref: "654ea168648a83211414ebf9775b9ff14a181f55"
       url: "https://github.com/polyglot-acp/polyglot-client.git"
     source: git
     version: "0.1.0"
@@ -478,8 +486,8 @@ packages:
     dependency: "direct main"
     description:
       path: "packages/polyglot_ui_kit"
-      ref: c2b7d2b9763541f75af4b42439ef776e33517ae0
-      resolved-ref: c2b7d2b9763541f75af4b42439ef776e33517ae0
+      ref: "654ea168648a83211414ebf9775b9ff14a181f55"
+      resolved-ref: "654ea168648a83211414ebf9775b9ff14a181f55"
       url: "https://github.com/polyglot-acp/polyglot-client.git"
     source: git
     version: "0.1.0"
