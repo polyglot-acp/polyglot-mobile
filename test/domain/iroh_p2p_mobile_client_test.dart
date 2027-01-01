@@ -2633,23 +2633,24 @@ void main() {
       );
       await tester.pump();
 
+      final editFinder = find.byKey(
+        const ValueKey<String>('settings-iroh-relay-url-edit'),
+      );
+      await tester.scrollUntilVisible(
+        editFinder,
+        120,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pump();
+      await tester.tap(editFinder);
+      await tester.pumpAndSettle();
+
       final fieldFinder = find.byKey(
         const ValueKey<String>('settings-iroh-relay-url-field'),
       );
       final saveFinder = find.byKey(
         const ValueKey<String>('settings-iroh-relay-url-save'),
       );
-      await tester.scrollUntilVisible(
-        fieldFinder,
-        120,
-        scrollable: find.byType(Scrollable).first,
-      );
-      await tester.pump();
-      await Scrollable.ensureVisible(
-        tester.element(saveFinder),
-        alignment: 0.5,
-      );
-      await tester.pump();
 
       // Rejects invalid http:// URL with inline error and does not mutate setting.
       await tester.enterText(fieldFinder, 'http://relay.example.com');
@@ -2661,16 +2662,12 @@ void main() {
         findsOneWidget,
       );
 
-      // Saves valid https:// URL.
-      await Scrollable.ensureVisible(
-        tester.element(saveFinder),
-        alignment: 0.5,
-      );
-      await tester.pump();
+      // Saves valid https:// URL and closes dialog.
       await tester.enterText(fieldFinder, _kRelayExampleUrl);
       await tester.tap(saveFinder);
-      await tester.pump();
+      await tester.pumpAndSettle();
       expect(ctrl.irohRelayUrl, equals(_kRelayExampleUrl));
+      expect(find.text(_kRelayExampleUrl), findsOneWidget);
     });
   });
 }
