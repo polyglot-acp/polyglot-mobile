@@ -389,17 +389,20 @@ final class FilePdaPeerIdentityStore implements PdaPeerIdentityStore {
     }
 
     final seed = Uint8List.fromList(_seedGenerator());
-    if (seed.length != _kEd25519SeedBytes) {
-      throw StateError(
-        'Seed generator returned ${seed.length} bytes; expected $_kEd25519SeedBytes.',
-      );
+    try {
+      if (seed.length != _kEd25519SeedBytes) {
+        throw StateError(
+          'Seed generator returned ${seed.length} bytes; expected $_kEd25519SeedBytes.',
+        );
+      }
+      final createdAt = _clock().toUtc();
+      final identity = await PdaPeerIdentity.fromSeed(seed, createdAt: createdAt);
+      await _persistSeed(file: file, seed: seed, identity: identity);
+      _cached = identity;
+      return identity;
+    } finally {
+      seed.fillRange(0, seed.length, 0);
     }
-    final createdAt = _clock().toUtc();
-    final identity = await PdaPeerIdentity.fromSeed(seed, createdAt: createdAt);
-    await _persistSeed(file: file, seed: seed, identity: identity);
-    seed.fillRange(0, seed.length, 0);
-    _cached = identity;
-    return identity;
   }
 
   Future<PdaPeerIdentity?> _tryLoadExisting(File file) async {

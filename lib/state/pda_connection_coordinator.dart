@@ -107,10 +107,17 @@ final class PdaConnectionCoordinator {
 
   List<HubNodeInfo>? nodesOverride;
   final Set<String> _knownOnlineRemoteNodeIds = <String>{};
+  final Set<String> _activeDirectLinkNodeIds = <String>{};
   final Set<HubTransportKind> _registeredDirectConnectorKinds =
       <HubTransportKind>{};
   final Set<String> _refreshedUnknownPeerKeys = <String>{};
+  final Set<void Function()> _activeHandoverCancelers = <void Function()>{};
   Future<void>? _peerSyncInFlight;
+  int _peerSyncInFlightEpoch = -1;
+  int _pairingEpoch = 0;
+  int _managedRelayLinkSeq = 0;
+  _ManagedRelayTransportFrameChannel? _managedRelayChannel;
+  HubBoundLink? _managedRelayFallbackLink;
   String? _peerKeyUnsupportedServerUrl;
   String? _trustedPeersUnsupportedServerUrl;
   bool _localOnlyMode = false;
@@ -404,6 +411,10 @@ final class PdaConnectionCoordinator {
             ? response.deviceName
             : cleanName,
       );
+      _pairingEpoch++;
+      _peerKeyUnsupportedServerUrl = null;
+      _trustedPeersUnsupportedServerUrl = null;
+      _refreshedUnknownPeerKeys.clear();
       _replaceSettings(nextSettings);
       _resetRelayHostConnectionState(clearRoleError: true);
       _localOnlyMode = false;
@@ -442,6 +453,8 @@ final class PdaConnectionCoordinator {
   }
 
   Future<void> disconnect() async {
+    await _clearAllDirectLinks();
+    detachManagedRelayFallbackLink(reason: 'disconnected');
     await _getTransport().disconnect(clearError: true);
   }
 
@@ -449,6 +462,10 @@ final class PdaConnectionCoordinator {
   /// direct peer routes cleanly.
   ///
   /// Policy:
+  /// - Increments [_pairingEpoch] first so any in-flight sync/absorption from
+  ///   the previous Hub aborts before touching the trust store.
+  /// - Snapshots all active remote peer node IDs BEFORE disconnecting the
+  ///   Relay transport so every direct link is terminated cleanly.
   /// - Remote trusted peers and `revocationEpoch` in [PdaPeerTrustStore] are
   ///   cleared completely so re-pairing against a fresh Hub server starts with
   ///   a clean epoch baseline.
@@ -456,19 +473,18 @@ final class PdaConnectionCoordinator {
   ///   is intentionally preserved across unpair/re-pair cycles so hardware-bound
   ///   device identity remains stable.
   Future<void> unpair() async {
+    _pairingEpoch++;
     final transport = _getTransport();
-    await transport.disconnect(clearError: true, clearConfig: true);
-    _resetRelayHostConnectionState(clearRoleError: true);
-    transport.clearLastHealth();
+    final peerNodeIds = _collectRemotePeerNodeIds(transport);
     final routeCoordinator = _getPeerRouteCoordinator();
-    final peerNodeIds = <String>{
-      for (final record in _peerTrustStore.records) record.nodeId,
-      ..._knownOnlineRemoteNodeIds,
-    };
     for (final nodeId in peerNodeIds) {
       await routeCoordinator.clearDirectLink(nodeId);
     }
-    routeCoordinator.setFallbackLink(null);
+    _activeDirectLinkNodeIds.clear();
+    detachManagedRelayFallbackLink(reason: 'unpaired');
+    await transport.disconnect(clearError: true, clearConfig: true);
+    _resetRelayHostConnectionState(clearRoleError: true);
+    transport.clearLastHealth();
     _peerKeyUnsupportedServerUrl = null;
     _trustedPeersUnsupportedServerUrl = null;
     _refreshedUnknownPeerKeys.clear();
@@ -589,6 +605,91 @@ final class PdaConnectionCoordinator {
   // PLG-41 Peer Identity Sync, Trust Absorption & Multi-Transport Routing
   // ---------------------------------------------------------------------------
 
+  /// Attaches a managed [HubBoundLink] wrapping the single active
+  /// [HubClientTransport] as [PeerRouteCoordinator.fallbackLink] so direct
+  /// probing and failover reuse the existing Relay WebSocket without opening
+  /// unmanaged duplicate `/v1/ws` connections.
+  void attachManagedRelayFallbackLink({String? endpointLabel}) {
+    if (_isDisposed()) return;
+    detachManagedRelayFallbackLink(reason: 'replaced');
+    final transport = _getTransport();
+    final channel = _ManagedRelayTransportFrameChannel(
+      channelId: 'managed-relay-ws-${++_managedRelayLinkSeq}',
+      isTransportConnected: () => !_isDisposed() && transport.isConnected,
+      sendEnvelope: transport.sendIfOpen,
+      networkId: _getPeerRouteCoordinator().currentNetworkId,
+    );
+    final link = HubBoundLink(
+      frameChannel: channel,
+      networkId: _getPeerRouteCoordinator().currentNetworkId,
+      endpointLabel: endpointLabel,
+    );
+    _managedRelayChannel = channel;
+    _managedRelayFallbackLink = link;
+    _getPeerRouteCoordinator().setFallbackLink(link);
+  }
+
+  /// Detaches the managed Relay fallback link from [PeerRouteCoordinator] and
+  /// closes its adapter stream controllers cleanly.
+  void detachManagedRelayFallbackLink({String? reason}) {
+    final prevChannel = _managedRelayChannel;
+    final prevLink = _managedRelayFallbackLink;
+    _managedRelayChannel = null;
+    _managedRelayFallbackLink = null;
+    final coordinator = _getPeerRouteCoordinator();
+    if (prevLink != null && identical(coordinator.fallbackLink, prevLink)) {
+      coordinator.setFallbackLink(null);
+    }
+    if (prevChannel != null) {
+      unawaited(prevChannel.detach(reason: reason));
+    }
+  }
+
+  /// Tracks direct-link membership whenever [PeerRouteCoordinator] commits a
+  /// route switch so teardown (`disconnect` / `unpair` / `dispose`) never
+  /// misses any active peer-pinned link.
+  void handleRouteSwitched(PeerRouteSwitchedEvent event) {
+    if (event.activeKind.isDirect) {
+      _activeDirectLinkNodeIds.add(event.nodeId);
+    } else {
+      _activeDirectLinkNodeIds.remove(event.nodeId);
+    }
+  }
+
+  Set<String> _collectRemotePeerNodeIds(HubClientTransport transport) =>
+      <String>{
+        ..._activeDirectLinkNodeIds,
+        for (final record in _peerTrustStore.records)
+          if (!_isLocalNode(record.nodeId)) record.nodeId,
+        for (final node in transport.allNodes)
+          if (!_isLocalNode(node.nodeId)) node.nodeId,
+        ..._knownOnlineRemoteNodeIds,
+      };
+
+  Future<void> _clearAllDirectLinks() async {
+    final routeCoordinator = _getPeerRouteCoordinator();
+    final peerNodeIds = _collectRemotePeerNodeIds(_getTransport());
+    for (final nodeId in peerNodeIds) {
+      await routeCoordinator.clearDirectLink(nodeId);
+    }
+    _activeDirectLinkNodeIds.clear();
+  }
+
+  /// Cancels any pending handover verification timers and detaches the managed
+  /// Relay fallback adapter on controller disposal.
+  void dispose() {
+    _pairingEpoch++;
+    final cancelers = _activeHandoverCancelers.toList(growable: false);
+    _activeHandoverCancelers.clear();
+    for (final cancel in cancelers) {
+      cancel();
+    }
+    detachManagedRelayFallbackLink(reason: 'disposed');
+    _activeDirectLinkNodeIds.clear();
+    _refreshedUnknownPeerKeys.clear();
+    _knownOnlineRemoteNodeIds.clear();
+  }
+
   /// Registers a pluggable transport connector (e.g. `PLG-42` LAN Direct or
   /// `PLG-43` iroh P2P) on the active [PeerRouteCoordinator].
   void registerTransportConnector(HubTransportConnector connector) {
@@ -610,8 +711,17 @@ final class PdaConnectionCoordinator {
     return null;
   }
 
-  /// Builds a [PeerRouteCandidate] for [nodeId] by merging live [HubNodeInfo]
-  /// advertisements with persisted offline [PeerTrustRecord] hints.
+  /// Builds a [PeerRouteCandidate] for [nodeId] strictly anchored on
+  /// authoritative [PdaPeerTrustStore] trust records (`PLG-41`).
+  ///
+  /// Security invariants:
+  /// - When [nodeId] is NOT present in [PdaPeerTrustStore] (untrusted or
+  ///   revoked), returns ONLY `{nodeId, deviceId, networkId}` with
+  ///   `peerPublicKey == null` and `directHints == null`, preventing unverified
+  ///   or revoked presence advertisements from reaching direct connectors.
+  /// - When trusted, always prefers the authoritative `trusted.certFingerprint`
+  ///   over unverified live presence `directHints.certFingerprint` and ignores
+  ///   live hints if `liveNode.peerPublicKey` conflicts with `trusted`.
   PeerRouteCandidate buildRouteCandidateFor(
     String nodeId, {
     String? networkId,
@@ -622,43 +732,41 @@ final class PdaConnectionCoordinator {
     final liveNode = nodeById(trimmed);
     final trusted = _peerTrustStore.byNodeId(trimmed);
 
-    if (liveNode != null && trusted != null) {
-      final liveHints = liveNode.directHints;
-      final cachedHints = trusted.toDirectHints(subnetKey: effectiveNetwork);
-      final mergedLanAddrs = <String>[
-        if (liveHints != null) ...liveHints.lanAddrs,
-        ...cachedHints.lanAddrs,
-      ];
-      final mergedHints = PeerDirectHints(
-        lanAddrs: mergedLanAddrs,
-        irohEndpointId: liveHints?.irohEndpointId ?? cachedHints.irohEndpointId,
-        certFingerprint:
-            liveHints?.certFingerprint ?? cachedHints.certFingerprint,
-      );
+    if (trusted == null) {
+      final liveDevId = liveNode?.deviceId.trim() ?? '';
       return PeerRouteCandidate(
         nodeId: trimmed,
-        deviceId: trusted.deviceId.isNotEmpty
-            ? trusted.deviceId
-            : (liveNode.deviceId.isEmpty ? null : liveNode.deviceId),
-        peerPublicKey: trusted.peerPublicKey,
-        directHints: mergedHints.isNotEmpty ? mergedHints : null,
+        deviceId: liveDevId.isEmpty ? null : liveDevId,
         networkId: effectiveNetwork,
       );
     }
-    if (liveNode != null) {
-      return PeerRouteCandidate.fromNodeInfo(
-        liveNode,
-        networkId: effectiveNetwork,
-      );
-    }
-    if (trusted != null) {
-      return PeerRouteCandidate.fromTrustRecord(
-        trusted,
-        subnetKey: effectiveNetwork,
-        networkId: effectiveNetwork,
-      );
-    }
-    return PeerRouteCandidate(nodeId: trimmed, networkId: effectiveNetwork);
+
+    final liveKey = liveNode?.peerPublicKey?.trim() ?? '';
+    final liveMatchesTrusted =
+        liveNode != null &&
+        (liveKey.isEmpty || liveKey == trusted.peerPublicKey);
+    final liveHints = liveMatchesTrusted ? liveNode.directHints : null;
+    final cachedHints = trusted.toDirectHints(subnetKey: effectiveNetwork);
+    final mergedLanAddrs = <String>[
+      if (liveHints != null) ...liveHints.lanAddrs,
+      ...cachedHints.lanAddrs,
+    ];
+    final mergedHints = PeerDirectHints(
+      lanAddrs: mergedLanAddrs,
+      irohEndpointId: liveHints?.irohEndpointId ?? cachedHints.irohEndpointId,
+      certFingerprint: trusted.certFingerprint ?? liveHints?.certFingerprint,
+    );
+    return PeerRouteCandidate(
+      nodeId: trimmed,
+      deviceId: trusted.deviceId.isNotEmpty
+          ? trusted.deviceId
+          : (liveNode != null && liveNode.deviceId.isNotEmpty
+                ? liveNode.deviceId
+                : null),
+      peerPublicKey: trusted.peerPublicKey,
+      directHints: mergedHints.isNotEmpty ? mergedHints : null,
+      networkId: effectiveNetwork,
+    );
   }
 
   /// Runs an event-driven Happy Eyeballs route probe for [nodeId].
@@ -678,7 +786,7 @@ final class PdaConnectionCoordinator {
 
   /// Handles an OS network / Wi-Fi / cellular transition (`PLG-41`):
   /// clears per-network AP-isolation negative caches on [PeerRouteCoordinator]
-  /// and initiates a single event-driven probe pass for eligible remote peers
+  /// and initiates a single event-driven probe pass for trusted remote peers
   /// when direct transport plugins are registered (zero background polling).
   void handleNetworkChanged(String networkKey) {
     if (_isDisposed()) return;
@@ -696,8 +804,6 @@ final class PdaConnectionCoordinator {
     }
 
     final candidateNodeIds = <String>{
-      for (final node in nodes)
-        if (node.online && !_isLocalNode(node.nodeId)) node.nodeId,
       for (final record in _peerTrustStore.records)
         if (!_isLocalNode(record.nodeId)) record.nodeId,
     };
@@ -716,8 +822,8 @@ final class PdaConnectionCoordinator {
   ///
   /// Re-subscribes all currently subscribed mirrors for [nodeId] on
   /// [candidateLink] using each session's `fromSeq` cursor before permitting
-  /// the atomic route pointer swap. Any error, disconnect, or timeout aborts
-  /// the switch while keeping [previousLink] completely undisturbed.
+  /// the atomic route pointer swap. Any error, disconnect, dispose, or timeout
+  /// aborts the switch while keeping [previousLink] completely undisturbed.
   Future<bool> verifyPeerHandover(
     String nodeId,
     HubBoundLink candidateLink,
@@ -726,7 +832,7 @@ final class PdaConnectionCoordinator {
     if (_isDisposed() || !candidateLink.isOpen) return false;
     final targets = _mirrors.resubscribeTargetsForNode(nodeId);
     if (targets.isEmpty) {
-      return candidateLink.isOpen;
+      return !_isDisposed() && candidateLink.isOpen;
     }
     for (final target in targets) {
       if (_isDisposed() || !candidateLink.isOpen) return false;
@@ -747,17 +853,17 @@ final class PdaConnectionCoordinator {
     required int? fromSeq,
     required HubBoundLink candidateLink,
   }) async {
-    final correlationId = generateHubMessageId();
     final env = HubEnvelope(
       type: HubMessageType.sessionSubscribe,
       nodeId: nodeId,
-      correlationId: correlationId,
       payload: <String, Object?>{
+        'nodeId': nodeId,
         'sessionId': sessionId,
         'trigger': HubSubscribeTrigger.auto.wireValue,
         if (fromSeq != null && fromSeq > 0) 'fromSeq': fromSeq,
       },
     );
+    final requestId = env.id;
 
     final completer = Completer<bool>();
     void settle(bool ok) {
@@ -767,25 +873,32 @@ final class PdaConnectionCoordinator {
     }
 
     final timeoutTimer = Timer(handoverVerifyTimeout, () => settle(false));
+    void cancelOnDispose() {
+      timeoutTimer.cancel();
+      settle(false);
+    }
+
+    _activeHandoverCancelers.add(cancelOnDispose);
     StreamSubscription<HubEnvelope>? incomingSub;
     StreamSubscription<HubLinkHealth>? healthSub;
 
     try {
       incomingSub = candidateLink.frameChannel.incoming.listen(
         (frame) {
-          if (completer.isCompleted) return;
+          if (_isDisposed() || completer.isCompleted) return;
           if (frame.type == HubMessageType.error &&
-              frame.correlationId == correlationId) {
+              frame.correlationId == requestId) {
             settle(false);
             return;
           }
           if (frame.type == HubMessageType.ack) {
             final detail = (frame.payload['detail'] as String?)?.trim() ?? '';
-            final isOurAck =
-                frame.correlationId == correlationId ||
-                (detail == 'up_to_date' &&
-                    _frameMatchesSession(frame, nodeId, sessionId));
-            if (isOurAck) {
+            final isCorrelatedAck = frame.correlationId == requestId;
+            final isSessionUpToDateAck =
+                frame.correlationId == null &&
+                detail == 'up_to_date' &&
+                _frameMatchesSession(frame, nodeId, sessionId);
+            if (isCorrelatedAck || isSessionUpToDateAck) {
               if (detail == 'up_to_date') {
                 _handleSubscribeUpToDate(nodeId, sessionId);
               }
@@ -793,11 +906,19 @@ final class PdaConnectionCoordinator {
             }
             return;
           }
-          if ((frame.type == HubMessageType.sessionSnapshot ||
-                  frame.type == HubMessageType.sessionDelta) &&
-              _frameMatchesSession(frame, nodeId, sessionId)) {
+          if (frame.type == HubMessageType.sessionSnapshot &&
+              (frame.correlationId == requestId ||
+                  _frameMatchesSession(frame, nodeId, sessionId))) {
             _handleRemoteHubEnvelope(frame);
             settle(true);
+            return;
+          }
+          if (frame.type == HubMessageType.sessionDelta &&
+              _frameMatchesSession(frame, nodeId, sessionId)) {
+            _handleRemoteHubEnvelope(frame);
+            if (frame.correlationId == requestId) {
+              settle(true);
+            }
           }
         },
         onError: (Object _, StackTrace _) => settle(false),
@@ -805,6 +926,7 @@ final class PdaConnectionCoordinator {
       );
       healthSub = candidateLink.frameChannel.healthStream.listen(
         (health) {
+          if (_isDisposed() || completer.isCompleted) return;
           if (!health.connected) settle(false);
         },
         onDone: () => settle(false),
@@ -815,6 +937,7 @@ final class PdaConnectionCoordinator {
     } catch (_) {
       return false;
     } finally {
+      _activeHandoverCancelers.remove(cancelOnDispose);
       timeoutTimer.cancel();
       if (incomingSub != null) {
         unawaited(incomingSub.cancel());
@@ -847,25 +970,33 @@ final class PdaConnectionCoordinator {
   /// Silently binds this device's Ed25519 public key (`PUT /v1/devices/me/peer-key`)
   /// and reconciles the local [PeerTrustCache] (`GET /v1/devices/trusted-peers`).
   ///
-  /// Single-flighted and 100% backward-compatible with legacy `polyglot-server`
-  /// instances (HTTP 404/405 degrades gracefully without disrupting Relay WS).
+  /// Single-flighted per [_pairingEpoch] and 100% backward-compatible with
+  /// legacy `polyglot-server` instances (HTTP 404/405 degrades gracefully
+  /// without disrupting Relay WS). Immediately terminates any active direct
+  /// links for revoked or key-rotated peers.
   Future<void> syncPeerIdentityAndTrust({bool force = false}) async {
     if (_isDisposed()) return;
     final settings = _getSettings();
     if (!settings.isPaired) return;
+    final epoch = _pairingEpoch;
     final existing = _peerSyncInFlight;
-    if (existing != null) return existing;
+    if (existing != null && _peerSyncInFlightEpoch == epoch) {
+      return existing;
+    }
 
     final future = _runPeerIdentityAndTrustSync(
       settings: settings,
       force: force,
+      epoch: epoch,
     );
     _peerSyncInFlight = future;
+    _peerSyncInFlightEpoch = epoch;
     try {
       await future;
     } finally {
       if (identical(_peerSyncInFlight, future)) {
         _peerSyncInFlight = null;
+        _peerSyncInFlightEpoch = -1;
       }
     }
   }
@@ -873,14 +1004,17 @@ final class PdaConnectionCoordinator {
   Future<void> _runPeerIdentityAndTrustSync({
     required PdaSettings settings,
     required bool force,
+    required int epoch,
   }) async {
+    bool isStale() => _isDisposed() || _pairingEpoch != epoch;
+
     final serverUrl = settings.serverUrl.trim();
     final token = settings.token.trim();
     final deviceId = settings.deviceId.trim();
     if (serverUrl.isEmpty || token.isEmpty) return;
 
     await _peerTrustStore.load();
-    if (_isDisposed()) return;
+    if (isStale()) return;
 
     // 1. Bind local device Ed25519 public key via PoP signature.
     if (deviceId.isNotEmpty &&
@@ -894,7 +1028,7 @@ final class PdaConnectionCoordinator {
           'Skipping peer-key upload (local identity unavailable): $err',
         );
       }
-      if (_isDisposed()) return;
+      if (isStale()) return;
       if (identity != null) {
         final uploadResult = await _peerTrustSyncClient.uploadMyPeerKey(
           serverUrl: serverUrl,
@@ -902,7 +1036,7 @@ final class PdaConnectionCoordinator {
           deviceId: deviceId,
           identity: identity,
         );
-        if (_isDisposed()) return;
+        if (isStale()) return;
         switch (uploadResult.status) {
           case PeerKeyUploadStatus.uploaded:
             _peerKeyUnsupportedServerUrl = null;
@@ -927,26 +1061,43 @@ final class PdaConnectionCoordinator {
     }
 
     // 2. Fetch authoritative trusted peers list + monotonic revocationEpoch.
-    if (_isDisposed()) return;
+    if (isStale()) return;
     if (!force && _trustedPeersUnsupportedServerUrl == serverUrl) return;
 
     final fetchResult = await _peerTrustSyncClient.fetchTrustedPeers(
       serverUrl: serverUrl,
       token: token,
     );
-    if (_isDisposed()) return;
+    if (isStale()) return;
     switch (fetchResult.status) {
       case TrustedPeersFetchStatus.synced:
         _trustedPeersUnsupportedServerUrl = null;
         _refreshedUnknownPeerKeys.clear();
-        await _peerTrustStore.reconcileTrustedPeers(
+        final reconcile = await _peerTrustStore.reconcileTrustedPeers(
           peers: fetchResult.peers,
           revocationEpoch: fetchResult.revocationEpoch,
           excludeDeviceId: deviceId,
         );
-        if (_isDisposed()) return;
+        if (isStale()) return;
+        if (reconcile.invalidatedNodeIds.isNotEmpty) {
+          final routeCoordinator = _getPeerRouteCoordinator();
+          for (final invalidatedNodeId in reconcile.invalidatedNodeIds) {
+            await routeCoordinator.clearDirectLink(
+              invalidatedNodeId,
+              trigger: ProbeTrigger.failover,
+            );
+            _activeDirectLinkNodeIds.remove(invalidatedNodeId);
+            if (isStale()) return;
+          }
+          _diagnosticsLog.warn(
+            'route',
+            'Dropped ${reconcile.invalidatedNodeIds.length} direct link(s) '
+                'after peer revocation or key rotation',
+          );
+        }
         // Re-apply live online HubNodeInfo hints onto freshly reconciled peers.
         for (final node in _getTransport().allNodes) {
+          if (isStale()) return;
           if (!node.online || _isLocalNode(node.nodeId)) continue;
           if ((node.peerPublicKey?.trim().isNotEmpty ?? false) ||
               (node.directHints?.isNotEmpty ?? false)) {
@@ -977,12 +1128,14 @@ final class PdaConnectionCoordinator {
   }
 
   Future<void> _absorbOnlineHubNode(HubNodeInfo node) async {
-    if (_isDisposed()) return;
+    final epoch = _pairingEpoch;
+    if (_isDisposed() || _pairingEpoch != epoch) return;
     final result = await _peerTrustStore.absorbNodeInfo(
       node,
       subnetKey: _getPeerRouteCoordinator().currentNetworkId,
     );
-    if (_isDisposed() || !result.needsAuthoritativeRefresh) return;
+    if (_isDisposed() || _pairingEpoch != epoch) return;
+    if (!result.needsAuthoritativeRefresh) return;
 
     final settings = _getSettings();
     if (!settings.isPaired) return;
@@ -1006,4 +1159,91 @@ final class PdaConnectionCoordinator {
     _actionError = null;
     _notifySettingsChanged();
   }
+}
+
+/// Passive [HubFrameChannel] adapter exposing the controller's single managed
+/// [HubClientTransport] to [PeerRouteCoordinator] as its warm Relay WS
+/// fallback link without ever opening a second unmanaged `/v1/ws` socket.
+final class _ManagedRelayTransportFrameChannel implements HubFrameChannel {
+  _ManagedRelayTransportFrameChannel({
+    required this.channelId,
+    required this._isTransportConnected,
+    required this._sendEnvelope,
+    this.networkId,
+  });
+
+  @override
+  final String channelId;
+
+  final bool Function() _isTransportConnected;
+  final void Function(HubEnvelope envelope) _sendEnvelope;
+  final String? networkId;
+
+  final StreamController<HubEnvelope> _incoming =
+      StreamController<HubEnvelope>.broadcast();
+  final StreamController<HubLinkHealth> _health =
+      StreamController<HubLinkHealth>.broadcast();
+  bool _closed = false;
+
+  @override
+  HubTransportKind get kind => HubTransportKind.relayWs;
+
+  @override
+  String? get pinnedNodeId => null;
+
+  @override
+  bool get isOpen => !_closed && _isTransportConnected();
+
+  @override
+  Stream<HubEnvelope> get incoming => _incoming.stream;
+
+  @override
+  Stream<HubLinkHealth> get healthStream => _health.stream;
+
+  @override
+  void sendEncoded(
+    String encodedJson, {
+    int maxFrameBytes = kDefaultHubMaxOutboundFrameBytes,
+  }) {
+    if (!isOpen) {
+      throw const HubRelayException('Managed Relay WS fallback is not open.');
+    }
+    final byteLen = utf8.encode(encodedJson).length;
+    if (byteLen > maxFrameBytes) {
+      throw HubRelayException(
+        'Outbound frame ($byteLen bytes) exceeds limit ($maxFrameBytes bytes).',
+        code: 'message_too_big',
+      );
+    }
+    final decoded = jsonDecode(encodedJson);
+    if (decoded is! Map<Object?, Object?>) {
+      throw const HubRelayException('Encoded frame must be a JSON object.');
+    }
+    final env = HubEnvelope.fromJson(
+      decoded.map((k, v) => MapEntry(k.toString(), v)),
+    );
+    _sendEnvelope(env);
+  }
+
+  Future<void> detach({String? reason}) async {
+    if (_closed) return;
+    _closed = true;
+    if (!_health.isClosed) {
+      _health.add(
+        HubLinkHealth(
+          kind: HubTransportKind.relayWs,
+          connected: false,
+          failureReason: reason,
+          networkId: networkId,
+        ),
+      );
+      await _health.close();
+    }
+    if (!_incoming.isClosed) {
+      await _incoming.close();
+    }
+  }
+
+  @override
+  Future<void> close([int? code, String? reason]) => detach(reason: reason);
 }

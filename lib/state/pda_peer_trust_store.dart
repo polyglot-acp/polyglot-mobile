@@ -351,17 +351,21 @@ final class PdaPeerTrustSyncClient {
       final rawEpoch = map['revocationEpoch'];
       final epoch = rawEpoch is num ? rawEpoch.toInt() : 0;
       final rawPeers = map['peers'];
+      if (rawPeers is! List) {
+        return TrustedPeersFetchResult.failed(
+          'Malformed trusted-peers response: missing "peers" list.',
+          statusCode: response.statusCode,
+        );
+      }
       final peers = <HubTrustedPeer>[];
-      if (rawPeers is List) {
-        for (final item in rawPeers) {
-          if (item is! Map) continue;
-          final parsed = HubTrustedPeer.fromJson(
-            item.map((k, v) => MapEntry(k.toString(), v)),
-          );
-          if (parsed.deviceId.isEmpty) continue;
-          if (!isValidEd25519PublicKeyHex(parsed.peerPublicKey)) continue;
-          peers.add(parsed);
-        }
+      for (final item in rawPeers) {
+        if (item is! Map) continue;
+        final parsed = HubTrustedPeer.fromJson(
+          item.map((k, v) => MapEntry(k.toString(), v)),
+        );
+        if (parsed.deviceId.isEmpty) continue;
+        if (!isValidEd25519PublicKeyHex(parsed.peerPublicKey)) continue;
+        peers.add(parsed);
       }
       return TrustedPeersFetchResult.synced(
         revocationEpoch: epoch < 0 ? 0 : epoch,
@@ -391,7 +395,7 @@ final class PdaPeerTrustSyncClient {
   static Future<PdaPeerTrustHttpResponse> _defaultHttpSend(
     PdaPeerTrustHttpRequest req,
   ) async {
-    final client = HttpClient()..connectionTimeout = req.timeout;
+    final client = PolyglotHttpClient.create(connectionTimeout: req.timeout);
     try {
       final httpReq = await client
           .openUrl(req.method, req.uri)
@@ -415,6 +419,29 @@ final class PdaPeerTrustSyncClient {
       client.close(force: true);
     }
   }
+}
+
+/// Result of reconciling [PdaPeerTrustStore] against an authoritative
+/// `GET /v1/devices/trusted-peers` snapshot (`PLG-41`).
+@immutable
+final class TrustedPeersReconcileResult {
+  const TrustedPeersReconcileResult({
+    this.mutatedCount = 0,
+    this.invalidatedNodeIds = const <String>{},
+    this.staleIgnored = false,
+  });
+
+  /// Number of peer records added, updated, or pruned.
+  final int mutatedCount;
+
+  /// Node IDs whose trust was revoked or whose `peerPublicKey` rotated during
+  /// reconciliation and whose active direct links must be terminated
+  /// immediately.
+  final Set<String> invalidatedNodeIds;
+
+  /// `true` when the incoming snapshot carried a lower `revocationEpoch` than
+  /// the local cache and was ignored to prevent rollback/resurrection.
+  final bool staleIgnored;
 }
 
 /// Result of absorbing an online [HubNodeInfo] snapshot into [PdaPeerTrustStore].
@@ -469,6 +496,7 @@ final class PdaPeerTrustStore {
   PeerTrustCache _cache;
   bool _loaded = false;
   Future<void>? _loadInFlight;
+  int _resetGeneration = 0;
   bool _hasAuthoritativeSync = false;
   Future<void> _writeQueue = Future<void>.value();
   int _writeSeq = 0;
@@ -525,13 +553,16 @@ final class PdaPeerTrustStore {
   }
 
   Future<void> _loadInternal() async {
+    final startGen = _resetGeneration;
     final file = await _tryResolveFile();
+    if (_resetGeneration != startGen) return;
     if (file == null || !file.existsSync()) {
       _loaded = true;
       return;
     }
     try {
       final raw = await file.readAsString();
+      if (_resetGeneration != startGen) return;
       final decoded = jsonDecode(raw);
       if (decoded is! Map<Object?, Object?>) {
         await backupCorruptJsonFile(file);
@@ -544,16 +575,21 @@ final class PdaPeerTrustStore {
         maxSubnetsPerPeer: maxSubnetsPerPeer,
         maxAddrsPerSubnet: maxAddrsPerSubnet,
       );
+      if (_resetGeneration != startGen) return;
       _cache = loadedCache;
       if (map['hasAuthoritativeSync'] == true || loadedCache.revocationEpoch > 0) {
         _hasAuthoritativeSync = true;
       }
     } on FormatException {
-      await backupCorruptJsonFile(file);
+      if (_resetGeneration == startGen) {
+        await backupCorruptJsonFile(file);
+      }
     } catch (_) {
       // Keep clean in-memory cache on unreadable disk state.
     } finally {
-      _loaded = true;
+      if (_resetGeneration == startGen) {
+        _loaded = true;
+      }
     }
   }
 
@@ -585,18 +621,25 @@ final class PdaPeerTrustStore {
   /// Reconciles the local cache against an authoritative
   /// `GET /v1/devices/trusted-peers` snapshot stamped with [revocationEpoch].
   ///
-  /// Enforces monotonic [revocationEpoch]: responses older than the local
-  /// epoch are ignored so stale responses can never resurrect revoked peers.
-  /// Any previously cached peer absent from [peers] is pruned immediately.
-  ///
-  /// Returns the number of added, updated, or pruned records.
-  Future<int> reconcileTrustedPeers({
+  /// Always awaits [load] before mutating so cold-start races can never wipe a
+  /// persisted `revocationEpoch`. Enforces monotonic [revocationEpoch]:
+  /// responses older than the local epoch are ignored so stale responses can
+  /// never resurrect revoked peers. Any previously cached peer absent from
+  /// [peers] is pruned immediately, and all revoked or key-rotated node IDs are
+  /// returned in [TrustedPeersReconcileResult.invalidatedNodeIds] so callers
+  /// can immediately terminate active direct links.
+  Future<TrustedPeersReconcileResult> reconcileTrustedPeers({
     required List<HubTrustedPeer> peers,
     required int revocationEpoch,
     String? excludeDeviceId,
   }) async {
+    final startGen = _resetGeneration;
+    await load();
+    if (_resetGeneration != startGen) {
+      return const TrustedPeersReconcileResult(staleIgnored: true);
+    }
     if (revocationEpoch < _cache.revocationEpoch) {
-      return 0;
+      return const TrustedPeersReconcileResult(staleIgnored: true);
     }
 
     final excluded = excludeDeviceId?.trim() ?? '';
@@ -618,11 +661,14 @@ final class PdaPeerTrustStore {
 
     final revokedNodeIds = <String>[];
     final revokedDeviceIds = <String>[];
+    final invalidatedNodeIds = <String>{};
     for (final record in _cache.records) {
       if (record.deviceId.isEmpty) {
         revokedNodeIds.add(record.nodeId);
+        if (record.nodeId.isNotEmpty) invalidatedNodeIds.add(record.nodeId);
       } else if (!validPeers.containsKey(record.deviceId)) {
         revokedDeviceIds.add(record.deviceId);
+        if (record.nodeId.isNotEmpty) invalidatedNodeIds.add(record.nodeId);
       }
     }
 
@@ -638,6 +684,9 @@ final class PdaPeerTrustStore {
       final prev = existingByDeviceId[peer.deviceId];
       final keyRotated =
           prev != null && prev.peerPublicKey != peer.peerPublicKey;
+      if (keyRotated && prev.nodeId.isNotEmpty) {
+        invalidatedNodeIds.add(prev.nodeId);
+      }
       final resolvedNodeId =
           (prev != null && prev.nodeId.isNotEmpty) ? prev.nodeId : peer.deviceId;
       final resolvedCertFp =
@@ -670,26 +719,38 @@ final class PdaPeerTrustStore {
         !wasAuthoritative) {
       await save();
     }
-    return mutatedCount;
+    return TrustedPeersReconcileResult(
+      mutatedCount: mutatedCount,
+      invalidatedNodeIds: Set<String>.unmodifiable(invalidatedNodeIds),
+    );
   }
 
-  /// Absorbs `peerPublicKey` and `directHints` from an online [HubNodeInfo]
-  /// delivered by `/v1/nodes` or `node.presence`.
+  /// Absorbs `directHints` and `nodeId` binding from an online [HubNodeInfo]
+  /// delivered by `/v1/nodes` or `node.presence` for ALREADY-TRUSTED peers.
   ///
-  /// Security invariant:
-  /// - Malformed or small-order `peerPublicKey` values are always ignored.
-  /// - Once an authoritative `/v1/devices/trusted-peers` sync has run,
-  ///   unrecognized or key-mismatched nodes are never trusted from presence
-  ///   alone; instead [NodeTrustAbsorptionResult.needsAuthoritativeRefresh] is
-  ///   signaled so the caller can trigger a bounded authoritative refresh.
-  /// - For already-trusted nodes (and valid nodes on legacy servers without
-  ///   `/v1/devices/trusted-peers`), updates `nodeId` binding and direct hints.
+  /// Security invariants (`PLG-41`):
+  /// - Always awaits [load] first so cold-start presence can never overwrite a
+  ///   persisted `revocationEpoch`.
+  /// - NEVER trusts or inserts a brand-new peer from `/v1/nodes` or
+  ///   `node.presence` (even before the first authoritative sync completes).
+  ///   New trust records originate strictly from authoritative
+  ///   [reconcileTrustedPeers]; unknown nodes with a valid `peerPublicKey`
+  ///   signal [NodeTrustAbsorptionResult.needsAuthoritativeRefresh].
+  /// - Malformed or small-order `peerPublicKey` values are always rejected.
+  /// - Never overwrites an already-pinned authoritative `certFingerprint` with
+  ///   an unverified presence `directHints.certFingerprint`.
   Future<NodeTrustAbsorptionResult> absorbNodeInfo(
     HubNodeInfo node, {
     String? subnetKey,
   }) async {
     final nodeId = node.nodeId.trim();
     if (nodeId.isEmpty || !node.online) {
+      return const NodeTrustAbsorptionResult();
+    }
+
+    final startGen = _resetGeneration;
+    await load();
+    if (_resetGeneration != startGen) {
       return const NodeTrustAbsorptionResult();
     }
 
@@ -732,8 +793,10 @@ final class PdaPeerTrustStore {
           );
           changed = true;
         }
-        if (hints.certFingerprint != null &&
-            hints.certFingerprint != updatedRecord.certFingerprint) {
+        // Authoritative certFingerprint pinned from `/v1/devices/trusted-peers`
+        // must never be overwritten by unverified presence hints.
+        if (updatedRecord.certFingerprint == null &&
+            hints.certFingerprint != null) {
           updatedRecord = updatedRecord.copyWith(
             certFingerprint: hints.certFingerprint,
           );
@@ -772,36 +835,8 @@ final class PdaPeerTrustStore {
       return NodeTrustAbsorptionResult(updated: changed);
     }
 
-    if (!hasValidPubKey) {
-      return const NodeTrustAbsorptionResult();
-    }
-
-    if (_hasAuthoritativeSync) {
+    if (hasValidPubKey) {
       return const NodeTrustAbsorptionResult(needsAuthoritativeRefresh: true);
-    }
-
-    // Legacy Hub without `/v1/devices/trusted-peers` (or pre-sync window):
-    // absorb a syntactically valid, non-small-order peer key advertised by the
-    // authenticated Hub.
-    final hints = node.directHints;
-    final effectiveSubnet = _normalizeSubnetKey(subnetKey);
-    final initialSubnets =
-        (hints != null && hints.lanAddrs.isNotEmpty)
-        ? <String, List<String>>{effectiveSubnet: hints.lanAddrs}
-        : const <String, List<String>>{};
-    final record = PeerTrustRecord(
-      nodeId: nodeId,
-      deviceId: deviceId.isNotEmpty ? deviceId : nodeId,
-      peerPublicKey: rawPubKey,
-      certFingerprint: hints?.certFingerprint,
-      lanAddrsBySubnet: initialSubnets,
-      irohEndpointId: hints?.irohEndpointId,
-      revocationEpoch: _cache.revocationEpoch,
-      trustedAt: _clock().toUtc(),
-    );
-    if (_cache.upsert(record)) {
-      await save();
-      return const NodeTrustAbsorptionResult(updated: true);
     }
     return const NodeTrustAbsorptionResult();
   }
@@ -809,16 +844,31 @@ final class PdaPeerTrustStore {
   /// Clears all cached peer records and resets [revocationEpoch] to `0`,
   /// deleting the persisted cache file.
   ///
+  /// Serializes cleanly with any in-flight [load] via [_resetGeneration] so a
+  /// stale cold-start read can never resurrect cleared peer records.
+  ///
   /// Invoked during `unpair()` so re-pairing against a different Hub server
   /// starts with a clean trust ledger and epoch baseline while the device's
   /// own Keystore-backed Ed25519 identity remains intact.
-  Future<void> resetAll() {
+  Future<void> resetAll() async {
+    _resetGeneration++;
     _cache = PeerTrustCache(
       maxPeers: maxPeers,
       maxSubnetsPerPeer: maxSubnetsPerPeer,
       maxAddrsPerSubnet: maxAddrsPerSubnet,
     );
     _hasAuthoritativeSync = false;
+    _loaded = true;
+
+    final inflightLoad = _loadInFlight;
+    if (inflightLoad != null) {
+      try {
+        await inflightLoad;
+      } catch (_) {
+        // Ignore stale load error while resetting.
+      }
+    }
+
     final next = _writeQueue.then((_) async {
       final file = await _tryResolveFile();
       if (file != null && file.existsSync()) {

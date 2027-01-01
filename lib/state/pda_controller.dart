@@ -532,18 +532,10 @@ final class PdaController extends ChangeNotifier {
       _peerRouteCoordinator = peerRouteCoordinator;
       _ownsPeerRouteCoordinator = false;
     } else {
+      // Do not register a raw RelayWsHubConnector that dials an unmanaged
+      // duplicate `/v1/ws` socket; instead, _transport lifecycle hooks attach
+      // and detach a single managed Relay fallback link automatically.
       _peerRouteCoordinator = PeerRouteCoordinator(
-        connectors: <HubTransportConnector>[
-          RelayWsHubConnector(
-            client: relayClient,
-            configProvider: () {
-              final s = _settingsController.settings;
-              if (!s.isPaired) return null;
-              return (serverUrl: s.serverUrl, token: s.token);
-            },
-            clock: resolvedClock,
-          ),
-        ],
         verifyHandover: _connectionCoordinator.verifyPeerHandover,
         clock: resolvedClock,
       );
@@ -551,6 +543,7 @@ final class PdaController extends ChangeNotifier {
     }
     _routeSwitchSub = _peerRouteCoordinator.routeSwitches.listen((event) {
       if (_disposed) return;
+      _connectionCoordinator.handleRouteSwitched(event);
       _diagnosticsLog.info(
         'route',
         'Route switched for ${event.nodeId}: '
@@ -574,6 +567,9 @@ final class PdaController extends ChangeNotifier {
           'sync',
           'Hub connected (${config.serverUrl}, reconnect=$isAutoReconnect, shareNode=${config.registerAsNode})',
         );
+        _connectionCoordinator.attachManagedRelayFallbackLink(
+          endpointLabel: config.serverUrl,
+        );
         unawaited(_connectionCoordinator.syncPeerIdentityAndTrust());
         if (config.registerAsNode) {
           unawaited(_relayHostBridge.registerWithHub());
@@ -583,6 +579,9 @@ final class PdaController extends ChangeNotifier {
       onAutoResubscribePaused: _envelopeRouter.handleAutoResubscribePaused,
       onNodeInventorySessions: _mirrors.syncHeadersFromInventory,
       onTeardown: ({required preserveMirrors}) {
+        _connectionCoordinator.detachManagedRelayFallbackLink(
+          reason: 'teardown',
+        );
         _connectionCoordinator.clearKnownOnlineRemoteNodes();
         _relayHostBridge.resetConnectionState();
         _knowledgeService.handleHubDisconnected();
@@ -600,6 +599,9 @@ final class PdaController extends ChangeNotifier {
         _diagnosticsLog.warn(
           'sync',
           'Hub WebSocket disconnected unexpectedly; marking remote mirrors for resync',
+        );
+        _connectionCoordinator.detachManagedRelayFallbackLink(
+          reason: 'unexpected_disconnect',
         );
         _remoteDetailManager.stopAllOnDisconnect();
         _envelopeRouter.refundUnansweredResubscribes();
@@ -1063,6 +1065,15 @@ final class PdaController extends ChangeNotifier {
   /// Returns the currently active [HubTransportKind] serving [nodeId].
   HubTransportKind? activeTransportKindFor(String nodeId) =>
       _connectionCoordinator.activeTransportKindFor(nodeId);
+
+  /// Builds a trust-anchored [PeerRouteCandidate] for [nodeId].
+  PeerRouteCandidate buildRouteCandidateFor(
+    String nodeId, {
+    String? networkId,
+  }) => _connectionCoordinator.buildRouteCandidateFor(
+    nodeId,
+    networkId: networkId,
+  );
 
   /// Triggers an event-driven route probe for [nodeId] using live Hub hints
   /// merged with offline [PeerTrustCache] endpoints.
@@ -1809,6 +1820,7 @@ final class PdaController extends ChangeNotifier {
     unawaited(_localChangeSub?.cancel());
     unawaited(_localEnvelopeSub?.cancel());
     unawaited(_routeSwitchSub.cancel());
+    _connectionCoordinator.dispose();
     if (_ownsPeerRouteCoordinator) {
       unawaited(_peerRouteCoordinator.dispose());
     }

@@ -138,6 +138,21 @@ final class _FakeDirectConnector implements HubTransportConnector {
   }
 }
 
+final class _ThrowingEncryptSecretCipher implements PdaSecretCipher {
+  @override
+  bool isEncrypted(String value) => value.startsWith(kSecretPayloadPrefix);
+
+  @override
+  Future<bool> isAvailable() async => true;
+
+  @override
+  Future<String> encrypt(String plaintext) async =>
+      throw StateError('Simulated Keystore encrypt failure');
+
+  @override
+  Future<String> decrypt(String ciphertext) async => ciphertext;
+}
+
 PdaController _createTestController({
   PdaSettings initialSettings = const PdaSettings(),
   PdaPeerIdentityStore? peerIdentityStore,
@@ -263,6 +278,23 @@ void main() {
             .where((e) => p.basename(e.path).contains('.corrupt.'))
             .toList();
         expect(backups, hasLength(1));
+
+        // P2 #7: Failing encrypt path still propagates error cleanly and never
+        // leaves a plaintext identity file on disk.
+        final failDir = Directory.systemTemp.createTempSync('plg41_seed_fail_');
+        addTearDown(() {
+          if (failDir.existsSync()) failDir.deleteSync(recursive: true);
+        });
+        final failingStore = FilePdaPeerIdentityStore(
+          directoryProvider: () async => failDir,
+          secretCipher: _ThrowingEncryptSecretCipher(),
+          seedGenerator: () => _seedFromByte(0x66),
+        );
+        await expectLater(failingStore.loadOrCreate(), throwsStateError);
+        expect(
+          File(p.join(failDir.path, 'pda_peer_identity.json')).existsSync(),
+          isFalse,
+        );
       },
     );
 
@@ -428,10 +460,12 @@ void main() {
         expect(absorbRes.updated, isTrue);
         expect(absorbRes.needsAuthoritativeRefresh, isFalse);
 
-        // Re-keyed cleanly under node-mac-1 while keeping deviceId dev-a.
+        // Update assertion: authoritative certFingerprint ('aaaa1111') must NOT be
+        // overwritten by unverified presence directHints ('aaaa2222').
         final recA = store.byNodeId('node-mac-1');
         expect(recA, isNotNull);
         expect(recA!.deviceId, equals('dev-a'));
+        expect(recA.certFingerprint, equals('aaaa1111'));
         expect(
           recA.lanAddrsForSubnet('wifi-home'),
           equals(const <String>['192.0.2.10:8443', '192.0.2.11:8443']),
@@ -439,7 +473,7 @@ void main() {
         expect(recA.irohEndpointId, equals('iroh-endpoint-a'));
 
         // Sync epoch 5 revoking dev-b (omitted from authoritative list).
-        await store.reconcileTrustedPeers(
+        final revokeRes = await store.reconcileTrustedPeers(
           revocationEpoch: 5,
           peers: <HubTrustedPeer>[
             HubTrustedPeer(
@@ -450,6 +484,7 @@ void main() {
             ),
           ],
         );
+        expect(revokeRes.invalidatedNodeIds, contains('dev-b'));
         expect(store.revocationEpoch, equals(5));
         expect(store.isPublicKeyTrusted(peerA.publicKeyHex), isTrue);
         expect(store.isPublicKeyTrusted(peerB.publicKeyHex), isFalse);
@@ -460,7 +495,7 @@ void main() {
         );
 
         // Stale epoch 4 response must NOT resurrect revoked dev-b or roll back epoch.
-        final staleChanged = await store.reconcileTrustedPeers(
+        final staleRes = await store.reconcileTrustedPeers(
           revocationEpoch: 4,
           peers: <HubTrustedPeer>[
             HubTrustedPeer(
@@ -473,7 +508,8 @@ void main() {
             ),
           ],
         );
-        expect(staleChanged, equals(0));
+        expect(staleRes.mutatedCount, equals(0));
+        expect(staleRes.staleIgnored, isTrue);
         expect(store.revocationEpoch, equals(5));
         expect(store.isPublicKeyTrusted(peerB.publicKeyHex), isFalse);
 
@@ -611,6 +647,96 @@ void main() {
         );
         expect(legacyFetch.isUnsupportedByServer, isTrue);
         expect(legacyFetch.statusCode, equals(HttpStatus.notFound));
+
+        // P2 #9: Captive portal / proxy returning HTTP 200 `{}` (missing `peers`
+        // list) must fail cleanly instead of looking like an empty peer list.
+        final captivePortalClient = PdaPeerTrustSyncClient(
+          httpSender: (_) async => const PdaPeerTrustHttpResponse(
+            statusCode: HttpStatus.ok,
+            body: '{"ok":true}',
+          ),
+        );
+        final captiveRes = await captivePortalClient.fetchTrustedPeers(
+          serverUrl: 'https://hub.example.com',
+          token: 'tok_example0001',
+        );
+        expect(captiveRes.status, equals(TrustedPeersFetchStatus.failed));
+      },
+    );
+
+    test(
+      'P0 regression: absorbNodeInfo never blind-trusts unknown peers pre-sync, awaits cold-start load, and serializes with resetAll',
+      () async {
+        // 1. Fresh store before any authoritative sync must NEVER insert a peer
+        //    from /v1/nodes or node.presence.
+        final freshStore = PdaPeerTrustStore(
+          directoryProvider: () async => tempDir,
+        );
+        final preSyncRes = await freshStore.absorbNodeInfo(
+          HubNodeInfo(
+            nodeId: 'node-rogue',
+            deviceId: 'dev-rogue',
+            name: 'Rogue',
+            kind: 'desktop',
+            peerPublicKey: peerC.publicKeyHex,
+            directHints: PeerDirectHints(
+              lanAddrs: const <String>['192.0.2.77:8443'],
+              certFingerprint: 'badbeef',
+            ),
+          ),
+        );
+        expect(preSyncRes.updated, isFalse);
+        expect(preSyncRes.needsAuthoritativeRefresh, isTrue);
+        expect(freshStore.records, isEmpty);
+        expect(freshStore.isPublicKeyTrusted(peerC.publicKeyHex), isFalse);
+
+        // 2. Seed persisted cache at revocationEpoch = 9 on disk.
+        await freshStore.reconcileTrustedPeers(
+          revocationEpoch: 9,
+          peers: <HubTrustedPeer>[
+            HubTrustedPeer(
+              deviceId: 'dev-a',
+              peerPublicKey: peerA.publicKeyHex,
+              certFingerprint: 'authfp01',
+            ),
+          ],
+        );
+
+        // 3. Cold-start store whose directoryProvider is gated: calling
+        //    reconcileTrustedPeers(epoch: 4) before load completes must wait
+        //    for disk load and reject epoch 4 instead of wiping epoch 9 -> 0.
+        final dirGate = Completer<Directory>();
+        final coldStore = PdaPeerTrustStore(
+          directoryProvider: () => dirGate.future,
+        );
+        final staleReconcileFuture = coldStore.reconcileTrustedPeers(
+          revocationEpoch: 4,
+          peers: <HubTrustedPeer>[
+            HubTrustedPeer(
+              deviceId: 'dev-b',
+              peerPublicKey: peerB.publicKeyHex,
+            ),
+          ],
+        );
+        dirGate.complete(tempDir);
+        final staleResult = await staleReconcileFuture;
+        expect(staleResult.staleIgnored, isTrue);
+        expect(coldStore.revocationEpoch, equals(9));
+        expect(coldStore.isPublicKeyTrusted(peerA.publicKeyHex), isTrue);
+        expect(coldStore.isPublicKeyTrusted(peerB.publicKeyHex), isFalse);
+
+        // 4. Concurrent load() + resetAll() must never resurrect disk records.
+        final resetGate = Completer<Directory>();
+        final racingStore = PdaPeerTrustStore(
+          directoryProvider: () => resetGate.future,
+        );
+        final loadFuture = racingStore.load();
+        final resetFuture = racingStore.resetAll();
+        resetGate.complete(tempDir);
+        await Future.wait<void>(<Future<void>>[loadFuture, resetFuture]);
+        expect(racingStore.records, isEmpty);
+        expect(racingStore.revocationEpoch, equals(0));
+        expect(racingStore.hasAuthoritativeSync, isFalse);
       },
     );
   });
@@ -648,7 +774,10 @@ void main() {
             peerTrustStore: trustStore,
             handoverVerifyTimeout: const Duration(milliseconds: 500),
           );
-          addTearDown(ctrl.dispose);
+          var ctrlDisposed = false;
+          addTearDown(() {
+            if (!ctrlDisposed) ctrl.dispose();
+          });
 
           // Establish an active subscribed session mirror at seq = 42.
           ctrl.mirrorsForTesting.markSubscribed('node-1', 'sess-1');
@@ -693,16 +822,18 @@ void main() {
           );
 
           async.flushMicrotasks();
-          // Verify verifyPeerHandover sent session.subscribe with fromSeq = 42.
+          // Verify Hub Protocol v1 session.subscribe wire format:
+          // payload carries `nodeId`, no outbound `correlationId`, matches on `env.id`.
           expect(silentLanChannel.sent, hasLength(1));
+          final subEnv = silentLanChannel.sent.single;
+          expect(subEnv.type, equals(HubMessageType.sessionSubscribe));
+          expect(subEnv.correlationId, isNull);
+          expect(subEnv.id, isNotEmpty);
+          expect(subEnv.payload['nodeId'], equals('node-1'));
+          expect(subEnv.payload['sessionId'], equals('sess-1'));
+          expect(subEnv.payload['fromSeq'], equals(42));
           expect(
-            silentLanChannel.sent.single.type,
-            equals(HubMessageType.sessionSubscribe),
-          );
-          expect(silentLanChannel.sent.single.payload['sessionId'], equals('sess-1'));
-          expect(silentLanChannel.sent.single.payload['fromSeq'], equals(42));
-          expect(
-            silentLanChannel.sent.single.payload['trigger'],
+            subEnv.payload['trigger'],
             equals(HubSubscribeTrigger.auto.wireValue),
           );
 
@@ -719,7 +850,47 @@ void main() {
             equals(HubTransportKind.relayWs),
           );
 
-          // 2. Successful handover: candidate responds with ack(up_to_date).
+          // 2. Immediate abort on correlated Hub Protocol v1 `error` frame.
+          final errorLanChannel = _FakeFrameChannel(
+            channelId: 'lan-error',
+            kind: HubTransportKind.lanDirect,
+            pinnedNodeId: 'node-1',
+            onSend: (env, ch) {
+              if (env.type == HubMessageType.sessionSubscribe) {
+                ch.emitIncoming(
+                  HubEnvelope(
+                    type: HubMessageType.error,
+                    nodeId: 'node-1',
+                    correlationId: env.id,
+                    payload: const <String, Object?>{
+                      'code': 'forbidden',
+                      'message': 'Unauthorized session',
+                    },
+                  ),
+                );
+              }
+            },
+          );
+          bool? errorSwitchResult;
+          unawaited(
+            ctrl.peerRouteCoordinator
+                .switchToLink(
+                  nodeId: 'node-1',
+                  newLink: HubBoundLink(
+                    frameChannel: errorLanChannel,
+                    nodeId: 'node-1',
+                  ),
+                  trigger: ProbeTrigger.manual,
+                )
+                .then((v) => errorSwitchResult = v),
+          );
+          async.flushMicrotasks();
+          expect(errorSwitchResult, isFalse);
+          expect(errorLanChannel.isOpen, isFalse);
+          expect(async.pendingTimers, isEmpty);
+
+          // 3. Successful handover: candidate replays a delta + correlated
+          //    `ack(detail: 'replayed', correlationId: env.id)`.
           final healthyLanChannel = _FakeFrameChannel(
             channelId: 'lan-healthy',
             kind: HubTransportKind.lanDirect,
@@ -727,12 +898,29 @@ void main() {
             onSend: (env, ch) {
               if (env.type == HubMessageType.sessionSubscribe) {
                 ch.emitIncoming(
+                  wireDeltaEnvelope(
+                    nodeId: 'node-1',
+                    sessionId: 'sess-1',
+                    seq: 43,
+                    ops: <Map<String, Object?>>[
+                      <String, Object?>{
+                        'op': 'entry_append',
+                        'entry': wireAssistantEntry(
+                          id: 'a-43',
+                          text: 'Caught up over LAN',
+                          seq: 43,
+                        ),
+                      },
+                    ],
+                  ),
+                );
+                ch.emitIncoming(
                   HubEnvelope(
                     type: HubMessageType.ack,
                     nodeId: 'node-1',
-                    correlationId: env.correlationId,
+                    correlationId: env.id,
                     payload: const <String, Object?>{
-                      'detail': 'up_to_date',
+                      'detail': 'replayed',
                       'sessionId': 'sess-1',
                     },
                   ),
@@ -762,6 +950,7 @@ void main() {
           async.flushMicrotasks();
 
           expect(okSwitchResult, isTrue);
+          expect(ctrl.mirrorFor('node-1', 'sess-1')?.lastSeq, equals(43));
           expect(
             ctrl.activeTransportKindFor('node-1'),
             equals(HubTransportKind.lanDirect),
@@ -771,6 +960,30 @@ void main() {
           expect(switchedEvents.single.activeKind, equals(HubTransportKind.lanDirect));
           // Warm Relay fallback remains open for failover.
           expect(relayChannel.isOpen, isTrue);
+
+          // 4. Disposing controller while a handover is pending cancels timers
+          //    cleanly with zero leaks.
+          final disposeLanChannel = _FakeFrameChannel(
+            channelId: 'lan-dispose',
+            kind: HubTransportKind.lanDirect,
+            pinnedNodeId: 'node-1',
+          );
+          unawaited(
+            ctrl.peerRouteCoordinator.switchToLink(
+              nodeId: 'node-1',
+              newLink: HubBoundLink(
+                frameChannel: disposeLanChannel,
+                nodeId: 'node-1',
+              ),
+              trigger: ProbeTrigger.manual,
+            ),
+          );
+          async.flushMicrotasks();
+          expect(async.pendingTimers, hasLength(1));
+          ctrlDisposed = true;
+          ctrl.dispose();
+          async.flushMicrotasks();
+          expect(async.pendingTimers, isEmpty);
         });
       },
     );
@@ -1008,6 +1221,7 @@ void main() {
 
         final peerKeyUploaded = Completer<Map<String, Object?>>();
         final trustedPeersFetched = Completer<void>();
+        var wsConnectCount = 0;
         WebSocket? activeWs;
 
         server.listen((req) async {
@@ -1029,6 +1243,7 @@ void main() {
             return;
           }
           if (req.uri.path == '/v1/ws') {
+            wsConnectCount++;
             activeWs = await WebSocketTransformer.upgrade(req);
             activeWs!.listen((_) {});
             return;
@@ -1155,6 +1370,219 @@ void main() {
         expect(trustedNode!.allLanAddrs, contains('192.0.2.99:8443'));
         expect(trustedNode.irohEndpointId, equals('iroh-ws-01'));
         expect(trustedNode.certFingerprint, equals('deadbeef01'));
+
+        // P1 #6: Managed fallbackLink reuses the single /v1/ws connection;
+        // probing never opens an unmanaged duplicate WebSocket.
+        expect(wsConnectCount, equals(1));
+        expect(ctrl.peerRouteCoordinator.fallbackLink, isNotNull);
+        await ctrl.probePeerRoute('node-workstation');
+        expect(wsConnectCount, equals(1));
+
+        // disconnect() detaches fallbackLink cleanly.
+        await ctrl.disconnect();
+        expect(ctrl.peerRouteCoordinator.fallbackLink, isNull);
+      },
+    );
+
+    test(
+      'P0/P1 regression: buildRouteCandidateFor strips untrusted nodes, revocation/rotation drops direct links, and unpair epoch blocks stale in-flight sync',
+      () async {
+        final peerA = await PdaPeerIdentity.fromSeed(_seedFromByte(0xA1));
+        final peerARotated = await PdaPeerIdentity.fromSeed(_seedFromByte(0xA2));
+        final peerRogue = await PdaPeerIdentity.fromSeed(_seedFromByte(0xA3));
+
+        final trustStore = PdaPeerTrustStore(
+          directoryProvider: () async => tempDir,
+        );
+        await trustStore.reconcileTrustedPeers(
+          revocationEpoch: 3,
+          peers: <HubTrustedPeer>[
+            HubTrustedPeer(
+              deviceId: 'dev-a',
+              peerPublicKey: peerA.publicKeyHex,
+              certFingerprint: 'authoritative-fp-a',
+            ),
+          ],
+        );
+        await trustStore.absorbNodeInfo(
+          HubNodeInfo(
+            nodeId: 'node-a',
+            deviceId: 'dev-a',
+            name: 'Node A',
+            kind: 'desktop',
+            peerPublicKey: peerA.publicKeyHex,
+            directHints: PeerDirectHints(
+              lanAddrs: const <String>['192.0.2.10:8443'],
+              certFingerprint: 'untrusted-presence-fp',
+            ),
+          ),
+        );
+
+        var serverEpoch = 4;
+        var serverPeers = <Map<String, Object?>>[
+          <String, Object?>{
+            'deviceId': 'dev-a',
+            'peerPublicKey': peerARotated.publicKeyHex,
+          },
+        ];
+        Completer<PdaPeerTrustHttpResponse>? heldGetCompleter;
+
+        final syncClient = PdaPeerTrustSyncClient(
+          httpSender: (req) async {
+            if (req.method == 'PUT') {
+              return const PdaPeerTrustHttpResponse(
+                statusCode: HttpStatus.ok,
+                body: '{"ok":true}',
+              );
+            }
+            final gate = heldGetCompleter;
+            if (gate != null) {
+              return gate.future;
+            }
+            return PdaPeerTrustHttpResponse(
+              statusCode: HttpStatus.ok,
+              body: jsonEncode(<String, Object?>{
+                'ok': true,
+                'revocationEpoch': serverEpoch,
+                'peers': serverPeers,
+              }),
+            );
+          },
+        );
+
+        final ctrl = _createTestController(
+          initialSettings: const PdaSettings(
+            serverUrl: 'https://hub.example.com',
+            token: 'tok_example0001',
+            deviceId: 'dev-mobile-01',
+          ),
+          peerIdentityStore: MemoryPdaPeerIdentityStore(
+            initialSeed: _seedFromByte(0xA4),
+          ),
+          peerTrustStore: trustStore,
+          peerTrustSyncClient: syncClient,
+        );
+        addTearDown(ctrl.dispose);
+        await ctrl.init(autoConnect: false);
+
+        // 1. P0 #2: Untrusted live node must have peerPublicKey & directHints
+        //    stripped; trusted node keeps authoritative certFingerprint.
+        ctrl.setNodesForTesting(<HubNodeInfo>[
+          HubNodeInfo(
+            nodeId: 'node-rogue',
+            deviceId: 'dev-rogue',
+            name: 'Untrusted',
+            kind: 'desktop',
+            peerPublicKey: peerRogue.publicKeyHex,
+            directHints: PeerDirectHints(
+              lanAddrs: const <String>['192.0.2.88:8443'],
+              certFingerprint: 'rogue-fp',
+            ),
+          ),
+          HubNodeInfo(
+            nodeId: 'node-a',
+            deviceId: 'dev-a',
+            name: 'Node A',
+            kind: 'desktop',
+            peerPublicKey: peerA.publicKeyHex,
+            directHints: PeerDirectHints(
+              lanAddrs: const <String>['192.0.2.10:8443'],
+              certFingerprint: 'spoofed-live-fp',
+            ),
+          ),
+        ]);
+
+        final rogueCandidate = ctrl.buildRouteCandidateFor('node-rogue');
+        expect(rogueCandidate.nodeId, equals('node-rogue'));
+        expect(rogueCandidate.peerPublicKey, isNull);
+        expect(rogueCandidate.directHints, isNull);
+
+        final trustedCandidate = ctrl.buildRouteCandidateFor('node-a');
+        expect(trustedCandidate.peerPublicKey, equals(peerA.publicKeyHex));
+        expect(trustedCandidate.certFingerprint, equals('authoritative-fp-a'));
+
+        // 2. P1 #3: Key rotation immediately tears down active direct link.
+        final lanCh1 = _FakeFrameChannel(
+          channelId: 'lan-before-rotate',
+          kind: HubTransportKind.lanDirect,
+          pinnedNodeId: 'node-a',
+        );
+        final switched1 = await ctrl.peerRouteCoordinator.switchToLink(
+          nodeId: 'node-a',
+          newLink: HubBoundLink(frameChannel: lanCh1, nodeId: 'node-a'),
+          trigger: ProbeTrigger.manual,
+        );
+        expect(switched1, isTrue);
+        expect(lanCh1.isOpen, isTrue);
+
+        await ctrl.syncPeerIdentityAndTrust(force: true);
+        expect(lanCh1.isOpen, isFalse);
+        expect(
+          ctrl.peerTrustStore.byNodeId('node-a')?.peerPublicKey,
+          equals(peerARotated.publicKeyHex),
+        );
+
+        // 3. P1 #3: Revocation immediately tears down active direct link.
+        final lanCh2 = _FakeFrameChannel(
+          channelId: 'lan-before-revoke',
+          kind: HubTransportKind.lanDirect,
+          pinnedNodeId: 'node-a',
+        );
+        await ctrl.peerRouteCoordinator.switchToLink(
+          nodeId: 'node-a',
+          newLink: HubBoundLink(frameChannel: lanCh2, nodeId: 'node-a'),
+          trigger: ProbeTrigger.manual,
+        );
+        expect(lanCh2.isOpen, isTrue);
+
+        serverEpoch = 5;
+        serverPeers = const <Map<String, Object?>>[];
+        await ctrl.syncPeerIdentityAndTrust(force: true);
+        expect(lanCh2.isOpen, isFalse);
+        expect(ctrl.peerTrustStore.records, isEmpty);
+
+        // 4. P1 #4: unpair() drops active direct links AND _pairingEpoch blocks
+        //    an in-flight old-Hub sync from writing stale peers back to disk.
+        final lanCh3 = _FakeFrameChannel(
+          channelId: 'lan-before-unpair',
+          kind: HubTransportKind.lanDirect,
+          pinnedNodeId: 'node-orphan',
+        );
+        await ctrl.peerRouteCoordinator.switchToLink(
+          nodeId: 'node-orphan',
+          newLink: HubBoundLink(frameChannel: lanCh3, nodeId: 'node-orphan'),
+          trigger: ProbeTrigger.manual,
+        );
+        expect(lanCh3.isOpen, isTrue);
+
+        heldGetCompleter = Completer<PdaPeerTrustHttpResponse>();
+        final staleInflightSync = ctrl.syncPeerIdentityAndTrust(force: true);
+        await pumpEventQueue();
+
+        await ctrl.unpair();
+        expect(lanCh3.isOpen, isFalse);
+        expect(ctrl.peerTrustStore.records, isEmpty);
+        expect(ctrl.peerTrustStore.revocationEpoch, equals(0));
+
+        // Release old Hub's response AFTER unpair -> must be discarded!
+        heldGetCompleter.complete(
+          PdaPeerTrustHttpResponse(
+            statusCode: HttpStatus.ok,
+            body: jsonEncode(<String, Object?>{
+              'ok': true,
+              'revocationEpoch': 11,
+              'peers': <Map<String, Object?>>[
+                <String, Object?>{
+                  'deviceId': 'dev-old-hub',
+                  'peerPublicKey': peerA.publicKeyHex,
+                },
+              ],
+            }),
+          ),
+        );
+        await staleInflightSync;
+        expect(ctrl.peerTrustStore.records, isEmpty);
+        expect(ctrl.peerTrustStore.revocationEpoch, equals(0));
       },
     );
   });
