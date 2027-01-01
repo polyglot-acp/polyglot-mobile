@@ -229,7 +229,7 @@ extension _PdaMcpSessionHandlers on PdaMcpServer {
           prompt: parsed.initialPrompt!,
           sourceNodeId: callerNodeId,
           sourceSessionId: callerSessionId,
-          notifyParentOnComplete: notifyParent ? true : null,
+          notifyParentOnComplete: notifyParent,
         );
         dispatched = true;
       }
@@ -911,7 +911,7 @@ extension _PdaMcpSessionHandlers on PdaMcpServer {
         prompt: prompt,
         sourceNodeId: hasRemoteCallerNode ? cleanCallerNode : null,
         sourceSessionId: cleanCallerSid,
-        notifyParentOnComplete: notifyParent ? true : null,
+        notifyParentOnComplete: notifyParent,
         dispatchId: effectiveDispatchId,
       );
     } catch (err) {

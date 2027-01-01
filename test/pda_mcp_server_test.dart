@@ -1146,7 +1146,7 @@ void main() {
         expect(remoteSend?.isSuccess, isTrue);
         expect(delegate.wakeupGate.trackedDispatchCount, 0);
         expect(delegate.sentLocalPrompts.last.dispatchId, isNull);
-        expect(delegate.sentLocalPrompts.last.notifyParentOnComplete, isNull);
+        expect(delegate.sentLocalPrompts.last.notifyParentOnComplete, isFalse);
         // Because FakeMcpDelegate did not append a new UserPrompt (currentTurns == baseTurnCount),
         // completed MUST be false and stale reply MUST be omitted.
         expect(remoteSend!.body['completed'], isFalse);
@@ -1200,6 +1200,204 @@ void main() {
               })
               .decision,
           WakeupGateDecision.deliver,
+        );
+      },
+    );
+
+    test(
+      'preserves explicit notifyParentOnComplete: false (never swallows to null) in create_session and send_to_session',
+      () async {
+        final rec = LocalSessionRecord(
+          sessionId: 'local-child-optout',
+          agentId: 'agy',
+          workspacePath: '/tmp/ws',
+          title: 'Child Session',
+          entries: const <Map<String, Object?>>[],
+        );
+        final delegate = FakeMcpDelegate(
+          localSessionRecords: <String, LocalSessionRecord>{
+            'local-child-optout': rec,
+          },
+          localNode: const HubNodeInfo(
+            nodeId: kLocalPhoneNodeId,
+            name: kLocalPhoneNodeName,
+            kind: 'local',
+            platform: 'android',
+            arch: 'aarch64',
+            online: true,
+            sessions: <HubRemoteSession>[
+              HubRemoteSession(
+                id: 'local-child-optout',
+                nodeId: kLocalPhoneNodeId,
+                title: 'Child Session',
+                agentId: 'agy',
+                status: 'idle',
+              ),
+            ],
+          ),
+        );
+        final server = PdaMcpServer(delegate: delegate);
+        await server.ensureStarted();
+        addTearDown(server.close);
+
+        final url = Uri.parse(
+          'http://127.0.0.1:${server.port}/mcp/local-parent-1',
+        );
+        final auth = 'Bearer ${server.authTokenForTesting!}';
+
+        // 1. polyglot_create_session with initialPrompt + explicit false -> strictly false (not null)
+        final createFalseResp = await _postJson(
+          url,
+          authHeader: auth,
+          payload: const <String, Object?>{
+            'jsonrpc': '2.0',
+            'id': 301,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'polyglot_create_session',
+              'arguments': <String, Object?>{
+                'title': 'Silent Child',
+                'initialPrompt': 'Run silently',
+                'notifyParentOnComplete': false,
+              },
+            },
+          },
+        );
+        expect(_decodeToolResultJson(createFalseResp.body)['ok'], isTrue);
+        expect(delegate.createdSessions.last.notifyParentOnComplete, isFalse);
+        expect(
+          delegate.sentLocalPrompts.last.notifyParentOnComplete,
+          isFalse,
+        );
+
+        // 2. polyglot_create_session with initialPrompt + explicit true -> strictly true
+        final createTrueResp = await _postJson(
+          url,
+          authHeader: auth,
+          payload: const <String, Object?>{
+            'jsonrpc': '2.0',
+            'id': 302,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'polyglot_create_session',
+              'arguments': <String, Object?>{
+                'title': 'Loud Child',
+                'initialPrompt': 'Report back',
+                'notifyParentOnComplete': true,
+              },
+            },
+          },
+        );
+        expect(_decodeToolResultJson(createTrueResp.body)['ok'], isTrue);
+        expect(delegate.createdSessions.last.notifyParentOnComplete, isTrue);
+        expect(delegate.sentLocalPrompts.last.notifyParentOnComplete, isTrue);
+
+        // 3. polyglot_create_session with initialPrompt + omitted notifyParentOnComplete -> parented default true
+        final createDefaultResp = await _postJson(
+          url,
+          authHeader: auth,
+          payload: const <String, Object?>{
+            'jsonrpc': '2.0',
+            'id': 303,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'polyglot_create_session',
+              'arguments': <String, Object?>{
+                'title': 'Default Child',
+                'initialPrompt': 'Use default',
+              },
+            },
+          },
+        );
+        expect(_decodeToolResultJson(createDefaultResp.body)['ok'], isTrue);
+        expect(delegate.createdSessions.last.notifyParentOnComplete, isTrue);
+        expect(delegate.sentLocalPrompts.last.notifyParentOnComplete, isTrue);
+
+        // 4. polyglot_send_to_session with explicit false (async) -> strictly false (not null)
+        final sendFalseResp = await _postJson(
+          url,
+          authHeader: auth,
+          payload: const <String, Object?>{
+            'jsonrpc': '2.0',
+            'id': 304,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'polyglot_send_to_session',
+              'arguments': <String, Object?>{
+                'sessionId': 'local-child-optout',
+                'prompt': 'Quiet follow-up',
+                'notifyParentOnComplete': false,
+              },
+            },
+          },
+        );
+        expect(_decodeToolResultJson(sendFalseResp.body)['ok'], isTrue);
+        expect(
+          delegate.sentLocalPrompts.last.notifyParentOnComplete,
+          isFalse,
+        );
+
+        // 5. polyglot_send_to_session with explicit false (waitForTurn: true) -> strictly false
+        final sendWaitFalseResp = await _postJson(
+          url,
+          authHeader: auth,
+          payload: const <String, Object?>{
+            'jsonrpc': '2.0',
+            'id': 305,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'polyglot_send_to_session',
+              'arguments': <String, Object?>{
+                'sessionId': 'local-child-optout',
+                'prompt': 'Sync quiet follow-up',
+                'waitForTurn': true,
+                'notifyParentOnComplete': false,
+              },
+            },
+          },
+        );
+        expect(_decodeToolResultJson(sendWaitFalseResp.body)['ok'], isTrue);
+        expect(
+          delegate.sentLocalPrompts.last.notifyParentOnComplete,
+          isFalse,
+        );
+
+        // 6. polyglot_send_to_session with explicit true -> strictly true
+        final sendTrueResp = await _postJson(
+          url,
+          authHeader: auth,
+          payload: const <String, Object?>{
+            'jsonrpc': '2.0',
+            'id': 306,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'polyglot_send_to_session',
+              'arguments': <String, Object?>{
+                'sessionId': 'local-child-optout',
+                'prompt': 'Notify follow-up',
+                'notifyParentOnComplete': true,
+              },
+            },
+          },
+        );
+        expect(_decodeToolResultJson(sendTrueResp.body)['ok'], isTrue);
+        expect(delegate.sentLocalPrompts.last.notifyParentOnComplete, isTrue);
+
+        // 7. Remote caller polyglot_send_to_session with explicit false -> strictly false
+        final remoteFalse = await server.executeRemoteMcpTool(
+          toolName: 'polyglot_send_to_session',
+          args: const <String, Object?>{
+            'sessionId': 'local-child-optout',
+            'prompt': 'Remote quiet follow-up',
+            'notifyParentOnComplete': false,
+          },
+          callerNodeId: 'node-desktop-1',
+          callerSessionId: 'remote-parent-1',
+        );
+        expect(remoteFalse?.isSuccess, isTrue);
+        expect(
+          delegate.sentLocalPrompts.last.notifyParentOnComplete,
+          isFalse,
         );
       },
     );
