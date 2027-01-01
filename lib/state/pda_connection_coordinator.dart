@@ -124,6 +124,8 @@ final class PdaConnectionCoordinator {
       <HubTransportKind>{};
   final Set<String> _refreshedUnknownPeerKeys = <String>{};
   final Set<void Function()> _activeHandoverCancelers = <void Function()>{};
+  final Map<String, Future<HubBoundLink?>> _inFlightPeerProbes =
+      <String, Future<HubBoundLink?>>{};
   Future<void>? _peerSyncInFlight;
   int _peerSyncInFlightEpoch = -1;
   int _pairingEpoch = 0;
@@ -580,6 +582,7 @@ final class PdaConnectionCoordinator {
       }
     }
     if (!relayConnected && !directRouter.hasAnyDirectLink) return;
+    _scheduleDirectProbesForOnlineTrustedPeers(trigger: ProbeTrigger.startup);
     final targets = _mirrors.resubscribeTargets();
     final reachableTargets = <({String nodeId, String sessionId, int? fromSeq})>[
       for (final target in targets)
@@ -835,6 +838,33 @@ final class PdaConnectionCoordinator {
     final trimmed = nodeId.trim();
     if (trimmed.isEmpty) return null;
 
+    if (trigger != ProbeTrigger.networkChanged &&
+        trigger != ProbeTrigger.manual &&
+        !bypassNegativeCache) {
+      final existingProbe = _inFlightPeerProbes[trimmed];
+      if (existingProbe != null) {
+        return existingProbe;
+      }
+    }
+
+    final probeFuture = _runProbePeerRoute(
+      trimmed,
+      trigger: trigger,
+      bypassNegativeCache: bypassNegativeCache,
+    );
+    _inFlightPeerProbes[trimmed] = probeFuture;
+    return probeFuture.whenComplete(() {
+      if (identical(_inFlightPeerProbes[trimmed], probeFuture)) {
+        _inFlightPeerProbes.remove(trimmed);
+      }
+    });
+  }
+
+  Future<HubBoundLink?> _runProbePeerRoute(
+    String trimmed, {
+    required ProbeTrigger trigger,
+    required bool bypassNegativeCache,
+  }) async {
     final startEpoch = _pairingEpoch;
     final coordinator = _getPeerRouteCoordinator();
     final candidate = buildRouteCandidateFor(trimmed);
@@ -988,6 +1018,69 @@ final class PdaConnectionCoordinator {
       await coordinator.clearDirectLink(nodeId, trigger: ProbeTrigger.failover);
     }
     await _onIrohCloseEndpoint?.call(reason: 'relay_url_changed');
+    if (normalizedUrl.trim().isNotEmpty) {
+      _scheduleDirectProbesForOnlineTrustedPeers(
+        trigger: ProbeTrigger.manual,
+      );
+    }
+  }
+
+  /// Event-driven direct-route probe trigger for online remote trusted peers
+  /// (`PLG-41`/`PLG-42`/`PLG-43`).
+  ///
+  /// Skips peers already on `lanDirect` (and on non-manual triggers skips
+  /// peers already on any direct link) so cold starts, `node.online` hint
+  /// arrivals, app resumes, and `irohRelayUrl` updates upgrade seamlessly
+  /// without background polling.
+  void _scheduleDirectProbesForOnlineTrustedPeers({
+    required ProbeTrigger trigger,
+    Iterable<String>? onlyNodeIds,
+    bool bypassNegativeCache = false,
+  }) {
+    if (_isDisposed()) return;
+    if (_registeredDirectConnectorKinds.isEmpty &&
+        !_usesExternalRouteCoordinator) {
+      return;
+    }
+    final coordinator = _getPeerRouteCoordinator();
+    if (coordinator.currentNetworkId?.toLowerCase() == kLanOfflineNetworkKey) {
+      return;
+    }
+
+    final targetNodeIds = <String>{};
+    if (onlyNodeIds != null) {
+      for (final raw in onlyNodeIds) {
+        final clean = raw.trim();
+        if (clean.isNotEmpty && !_isLocalNode(clean)) {
+          targetNodeIds.add(clean);
+        }
+      }
+    } else {
+      for (final node in _getTransport().allNodes) {
+        if (!node.online || _isLocalNode(node.nodeId)) continue;
+        targetNodeIds.add(node.nodeId.trim());
+      }
+    }
+
+    for (final nodeId in targetNodeIds) {
+      final trusted = _peerTrustStore.byNodeId(nodeId);
+      if (trusted == null) continue;
+      final activeKind = coordinator.activeLinkFor(nodeId)?.kind;
+      if (activeKind == HubTransportKind.lanDirect) continue;
+      if (trigger != ProbeTrigger.manual &&
+          trigger != ProbeTrigger.networkChanged &&
+          activeKind != null &&
+          activeKind.isDirect) {
+        continue;
+      }
+      unawaited(
+        probePeerRoute(
+          nodeId,
+          trigger: trigger,
+          bypassNegativeCache: bypassNegativeCache,
+        ),
+      );
+    }
   }
 
   /// Make-Before-Break handover verifier passed to [PeerRouteCoordinator].
@@ -1366,6 +1459,9 @@ final class PdaConnectionCoordinator {
           'Synced ${fetchResult.peers.length} trusted peer(s) '
               '(revocationEpoch=${fetchResult.revocationEpoch})',
         );
+        _scheduleDirectProbesForOnlineTrustedPeers(
+          trigger: ProbeTrigger.startup,
+        );
       case TrustedPeersFetchStatus.unsupportedByServer:
         _trustedPeersUnsupportedServerUrl = serverUrl;
         _diagnosticsLog.info(
@@ -1389,7 +1485,17 @@ final class PdaConnectionCoordinator {
       subnetKey: _getPeerRouteCoordinator().currentNetworkId,
     );
     if (_isDisposed() || _pairingEpoch != epoch) return;
-    if (!result.needsAuthoritativeRefresh) return;
+    if (!result.needsAuthoritativeRefresh) {
+      if (result.updated ||
+          _getPeerRouteCoordinator().activeLinkFor(node.nodeId)?.kind.isDirect !=
+              true) {
+        _scheduleDirectProbesForOnlineTrustedPeers(
+          trigger: ProbeTrigger.startup,
+          onlyNodeIds: <String>[node.nodeId],
+        );
+      }
+      return;
+    }
 
     final settings = _getSettings();
     if (!settings.isPaired) return;

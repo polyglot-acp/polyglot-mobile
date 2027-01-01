@@ -373,6 +373,14 @@ class LanNetworkHelper(context: Context) {
             val addr = linkAddr.address
             if (addr is Inet4Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress) {
                 val raw = addr.address
+                val raw0 = raw[0].toInt() and 0xff
+                val raw1 = raw[1].toInt() and 0xff
+                // Skip RFC 2544 benchmark / VPN TUN Fake-IP ranges (198.18.0.0/15)
+                // so mobile VPN overlays do not collapse distinct Wi-Fi subnets
+                // into a single negative-cache bucket.
+                if (raw0 == 198 && (raw1 == 18 || raw1 == 19)) {
+                    continue
+                }
                 val prefixLen = linkAddr.prefixLength.coerceIn(0, 32)
                 val mask = if (prefixLen == 0) 0 else (-1 shl (32 - prefixLen))
                 val ipInt = ((raw[0].toInt() and 0xff) shl 24) or

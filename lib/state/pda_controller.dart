@@ -575,6 +575,7 @@ final class PdaController extends ChangeNotifier {
       // and detach a single managed Relay fallback link automatically.
       _peerRouteCoordinator = PeerRouteCoordinator(
         verifyHandover: _connectionCoordinator.verifyPeerHandover,
+        onLog: (msg) => _diagnosticsLog.info('route', msg),
         irohDirectBudget: irohDirectUpgradeBudget,
         clock: resolvedClock,
       );
