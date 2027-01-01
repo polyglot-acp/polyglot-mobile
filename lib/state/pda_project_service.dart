@@ -3,7 +3,6 @@ import 'dart:io';
 import 'package:polyglot_core/polyglot_core.dart';
 
 import 'local_acpd_service.dart';
-import 'pda_mcp_tool_result.dart';
 
 /// Stateless capability-checked project CRUD service across local on-device
 /// `acpd` and remote desktop Polyglot nodes.
@@ -37,7 +36,7 @@ final class PdaProjectService {
   final HubNodeInfo? Function(String nodeId) _nodeById;
   final List<HubNodeInfo>? Function() _getNodesOverride;
   final void Function(List<HubNodeInfo>? next) _setNodesOverride;
-  final Future<PdaMcpToolResult> Function({
+  final Future<McpToolResult> Function({
     required String nodeId,
     required String toolName,
     required Map<String, Object?> args,

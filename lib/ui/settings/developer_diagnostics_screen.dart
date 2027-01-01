@@ -87,7 +87,7 @@ final class _DeveloperDiagnosticsScreenState
                   mcpRunning: ctrl.mcpServer.isRunning,
                   mcpPort: ctrl.mcpServer.port,
                   mcpToolCount:
-                      ctrl.mcpServer.appToolCount +
+                      ctrl.mcpAppToolCount +
                       1 +
                       (ctrl.mcpPhoneUseEnabled
                           ? ctrl.mcpPhoneUseToolCount

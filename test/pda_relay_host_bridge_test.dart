@@ -113,7 +113,9 @@ void main() {
 
         final bridge = PdaRelayHostBridge(
           getLocalAcpd: () => localAcpd,
-          getMcpServer: () => controller.mcpServer,
+          getMcpRouter: () => controller.mcpServer.router,
+          getPhoneUseMcpExtension: () =>
+              controller.phoneUseMcpExtensionForTesting,
           isConnected: () => true,
           isRegisteredAsNode: () => registered,
           isShareEnabled: () => true,
@@ -295,7 +297,9 @@ void main() {
 
         final bridge = PdaRelayHostBridge(
           getLocalAcpd: () => localAcpd,
-          getMcpServer: () => controller.mcpServer,
+          getMcpRouter: () => controller.mcpServer.router,
+          getPhoneUseMcpExtension: () =>
+              controller.phoneUseMcpExtensionForTesting,
           isConnected: () => true,
           isRegisteredAsNode: () => true,
           isShareEnabled: () => true,
@@ -819,7 +823,9 @@ void main() {
         final wakeupGate = CrossSessionWakeupGate();
         final bridge = PdaRelayHostBridge(
           getLocalAcpd: () => localAcpd,
-          getMcpServer: () => controller.mcpServerForTesting,
+          getMcpRouter: () => controller.mcpServerForTesting.router,
+          getPhoneUseMcpExtension: () =>
+              controller.phoneUseMcpExtensionForTesting,
           isConnected: () => true,
           isRegisteredAsNode: () => true,
           isShareEnabled: () => true,
@@ -1087,7 +1093,9 @@ void main() {
         final hubOutbound = <HubEnvelope>[];
         final bridge = PdaRelayHostBridge(
           getLocalAcpd: () => localAcpd,
-          getMcpServer: () => controller.mcpServer,
+          getMcpRouter: () => controller.mcpServer.router,
+          getPhoneUseMcpExtension: () =>
+              controller.phoneUseMcpExtensionForTesting,
           isConnected: () => true,
           isRegisteredAsNode: () => true,
           isShareEnabled: () => true,

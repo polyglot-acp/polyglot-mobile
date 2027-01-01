@@ -6,7 +6,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_mobile/state/local_acpd_service.dart';
 import 'package:polyglot_mobile/state/pda_controller.dart';
-import 'package:polyglot_mobile/state/pda_mcp_server.dart';
 import 'package:polyglot_mobile/state/pda_settings_store.dart';
 import 'package:polyglot_mobile/state/pda_voice_secret_store.dart';
 import 'package:polyglot_mobile/ui/chat_screen.dart';
@@ -21,7 +20,6 @@ import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import 'support/fake_audio_bridge.dart';
 import 'support/fake_local_engine.dart';
-import 'support/fake_mcp_delegate.dart';
 import 'support/wire_fixtures.dart';
 
 const Size _kNarrowViewport = Size(360, 792);
@@ -395,76 +393,6 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('Pillar 1 · Contract SoT (TD-006 & TD-008a)', () {
-    test(
-      'polyglot_set_cot_visibility is completely deleted from MCP tools and rejected with -32602',
-      () async {
-        HttpOverrides.global = _DirectHttpOverrides();
-        addTearDown(() => HttpOverrides.global = null);
-
-        final localNode = HubNodeInfo(
-          nodeId: kLocalPhoneNodeId,
-          name: kLocalPhoneNodeName,
-          kind: 'local',
-          platform: 'android',
-          online: true,
-          activeSessionCount: 0,
-          sessions: const <HubRemoteSession>[],
-        );
-        final server = PdaMcpServer(
-          delegate: FakeMcpDelegate(
-            localNode: localNode,
-            allNodes: <HubNodeInfo>[localNode],
-          ),
-        );
-        await server.ensureStarted();
-        addTearDown(server.close);
-
-        final client = HttpClient();
-        addTearDown(() => client.close(force: true));
-
-        Future<Map<String, Object?>> rpc(Map<String, Object?> body) async {
-          final uri = Uri.parse('http://127.0.0.1:${server.port}/mcp');
-          final req = await client.postUrl(uri);
-          req.headers.set(
-            HttpHeaders.authorizationHeader,
-            'Bearer ${server.authTokenForTesting}',
-          );
-          req.headers.contentType = ContentType.json;
-          req.write(jsonEncode(body));
-          final res = await req.close();
-          final raw = await utf8.decoder.bind(res).join();
-          return (jsonDecode(raw) as Map<Object?, Object?>)
-              .cast<String, Object?>();
-        }
-
-        final listResp = await rpc(const <String, Object?>{
-          'jsonrpc': '2.0',
-          'id': 1,
-          'method': 'tools/list',
-          'params': <String, Object?>{},
-        });
-        final tools =
-            ((listResp['result']! as Map<Object?, Object?>)['tools']!
-                    as List<Object?>)
-                .cast<Map<Object?, Object?>>();
-        final names = tools.map((t) => t['name']! as String).toSet();
-        expect(names, isNot(contains('polyglot_set_cot_visibility')));
-        expect(names, contains('polyglot_set_ui_mode'));
-
-        final callResp = await rpc(const <String, Object?>{
-          'jsonrpc': '2.0',
-          'id': 2,
-          'method': 'tools/call',
-          'params': <String, Object?>{
-            'name': 'polyglot_set_cot_visibility',
-            'arguments': <String, Object?>{'visible': true},
-          },
-        });
-        final err = callResp['error']! as Map<Object?, Object?>;
-        expect(err['code'], -32602);
-      },
-    );
-
     test(
       'ChatSettingsConstellationOverlay.allowedEffortChoices filters all disabling values',
       () {

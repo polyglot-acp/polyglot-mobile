@@ -217,7 +217,30 @@ extension _PdaRelayHostBridgeRpc on PdaRelayHostBridge {
     }
     final payload = Map<String, Object?>.of(env.payload);
     if (sessionId.isNotEmpty && !payload.containsKey('mcpServers')) {
-      final servers = await localAcpd.resolveMcpServers(sessionId);
+      final isBranchSend = env.type == HubMessageType.sessionBranchSend;
+      final rawBranchId = isBranchSend
+          ? (payload['branchId'] as String?)?.trim()
+          : null;
+      var readOnlyBranch = true;
+      if (isBranchSend) {
+        readOnlyBranch = payload['bypassPermissions'] != true;
+      } else {
+        final rawTargets = payload['targets'];
+        if (rawTargets is List &&
+            rawTargets.any(
+              (item) => item is Map && item['bypassPermissions'] == true,
+            )) {
+          readOnlyBranch = false;
+        }
+      }
+      final servers = await localAcpd.resolveMcpServers(
+        sessionId,
+        branchId: (rawBranchId != null && rawBranchId.isNotEmpty)
+            ? rawBranchId
+            : null,
+        includePlan: false,
+        readOnlyBranch: readOnlyBranch,
+      );
       if (_disposed) return;
       if (servers.isNotEmpty) {
         payload['mcpServers'] = servers;
@@ -655,22 +678,50 @@ extension _PdaRelayHostBridgeRpc on PdaRelayHostBridge {
         ? rawArgs.map((k, v) => MapEntry(k.toString(), v))
         : const <String, Object?>{};
     final callerSessionId = (env.payload['callerSessionId'] as String?)?.trim();
+    final callerBranchId = (env.payload['callerBranchId'] as String?)?.trim();
     final rawCallerNodeId = (env.payload['callerNodeId'] as String?)?.trim();
     final effectiveCallerNodeId =
         (rawCallerNodeId != null && localIdentity.isRemote(rawCallerNodeId))
         ? rawCallerNodeId
         : null;
+    final rawChain = env.payload['delegationChain'];
+    final delegationChain = rawChain is List
+        ? rawChain.whereType<String>().toList(growable: false)
+        : const <String>[];
 
     final sw = Stopwatch()..start();
     try {
-      final resp = await getMcpServer().executeRemoteMcpTool(
-        toolName: toolName,
-        args: args,
-        callerNodeId: effectiveCallerNodeId,
-        callerSessionId: callerSessionId != null && callerSessionId.isNotEmpty
-            ? callerSessionId
-            : null,
-      );
+      final McpToolResult? resp;
+      if (PdaPhoneUseMcpExtension.isPhoneUseTool(toolName)) {
+        final puExt = getPhoneUseMcpExtension?.call();
+        if (puExt == null || !puExt.isEnabled) {
+          resp = McpToolResult.error(
+            HttpStatus.forbidden,
+            'Phone Use is disabled in Polyglot PDA Settings.',
+          );
+        } else {
+          resp = await puExt.executeRemoteTool(toolName: toolName, args: args);
+        }
+      } else {
+        resp = await getMcpRouter().invokeToolDirect(
+          toolName: toolName,
+          args: args,
+          context: McpCallContext(
+            localNodeId: localIdentity.effectiveNodeId,
+            callerNodeId: effectiveCallerNodeId,
+            callerSessionId:
+                (callerSessionId != null && callerSessionId.isNotEmpty)
+                ? callerSessionId
+                : null,
+            callerBranchId:
+                (callerBranchId != null && callerBranchId.isNotEmpty)
+                ? callerBranchId
+                : null,
+            delegationChain: delegationChain,
+            allowRemoteRouting: false,
+          ),
+        );
+      }
       sw.stop();
       if (resp == null) {
         _sendError(corr, 'unknown_tool', 'Unknown Polyglot MCP tool: $toolName');

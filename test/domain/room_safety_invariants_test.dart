@@ -124,7 +124,7 @@ void main() {
       final mcpServer = controller.mcpServerForTesting;
       await mcpServer.ensureStarted();
       final url = Uri.parse('http://127.0.0.1:${mcpServer.port}/mcp/s1');
-      final auth = 'Bearer ${mcpServer.authTokenForTesting}';
+      final auth = 'Bearer ${mcpServer.authToken}';
 
       final listResp = await _postJson(
         url,
@@ -285,7 +285,14 @@ void main() {
         late final PdaController controller;
         await tester.runAsync(() async {
           localAcpd = LocalAcpdService(testEnvelopeSender: (_) async {});
-          localAcpd.setMcpServersProvider((_) async => const []);
+          localAcpd.setMcpServersProvider(
+            (
+              _, {
+              String? branchId,
+              bool includePlan = true,
+              bool readOnlyBranch = true,
+            }) async => const <Map<String, Object?>>[],
+          );
           controller = PdaController(
             settingsStore: MemoryPdaSettingsStore(),
             localAcpdService: localAcpd,

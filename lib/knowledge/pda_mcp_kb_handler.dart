@@ -2,23 +2,37 @@ import 'dart:io';
 
 import 'package:polyglot_core/polyglot_core.dart';
 
-import '../state/pda_mcp_tool_result.dart';
 import 'mobile_knowledge_service.dart';
 import 'pda_mcp_kb_tool_definitions.dart';
 
 export 'pda_mcp_kb_tool_definitions.dart';
 
 /// Local handler for the 5 opt-in ADR 0016 Stage 2 `polyglot_kb_*` MCP
-/// extension tools mounted on Mobile's `PdaMcpServer`.
+/// extension tools mounted on Mobile's [PolyglotMcpRouter].
 ///
 /// Mirrors `polyglot-acpd/crates/acpd-core/src/mcp/extensions.rs` verbatim:
 /// strict `additionalProperties: false`, bounded lengths/counts, fail-closed
 /// `FolderScope.isolated` containment (including unfiled/sessionless callers),
 /// `GroundingValidator` enforcement, scoped `supersedes`, and reversible undo.
-final class PdaMcpKbHandler {
+final class PdaMcpKbHandler implements McpHostExtension {
   PdaMcpKbHandler({required this.knowledgeService});
 
   final MobileKnowledgeService knowledgeService;
+
+  @override
+  String get id => 'polyglot_kb';
+
+  @override
+  List<Map<String, Object?>> get toolDefinitions => pdaKbMcpToolDefinitions;
+
+  @override
+  String? get additionalInstructions => null;
+
+  @override
+  bool get injectNodeIdProperty => true;
+
+  @override
+  bool handlesTool(String toolName) => isKbTool(toolName);
 
   static final Map<String, Set<String>> _allowedKeysByTool =
       <String, Set<String>>{
@@ -40,11 +54,13 @@ final class PdaMcpKbHandler {
       PdaKbMcpToolNames.all.contains(toolName);
 
   /// Dispatches a `polyglot_kb_*` tool call against [knowledgeService].
-  Future<PdaMcpToolResult?> handleToolCall({
+  @override
+  Future<McpToolResult?> handleToolCall({
     required String toolName,
     required Map<String, Object?> args,
-    String? callerSessionId,
+    required McpCallContext context,
   }) async {
+    final callerSessionId = context.callerSessionId;
     if (!isKbTool(toolName)) return null;
     try {
       final reader = _KbArgs(args, _allowedKeysByTool[toolName]!);
@@ -76,7 +92,7 @@ final class PdaMcpKbHandler {
           return null;
       }
     } on _KbArgError catch (e) {
-      return PdaMcpToolResult.error(HttpStatus.badRequest, e.message);
+      return McpToolResult.error(HttpStatus.badRequest, e.message);
     }
   }
 
@@ -87,7 +103,7 @@ final class PdaMcpKbHandler {
     return (resolved == null || resolved.isEmpty) ? '__inbox__' : resolved;
   }
 
-  Future<PdaMcpToolResult> _handleCrystallize(
+  Future<McpToolResult> _handleCrystallize(
     _KbArgs a, {
     String? callerSessionId,
   }) async {
@@ -152,13 +168,13 @@ final class PdaMcpKbHandler {
     final card = result.entityId != null
         ? knowledgeService.getCard(result.entityId!)
         : null;
-    return PdaMcpToolResult.ok(<String, Object?>{
+    return McpToolResult.ok(<String, Object?>{
       ...result.toJson(),
       if (card != null) 'card': card.toJson(),
     });
   }
 
-  PdaMcpToolResult _handleSearch(
+  McpToolResult _handleSearch(
     _KbArgs a, {
     String? callerSessionId,
   }) {
@@ -190,7 +206,7 @@ final class PdaMcpKbHandler {
       callerFolderId: _callerFolderId(callerSessionId),
       limit: limit,
     );
-    return PdaMcpToolResult.ok(<String, Object?>{
+    return McpToolResult.ok(<String, Object?>{
       'ok': true,
       'rev': knowledgeService.currentRev,
       'count': cards.length,
@@ -198,7 +214,7 @@ final class PdaMcpKbHandler {
     });
   }
 
-  PdaMcpToolResult _handleRead(
+  McpToolResult _handleRead(
     _KbArgs a, {
     String? callerSessionId,
   }) {
@@ -212,7 +228,7 @@ final class PdaMcpKbHandler {
 
     final rawCard = knowledgeService.getCard(cardId);
     if (rawCard == null || rawCard.isDeleted) {
-      return PdaMcpToolResult(
+      return McpToolResult(
         statusCode: HttpStatus.notFound,
         body: <String, Object?>{
           'ok': false,
@@ -229,7 +245,7 @@ final class PdaMcpKbHandler {
       callerFolderId: _callerFolderId(callerSessionId),
     );
     if (view == null) {
-      return PdaMcpToolResult(
+      return McpToolResult(
         statusCode: HttpStatus.forbidden,
         body: <String, Object?>{
           'ok': false,
@@ -240,7 +256,7 @@ final class PdaMcpKbHandler {
       );
     }
 
-    return PdaMcpToolResult.ok(<String, Object?>{
+    return McpToolResult.ok(<String, Object?>{
       'ok': true,
       'rev': knowledgeService.currentRev,
       ...view.toJson(
@@ -250,7 +266,7 @@ final class PdaMcpKbHandler {
     });
   }
 
-  Future<PdaMcpToolResult> _handleLinkEdge(
+  Future<McpToolResult> _handleLinkEdge(
     _KbArgs a, {
     String? callerSessionId,
   }) async {
@@ -293,14 +309,14 @@ final class PdaMcpKbHandler {
     if (!result.ok) {
       return _conflictResult(result);
     }
-    return PdaMcpToolResult.ok(<String, Object?>{
+    return McpToolResult.ok(<String, Object?>{
       ...result.toJson(),
       'edgeType': edgeKind.wireValue,
       'removed': remove,
     });
   }
 
-  Future<PdaMcpToolResult> _handleConsolidate(
+  Future<McpToolResult> _handleConsolidate(
     _KbArgs a, {
     String? callerSessionId,
   }) async {
@@ -328,7 +344,7 @@ final class PdaMcpKbHandler {
         callerFolderId: callerFolder,
       );
       if (!res.ok) return _conflictResult(res);
-      return PdaMcpToolResult.ok(<String, Object?>{
+      return McpToolResult.ok(<String, Object?>{
         ...res.toJson(),
         'mode': 'undo',
       });
@@ -363,12 +379,12 @@ final class PdaMcpKbHandler {
       actor: CurationActor.librarian,
     );
     if (!outcome.result.ok) {
-      return PdaMcpToolResult(
+      return McpToolResult(
         statusCode: _statusCodeForConflict(outcome.result.conflictCode),
         body: outcome.toJson(),
       );
     }
-    return PdaMcpToolResult.ok(outcome.toJson());
+    return McpToolResult.ok(outcome.toJson());
   }
 
   static KnowledgeEdgeKind _parseEdgeType(String raw) => switch (raw) {
@@ -382,8 +398,8 @@ final class PdaMcpKbHandler {
     ),
   };
 
-  static PdaMcpToolResult _conflictResult(MobileKnowledgeMutationResult res) =>
-      PdaMcpToolResult(
+  static McpToolResult _conflictResult(MobileKnowledgeMutationResult res) =>
+      McpToolResult(
         statusCode: _statusCodeForConflict(res.conflictCode),
         body: res.toJson(),
       );

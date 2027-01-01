@@ -7,7 +7,6 @@ import 'local_acpd_service.dart';
 import 'local_session_record.dart';
 import 'pda_diagnostics_log.dart';
 import 'pda_direct_transport_router.dart';
-import 'pda_mcp_tool_result.dart';
 import 'pda_remote_detail_manager.dart';
 import 'pda_session_mirror.dart';
 import 'pda_voice_store.dart';
@@ -68,7 +67,7 @@ final class PdaSessionLifecycleService {
     required String value,
   })
   _setSessionConfig;
-  final Future<PdaMcpToolResult> Function({
+  final Future<McpToolResult> Function({
     required String nodeId,
     required String toolName,
     required Map<String, Object?> args,

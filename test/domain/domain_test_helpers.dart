@@ -1,7 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_mobile/state/local_acpd_service.dart';
-import 'package:polyglot_mobile/state/pda_mcp_server.dart';
 import 'package:polyglot_mobile/state/pda_relay_host_bridge.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
@@ -36,7 +35,7 @@ Widget wrapDomainTestApp(
 /// defaults for domain invariant tests.
 PdaRelayHostBridge createTestRelayBridge({
   required LocalAcpdService localAcpd,
-  required PdaMcpServer mcpServer,
+  PolyglotMcpRouter? mcpRouter,
   bool isConnected = false,
   bool isRegisteredAsNode = false,
   bool isShareEnabled = false,
@@ -46,7 +45,7 @@ PdaRelayHostBridge createTestRelayBridge({
 }) {
   return PdaRelayHostBridge(
     getLocalAcpd: () => localAcpd,
-    getMcpServer: () => mcpServer,
+    getMcpRouter: () => mcpRouter ?? (throw UnimplementedError()),
     isConnected: () => isConnected,
     isRegisteredAsNode: () => isRegisteredAsNode,
     isShareEnabled: () => isShareEnabled,

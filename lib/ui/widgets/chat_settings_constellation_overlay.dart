@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 
-import '../../state/pda_mcp_server.dart';
 import '../sky_islands/sky_island_effort_lever.dart';
 import '../sky_islands/sky_island_fission_choice.dart';
 import '../sky_islands/sky_island_flip_tile.dart';
@@ -85,14 +84,14 @@ final class ChatSettingsConstellationOverlay extends StatefulWidget {
   final Offset originOffset;
 
   /// Filters out disabling / zero-reasoning choices using the canonical
-  /// [PdaMcpReasoningEffort.isDisablingReasoningEffort] safe lower bound.
+  /// [McpReasoningEffortResolver.isDisablingReasoningEffort] safe lower bound.
   static List<HubRemoteConfigChoice> allowedEffortChoices(
     HubRemoteConfigOption? option,
   ) {
     if (option == null) return const <HubRemoteConfigChoice>[];
     return option.options
         .where(
-          (c) => !PdaMcpReasoningEffort.isDisablingReasoningEffort(
+          (c) => !McpReasoningEffortResolver.isDisablingReasoningEffort(
             c.value,
             label: c.name,
           ),

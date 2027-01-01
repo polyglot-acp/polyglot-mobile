@@ -2,7 +2,6 @@ import 'dart:io';
 
 import 'package:polyglot_core/polyglot_core.dart';
 
-import '../state/pda_mcp_tool_result.dart';
 import 'mobile_knowledge_service.dart';
 
 /// Canonical opt-in ADR 0016 taxonomy MCP extension tool names (aligned 1:1
@@ -363,19 +362,36 @@ final List<Map<String, Object?>> pdaTaxonomyMcpToolDefinitions =
     ]);
 
 /// Handles Mobile PDA MCP `polyglot_taxonomy_*` extension calls against
-/// [MobileKnowledgeService].
-final class PdaMcpTaxonomyHandler {
+/// [MobileKnowledgeService] as a [PolyglotMcpRouter] [McpHostExtension].
+final class PdaMcpTaxonomyHandler implements McpHostExtension {
   const PdaMcpTaxonomyHandler({required this.knowledgeService});
 
   final MobileKnowledgeService knowledgeService;
 
+  @override
+  String get id => 'polyglot_taxonomy';
+
+  @override
+  List<Map<String, Object?>> get toolDefinitions =>
+      pdaTaxonomyMcpToolDefinitions;
+
+  @override
+  String? get additionalInstructions => null;
+
+  @override
+  bool get injectNodeIdProperty => true;
+
+  @override
+  bool handlesTool(String toolName) => isTaxonomyTool(toolName);
+
   static bool isTaxonomyTool(String toolName) =>
       PdaTaxonomyMcpToolNames.all.contains(toolName);
 
-  Future<PdaMcpToolResult?> handleToolCall({
+  @override
+  Future<McpToolResult?> handleToolCall({
     required String toolName,
     required Map<String, Object?> args,
-    String? callerSessionId,
+    required McpCallContext context,
   }) async {
     switch (toolName) {
       case PdaTaxonomyMcpToolNames.catalog:
@@ -383,7 +399,10 @@ final class PdaMcpTaxonomyHandler {
       case PdaTaxonomyMcpToolNames.listSessions:
         return _handleListSessions(args);
       case PdaTaxonomyMcpToolNames.fileSession:
-        return _handleFileSession(args, callerSessionId: callerSessionId);
+        return _handleFileSession(
+          args,
+          callerSessionId: context.callerSessionId,
+        );
       case PdaTaxonomyMcpToolNames.upsertFolder:
         return _handleUpsertFolder(args);
       case PdaTaxonomyMcpToolNames.compact:
@@ -393,17 +412,17 @@ final class PdaMcpTaxonomyHandler {
     }
   }
 
-  PdaMcpToolResult _handleCatalog(Map<String, Object?> args) {
+  McpToolResult _handleCatalog(Map<String, Object?> args) {
     final includeArchived = args['includeArchived'] == true;
     final includePruned = args['includePruned'] == true;
     final catalog = knowledgeService.exportCatalog(
       includeArchived: includeArchived,
       includePruned: includePruned,
     );
-    return PdaMcpToolResult.ok(<String, Object?>{'ok': true, ...catalog});
+    return McpToolResult.ok(<String, Object?>{'ok': true, ...catalog});
   }
 
-  PdaMcpToolResult _handleListSessions(Map<String, Object?> args) {
+  McpToolResult _handleListSessions(Map<String, Object?> args) {
     final folderIdArg = _parseOptionalString(args, 'folderId');
     if (folderIdArg.error != null) return folderIdArg.error!;
     final folderId =
@@ -423,7 +442,7 @@ final class PdaMcpTaxonomyHandler {
     if (retentionArg.value != null && retentionArg.value!.trim().isNotEmpty) {
       final clean = retentionArg.value!.trim();
       if (clean != 'active' && clean != 'parked' && clean != 'archived') {
-        return PdaMcpToolResult.error(
+        return McpToolResult.error(
           HttpStatus.badRequest,
           'Argument "retention" must be "active", "parked", or "archived".',
         );
@@ -435,7 +454,7 @@ final class PdaMcpTaxonomyHandler {
     final rawSinceMs = args['sinceMs'];
     if (rawSinceMs != null) {
       if (rawSinceMs is! num || rawSinceMs < 0) {
-        return PdaMcpToolResult.error(
+        return McpToolResult.error(
           HttpStatus.badRequest,
           'Argument "sinceMs" must be a non-negative integer.',
         );
@@ -447,7 +466,7 @@ final class PdaMcpTaxonomyHandler {
     final rawLimit = args['limit'];
     if (rawLimit != null) {
       if (rawLimit is! num) {
-        return PdaMcpToolResult.error(
+        return McpToolResult.error(
           HttpStatus.badRequest,
           'Argument "limit" must be an integer between 1 and 200.',
         );
@@ -462,7 +481,7 @@ final class PdaMcpTaxonomyHandler {
       sinceMs: sinceMs,
       limit: limit,
     );
-    return PdaMcpToolResult.ok(<String, Object?>{
+    return McpToolResult.ok(<String, Object?>{
       'ok': true,
       'rev': knowledgeService.currentRev,
       'count': sessions.length,
@@ -470,7 +489,7 @@ final class PdaMcpTaxonomyHandler {
     });
   }
 
-  Future<PdaMcpToolResult> _handleFileSession(
+  Future<McpToolResult> _handleFileSession(
     Map<String, Object?> args, {
     String? callerSessionId,
   }) async {
@@ -481,7 +500,7 @@ final class PdaMcpTaxonomyHandler {
         ? sessionIdArg.value!.trim()
         : (callerSessionId?.trim() ?? '');
     if (sessionId.isEmpty) {
-      return PdaMcpToolResult.error(
+      return McpToolResult.error(
         HttpStatus.badRequest,
         'Argument "sessionId" is required and must be a non-empty string.',
       );
@@ -529,7 +548,7 @@ final class PdaMcpTaxonomyHandler {
     );
 
     if (!result.ok) {
-      return PdaMcpToolResult(
+      return McpToolResult(
         statusCode: KnowledgeConflictCode.httpStatusForWireCode(
           result.conflictCode,
         ),
@@ -537,13 +556,13 @@ final class PdaMcpTaxonomyHandler {
       );
     }
     final overlay = knowledgeService.getOverlay(sourceNodeId, sessionId);
-    return PdaMcpToolResult.ok(<String, Object?>{
+    return McpToolResult.ok(<String, Object?>{
       ...result.toJson(),
       if (overlay != null) 'overlay': overlay.toJson(),
     });
   }
 
-  Future<PdaMcpToolResult> _handleUpsertFolder(
+  Future<McpToolResult> _handleUpsertFolder(
     Map<String, Object?> args,
   ) async {
     final folderIdArg = _parseOptionalString(args, 'folderId');
@@ -554,7 +573,7 @@ final class PdaMcpTaxonomyHandler {
     if (archiveArg.error != null) return archiveArg.error!;
     if (archiveArg.value == true) {
       if (folderId == null || folderId.isEmpty) {
-        return PdaMcpToolResult.error(
+        return McpToolResult.error(
           HttpStatus.badRequest,
           'Argument "folderId" is required when archive=true.',
         );
@@ -564,7 +583,7 @@ final class PdaMcpTaxonomyHandler {
         actor: CurationActor.agent,
       );
       if (!result.ok) {
-        return PdaMcpToolResult(
+        return McpToolResult(
           statusCode: KnowledgeConflictCode.httpStatusForWireCode(
             result.conflictCode,
           ),
@@ -572,7 +591,7 @@ final class PdaMcpTaxonomyHandler {
         );
       }
       final updated = knowledgeService.getFolder(folderId);
-      return PdaMcpToolResult.ok(<String, Object?>{
+      return McpToolResult.ok(<String, Object?>{
         ...result.toJson(),
         if (updated != null) 'folder': updated.toJson(),
       });
@@ -580,7 +599,7 @@ final class PdaMcpTaxonomyHandler {
 
     final rawName = args['name'];
     if (rawName is! String || rawName.trim().isEmpty) {
-      return PdaMcpToolResult.error(
+      return McpToolResult.error(
         HttpStatus.badRequest,
         'Argument "name" is required and must be a non-empty string.',
       );
@@ -601,7 +620,7 @@ final class PdaMcpTaxonomyHandler {
     if (scopeArg.value != null) {
       final rawScope = scopeArg.value!;
       if (rawScope != 'isolated' && rawScope != 'personalMesh') {
-        return PdaMcpToolResult.error(
+        return McpToolResult.error(
           HttpStatus.badRequest,
           'Argument "scope" must be "isolated" or "personalMesh".',
         );
@@ -617,7 +636,7 @@ final class PdaMcpTaxonomyHandler {
       if (rawRetention != 'active' &&
           rawRetention != 'parked' &&
           rawRetention != 'archived') {
-        return PdaMcpToolResult.error(
+        return McpToolResult.error(
           HttpStatus.badRequest,
           'Argument "retention" must be "active", "parked", or "archived".',
         );
@@ -641,7 +660,7 @@ final class PdaMcpTaxonomyHandler {
       actor: CurationActor.agent,
     );
     if (!result.ok) {
-      return PdaMcpToolResult(
+      return McpToolResult(
         statusCode: KnowledgeConflictCode.httpStatusForWireCode(
           result.conflictCode,
         ),
@@ -653,23 +672,23 @@ final class PdaMcpTaxonomyHandler {
     final folder = (resolvedId != null && resolvedId.isNotEmpty)
         ? knowledgeService.getFolder(resolvedId)
         : null;
-    return PdaMcpToolResult.ok(<String, Object?>{
+    return McpToolResult.ok(<String, Object?>{
       ...result.toJson(),
       if (folder != null) 'folder': folder.toJson(),
     });
   }
 
-  Future<PdaMcpToolResult> _handleCompact(Map<String, Object?> args) async {
+  Future<McpToolResult> _handleCompact(Map<String, Object?> args) async {
     final rawMode = args['mode'];
     if (rawMode is! String || rawMode.trim().isEmpty) {
-      return PdaMcpToolResult.error(
+      return McpToolResult.error(
         HttpStatus.badRequest,
         'Argument "mode" is required and must be "dryRun", "apply", or "undo".',
       );
     }
     final mode = rawMode.trim();
     if (mode != 'dryRun' && mode != 'apply' && mode != 'undo') {
-      return PdaMcpToolResult.error(
+      return McpToolResult.error(
         HttpStatus.badRequest,
         'Argument "mode" must be "dryRun", "apply", or "undo".',
       );
@@ -678,7 +697,7 @@ final class PdaMcpTaxonomyHandler {
     if (mode == 'undo') {
       final rawUndoPatchId = args['undoPatchId'];
       if (rawUndoPatchId is! String || rawUndoPatchId.trim().isEmpty) {
-        return PdaMcpToolResult.error(
+        return McpToolResult.error(
           HttpStatus.badRequest,
           'Argument "undoPatchId" is required when mode="undo".',
         );
@@ -688,14 +707,14 @@ final class PdaMcpTaxonomyHandler {
         actor: CurationActor.agent,
       );
       if (!result.ok) {
-        return PdaMcpToolResult(
+        return McpToolResult(
           statusCode: KnowledgeConflictCode.httpStatusForWireCode(
             result.conflictCode,
           ),
           body: result.toJson(),
         );
       }
-      return PdaMcpToolResult.ok(<String, Object?>{
+      return McpToolResult.ok(<String, Object?>{
         ...result.toJson(),
         'mode': 'undo',
       });
@@ -703,7 +722,7 @@ final class PdaMcpTaxonomyHandler {
 
     final merges = _parseSynonymMerges(args['synonymMerges']);
     if (merges == null) {
-      return PdaMcpToolResult.error(
+      return McpToolResult.error(
         HttpStatus.badRequest,
         'Argument "synonymMerges" must be an array of '
         '{"aliasNormalized": string, "canonicalTagId": string}.',
@@ -714,7 +733,7 @@ final class PdaMcpTaxonomyHandler {
       final report = knowledgeService.evaluateCompaction(
         proposedSynonymMerges: merges,
       );
-      return PdaMcpToolResult.ok(<String, Object?>{
+      return McpToolResult.ok(<String, Object?>{
         'ok': true,
         'mode': 'dryRun',
         'report': report.toJson(),
@@ -725,7 +744,7 @@ final class PdaMcpTaxonomyHandler {
     final rawExpectedRev = args['expectedRev'];
     if (rawExpectedRev != null) {
       if (rawExpectedRev is! num || rawExpectedRev < 0) {
-        return PdaMcpToolResult.error(
+        return McpToolResult.error(
           HttpStatus.badRequest,
           'Argument "expectedRev" must be a non-negative integer.',
         );
@@ -739,7 +758,7 @@ final class PdaMcpTaxonomyHandler {
       actor: CurationActor.agent,
     );
     if (!outcome.result.ok) {
-      return PdaMcpToolResult(
+      return McpToolResult(
         statusCode: KnowledgeConflictCode.httpStatusForWireCode(
           outcome.result.conflictCode,
         ),
@@ -751,14 +770,14 @@ final class PdaMcpTaxonomyHandler {
       );
     }
 
-    return PdaMcpToolResult.ok(<String, Object?>{
+    return McpToolResult.ok(<String, Object?>{
       ...outcome.result.toJson(),
       'mode': 'apply',
       'report': outcome.report.toJson(),
     });
   }
 
-  static ({String? value, PdaMcpToolResult? error}) _parseOptionalString(
+  static ({String? value, McpToolResult? error}) _parseOptionalString(
     Map<String, Object?> args,
     String key,
   ) {
@@ -767,7 +786,7 @@ final class PdaMcpTaxonomyHandler {
     if (raw is! String) {
       return (
         value: null,
-        error: PdaMcpToolResult.error(
+        error: McpToolResult.error(
           HttpStatus.badRequest,
           'Argument "$key" must be a string.',
         ),
@@ -776,7 +795,7 @@ final class PdaMcpTaxonomyHandler {
     return (value: raw, error: null);
   }
 
-  static ({bool? value, PdaMcpToolResult? error}) _parseOptionalBool(
+  static ({bool? value, McpToolResult? error}) _parseOptionalBool(
     Map<String, Object?> args,
     String key,
   ) {
@@ -785,7 +804,7 @@ final class PdaMcpTaxonomyHandler {
     if (raw is! bool) {
       return (
         value: null,
-        error: PdaMcpToolResult.error(
+        error: McpToolResult.error(
           HttpStatus.badRequest,
           'Argument "$key" must be a boolean.',
         ),
@@ -794,7 +813,7 @@ final class PdaMcpTaxonomyHandler {
     return (value: raw, error: null);
   }
 
-  static ({List<String>? value, PdaMcpToolResult? error})
+  static ({List<String>? value, McpToolResult? error})
   _parseOptionalStringList(Map<String, Object?> args, String key) {
     if (!args.containsKey(key) || args[key] == null) {
       return (value: null, error: null);
@@ -803,7 +822,7 @@ final class PdaMcpTaxonomyHandler {
     if (raw is! List<Object?>) {
       return (
         value: null,
-        error: PdaMcpToolResult.error(
+        error: McpToolResult.error(
           HttpStatus.badRequest,
           'Argument "$key" must be an array of strings.',
         ),

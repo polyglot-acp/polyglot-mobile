@@ -791,7 +791,10 @@ extension LocalAcpdSessions on LocalAcpdService {
     required String prompt,
     required List<PdaBranchTargetSpec> targets,
     List<Map<String, Object?>> attachments = const <Map<String, Object?>>[],
-    String returnPolicy = 'manual',
+    String? anchorEntryId,
+    bool? autoLand,
+    String? returnPolicy,
+    int fanoutDepth = 0,
   }) => _runTrackedSessionRpc(sessionId, () async {
     final cleanSessionId = sessionId.trim();
     final trimmedPrompt = prompt.trim();
@@ -802,7 +805,19 @@ extension LocalAcpdSessions on LocalAcpdService {
       await ensureSessionHydrated(cleanSessionId);
     }
     _markSessionActive(cleanSessionId);
-    final mcpServers = await _resolveMcpServers(cleanSessionId);
+    final allReadOnly = targets.every((t) => !t.bypassPermissions);
+    final mcpServers = await _resolveMcpServers(
+      cleanSessionId,
+      includePlan: false,
+      readOnlyBranch: allReadOnly,
+    );
+    final cleanPolicy = returnPolicy?.trim();
+    final effectiveReturnPolicy =
+        (cleanPolicy != null && cleanPolicy.isNotEmpty)
+        ? cleanPolicy
+        : (autoLand == true ? 'direct' : 'manual');
+    final effectiveAutoLand = autoLand ?? (effectiveReturnPolicy == 'direct');
+    final cleanAnchor = anchorEntryId?.trim();
     final env = HubEnvelope(
       type: HubMessageType.sessionBranchBroadcast,
       nodeId: kLocalPhoneNodeId,
@@ -810,7 +825,11 @@ extension LocalAcpdSessions on LocalAcpdService {
         'sessionId': cleanSessionId,
         'prompt': trimmedPrompt,
         'targets': targets.map((t) => t.toJson()).toList(growable: false),
-        'returnPolicy': returnPolicy,
+        if (cleanAnchor != null && cleanAnchor.isNotEmpty)
+          'anchorEntryId': cleanAnchor,
+        if (effectiveAutoLand) 'autoLand': true,
+        'returnPolicy': effectiveReturnPolicy,
+        if (fanoutDepth > 0) 'fanoutDepth': fanoutDepth,
         if (attachments.isNotEmpty) 'attachments': attachments,
         if (mcpServers.isNotEmpty) 'mcpServers': mcpServers,
       },
@@ -827,21 +846,28 @@ extension LocalAcpdSessions on LocalAcpdService {
     required String prompt,
     bool bypassPermissions = false,
   }) => _runTrackedSessionRpc(sessionId, () async {
+    final cleanSessionId = sessionId.trim();
+    final cleanBranchId = branchId.trim();
     final trimmed = prompt.trim();
-    if (sessionId.trim().isEmpty || branchId.trim().isEmpty || trimmed.isEmpty) {
+    if (cleanSessionId.isEmpty || cleanBranchId.isEmpty || trimmed.isEmpty) {
       return;
     }
-    if (needsSessionHydration(sessionId)) {
-      await ensureSessionHydrated(sessionId);
+    if (needsSessionHydration(cleanSessionId)) {
+      await ensureSessionHydrated(cleanSessionId);
     }
-    _markSessionActive(sessionId);
-    final mcpServers = await _resolveMcpServers(sessionId);
+    _markSessionActive(cleanSessionId);
+    final mcpServers = await _resolveMcpServers(
+      cleanSessionId,
+      branchId: cleanBranchId,
+      includePlan: false,
+      readOnlyBranch: !bypassPermissions,
+    );
     final env = HubEnvelope(
       type: HubMessageType.sessionBranchSend,
       nodeId: kLocalPhoneNodeId,
       payload: <String, Object?>{
-        'sessionId': sessionId.trim(),
-        'branchId': branchId.trim(),
+        'sessionId': cleanSessionId,
+        'branchId': cleanBranchId,
         'prompt': trimmed,
         if (bypassPermissions) 'bypassPermissions': true,
         if (mcpServers.isNotEmpty) 'mcpServers': mcpServers,
@@ -855,21 +881,62 @@ extension LocalAcpdSessions on LocalAcpdService {
   Future<Map<String, Object?>> landBranch({
     required String sessionId,
     required String branchId,
+    String? summaryText,
     bool disposeUpstream = true,
     bool switchAdopted = false,
+    String landedBy = 'user',
   }) => _runTrackedSessionRpc(sessionId, () async {
     if (needsSessionHydration(sessionId)) {
       await ensureSessionHydrated(sessionId);
     }
+    final cleanSummary = summaryText?.trim();
     final env = HubEnvelope(
       type: HubMessageType.sessionBranchLand,
       nodeId: kLocalPhoneNodeId,
       payload: <String, Object?>{
         'sessionId': sessionId.trim(),
         'branchId': branchId.trim(),
+        if (cleanSummary != null && cleanSummary.isNotEmpty)
+          'summaryText': cleanSummary,
         'disposeUpstream': disposeUpstream,
         if (switchAdopted) 'switchAdopted': true,
-        'landedBy': 'user',
+        'landedBy': landedBy,
+      },
+    );
+    return _sendCorrelated(env, timeout: const Duration(seconds: 45));
+  });
+
+  /// Pulls active mainline delta entries, sibling summary indices, and optional
+  /// sibling peer entries on demand (`session.branch.peek`, ADR 0007).
+  Future<Map<String, Object?>> peekBranch({
+    required String sessionId,
+    String? branchId,
+    String? sinceEntryId,
+    bool includeSiblingSummaries = true,
+    String? readBranchId,
+  }) => _runTrackedSessionRpc(sessionId, () async {
+    final cleanSessionId = sessionId.trim();
+    if (cleanSessionId.isEmpty) {
+      return const <String, Object?>{};
+    }
+    if (needsSessionHydration(cleanSessionId)) {
+      await ensureSessionHydrated(cleanSessionId);
+    }
+    final cleanBranchId = branchId?.trim();
+    final cleanSince = sinceEntryId?.trim();
+    final cleanReadBranch = readBranchId?.trim();
+    final env = HubEnvelope(
+      type: HubMessageType.sessionBranchPeek,
+      nodeId: kLocalPhoneNodeId,
+      payload: <String, Object?>{
+        'sessionId': cleanSessionId,
+        if (cleanBranchId != null && cleanBranchId.isNotEmpty)
+          'branchId': cleanBranchId,
+        if (cleanSince != null && cleanSince.isNotEmpty)
+          'sinceEntryId': cleanSince,
+        'includeSiblingSummaries': includeSiblingSummaries,
+        if (cleanReadBranch != null && cleanReadBranch.isNotEmpty)
+          'readBranchId': cleanReadBranch,
       },
     );
     return _sendCorrelated(env);

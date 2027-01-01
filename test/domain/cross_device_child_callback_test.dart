@@ -6,12 +6,30 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_mobile/state/local_acpd_service.dart';
 import 'package:polyglot_mobile/state/pda_controller.dart';
-import 'package:polyglot_mobile/state/pda_mcp_tool_definitions.dart';
 import 'package:polyglot_mobile/state/pda_settings_store.dart';
 
 import '../support/fake_local_engine.dart';
-import '../support/fake_mcp_delegate.dart';
 import 'domain_test_helpers.dart';
+
+Future<Map<String, Object?>> _postMcpRpc({
+  required int port,
+  required String token,
+  required String path,
+  required Map<String, Object?> body,
+}) async {
+  final client = HttpClient();
+  try {
+    final req = await client.postUrl(Uri.parse('http://127.0.0.1:$port$path'));
+    req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+    req.headers.contentType = ContentType.json;
+    req.write(jsonEncode(body));
+    final resp = await req.close();
+    final text = await utf8.decoder.bind(resp).join();
+    return (jsonDecode(text) as Map<Object?, Object?>).cast<String, Object?>();
+  } finally {
+    client.close(force: true);
+  }
+}
 
 /// Minimal in-process Hub WebSocket server for bidirectional Mobile callback tests.
 final class _MiniHubServer {
@@ -158,11 +176,11 @@ void main() {
 
         final mcpServer = controller.mcpServer;
         await mcpServer.ensureStarted();
-        final token = mcpServer.authTokenForTesting!;
+        final token = mcpServer.authToken!;
         final port = mcpServer.port!;
 
         // 1. polyglot_create_session(initialPrompt) -> remote Desktop node
-        await postMcpRpc(
+        await _postMcpRpc(
           port: port,
           token: token,
           path: '/mcp/sess-phone-parent-1',
@@ -182,7 +200,7 @@ void main() {
         );
 
         // 2. polyglot_send_to_session -> remote Desktop node
-        await postMcpRpc(
+        await _postMcpRpc(
           port: port,
           token: token,
           path: '/mcp/sess-phone-parent-1',
@@ -302,7 +320,7 @@ void main() {
         final outbound = <HubEnvelope>[];
         final bridge = createTestRelayBridge(
           localAcpd: harness.service,
-          mcpServer: controller.mcpServer,
+          mcpRouter: controller.mcpServer.router,
           isConnected: true,
           isRegisteredAsNode: true,
           isShareEnabled: true,
@@ -405,25 +423,6 @@ void main() {
         expect(rpcPrompt.payload['sourceNodeId'], 'desktop-hub-001');
         expect(rpcPrompt.payload['sourceSessionId'], 'sess-desktop-parent-3');
         expect(rpcPrompt.payload['notifyParentOnComplete'], isTrue);
-      },
-    );
-
-    test(
-      'Mobile MCP tool definitions advertise automatic orchestration.child_completed wakeup',
-      () {
-        for (final toolName in const <String>[
-          'polyglot_create_session',
-          'polyglot_send_to_session',
-        ]) {
-          final tool = pdaAppMcpToolDefinitions.singleWhere(
-            (t) => t['name'] == toolName,
-          );
-          final description = (tool['description'] as String?) ?? '';
-          expect(description, contains('orchestration.child_completed'));
-          expect(description.toLowerCase(), contains('do not poll'));
-          final props = ((tool['inputSchema']! as Map)['properties']! as Map);
-          expect(props.containsKey('notifyParentOnComplete'), isTrue);
-        }
       },
     );
   });

@@ -383,7 +383,9 @@ void main() {
         await coord.reconcileIdle;
         expect(coord.hasActiveWork, isTrue);
 
-        await controller.mcpServer.delegate.deleteLocalSession('sess-ka-del');
+        await controller.mcpServer.router.delegate.deleteSession(
+          sessionId: 'sess-ka-del',
+        );
         await coord.reconcileIdle;
         expect(controller.mirrorFor(kLocalPhoneNodeId, 'sess-ka-del'), isNull);
         expect(coord.hasActiveWork, isFalse);
