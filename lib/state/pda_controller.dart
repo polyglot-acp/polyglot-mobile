@@ -9,6 +9,8 @@ import 'package:polyglot_core/polyglot_core.dart';
 import '../knowledge/hub_knowledge_sync_port.dart';
 import '../knowledge/mobile_context_radar_hook.dart';
 import '../knowledge/mobile_knowledge_service.dart';
+import 'lan_direct_hub_connector.dart';
+import 'lan_mdns_discovery.dart';
 import 'local_acpd_service.dart';
 import 'local_linux_container.dart';
 import 'local_runtime_installer.dart';
@@ -74,6 +76,10 @@ final class PdaController extends ChangeNotifier {
     PdaPeerTrustStore? peerTrustStore,
     PdaPeerTrustSyncClient? peerTrustSyncClient,
     PeerRouteCoordinator? peerRouteCoordinator,
+    LanNetworkPlatformBridge? lanNetworkBridge,
+    LanMdnsDiscoveryService? lanMdnsDiscovery,
+    LanDirectHubConnector? lanDirectConnector,
+    bool enableLanDirect = true,
     Duration handoverVerifyTimeout = const Duration(seconds: 5),
     this.remoteFileUploaderOverride,
     this.remoteFileAborterOverride,
@@ -552,6 +558,46 @@ final class PdaController extends ChangeNotifier {
       );
       _notifyNodesChanged();
     });
+    if (lanNetworkBridge != null) {
+      _lanNetworkBridge = lanNetworkBridge;
+      _ownsLanNetworkBridge = false;
+    } else {
+      _lanNetworkBridge = MethodChannelLanNetworkBridge();
+      _ownsLanNetworkBridge = true;
+    }
+    if (lanMdnsDiscovery != null) {
+      _lanMdnsDiscovery = lanMdnsDiscovery;
+      _ownsLanMdnsDiscovery = false;
+    } else {
+      _lanMdnsDiscovery = LanMdnsDiscoveryService(
+        platformBridge: _lanNetworkBridge,
+      );
+      _ownsLanMdnsDiscovery = true;
+    }
+    if (lanDirectConnector != null) {
+      _lanDirectConnector = lanDirectConnector;
+      _connectionCoordinator.registerTransportConnector(lanDirectConnector);
+    } else if (enableLanDirect && peerRouteCoordinator == null) {
+      final connector = LanDirectHubConnector(
+        peerIdentityStore: _peerIdentityStore,
+        peerTrustStore: _peerTrustStore,
+        localDeviceIdProvider: () => _settingsController.settings.deviceId,
+        localNodeIdProvider: () => localNodeIdentity.isPaired
+            ? localNodeIdentity.pairedDeviceId
+            : kLocalPhoneNodeId,
+        mdnsDiscovery: _lanMdnsDiscovery,
+        isHubOffline: () => !_transport.isConnected,
+        clock: resolvedClock,
+      );
+      _lanDirectConnector = connector;
+      _connectionCoordinator.registerTransportConnector(connector);
+    } else {
+      _lanDirectConnector = null;
+    }
+    _networkChangeSub = _lanNetworkBridge.networkChanges.listen(
+      handleNetworkChanged,
+      onError: (Object _) {},
+    );
     _transport = HubClientTransport(
       client: relayClient,
       autoReconnect: autoReconnect,
@@ -824,6 +870,12 @@ final class PdaController extends ChangeNotifier {
   late final PeerRouteCoordinator _peerRouteCoordinator;
   late final bool _ownsPeerRouteCoordinator;
   late final StreamSubscription<PeerRouteSwitchedEvent> _routeSwitchSub;
+  late final LanNetworkPlatformBridge _lanNetworkBridge;
+  late final bool _ownsLanNetworkBridge;
+  late final LanMdnsDiscoveryService _lanMdnsDiscovery;
+  late final bool _ownsLanMdnsDiscovery;
+  late final LanDirectHubConnector? _lanDirectConnector;
+  late final StreamSubscription<String> _networkChangeSub;
 
   @visibleForTesting
   int get keepAliveSyncCountForTesting => _keepAliveTracker.syncCount;
@@ -1054,6 +1106,8 @@ final class PdaController extends ChangeNotifier {
   PdaPeerIdentityStore get peerIdentityStore => _peerIdentityStore;
   PdaPeerTrustStore get peerTrustStore => _peerTrustStore;
   PeerRouteCoordinator get peerRouteCoordinator => _peerRouteCoordinator;
+  LanMdnsDiscoveryService get lanMdnsDiscovery => _lanMdnsDiscovery;
+  LanDirectHubConnector? get lanDirectConnector => _lanDirectConnector;
   Stream<PeerRouteSwitchedEvent> get peerRouteSwitches =>
       _peerRouteCoordinator.routeSwitches;
 
@@ -1590,7 +1644,7 @@ final class PdaController extends ChangeNotifier {
     String? workspacePath,
     int? maxWidth,
     String? ifNoneMatch,
-  }) {
+  }) async {
     final override = remoteFileBytesFetcherOverride;
     if (override != null) {
       return override(
@@ -1600,6 +1654,25 @@ final class PdaController extends ChangeNotifier {
         maxWidth: maxWidth,
         ifNoneMatch: ifNoneMatch,
       );
+    }
+    final activeLink = _peerRouteCoordinator.activeLinkFor(nodeId);
+    final directBinary = (activeLink != null && activeLink.kind.isDirect)
+        ? activeLink.binaryChannel
+        : null;
+    if (directBinary != null) {
+      try {
+        return await directBinary.fetchRawStream(
+          nodeId: nodeId,
+          path: path,
+          workspacePath: workspacePath,
+          maxWidth: maxWidth,
+          ifNoneMatch: ifNoneMatch,
+        );
+      } on HubRelayCancelledException {
+        rethrow;
+      } catch (_) {
+        if (!_transport.isConnected) rethrow;
+      }
     }
     return _transport.fetchRemoteFileBytes(
       nodeId: nodeId,
@@ -1620,7 +1693,7 @@ final class PdaController extends ChangeNotifier {
     String? traceEntryId,
     int? maxWidth,
     String? ifNoneMatch,
-  }) {
+  }) async {
     final override = remoteEntryAssetBytesFetcherOverride;
     if (override != null) {
       return override(
@@ -1632,6 +1705,27 @@ final class PdaController extends ChangeNotifier {
         maxWidth: maxWidth,
         ifNoneMatch: ifNoneMatch,
       );
+    }
+    final activeLink = _peerRouteCoordinator.activeLinkFor(nodeId);
+    final directBinary = (activeLink != null && activeLink.kind.isDirect)
+        ? activeLink.binaryChannel
+        : null;
+    if (directBinary != null) {
+      try {
+        return await directBinary.fetchRawStream(
+          nodeId: nodeId,
+          sessionId: sessionId,
+          entryId: entryId,
+          assetId: assetId,
+          traceEntryId: traceEntryId,
+          maxWidth: maxWidth,
+          ifNoneMatch: ifNoneMatch,
+        );
+      } on HubRelayCancelledException {
+        rethrow;
+      } catch (_) {
+        if (!_transport.isConnected) rethrow;
+      }
     }
     return _transport.fetchRemoteEntryAssetBytes(
       nodeId: nodeId,
@@ -1820,6 +1914,13 @@ final class PdaController extends ChangeNotifier {
     unawaited(_localChangeSub?.cancel());
     unawaited(_localEnvelopeSub?.cancel());
     unawaited(_routeSwitchSub.cancel());
+    unawaited(_networkChangeSub.cancel());
+    if (_ownsLanMdnsDiscovery) {
+      _lanMdnsDiscovery.dispose();
+    }
+    if (_ownsLanNetworkBridge) {
+      _lanNetworkBridge.dispose();
+    }
     _connectionCoordinator.dispose();
     if (_ownsPeerRouteCoordinator) {
       unawaited(_peerRouteCoordinator.dispose());

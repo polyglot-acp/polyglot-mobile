@@ -6,6 +6,7 @@ import 'package:polyglot_core/polyglot_core.dart';
 
 import '../knowledge/mobile_knowledge_service.dart';
 import '../knowledge/mobile_knowledge_store.dart';
+import 'lan_mdns_discovery.dart';
 import 'local_acpd_service.dart';
 import 'local_linux_container.dart';
 import 'pda_diagnostics_log.dart';
@@ -790,13 +791,37 @@ final class PdaConnectionCoordinator {
   /// when direct transport plugins are registered (zero background polling).
   void handleNetworkChanged(String networkKey) {
     if (_isDisposed()) return;
+    final trimmedKey = networkKey.trim();
     final coordinator = _getPeerRouteCoordinator();
-    coordinator.markNetworkChanged(networkKey);
+    coordinator.markNetworkChanged(trimmedKey);
     _diagnosticsLog.info(
       'route',
-      'Network changed (${networkKey.trim().isEmpty ? 'unknown' : networkKey.trim()}); '
+      'Network changed (${trimmedKey.isEmpty ? 'unknown' : trimmedKey}); '
           'cleared AP-isolation negative cache',
     );
+
+    // 0 ms LAN failover: drop any peer-pinned LAN direct links tied to the
+    // previous network immediately so traffic falls back to the warm Relay WS
+    // link instead of stalling on half-open Wi-Fi sockets.
+    final staleLanNodeIds = <String>[
+      for (final nodeId in _activeDirectLinkNodeIds)
+        if (coordinator.activeLinkFor(nodeId)?.kind ==
+            HubTransportKind.lanDirect)
+          nodeId,
+    ];
+    for (final nodeId in staleLanNodeIds) {
+      _activeDirectLinkNodeIds.remove(nodeId);
+      unawaited(
+        coordinator.clearDirectLink(
+          nodeId,
+          trigger: ProbeTrigger.networkChanged,
+        ),
+      );
+    }
+
+    if (trimmedKey.toLowerCase() == kLanOfflineNetworkKey) {
+      return;
+    }
 
     if (_registeredDirectConnectorKinds.isEmpty &&
         !_usesExternalRouteCoordinator) {
@@ -808,7 +833,7 @@ final class PdaConnectionCoordinator {
         if (!_isLocalNode(record.nodeId)) record.nodeId,
     };
     for (final nodeId in candidateNodeIds) {
-      final candidate = buildRouteCandidateFor(nodeId, networkId: networkKey);
+      final candidate = buildRouteCandidateFor(nodeId, networkId: trimmedKey);
       unawaited(
         coordinator.probeRoute(
           candidate,
