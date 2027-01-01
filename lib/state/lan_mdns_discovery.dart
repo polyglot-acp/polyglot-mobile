@@ -368,14 +368,27 @@ final class MethodChannelLanNetworkBridge implements LanNetworkPlatformBridge {
     if (!_isAndroidSupported || _disposed) {
       return const Stream<LanMdnsServiceRecord>.empty();
     }
-    unawaited(_closeActiveMdnsStream());
+    // Snapshot and clear any prior active stream synchronously BEFORE assigning
+    // the new controller so async close can never clobber the fresh scan.
+    final prevSub = _activeMdnsSub;
+    final prevCtrl = _activeMdnsController;
+    _activeMdnsSub = null;
+    _activeMdnsController = null;
+    unawaited(_closeStreamPair(prevSub, prevCtrl));
+
     late final StreamController<LanMdnsServiceRecord> controller;
     controller = StreamController<LanMdnsServiceRecord>.broadcast(
       onListen: () {
+        if (_disposed || !identical(_activeMdnsController, controller)) {
+          return;
+        }
         try {
           _activeMdnsSub = _mdnsEventChannel.receiveBroadcastStream().listen(
             (event) {
-              if (controller.isClosed) return;
+              if (controller.isClosed ||
+                  !identical(_activeMdnsController, controller)) {
+                return;
+              }
               if (event is Map) {
                 final record = LanMdnsServiceRecord.fromPlatformMap(event);
                 if (record.hasValidEndpoint) {
@@ -384,12 +397,14 @@ final class MethodChannelLanNetworkBridge implements LanNetworkPlatformBridge {
               }
             },
             onError: (Object error, StackTrace st) {
-              if (!controller.isClosed) {
+              if (!controller.isClosed &&
+                  identical(_activeMdnsController, controller)) {
                 controller.addError(error, st);
               }
             },
             onDone: () {
-              if (!controller.isClosed) {
+              if (!controller.isClosed &&
+                  identical(_activeMdnsController, controller)) {
                 unawaited(controller.close());
               }
             },
@@ -409,10 +424,13 @@ final class MethodChannelLanNetworkBridge implements LanNetworkPlatformBridge {
         }
       },
       onCancel: () {
-        // Cancel native event stream and stop NSD without closing `controller`
-        // re-entrantly inside its own `onCancel` hook.
-        unawaited(_activeMdnsSub?.cancel());
+        // Guard against stale stream teardown cancelling a newer active scan.
+        if (!identical(_activeMdnsController, controller)) return;
+        final sub = _activeMdnsSub;
         _activeMdnsSub = null;
+        if (sub != null) {
+          unawaited(sub.cancel().catchError((Object _) {}));
+        }
         unawaited(_stopNativeNsdDiscovery());
       },
     );
@@ -420,21 +438,28 @@ final class MethodChannelLanNetworkBridge implements LanNetworkPlatformBridge {
     return controller.stream;
   }
 
-  Future<void> _closeActiveMdnsStream() async {
-    final sub = _activeMdnsSub;
-    _activeMdnsSub = null;
+  Future<void> _closeStreamPair(
+    StreamSubscription<dynamic>? sub,
+    StreamController<LanMdnsServiceRecord>? ctrl,
+  ) async {
     if (sub != null) {
       try {
         await sub.cancel();
       } catch (_) {}
     }
-    final ctrl = _activeMdnsController;
-    _activeMdnsController = null;
     if (ctrl != null && !ctrl.isClosed) {
       try {
         await ctrl.close();
       } catch (_) {}
     }
+  }
+
+  Future<void> _closeActiveMdnsStream() async {
+    final sub = _activeMdnsSub;
+    final ctrl = _activeMdnsController;
+    _activeMdnsSub = null;
+    _activeMdnsController = null;
+    await _closeStreamPair(sub, ctrl);
   }
 
   Future<void> _stopNativeNsdDiscovery() async {
@@ -501,6 +526,7 @@ final class LanMdnsDiscoveryService {
   final String serviceType;
 
   final Set<void Function()> _activeCancelers = <void Function()>{};
+  Future<void> _discoverySerialGate = Future<void>.value();
   bool _disposed = false;
 
   bool get isDisposed => _disposed;
@@ -508,23 +534,63 @@ final class LanMdnsDiscoveryService {
   /// Runs a single bounded mDNS/NSD discovery window for a trusted peer in
   /// [trustCache].
   ///
-  /// When [targetNodeId] or [expectedPublicKeyHex] is provided, only peers
-  /// matching those constraints are eligible. Immediately stops scanning and
-  /// releases Android's `MulticastLock` as soon as the first trusted match is
-  /// observed or [timeout] (clamped to `<= 1500 ms`) elapses.
+  /// Overlapping calls are strictly serialized so one invocation's `finally`
+  /// cleanup can never abort a newer native NSD scan or race `MulticastLock`
+  /// release. When [targetNodeId] or [expectedPublicKeyHex] is provided, only
+  /// peers matching those constraints are eligible. Immediately stops scanning
+  /// and releases Android's `MulticastLock` as soon as the first trusted match
+  /// is observed or [timeout] (clamped to `<= 1500 ms`) elapses.
   Future<LanMdnsDiscoveryMatch?> discoverPeer({
     required PeerTrustCache trustCache,
     String? targetNodeId,
     String? expectedPublicKeyHex,
     Duration? timeout,
-  }) async {
-    if (_disposed) return null;
+  }) {
+    if (_disposed) return Future<LanMdnsDiscoveryMatch?>.value(null);
     final candidates = _selectCandidatePeers(
       trustCache: trustCache,
       targetNodeId: targetNodeId,
       expectedPublicKeyHex: expectedPublicKeyHex,
     );
-    if (candidates.isEmpty) return null;
+    if (candidates.isEmpty) return Future<LanMdnsDiscoveryMatch?>.value(null);
+
+    final prevGate = _discoverySerialGate;
+    final currentGate = Completer<void>();
+    _discoverySerialGate = currentGate.future;
+
+    return _runSerializedDiscovery(
+      prevGate: prevGate,
+      currentGate: currentGate,
+      candidates: candidates,
+      timeout: timeout,
+    );
+  }
+
+  Future<LanMdnsDiscoveryMatch?> _runSerializedDiscovery({
+    required Future<void> prevGate,
+    required Completer<void> currentGate,
+    required List<PeerTrustRecord> candidates,
+    required Duration? timeout,
+  }) async {
+    try {
+      await prevGate;
+      if (_disposed) return null;
+      return await _discoverPeerExclusive(
+        candidates: candidates,
+        timeout: timeout,
+      );
+    } finally {
+      if (!currentGate.isCompleted) {
+        currentGate.complete();
+      }
+    }
+  }
+
+  Future<LanMdnsDiscoveryMatch?> _discoverPeerExclusive({
+    required List<PeerTrustRecord> candidates,
+    required Duration? timeout,
+  }) async {
+    if (_disposed) return null;
 
     final effectiveWindow =
         (timeout == null || timeout <= Duration.zero || timeout > maxWindow)

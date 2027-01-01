@@ -511,6 +511,7 @@ final class PdaController extends ChangeNotifier {
       peerTrustSyncClient: _peerTrustSyncClient,
       getPeerRouteCoordinator: () => _peerRouteCoordinator,
       usesExternalRouteCoordinator: peerRouteCoordinator != null,
+      getLanMdnsDiscovery: () => _lanMdnsDiscovery,
       isDisposed: () => _disposed,
       getSettings: () => _settingsController.settings,
       replaceSettings: _settingsController.replaceSettings,
@@ -585,8 +586,6 @@ final class PdaController extends ChangeNotifier {
         localNodeIdProvider: () => localNodeIdentity.isPaired
             ? localNodeIdentity.pairedDeviceId
             : kLocalPhoneNodeId,
-        mdnsDiscovery: _lanMdnsDiscovery,
-        isHubOffline: () => !_transport.isConnected,
         clock: resolvedClock,
       );
       _lanDirectConnector = connector;

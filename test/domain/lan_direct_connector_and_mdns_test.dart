@@ -297,6 +297,9 @@ final class _LoopbackLanServerStub {
   final String httpFileToken;
 
   int wsUpgradeCount = 0;
+  String? lastClientAuthDeviceId;
+  String? lastUploadRawPath;
+  Future<void> Function(HttpRequest req)? customUploadHandler;
   final List<HubEnvelope> receivedFrames = <HubEnvelope>[];
   final List<WebSocket> sockets = <WebSocket>[];
   final Map<String, ({Uint8List bytes, String mimeType, String etag})> files =
@@ -396,6 +399,12 @@ final class _LoopbackLanServerStub {
         r'^/v1/nodes/([^/]+)/transfers/([^/]+)/chunks$',
       ).firstMatch(req.uri.path);
       if (req.method == 'PUT' && uploadMatch != null) {
+        stub.lastUploadRawPath = req.uri.path;
+        final customHandler = stub.customUploadHandler;
+        if (customHandler != null) {
+          await customHandler(req);
+          return;
+        }
         final transferId = Uri.decodeComponent(uploadMatch.group(2)!);
         final offset = int.tryParse(req.uri.queryParameters['offset'] ?? '') ?? 0;
         final builder = BytesBuilder(copy: false);
@@ -466,6 +475,7 @@ final class _LoopbackLanServerStub {
           return;
         }
         final auth = DirectAuthPayload.fromJson(env.payload);
+        lastClientAuthDeviceId = auth.deviceId;
         final transcript = DirectAuthTranscript(
           certFingerprint: certFingerprint,
           serverNonce: serverNonce,
@@ -558,6 +568,7 @@ final class _FakeLanNetworkPlatformBridge implements LanNetworkPlatformBridge {
   int acquireCount = 0;
   int releaseCount = 0;
   int heldLocks = 0;
+  int maxConcurrentLocks = 0;
   int discoverStartCount = 0;
   int stopDiscoveryCount = 0;
   Duration? lastRequestedTimeout;
@@ -583,6 +594,9 @@ final class _FakeLanNetworkPlatformBridge implements LanNetworkPlatformBridge {
   Future<bool> acquireMulticastLock({String tag = 'polyglot_mdns'}) async {
     acquireCount++;
     heldLocks++;
+    if (heldLocks > maxConcurrentLocks) {
+      maxConcurrentLocks = heldLocks;
+    }
     return true;
   }
 
@@ -744,9 +758,10 @@ void main() {
       required String certFingerprint,
       required List<String> lanAddrs,
       String subnetKey = 'wifi:home',
+      int revocationEpoch = 3,
     }) async {
       await trustStore.reconcileTrustedPeers(
-        revocationEpoch: 3,
+        revocationEpoch: revocationEpoch,
         peers: <HubTrustedPeer>[
           HubTrustedPeer(
             deviceId: 'dev-desktop-lan',
@@ -1096,7 +1111,7 @@ void main() {
     );
 
     test(
-      'falls back to on-demand mDNS when unicast fails and Hub is offline, then completes pinned TLS + Ed25519 connect and releases MulticastLock',
+      'PdaConnectionCoordinator orchestrates on-demand mDNS outside 800 ms unicast budget when Hub is offline, bypasses negative cache, and releases MulticastLock',
       () async {
         final server = await _LoopbackLanServerStub.start(
           serverIdentity: serverIdentity,
@@ -1137,31 +1152,42 @@ void main() {
             }
           });
         };
-        final mdns = LanMdnsDiscoveryService(platformBridge: bridge);
+
+        final ctrl = PdaController(
+          settingsStore: MemoryPdaSettingsStore(
+            const PdaSettings(
+              serverUrl: 'https://hub.example.com',
+              token: 'tok_example0001',
+              deviceId: 'dev-mobile-01',
+            ),
+          ),
+          enableLocalAcpd: false,
+          autoReconnect: false,
+          keepAliveCoordinator: PdaKeepAliveCoordinator(
+            bridge: FakeKeepAliveBridge(),
+          ),
+          phoneUseService: PhoneUseService(backend: FakePhoneUseBackend()),
+          voiceAudioBridge: FakeVoiceAudioBridge(),
+          peerIdentityStore: clientIdentityStore,
+          peerTrustStore: trustStore,
+          lanNetworkBridge: bridge,
+          enableLanDirect: true,
+        );
         addTearDown(() {
-          mdns.dispose();
+          ctrl.dispose();
           bridge.dispose();
         });
 
-        final connector = LanDirectHubConnector(
-          peerIdentityStore: clientIdentityStore,
-          peerTrustStore: trustStore,
-          localDeviceIdProvider: () => 'dev-mobile-01',
-          mdnsDiscovery: mdns,
-          isHubOffline: () => true,
-        );
-
-        final candidate = PeerRouteCandidate.fromTrustRecord(
-          trustStore.byNodeId('node-desktop-lan')!,
-          subnetKey: 'wifi:home',
-          networkId: 'wifi:home',
-        );
-        final link = await connector.connect(
-          candidate,
+        // Hub is offline (`isConnected == false`); first unicast dial fails
+        // against `stalePort` (negatively caching `node-desktop-lan`), then
+        // PdaConnectionCoordinator runs mDNS outside the 800 ms probe budget
+        // and re-probes with `bypassNegativeCache: true`.
+        final link = await ctrl.probePeerRoute(
+          'node-desktop-lan',
           trigger: ProbeTrigger.startup,
         );
-        addTearDown(link.close);
-
+        expect(link, isNotNull);
+        expect(link!.kind, equals(HubTransportKind.lanDirect));
         expect(link.isOpen, isTrue);
         expect(link.endpointLabel, equals(server.endpoint));
         expect(bridge.discoverStartCount, equals(1));
@@ -1169,6 +1195,201 @@ void main() {
         expect(bridge.acquireCount, equals(1));
         expect(bridge.releaseCount, equals(1));
         expect(bridge.heldLocks, equals(0));
+      },
+    );
+
+    test(
+      'P1/P2 hardening: rejects untrusted candidate certFingerprint fallback, bounds uploadChunk response & JSON errors, translates cancel to HubRelayCancelledException, avoids double % encoding, and preserves empty localDeviceId',
+      () async {
+        final server = await _LoopbackLanServerStub.start(
+          serverIdentity: serverIdentity,
+          expectedClientPublicKeyHex: clientIdentity.publicKeyHex,
+        );
+        addTearDown(server.close);
+
+        // 1. P2 #6: Peer trusted WITHOUT authoritative `certFingerprint` MUST
+        //    NOT trust an unverified `candidate.directHints.certFingerprint`.
+        await trustStore.reconcileTrustedPeers(
+          revocationEpoch: 4,
+          peers: <HubTrustedPeer>[
+            HubTrustedPeer(
+              deviceId: 'dev-no-cert',
+              name: 'NoCert',
+              role: 'node',
+              peerPublicKey: serverIdentity.publicKeyHex,
+            ),
+          ],
+        );
+        final unpinnedConnector = LanDirectHubConnector(
+          peerIdentityStore: clientIdentityStore,
+          peerTrustStore: trustStore,
+          localDeviceIdProvider: () => '',
+        );
+        final forgedHintCandidate = PeerRouteCandidate(
+          nodeId: 'dev-no-cert',
+          deviceId: 'dev-no-cert',
+          peerPublicKey: serverIdentity.publicKeyHex,
+          directHints: PeerDirectHints(
+            lanAddrs: <String>[server.endpoint],
+            certFingerprint: server.certFingerprint,
+          ),
+        );
+        expect(unpinnedConnector.canConnect(forgedHintCandidate), isFalse);
+        await expectLater(
+          unpinnedConnector.connect(
+            forgedHintCandidate,
+            trigger: ProbeTrigger.manual,
+          ),
+          throwsA(
+            isA<HubRelayException>().having(
+              (e) => e.code,
+              'code',
+              'missing_cert_fingerprint',
+            ),
+          ),
+        );
+
+        // 2. P2 #7: Empty `localDeviceIdProvider` must stay `""` (not fabricated
+        //    `'mobile-pda'`).
+        await seedTrustedDesktop(
+          certFingerprint: server.certFingerprint,
+          lanAddrs: <String>[server.endpoint],
+          revocationEpoch: 5,
+        );
+        final emptyIdConnector = LanDirectHubConnector(
+          peerIdentityStore: clientIdentityStore,
+          peerTrustStore: trustStore,
+          localDeviceIdProvider: () => '',
+        );
+        final validCandidate = PeerRouteCandidate.fromTrustRecord(
+          trustStore.byNodeId('node-desktop-lan')!,
+          subnetKey: 'wifi:home',
+          networkId: 'wifi:home',
+        );
+        final link = await emptyIdConnector.connect(
+          validCandidate,
+          trigger: ProbeTrigger.manual,
+        );
+        addTearDown(link.close);
+        expect(server.lastClientAuthDeviceId, equals(''));
+
+        // 3. P2 #7: `pathSegments` single-encodes special chars (`%`, spaces)
+        //    with zero double `%25` encoding.
+        final binary = link.binaryChannel!;
+        final specialRes = await binary.uploadChunk(
+          nodeId: 'node-desktop-lan',
+          transferId: 'xfer 50%#1',
+          offset: 0,
+          chunkBytes: const <int>[1, 2, 3],
+          isLast: true,
+        );
+        expect(specialRes.transferId, equals('xfer 50%#1'));
+        expect(
+          server.lastUploadRawPath,
+          equals('/v1/nodes/node-desktop-lan/transfers/xfer%2050%25%231/chunks'),
+        );
+
+        // 4. P1 #4a: Oversized response (> 64 KiB) rejected with response_too_large.
+        server.customUploadHandler = (req) async {
+          await req.drain<void>();
+          req.response
+            ..statusCode = HttpStatus.ok
+            ..headers.contentType = ContentType.json
+            ..add(List<int>.filled(70 * 1024, 0x61));
+          await req.response.close();
+        };
+        await expectLater(
+          binary.uploadChunk(
+            nodeId: 'node-desktop-lan',
+            transferId: 'xfer-oversize',
+            offset: 0,
+            chunkBytes: const <int>[9],
+          ),
+          throwsA(
+            isA<HubRelayException>().having(
+              (e) => e.code,
+              'code',
+              'response_too_large',
+            ),
+          ),
+        );
+
+        // 5. P1 #4b: Non-2xx JSON extracts `code`, and malformed 200 JSON throws
+        //    HubRelayException(code: 'invalid_response') instead of FormatException.
+        server.customUploadHandler = (req) async {
+          await req.drain<void>();
+          req.response
+            ..statusCode = HttpStatus.conflict
+            ..headers.contentType = ContentType.json
+            ..write('{"error":"offset mismatch","code":"offset_mismatch"}');
+          await req.response.close();
+        };
+        await expectLater(
+          binary.uploadChunk(
+            nodeId: 'node-desktop-lan',
+            transferId: 'xfer-conflict',
+            offset: 0,
+            chunkBytes: const <int>[9],
+          ),
+          throwsA(
+            isA<HubRelayException>()
+                .having((e) => e.statusCode, 'statusCode', HttpStatus.conflict)
+                .having((e) => e.code, 'code', 'offset_mismatch'),
+          ),
+        );
+
+        server.customUploadHandler = (req) async {
+          await req.drain<void>();
+          req.response
+            ..statusCode = HttpStatus.ok
+            ..write('not-valid-json{{{');
+          await req.response.close();
+        };
+        await expectLater(
+          binary.uploadChunk(
+            nodeId: 'node-desktop-lan',
+            transferId: 'xfer-malformed',
+            offset: 0,
+            chunkBytes: const <int>[9],
+          ),
+          throwsA(
+            isA<HubRelayException>().having(
+              (e) => e.code,
+              'code',
+              'invalid_response',
+            ),
+          ),
+        );
+
+        // 6. P1 #4c: Cancelling an in-flight uploadChunk force-closing HttpClient
+        //    translates cleanly to HubRelayCancelledException (never bare HttpException).
+        final requestReachedServer = Completer<void>();
+        final releaseHeldResponse = Completer<void>();
+        server.customUploadHandler = (req) async {
+          await req.drain<void>();
+          if (!requestReachedServer.isCompleted) {
+            requestReachedServer.complete();
+          }
+          await releaseHeldResponse.future;
+          try {
+            req.response.statusCode = HttpStatus.ok;
+            await req.response.close();
+          } catch (_) {}
+        };
+        final cancelToken = HubRelayCancellationToken();
+        final uploadFuture = binary.uploadChunk(
+          nodeId: 'node-desktop-lan',
+          transferId: 'xfer-cancel',
+          offset: 0,
+          chunkBytes: const <int>[7, 8],
+          cancelToken: cancelToken,
+        );
+        await requestReachedServer.future;
+        cancelToken.cancel();
+        await expectLater(uploadFuture, throwsA(isA<HubRelayCancelledException>()));
+        if (!releaseHeldResponse.isCompleted) {
+          releaseHeldResponse.complete();
+        }
       },
     );
   });
@@ -1341,6 +1562,77 @@ void main() {
           expect(bridge.acquireCount, equals(2));
           expect(bridge.releaseCount, equals(2));
           expect(bridge.heldLocks, equals(0));
+
+          mdns.dispose();
+          bridge.dispose();
+        });
+      },
+    );
+
+    test(
+      'serializes overlapping discoverPeer calls so finally cleanup never aborts a subsequent scan or leaks MulticastLock',
+      () {
+        fakeAsync((async) {
+          final bridge = _FakeLanNetworkPlatformBridge();
+          final mdns = LanMdnsDiscoveryService(platformBridge: bridge);
+          final trustedFp = computePeerPublicKeyShortHash(
+            trustedPeer.publicKeyHex,
+          );
+
+          var round = 0;
+          bridge.onDiscoverStarted = (ctrl) {
+            final currentRound = ++round;
+            Timer(const Duration(milliseconds: 50), () {
+              if (!ctrl.isClosed) {
+                ctrl.add(
+                  LanMdnsServiceRecord(
+                    serviceName: 'MacBook-$currentRound',
+                    host: '192.0.2.${40 + currentRound}',
+                    port: 37890,
+                    txt: <String, String>{'fp': trustedFp},
+                  ),
+                );
+              }
+            });
+          };
+
+          LanMdnsDiscoveryMatch? match1;
+          LanMdnsDiscoveryMatch? match2;
+          unawaited(
+            mdns
+                .discoverPeer(trustCache: trustCache, targetNodeId: 'node-mac-1')
+                .then((m) => match1 = m),
+          );
+          unawaited(
+            mdns
+                .discoverPeer(trustCache: trustCache, targetNodeId: 'node-mac-1')
+                .then((m) => match2 = m),
+          );
+
+          async.flushMicrotasks();
+          // Strictly serialized: only one scan/lock active at t=0.
+          expect(bridge.discoverStartCount, equals(1));
+          expect(bridge.heldLocks, equals(1));
+          expect(bridge.maxConcurrentLocks, equals(1));
+
+          // First scan completes at 50 ms, releasing lock and starting scan #2.
+          async.elapse(const Duration(milliseconds: 55));
+          async.flushMicrotasks();
+          expect(match1?.endpoint, equals('192.0.2.41:37890'));
+          expect(match2, isNull);
+          expect(bridge.discoverStartCount, equals(2));
+          expect(bridge.heldLocks, equals(1));
+          expect(bridge.maxConcurrentLocks, equals(1));
+
+          // Second scan completes 50 ms later cleanly with zero leaked locks/timers.
+          async.elapse(const Duration(milliseconds: 55));
+          async.flushMicrotasks();
+          expect(match2?.endpoint, equals('192.0.2.42:37890'));
+          expect(bridge.acquireCount, equals(2));
+          expect(bridge.releaseCount, equals(2));
+          expect(bridge.heldLocks, equals(0));
+          expect(bridge.maxConcurrentLocks, equals(1));
+          expect(async.pendingTimers, isEmpty);
 
           mdns.dispose();
           bridge.dispose();

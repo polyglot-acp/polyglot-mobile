@@ -8,7 +8,6 @@ import 'package:crypto/crypto.dart';
 import 'package:meta/meta.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 
-import 'lan_mdns_discovery.dart';
 import 'pda_peer_identity_store.dart';
 import 'pda_peer_trust_store.dart';
 
@@ -490,13 +489,16 @@ final class LanDirectBinaryTransferChannel implements HubBinaryTransferChannel {
       'offset': '$offset',
       if (isLast) 'isLast': 'true',
     };
-    final basePath = baseUri.path.endsWith('/')
-        ? baseUri.path.substring(0, baseUri.path.length - 1)
-        : baseUri.path;
     final uri = baseUri.replace(
-      path:
-          '$basePath/v1/nodes/${Uri.encodeComponent(nodeId)}'
-          '/transfers/${Uri.encodeComponent(transferId)}/chunks',
+      pathSegments: <String>[
+        ...baseUri.pathSegments.where((s) => s.isNotEmpty),
+        'v1',
+        'nodes',
+        nodeId,
+        'transfers',
+        transferId,
+        'chunks',
+      ],
       queryParameters: query,
     );
 
@@ -515,6 +517,13 @@ final class LanDirectBinaryTransferChannel implements HubBinaryTransferChannel {
     cancelToken?.addListener(cancelListener);
     try {
       final req = await client.openUrl('PUT', uri).timeout(requestTimeout);
+      if (!certVerified) {
+        req.abort();
+        throw const HubRelayException(
+          'LAN TLS certificate pinning check was bypassed.',
+          code: 'cert_pin_unverified',
+        );
+      }
       req.headers.set(HttpHeaders.acceptHeader, 'application/json');
       req.headers.set(
         HttpHeaders.contentTypeHeader,
@@ -524,22 +533,54 @@ final class LanDirectBinaryTransferChannel implements HubBinaryTransferChannel {
       req.contentLength = chunkBytes.length;
       req.add(chunkBytes);
       final resp = await req.close().timeout(requestTimeout);
-      if (!certVerified) {
-        throw const HubRelayException(
-          'LAN TLS certificate pinning check was bypassed.',
-          code: 'cert_pin_unverified',
-        );
-      }
-      final rawBody = await utf8.decoder
-          .bind(resp)
-          .join()
-          .timeout(requestTimeout);
       if (cancelToken?.isCancelled == true) {
         throw const HubRelayCancelledException();
       }
+      final builder = BytesBuilder(copy: false);
+      var receivedBytes = 0;
+      await for (final chunk in resp.timeout(requestTimeout)) {
+        if (cancelToken?.isCancelled == true) {
+          throw const HubRelayCancelledException();
+        }
+        final remaining = _kMaxErrorResponseBodyBytes - receivedBytes;
+        if (remaining <= 0) {
+          client.close(force: true);
+          throw HubRelayException(
+            'LAN chunk upload response exceeded maximum allowed size '
+            '($_kMaxErrorResponseBodyBytes bytes).',
+            statusCode: resp.statusCode,
+            code: 'response_too_large',
+          );
+        }
+        if (chunk.length > remaining) {
+          client.close(force: true);
+          throw HubRelayException(
+            'LAN chunk upload response exceeded maximum allowed size '
+            '($_kMaxErrorResponseBodyBytes bytes).',
+            statusCode: resp.statusCode,
+            code: 'response_too_large',
+          );
+        }
+        builder.add(chunk);
+        receivedBytes += chunk.length;
+      }
+      if (cancelToken?.isCancelled == true) {
+        throw const HubRelayCancelledException();
+      }
+      final rawBody = utf8.decode(builder.takeBytes(), allowMalformed: true);
       Map<String, Object?> decoded = const <String, Object?>{};
+      var jsonMalformed = false;
       if (rawBody.trim().isNotEmpty) {
-        decoded = _asJsonMap(jsonDecode(rawBody));
+        try {
+          final parsed = jsonDecode(rawBody);
+          if (parsed is Map) {
+            decoded = _asJsonMap(parsed);
+          } else {
+            jsonMalformed = true;
+          }
+        } on FormatException {
+          jsonMalformed = true;
+        }
       }
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
         final message = _asString(
@@ -547,7 +588,19 @@ final class LanDirectBinaryTransferChannel implements HubBinaryTransferChannel {
           fallback:
               'HTTP ${resp.statusCode} uploading LAN chunk to ${uri.path}',
         );
-        throw HubRelayException(message, statusCode: resp.statusCode);
+        final errCode = _asString(decoded['code']);
+        throw HubRelayException(
+          message,
+          statusCode: resp.statusCode,
+          code: errCode.isNotEmpty ? errCode : null,
+        );
+      }
+      if (jsonMalformed) {
+        throw HubRelayException(
+          'Malformed JSON response uploading LAN chunk to ${uri.path}.',
+          statusCode: resp.statusCode,
+          code: 'invalid_response',
+        );
       }
       return HubFileTransferChunkResult.fromJson(decoded);
     } on HubRelayCancelledException {
@@ -561,9 +614,21 @@ final class LanDirectBinaryTransferChannel implements HubBinaryTransferChannel {
         statusCode: HttpStatus.requestTimeout,
       );
     } on HandshakeException catch (err) {
+      if (cancelToken?.isCancelled == true) {
+        throw const HubRelayCancelledException();
+      }
       throw HubRelayException(
         'LAN TLS pinning rejected upload peer ${uri.authority}: ${err.message}',
         code: 'tls_pin_mismatch',
+      );
+    } on HttpException catch (err) {
+      if (cancelToken?.isCancelled == true) {
+        throw const HubRelayCancelledException();
+      }
+      throw HubRelayException(
+        'HTTP error uploading LAN chunk to ${uri.authority}: ${err.message}',
+        statusCode: HttpStatus.badGateway,
+        code: 'http_error',
       );
     } on SocketException catch (err) {
       if (cancelToken?.isCancelled == true) {
@@ -573,6 +638,11 @@ final class LanDirectBinaryTransferChannel implements HubBinaryTransferChannel {
         'Cannot reach LAN peer ${uri.authority}: ${err.message}',
         statusCode: HttpStatus.serviceUnavailable,
       );
+    } catch (_) {
+      if (cancelToken?.isCancelled == true) {
+        throw const HubRelayCancelledException();
+      }
+      rethrow;
     } finally {
       cancelToken?.removeListener(cancelListener);
       client.close(force: true);
@@ -644,11 +714,15 @@ final class LanDirectBinaryTransferChannel implements HubBinaryTransferChannel {
     final effectiveMaxBytes = (maxBytes != null && maxBytes > 0)
         ? maxBytes
         : HubRelayClient.defaultMaxRemoteFileStreamBytes;
-    final basePath = baseUri.path.endsWith('/')
-        ? baseUri.path.substring(0, baseUri.path.length - 1)
-        : baseUri.path;
     final uri = baseUri.replace(
-      path: '$basePath/v1/nodes/${Uri.encodeComponent(nodeId)}/files/raw',
+      pathSegments: <String>[
+        ...baseUri.pathSegments.where((s) => s.isNotEmpty),
+        'v1',
+        'nodes',
+        nodeId,
+        'files',
+        'raw',
+      ],
       queryParameters: query,
     );
 
@@ -667,18 +741,19 @@ final class LanDirectBinaryTransferChannel implements HubBinaryTransferChannel {
     cancelToken?.addListener(cancelListener);
     try {
       final req = await client.openUrl('GET', uri).timeout(effectiveTimeout);
+      if (!certVerified) {
+        req.abort();
+        throw const HubRelayException(
+          'LAN TLS certificate pinning check was bypassed.',
+          code: 'cert_pin_unverified',
+        );
+      }
       req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $cleanToken');
       final cleanIfNoneMatch = ifNoneMatch?.trim();
       if (cleanIfNoneMatch != null && cleanIfNoneMatch.isNotEmpty) {
         req.headers.set(HttpHeaders.ifNoneMatchHeader, cleanIfNoneMatch);
       }
       final resp = await req.close().timeout(effectiveTimeout);
-      if (!certVerified) {
-        throw const HubRelayException(
-          'LAN TLS certificate pinning check was bypassed.',
-          code: 'cert_pin_unverified',
-        );
-      }
       if (resp.statusCode == HttpStatus.notModified) {
         await resp.drain<void>().timeout(effectiveTimeout);
         final respEtag = resp.headers.value(HttpHeaders.etagHeader)?.trim();
@@ -767,9 +842,22 @@ final class LanDirectBinaryTransferChannel implements HubBinaryTransferChannel {
         code: 'stream_timeout',
       );
     } on HandshakeException catch (err) {
+      if (cancelToken?.isCancelled == true) {
+        throw const HubRelayCancelledException('LAN file download cancelled');
+      }
       throw HubRelayException(
         'LAN TLS pinning rejected peer ${uri.authority}: ${err.message}',
         code: 'tls_pin_mismatch',
+      );
+    } on HttpException catch (err) {
+      if (cancelToken?.isCancelled == true) {
+        throw const HubRelayCancelledException('LAN file download cancelled');
+      }
+      throw HubRelayException(
+        'HTTP error downloading LAN file $label from ${uri.authority}: '
+        '${err.message}',
+        statusCode: HttpStatus.badGateway,
+        code: 'http_error',
       );
     } on SocketException catch (err) {
       if (cancelToken?.isCancelled == true) {
@@ -780,6 +868,11 @@ final class LanDirectBinaryTransferChannel implements HubBinaryTransferChannel {
         statusCode: HttpStatus.serviceUnavailable,
         code: 'network_error',
       );
+    } catch (_) {
+      if (cancelToken?.isCancelled == true) {
+        throw const HubRelayCancelledException('LAN file download cancelled');
+      }
+      rethrow;
     } finally {
       cancelToken?.removeListener(cancelListener);
       client.close(force: true);
@@ -802,17 +895,16 @@ final class LanDirectBinaryTransferChannel implements HubBinaryTransferChannel {
 ///    (`direct.challenge` -> `direct.auth` -> `direct.ready`) within `500 ms`
 ///    over `DirectAuthTranscript`, rejecting forged/reflected signatures and
 ///    extracting `httpFileToken` for same-port HTTPS binary transfers.
-/// 5. Falls back to bounded (`<= 1500 ms`) on-demand mDNS/NSD discovery ONLY
-///    when unicast probing fails and the Relay Hub is offline (or on explicit
-///    `ProbeTrigger.manual`).
+///
+/// On-demand bounded (`<= 1500 ms`) mDNS fallback is orchestrated by
+/// `PdaConnectionCoordinator` outside the `800 ms` unicast `lanProbeBudget` so
+/// `PeerRouteCoordinator` never clips an active mDNS scan or leaks locks.
 final class LanDirectHubConnector implements HubTransportConnector {
   LanDirectHubConnector({
     required this._peerIdentityStore,
     required this._peerTrustStore,
     required this._localDeviceIdProvider,
     this._localNodeIdProvider,
-    this._mdnsDiscovery,
-    this._isHubOffline,
     this.handshakeTimeout = kDefaultLanHandshakeTimeout,
     this.pingInterval = kDefaultLanPingInterval,
     this.pongTimeout = kDefaultLanPongTimeout,
@@ -826,8 +918,6 @@ final class LanDirectHubConnector implements HubTransportConnector {
   final PdaPeerTrustStore _peerTrustStore;
   final String Function() _localDeviceIdProvider;
   final String? Function()? _localNodeIdProvider;
-  final LanMdnsDiscoveryService? _mdnsDiscovery;
-  final bool Function()? _isHubOffline;
   final Duration handshakeTimeout;
   final Duration pingInterval;
   final Duration pongTimeout;
@@ -850,17 +940,13 @@ final class LanDirectHubConnector implements HubTransportConnector {
     return trusted;
   }
 
-  String? _resolveExpectedCertFingerprint(
-    PeerRouteCandidate candidate,
-    PeerTrustRecord trusted,
-  ) {
+  /// Resolves the pinned SHA-256 TLS certificate fingerprint strictly from the
+  /// authoritative [PeerTrustRecord]. Unverified `candidate.certFingerprint`
+  /// hints are never trusted as a pinning anchor.
+  String? _resolveExpectedCertFingerprint(PeerTrustRecord trusted) {
     final authoritative = trusted.certFingerprint?.trim();
     if (isValidCertFingerprintHex(authoritative)) {
       return DirectAuthTranscript.normalizeCertFingerprint(authoritative!);
-    }
-    final hint = candidate.certFingerprint?.trim();
-    if (isValidCertFingerprintHex(hint)) {
-      return DirectAuthTranscript.normalizeCertFingerprint(hint!);
     }
     return null;
   }
@@ -894,11 +980,10 @@ final class LanDirectHubConnector implements HubTransportConnector {
   bool canConnect(PeerRouteCandidate candidate) {
     final trusted = _resolveTrustedRecord(candidate);
     if (trusted == null) return false;
-    final certFp = _resolveExpectedCertFingerprint(candidate, trusted);
+    final certFp = _resolveExpectedCertFingerprint(trusted);
     if (certFp == null) return false;
     final endpoints = _resolvePrioritizedEndpoints(candidate, trusted);
-    if (endpoints.isNotEmpty) return true;
-    return _mdnsDiscovery != null;
+    return endpoints.isNotEmpty;
   }
 
   @override
@@ -914,77 +999,39 @@ final class LanDirectHubConnector implements HubTransportConnector {
         code: 'untrusted_peer',
       );
     }
-    final expectedCertFp = _resolveExpectedCertFingerprint(candidate, trusted);
+    final expectedCertFp = _resolveExpectedCertFingerprint(trusted);
     if (expectedCertFp == null) {
       throw HubRelayException(
-        'Missing pinned SHA-256 TLS certificate fingerprint for '
+        'Missing authoritative pinned SHA-256 TLS certificate fingerprint for '
         '${candidate.nodeId}.',
         code: 'missing_cert_fingerprint',
       );
     }
 
-    final unicastBudget =
-        (timeout != null && timeout > Duration.zero)
+    final unicastBudget = (timeout != null && timeout > Duration.zero)
         ? timeout
         : PeerRouteCoordinator.defaultLanProbeBudget;
     final endpoints = _resolvePrioritizedEndpoints(candidate, trusted);
-
-    Object? lastError;
-    if (endpoints.isNotEmpty) {
-      try {
-        final won = await _raceUnicastEndpoints(
-          candidate: candidate,
-          trusted: trusted,
-          expectedCertFp: expectedCertFp,
-          endpoints: endpoints,
-          budget: unicastBudget,
-        );
-        _recordWinningEndpoint(
-          nodeId: candidate.nodeId,
-          networkId: candidate.networkId,
-          endpoint: won.endpoint,
-        );
-        return won.link;
-      } catch (err) {
-        lastError = err;
-      }
-    }
-
-    final allowMdns =
-        _mdnsDiscovery != null &&
-        (_isHubOffline?.call() == true || trigger == ProbeTrigger.manual);
-    if (allowMdns) {
-      final match = await _mdnsDiscovery.discoverPeer(
-        trustCache: _peerTrustStore.cache,
-        targetNodeId: candidate.nodeId,
-        expectedPublicKeyHex: trusted.peerPublicKey,
+    if (endpoints.isEmpty) {
+      throw HubRelayException(
+        'No LAN direct unicast endpoint candidates for ${candidate.nodeId}.',
+        code: 'lan_unreachable',
       );
-      if (match != null) {
-        final discoveredEndpoint = parseLanDirectEndpoint(match.endpoint);
-        if (discoveredEndpoint != null) {
-          final link = await _dialSingleEndpoint(
-            candidate: candidate,
-            trusted: trusted,
-            expectedCertFp: expectedCertFp,
-            endpoint: discoveredEndpoint,
-            dialBudget: unicastBudget,
-          );
-          _recordWinningEndpoint(
-            nodeId: candidate.nodeId,
-            networkId: candidate.networkId,
-            endpoint: discoveredEndpoint,
-          );
-          return link;
-        }
-      }
     }
 
-    if (lastError is HubRelayException) throw lastError;
-    throw HubRelayException(
-      lastError?.toString() ??
-          'No reachable LAN direct endpoint for ${candidate.nodeId}.',
-      code: 'lan_unreachable',
+    final won = await _raceUnicastEndpoints(
+      candidate: candidate,
+      trusted: trusted,
+      expectedCertFp: expectedCertFp,
+      endpoints: endpoints,
+      budget: unicastBudget,
     );
+    _recordWinningEndpoint(
+      nodeId: candidate.nodeId,
+      networkId: candidate.networkId,
+      endpoint: won.endpoint,
+    );
+    return won.link;
   }
 
   void _recordWinningEndpoint({
@@ -1388,6 +1435,10 @@ final class LanDirectHubConnector implements HubTransportConnector {
                   networkId: candidate.networkId,
                   clock: _clock,
                 );
+                // Attach subscription synchronously BEFORE completing the
+                // handshake future so a caller closing the channel in the next
+                // microtask can never leak `sub`.
+                channel._attachSocketSubscription(sub);
                 liveChannel = channel;
                 bufferedPostReadyFrames.clear();
                 handshakeCompleter.complete((
@@ -1429,7 +1480,6 @@ final class LanDirectHubConnector implements HubTransportConnector {
     try {
       final result = await handshakeCompleter.future;
       timer.cancel();
-      result.channel._attachSocketSubscription(sub);
       return (
         channel: result.channel,
         subscription: sub,
@@ -1505,7 +1555,7 @@ final class LanDirectHubConnector implements HubTransportConnector {
     final localDeviceId = _localDeviceIdProvider().trim();
     final localNodeId = _localNodeIdProvider?.call()?.trim();
     final authPayload = DirectAuthPayload(
-      deviceId: localDeviceId.isNotEmpty ? localDeviceId : 'mobile-pda',
+      deviceId: localDeviceId,
       nodeId: (localNodeId != null && localNodeId.isNotEmpty)
           ? localNodeId
           : null,

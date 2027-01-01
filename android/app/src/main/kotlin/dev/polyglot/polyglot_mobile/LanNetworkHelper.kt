@@ -27,7 +27,8 @@ import java.util.ArrayDeque
  * - Reference-counted [WifiManager.MulticastLock] with guaranteed release on
  *   teardown so bounded mDNS discovery never leaks multicast battery drain.
  * - On-demand [NsdManager] discovery for `_polyglot-node._tcp.` with
- *   serialized service resolution and TXT attribute extraction.
+ *   generation-fenced serialized service resolution and TXT attribute
+ *   extraction.
  */
 class LanNetworkHelper(context: Context) {
     companion object {
@@ -58,10 +59,11 @@ class LanNetworkHelper(context: Context) {
     private var multicastLock: WifiManager.MulticastLock? = null
     private var multicastRefCount: Int = 0
 
-    // On-demand NSD discovery state
+    // On-demand NSD discovery state (fenced by monotonic discoveryGeneration)
     private var mdnsEventSink: EventChannel.EventSink? = null
     private var activeDiscoveryListener: NsdManager.DiscoveryListener? = null
     private var discoveryTimeoutRunnable: Runnable? = null
+    private var discoveryGeneration: Long = 0L
     private val pendingResolves = ArrayDeque<NsdServiceInfo>()
     private var resolveInFlight = false
     private var disposed = false
@@ -150,6 +152,8 @@ class LanNetworkHelper(context: Context) {
             true
         } catch (_: SecurityException) {
             false
+        } catch (_: RuntimeException) {
+            false
         } catch (_: Exception) {
             false
         }
@@ -181,42 +185,79 @@ class LanNetworkHelper(context: Context) {
         }
     }
 
+    private fun isIgnoredPreNougatNonDefaultNetwork(
+        cm: ConnectivityManager,
+        network: Network,
+    ): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val active = try {
+                cm.activeNetwork
+            } catch (_: SecurityException) {
+                null
+            } catch (_: RuntimeException) {
+                null
+            }
+            return active != null && active != network
+        }
+        return false
+    }
+
     private fun registerNetworkCallbackLocked() {
         if (activeNetworkCallback != null) return
         val cm = connectivityManager ?: return
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                emitNetworkKey(computeNetworkKey(cm, network))
+                if (isIgnoredPreNougatNonDefaultNetwork(cm, network)) return
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+                    emitCurrentNetworkKey()
+                } else {
+                    emitNetworkKey(computeNetworkKey(cm, network))
+                }
             }
 
             override fun onLost(network: Network) {
-                emitCurrentNetworkKey()
+                if (isIgnoredPreNougatNonDefaultNetwork(cm, network)) return
+                // Pass `lostNetwork = network` so when Android briefly keeps
+                // `cm.activeNetwork == network` during onLost, we immediately
+                // emit `offline` (0 ms failover) instead of swallowing the drop.
+                emitNetworkKey(computeCurrentNetworkKey(lostNetwork = network))
             }
 
             override fun onCapabilitiesChanged(
                 network: Network,
                 networkCapabilities: NetworkCapabilities,
             ) {
-                emitNetworkKey(
-                    computeNetworkKey(
-                        cm = cm,
-                        network = network,
-                        capabilities = networkCapabilities,
-                    ),
-                )
+                if (isIgnoredPreNougatNonDefaultNetwork(cm, network)) return
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+                    emitCurrentNetworkKey()
+                } else {
+                    emitNetworkKey(
+                        computeNetworkKey(
+                            cm = cm,
+                            network = network,
+                            capabilities = networkCapabilities,
+                        ),
+                    )
+                }
             }
 
             override fun onLinkPropertiesChanged(
                 network: Network,
                 linkProperties: LinkProperties,
             ) {
-                emitNetworkKey(
-                    computeNetworkKey(
-                        cm = cm,
-                        network = network,
-                        linkProperties = linkProperties,
-                    ),
-                )
+                if (isIgnoredPreNougatNonDefaultNetwork(cm, network)) return
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+                    emitCurrentNetworkKey()
+                } else {
+                    emitNetworkKey(
+                        computeNetworkKey(
+                            cm = cm,
+                            network = network,
+                            linkProperties = linkProperties,
+                        ),
+                    )
+                }
             }
         }
         try {
@@ -230,6 +271,8 @@ class LanNetworkHelper(context: Context) {
             }
             activeNetworkCallback = callback
         } catch (_: SecurityException) {
+            activeNetworkCallback = null
+        } catch (_: RuntimeException) {
             activeNetworkCallback = null
         } catch (_: Exception) {
             activeNetworkCallback = null
@@ -246,21 +289,27 @@ class LanNetworkHelper(context: Context) {
         }
     }
 
-    private fun computeCurrentNetworkKey(): String {
+    private fun computeCurrentNetworkKey(lostNetwork: Network? = null): String {
         val cm = connectivityManager ?: return OFFLINE_NETWORK_KEY
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             val active = try {
                 cm.activeNetwork
             } catch (_: SecurityException) {
                 null
+            } catch (_: RuntimeException) {
+                null
             }
-            if (active == null) return OFFLINE_NETWORK_KEY
+            if (active == null || (lostNetwork != null && active == lostNetwork)) {
+                return OFFLINE_NETWORK_KEY
+            }
             return computeNetworkKey(cm, active)
         }
         @Suppress("DEPRECATION")
         val info = try {
             cm.activeNetworkInfo
         } catch (_: SecurityException) {
+            null
+        } catch (_: RuntimeException) {
             null
         }
         if (info == null || !info.isConnected) return OFFLINE_NETWORK_KEY
@@ -283,6 +332,8 @@ class LanNetworkHelper(context: Context) {
             cm.getNetworkCapabilities(network)
         } catch (_: SecurityException) {
             null
+        } catch (_: RuntimeException) {
+            null
         } ?: return OFFLINE_NETWORK_KEY
 
         val transport = when {
@@ -293,13 +344,19 @@ class LanNetworkHelper(context: Context) {
             else -> "other"
         }
         val handle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            network.networkHandle.toString()
+            try {
+                network.networkHandle.toString()
+            } catch (_: RuntimeException) {
+                network.toString()
+            }
         } else {
             network.toString()
         }
         val lp = linkProperties ?: try {
             cm.getLinkProperties(network)
         } catch (_: SecurityException) {
+            null
+        } catch (_: RuntimeException) {
             null
         }
         val subnetSuffix = extractIpv4SubnetKey(lp)
@@ -346,6 +403,10 @@ class LanNetworkHelper(context: Context) {
         }
         if (sinkToNotify != null) {
             mainHandler.post {
+                val stillActive = synchronized(lock) {
+                    !disposed && networkEventSink === sinkToNotify
+                }
+                if (!stillActive) return@post
                 try {
                     sinkToNotify.success(nextKey)
                 } catch (_: Exception) {
@@ -359,25 +420,29 @@ class LanNetworkHelper(context: Context) {
         stopNsdDiscovery()
 
         val normalizedType = if (serviceType.endsWith(".")) serviceType else "$serviceType."
-        val listener = object : NsdManager.DiscoveryListener {
-            override fun onDiscoveryStarted(regType: String) {}
-            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
-                stopNsdDiscovery()
-            }
-
-            override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
-            override fun onDiscoveryStopped(serviceType: String) {}
-            override fun onServiceLost(serviceInfo: NsdServiceInfo) {}
-
-            override fun onServiceFound(serviceInfo: NsdServiceInfo) {
-                enqueueResolve(serviceInfo)
-            }
-        }
+        val gen: Long
+        val listener: NsdManager.DiscoveryListener
 
         synchronized(lock) {
             if (disposed) return false
+            discoveryGeneration += 1L
+            gen = discoveryGeneration
+            listener = object : NsdManager.DiscoveryListener {
+                override fun onDiscoveryStarted(regType: String) {}
+                override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                    stopNsdDiscoveryForGeneration(gen)
+                }
+
+                override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
+                override fun onDiscoveryStopped(serviceType: String) {}
+                override fun onServiceLost(serviceInfo: NsdServiceInfo) {}
+
+                override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                    enqueueResolve(serviceInfo, gen)
+                }
+            }
             activeDiscoveryListener = listener
-            val timeoutTask = Runnable { stopNsdDiscovery() }
+            val timeoutTask = Runnable { stopNsdDiscoveryForGeneration(gen) }
             discoveryTimeoutRunnable = timeoutTask
             mainHandler.postDelayed(timeoutTask, timeoutMs)
         }
@@ -386,15 +451,17 @@ class LanNetworkHelper(context: Context) {
             manager.discoverServices(normalizedType, NsdManager.PROTOCOL_DNS_SD, listener)
             true
         } catch (_: Exception) {
-            stopNsdDiscovery()
+            stopNsdDiscoveryForGeneration(gen)
             false
         }
     }
 
-    private fun enqueueResolve(serviceInfo: NsdServiceInfo) {
+    private fun enqueueResolve(serviceInfo: NsdServiceInfo, gen: Long) {
         val nextToResolve: NsdServiceInfo?
         synchronized(lock) {
-            if (disposed || activeDiscoveryListener == null) return
+            if (disposed || gen != discoveryGeneration || activeDiscoveryListener == null) {
+                return
+            }
             if (resolveInFlight) {
                 if (pendingResolves.size < 16) {
                     pendingResolves.addLast(serviceInfo)
@@ -405,14 +472,14 @@ class LanNetworkHelper(context: Context) {
             nextToResolve = serviceInfo
         }
         if (nextToResolve != null) {
-            resolveService(nextToResolve)
+            resolveService(nextToResolve, gen)
         }
     }
 
     @Suppress("DEPRECATION")
-    private fun resolveService(serviceInfo: NsdServiceInfo) {
+    private fun resolveService(serviceInfo: NsdServiceInfo, gen: Long) {
         val manager = nsdManager ?: run {
-            finishResolveAndPumpNext()
+            finishResolveAndPumpNext(gen)
             return
         }
         try {
@@ -420,23 +487,35 @@ class LanNetworkHelper(context: Context) {
                 serviceInfo,
                 object : NsdManager.ResolveListener {
                     override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {
-                        finishResolveAndPumpNext()
+                        finishResolveAndPumpNext(gen)
                     }
 
                     override fun onServiceResolved(resolved: NsdServiceInfo) {
-                        emitResolvedService(resolved)
-                        finishResolveAndPumpNext()
+                        val isCurrent = synchronized(lock) {
+                            !disposed &&
+                                gen == discoveryGeneration &&
+                                activeDiscoveryListener != null
+                        }
+                        if (isCurrent) {
+                            emitResolvedService(resolved, gen)
+                        }
+                        finishResolveAndPumpNext(gen)
                     }
                 },
             )
         } catch (_: Exception) {
-            finishResolveAndPumpNext()
+            finishResolveAndPumpNext(gen)
         }
     }
 
-    private fun finishResolveAndPumpNext() {
+    private fun finishResolveAndPumpNext(gen: Long) {
         val next: NsdServiceInfo?
         synchronized(lock) {
+            // Stale ResolveListener callback from a superseded discovery round
+            // MUST NOT clobber the active round's `resolveInFlight` flag.
+            if (gen != discoveryGeneration) {
+                return
+            }
             if (disposed || activeDiscoveryListener == null || pendingResolves.isEmpty()) {
                 resolveInFlight = false
                 next = null
@@ -445,11 +524,11 @@ class LanNetworkHelper(context: Context) {
             }
         }
         if (next != null) {
-            resolveService(next)
+            resolveService(next, gen)
         }
     }
 
-    private fun emitResolvedService(resolved: NsdServiceInfo) {
+    private fun emitResolvedService(resolved: NsdServiceInfo, gen: Long) {
         @Suppress("DEPRECATION")
         val hostAddress = resolved.host?.hostAddress?.trim().orEmpty()
         val port = resolved.port
@@ -473,8 +552,14 @@ class LanNetworkHelper(context: Context) {
             "port" to port,
             "txt" to txtMap,
         )
-        val sink = synchronized(lock) { mdnsEventSink } ?: return
+        val sink = synchronized(lock) {
+            if (disposed || gen != discoveryGeneration) null else mdnsEventSink
+        } ?: return
         mainHandler.post {
+            val stillActive = synchronized(lock) {
+                !disposed && gen == discoveryGeneration && mdnsEventSink === sink
+            }
+            if (!stillActive) return@post
             try {
                 sink.success(payload)
             } catch (_: Exception) {
@@ -482,10 +567,12 @@ class LanNetworkHelper(context: Context) {
         }
     }
 
-    fun stopNsdDiscovery() {
+    private fun stopNsdDiscoveryForGeneration(expectedGen: Long) {
         val listenerToStop: NsdManager.DiscoveryListener?
         val timeoutTask: Runnable?
         synchronized(lock) {
+            if (expectedGen != discoveryGeneration) return
+            discoveryGeneration += 1L
             listenerToStop = activeDiscoveryListener
             activeDiscoveryListener = null
             timeoutTask = discoveryTimeoutRunnable
@@ -493,6 +580,28 @@ class LanNetworkHelper(context: Context) {
             pendingResolves.clear()
             resolveInFlight = false
         }
+        finishStopNsd(listenerToStop, timeoutTask)
+    }
+
+    fun stopNsdDiscovery() {
+        val listenerToStop: NsdManager.DiscoveryListener?
+        val timeoutTask: Runnable?
+        synchronized(lock) {
+            discoveryGeneration += 1L
+            listenerToStop = activeDiscoveryListener
+            activeDiscoveryListener = null
+            timeoutTask = discoveryTimeoutRunnable
+            discoveryTimeoutRunnable = null
+            pendingResolves.clear()
+            resolveInFlight = false
+        }
+        finishStopNsd(listenerToStop, timeoutTask)
+    }
+
+    private fun finishStopNsd(
+        listenerToStop: NsdManager.DiscoveryListener?,
+        timeoutTask: Runnable?,
+    ) {
         if (timeoutTask != null) {
             mainHandler.removeCallbacks(timeoutTask)
         }
