@@ -50,7 +50,8 @@ Headless application state, session mirror, in-process `libacpd_ffi.so` engine a
 - `local_linux_container.dart` — Canonical Ubuntu 24.04 ARM64 PRoot rootfs installer, status probe, launch-spec builder, and leaf `LocalProcessRunner` typedef.
 - `local_runtime_installer.dart` — Relocatable ARM64 Bionic runtime tarball downloader, native binary agent installer, and npm ACP agent catalog installer.
 - `local_runtime_installer_proot.dart` — `part` of `local_runtime_installer.dart`: PRoot `.tar.gz` agent installation and tar path-safety validation.
-- `local_session_store.dart` — Debounced event-driven atomic JSON persistence store for on-device local sessions.
+- `local_session_store.dart` — Debounced event-driven atomic JSON persistence store with lightweight `sessions_index.json` cold-start indexing and bounded full-record LRU cache for on-device local sessions.
+- `local_session_index.dart` — Lightweight header/preview/config index entry model (`LocalSessionIndexEntry`) decoupling cold-start session lists from full transcript JSON payloads.
 - `local_session_record.dart` — Serialized `LocalSessionRecord` schema matching `acpd-core`'s `SessionHydrateRequest` contract and schema migration.
 - `local_session_inventory_projector.dart` — Projects local session records into `HubNodeInfo` inventories and running-session counts.
 - `async_file_write_queue.dart` — Per-path serialized, coalescing async atomic file write and delete queue.

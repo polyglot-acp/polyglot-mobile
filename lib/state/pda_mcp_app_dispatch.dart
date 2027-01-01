@@ -372,6 +372,7 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
       _parseExplicitSessionIdArgs(args).sessionId;
 
   bool _hasLocalSession(String sessionId) {
+    if (delegate.localSessionIndexEntries.containsKey(sessionId)) return true;
     if (delegate.localSessionRecords.containsKey(sessionId)) return true;
     final local = delegate.localNode;
     if (local != null) {
@@ -855,8 +856,26 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
     bool? pinned,
   }) {
     final byId = <String, Map<String, Object?>>{};
+    final indexEntries = delegate.localSessionIndexEntries;
+    for (final entry in indexEntries.values) {
+      byId[entry.sessionId] = <String, Object?>{
+        'id': entry.sessionId,
+        'nodeId': kLocalPhoneNodeId,
+        'title': entry.effectiveTitle.trim().isNotEmpty
+            ? entry.effectiveTitle.trim()
+            : 'Local Session',
+        'agentId': entry.agentId,
+        'status': 'idle',
+        'pinned': entry.pinned,
+        if (entry.projectId != null) 'projectId': entry.projectId,
+        'workspacePath': entry.workspacePath,
+        'entryCount': entry.entryCount,
+        'updatedAt': entry.sortTimestamp().toIso8601String(),
+      };
+    }
     final records = delegate.localSessionRecords;
     for (final rec in records.values) {
+      if (byId.containsKey(rec.sessionId)) continue;
       byId[rec.sessionId] = <String, Object?>{
         'id': rec.sessionId,
         'nodeId': kLocalPhoneNodeId,

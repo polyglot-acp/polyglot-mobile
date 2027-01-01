@@ -164,13 +164,40 @@ final class PdaRelayHostBridge {
     if (_disposed) return;
     final localAcpd = getLocalAcpd();
     if (localAcpd == null || !localAcpd.isAvailable) return;
-    _forwardPayloadToLocal(
+    _forwardChildCompletedToLocal(
       localAcpd: localAcpd,
-      type: HubMessageType.orchestrationChildCompleted,
       corr: null,
       payload: payload,
-      trackCorrelation: false,
     );
+  }
+
+  void _forwardChildCompletedToLocal({
+    required LocalAcpdService localAcpd,
+    required String? corr,
+    required Map<String, Object?> payload,
+  }) {
+    final parentSessionId =
+        ((payload['parentSessionId'] ?? payload['sessionId']) as String?)
+            ?.trim() ??
+        '';
+    if (parentSessionId.isNotEmpty) {
+      _forwardPayloadToLocalEnsuringHydrated(
+        localAcpd: localAcpd,
+        sessionId: parentSessionId,
+        type: HubMessageType.orchestrationChildCompleted,
+        corr: corr,
+        payload: payload,
+        trackCorrelation: false,
+      );
+    } else {
+      _forwardPayloadToLocal(
+        localAcpd: localAcpd,
+        type: HubMessageType.orchestrationChildCompleted,
+        corr: corr,
+        payload: payload,
+        trackCorrelation: false,
+      );
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -559,16 +586,14 @@ final class PdaRelayHostBridge {
           payload: env.payload,
           identity: localIdentity,
           ownsLocalParentSession: (sid) =>
-              localAcpd.sessionStore.records.containsKey(sid),
+              localAcpd.sessionStore.hasSession(sid),
         );
         if (prepared == null) return false;
         final eval = wakeupGate.evaluateIncomingChildCompleted(prepared);
-        _forwardPayloadToLocal(
+        _forwardChildCompletedToLocal(
           localAcpd: localAcpd,
-          type: HubMessageType.orchestrationChildCompleted,
           corr: env.correlationId ?? env.id,
           payload: eval.payload,
-          trackCorrelation: false,
         );
         return true;
       case HubMessageType.sessionUpdate:

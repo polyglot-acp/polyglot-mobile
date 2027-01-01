@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 
 import 'local_acpd_service.dart';
+import 'local_session_index.dart';
 import 'local_session_record.dart';
 import 'pda_mcp_server.dart';
 import 'pda_mcp_tool_result.dart';
@@ -134,6 +135,19 @@ final class PdaControllerMcpDelegate implements PdaMcpDelegate {
   @override
   Map<String, LocalSessionRecord> get localSessionRecords =>
       _localAcpd?.sessionStore.records ?? const <String, LocalSessionRecord>{};
+
+  @override
+  Map<String, LocalSessionIndexEntry> get localSessionIndexEntries =>
+      _localAcpd?.sessionStore.indexEntries ??
+      const <String, LocalSessionIndexEntry>{};
+
+  @override
+  LocalSessionRecord? loadLocalSessionRecord(String sessionId) =>
+      _localAcpd?.sessionStore.loadRecord(sessionId);
+
+  @override
+  LocalSessionRecord? readLocalSessionRecordTransient(String sessionId) =>
+      _localAcpd?.sessionStore.readRecordTransient(sessionId);
 
   @override
   RemoteSessionMirror? mirrorFor(String nodeId, String sessionId) =>
@@ -343,7 +357,7 @@ final class PdaControllerMcpDelegate implements PdaMcpDelegate {
           }
         }
       }
-      final rec = _localAcpd?.sessionStore.records[sessionId];
+      final rec = _localAcpd?.sessionStore.getLoadedRecord(sessionId);
       if (rec != null) {
         for (var i = rec.entries.length - 1; i >= 0; i--) {
           final e = rec.entries[i];

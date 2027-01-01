@@ -366,105 +366,105 @@ extension LocalAcpdRuntime on LocalAcpdService {
       await _replaySavedProviders();
     }
     if (isAvailable) {
-      await _hydrateSavedSessions();
+      _bootstrapSavedSessions();
     }
     if (!isTestInjected) {
       await runFilesDirExecProbe();
     }
   }
 
-  Future<void> _hydrateSavedSessions() async {
-    final saved = _sessionStore.loadAll();
+  /// Cold-start index bootstrap (Track B2): loads lightweight session headers
+  /// from `sessions_index.json` and populates `_localNode.sessions` immediately
+  /// with ZERO eager `session.hydrate` RPCs into `libacpd_ffi.so`.
+  void _bootstrapSavedSessions() {
+    final saved = _sessionStore.loadIndex();
     if (saved.isEmpty) return;
-    var hydrated = 0;
-    // Hydrate oldest -> newest so `_upsertLocalNodeSession` leaves the most
-    // recently updated session at the top of `_localNode.sessions`.
-    for (final rec in saved.reversed) {
-      if (_disposed || !isAvailable) break;
-      try {
-        final mcpServers = await _resolveMcpServers(rec.sessionId);
-        _hookPipeline.seedSeenCompactions(
-          rec.sessionId,
-          _extractCompletedCompactionIds(rec.entries),
-        );
-        _hookPipeline.seedSeenProviderHandoffs(
-          rec.sessionId,
-          _extractProviderHandoffIds(rec.entries),
-        );
-        final lifecycleResult = await _hookPipeline.runSessionHydrate(
-          SessionLifecycleContext(
-            sessionId: rec.sessionId,
-            agentId: rec.agentId,
-            workspacePath: rec.workspacePath,
-            projectId: rec.projectId,
-            supportsSystemPrompt: false,
-          ),
-        );
-        final hookSubscriptions = _hookPipeline
-            .collectProtocolSubscriptionsJson();
-        final hookSystemPromptText =
-            MobileSessionHookPipeline.formatContextEnvelope(
-              lifecycleResult.systemPromptBlocks,
-            );
-        final hydratedModelId = LocalAcpdService._extractModelIdFromRawConfigOptions(
-          rec.configOptions,
-        );
-        if (hydratedModelId != null) {
-          _sessionActiveModelIds[rec.sessionId] = hydratedModelId;
-        }
-        final hydratePayload = rec.toHydratePayload();
-        hydratePayload['compactionPolicy'] = _resolveCompactionPolicy(
+    final cur = _localNode;
+    if (cur == null) return;
+    final merged = reconcileLocalNodeInventory(
+      cur,
+      _sessionStore.records,
+      indexEntries: _sessionStore.indexEntries,
+      previous: cur,
+      hasAgentsField: true,
+      pendingApprovalsBySession: _pendingApprovalsBySession,
+    );
+    _localNode = merged;
+    _notify();
+    PdaDiagnosticsLog.instance.info(
+      'local',
+      'Indexed ${saved.length} persisted local session(s) for lazy hydration',
+    );
+  }
+
+  /// Returns `true` when [sessionId] is persisted in [LocalSessionStore] and
+  /// has not yet been hydrated into `libacpd_ffi.so`.
+  bool needsSessionHydration(String sessionId) {
+    final cleanId = sessionId.trim();
+    if (cleanId.isEmpty || _disposed || !isAvailable) return false;
+    if (_deletedSessionIds.contains(cleanId)) return false;
+    if (_hydratedSessionIds.contains(cleanId)) return false;
+    return _sessionStore.hasSession(cleanId);
+  }
+
+  /// Lazily hydrates [sessionId] from [LocalSessionStore] into `libacpd_ffi.so`
+  /// on demand with single-flight coalescing so concurrent callers share one
+  /// `session.hydrate` RPC.
+  Future<void> ensureSessionHydrated(String sessionId) async {
+    final cleanId = sessionId.trim();
+    if (!needsSessionHydration(cleanId)) return;
+
+    final inFlight = _hydrationInFlight[cleanId];
+    if (inFlight != null) {
+      return inFlight;
+    }
+
+    final future = _hydrateSingleSession(cleanId);
+    _hydrationInFlight[cleanId] = future;
+    try {
+      await future;
+    } finally {
+      if (identical(_hydrationInFlight[cleanId], future)) {
+        unawaited(_hydrationInFlight.remove(cleanId));
+      }
+    }
+  }
+
+  Future<void> _hydrateSingleSession(String sessionId) async {
+    if (_disposed || !isAvailable) return;
+    if (_hydratedSessionIds.contains(sessionId)) return;
+    if (_deletedSessionIds.contains(sessionId)) return;
+    final startGen = _currentSessionLifecycleGeneration(sessionId);
+    final rec = _sessionStore.loadRecord(sessionId);
+    if (rec == null) return;
+
+    bool wasCancelledByLifecycle() =>
+        _disposed ||
+        _deletedSessionIds.contains(sessionId) ||
+        _currentSessionLifecycleGeneration(sessionId) != startGen;
+
+    try {
+      final mcpServers = await _resolveMcpServers(rec.sessionId);
+      if (wasCancelledByLifecycle()) return;
+
+      _hookPipeline.seedSeenCompactions(
+        rec.sessionId,
+        _extractCompletedCompactionIds(rec.entries),
+      );
+      _hookPipeline.seedSeenProviderHandoffs(
+        rec.sessionId,
+        _extractProviderHandoffIds(rec.entries),
+      );
+      final lifecycleResult = await _hookPipeline.runSessionHydrate(
+        SessionLifecycleContext(
+          sessionId: rec.sessionId,
           agentId: rec.agentId,
-          modelId: hydratedModelId,
-        );
-        if (mcpServers.isNotEmpty) {
-          hydratePayload['mcpServers'] = mcpServers;
-        }
-        if (hookSystemPromptText.isNotEmpty) {
-          hydratePayload['systemPrompt'] = <String, Object?>{
-            'mode': 'append',
-            'text': hookSystemPromptText,
-          };
-        }
-        if (lifecycleResult.envOverrides.isNotEmpty) {
-          hydratePayload['envOverrides'] = lifecycleResult.envOverrides;
-        }
-        if (hookSubscriptions.isNotEmpty) {
-          hydratePayload['hookSubscriptions'] = hookSubscriptions;
-        }
-        final env = HubEnvelope(
-          type: LocalHubMessageType.sessionHydrate,
-          nodeId: kLocalPhoneNodeId,
-          payload: hydratePayload,
-        );
-        final ack = await _sendCorrelated(env);
-        final rawSession = ack['session'];
-        final HubRemoteSession header;
-        if (rawSession is Map) {
-          final parsed = HubRemoteSession.fromJson(
-            rawSession.map((k, v) => MapEntry(k.toString(), v)),
-            fallbackNodeId: kLocalPhoneNodeId,
-          );
-          header = reconcileLocalSessionHeader(parsed, rec);
-        } else {
-          header = HubRemoteSession(
-            id: rec.sessionId,
-            nodeId: kLocalPhoneNodeId,
-            title: rec.effectiveTitle.trim().isNotEmpty
-                ? rec.effectiveTitle.trim()
-                : 'Session',
-            agentId: rec.agentId,
-            status: 'idle',
-            workspacePath: rec.workspacePath,
-            projectId: rec.projectId,
-            pinned: rec.pinned,
-            entryCount: rec.entries.length,
-            updatedAt: rec.sortTimestamp(),
-          );
-        }
-        _upsertLocalNodeSession(header);
-        hydrated++;
-      } catch (err) {
+          workspacePath: rec.workspacePath,
+          projectId: rec.projectId,
+          supportsSystemPrompt: false,
+        ),
+      );
+      if (wasCancelledByLifecycle()) {
         unawaited(
           _hookPipeline.runSessionEnd(
             SessionEndHookContext(
@@ -475,18 +475,199 @@ extension LocalAcpdRuntime on LocalAcpdService {
             ),
           ),
         );
-        PdaDiagnosticsLog.instance.warn(
-          'local',
-          'Failed hydrating local session ${rec.sessionId}: $err',
+        return;
+      }
+
+      final hookSubscriptions = _hookPipeline
+          .collectProtocolSubscriptionsJson();
+      final hookSystemPromptText =
+          MobileSessionHookPipeline.formatContextEnvelope(
+            lifecycleResult.systemPromptBlocks,
+          );
+      final hydratedModelId =
+          LocalAcpdService._extractModelIdFromRawConfigOptions(
+            rec.configOptions,
+          );
+      if (hydratedModelId != null) {
+        _sessionActiveModelIds[rec.sessionId] = hydratedModelId;
+      }
+      final hydratePayload = rec.toHydratePayload();
+      hydratePayload['compactionPolicy'] = _resolveCompactionPolicy(
+        agentId: rec.agentId,
+        modelId: hydratedModelId,
+      );
+      if (mcpServers.isNotEmpty) {
+        hydratePayload['mcpServers'] = mcpServers;
+      }
+      if (hookSystemPromptText.isNotEmpty) {
+        hydratePayload['systemPrompt'] = <String, Object?>{
+          'mode': 'append',
+          'text': hookSystemPromptText,
+        };
+      }
+      if (lifecycleResult.envOverrides.isNotEmpty) {
+        hydratePayload['envOverrides'] = lifecycleResult.envOverrides;
+      }
+      if (hookSubscriptions.isNotEmpty) {
+        hydratePayload['hookSubscriptions'] = hookSubscriptions;
+      }
+      _pendingEvictionSessionIds.remove(rec.sessionId);
+      _pendingEvictionCorrIdBySession.remove(rec.sessionId);
+      final env = HubEnvelope(
+        type: LocalHubMessageType.sessionHydrate,
+        nodeId: kLocalPhoneNodeId,
+        payload: hydratePayload,
+      );
+      final ack = await _sendCorrelated(env);
+      if (wasCancelledByLifecycle()) {
+        // Session was deleted while `session.hydrate` was already in-flight to
+        // Rust: send an immediate cleanup `session.delete` so it cannot stay
+        // alive in Rust or re-create `<sid>.json` on disk.
+        if (!_disposed && isAvailable) {
+          sendEnvelope(
+            HubEnvelope(
+              type: LocalHubMessageType.sessionDelete,
+              nodeId: kLocalPhoneNodeId,
+              payload: <String, Object?>{
+                'nodeId': kLocalPhoneNodeId,
+                'sessionId': rec.sessionId,
+              },
+            ),
+          );
+        }
+        unawaited(
+          _hookPipeline.runSessionEnd(
+            SessionEndHookContext(
+              sessionId: rec.sessionId,
+              agentId: rec.agentId,
+              workspacePath: rec.workspacePath,
+              projectId: rec.projectId,
+            ),
+          ),
         );
+        return;
+      }
+      _hydratedSessionIds.add(rec.sessionId);
+      final rawSession = ack['session'];
+      final HubRemoteSession header;
+      if (rawSession is Map) {
+        final parsed = HubRemoteSession.fromJson(
+          rawSession.map((k, v) => MapEntry(k.toString(), v)),
+          fallbackNodeId: kLocalPhoneNodeId,
+        );
+        header = reconcileLocalSessionHeader(
+          parsed,
+          rec,
+          indexEntry: _sessionStore.indexEntryFor(rec.sessionId),
+        );
+      } else {
+        header =
+            _sessionStore
+                .indexEntryFor(rec.sessionId)
+                ?.toHubRemoteSession(nodeId: kLocalPhoneNodeId) ??
+            HubRemoteSession(
+              id: rec.sessionId,
+              nodeId: kLocalPhoneNodeId,
+              title: rec.effectiveTitle.trim().isNotEmpty
+                  ? rec.effectiveTitle.trim()
+                  : 'Session',
+              agentId: rec.agentId,
+              status: 'idle',
+              workspacePath: rec.workspacePath,
+              projectId: rec.projectId,
+              pinned: rec.pinned,
+              entryCount: rec.entries.length,
+              updatedAt: rec.sortTimestamp(),
+            );
+      }
+      _upsertLocalNodeSession(header);
+      onSessionHydrated?.call(rec.sessionId);
+      PdaDiagnosticsLog.instance.debug(
+        'local',
+        'Lazily hydrated local session ${rec.sessionId} (${rec.entries.length} entries)',
+      );
+    } catch (err) {
+      unawaited(
+        _hookPipeline.runSessionEnd(
+          SessionEndHookContext(
+            sessionId: rec.sessionId,
+            agentId: rec.agentId,
+            workspacePath: rec.workspacePath,
+            projectId: rec.projectId,
+          ),
+        ),
+      );
+      if (wasCancelledByLifecycle()) {
+        return;
+      }
+      PdaDiagnosticsLog.instance.warn(
+        'local',
+        'Failed hydrating local session ${rec.sessionId}: $err',
+      );
+      rethrow;
+    }
+  }
+
+  /// Evicts an inactive, completely idle, cleanly persisted local session from
+  /// both `libacpd_ffi.so` (`session.disconnect(evict: true)`) and the Dart
+  /// full-record LRU cache while preserving its lightweight header in
+  /// `localNode.sessions` and `LocalSessionStore.indexEntries`.
+  ///
+  /// Never evicts sessions with active turns, approvals, queues, side branches,
+  /// background tasks, in-flight hydration, in-flight RPCs, or unsaved/pending
+  /// disk writes.
+  bool evictColdIdleSession(String sessionId) {
+    final cleanId = sessionId.trim();
+    if (cleanId.isEmpty || _disposed) return false;
+    if (_busySessionIds.contains(cleanId) ||
+        _compactingSessionIds.contains(cleanId) ||
+        _queuedSessionIds.contains(cleanId) ||
+        _steerSessionIds.contains(cleanId) ||
+        _sideBranchSessionIds.contains(cleanId) ||
+        _backgroundTaskSessionIds.contains(cleanId) ||
+        (_pendingApprovalsBySession[cleanId]?.isNotEmpty ?? false) ||
+        _hydrationInFlight.containsKey(cleanId) ||
+        (_inFlightSessionRpcCounts[cleanId] ?? 0) > 0) {
+      return false;
+    }
+    if (_sessionStore.isRecordDirtyOrPendingWrite(cleanId)) {
+      return false;
+    }
+    final existingSessions = _localNode?.sessions;
+    if (existingSessions != null) {
+      for (final s in existingSessions) {
+        if (s.id == cleanId &&
+            (isActiveSessionStatus(s.status) ||
+                s.hasPendingPermission ||
+                s.hasPendingQuestion ||
+                s.queuedPromptCount > 0)) {
+          return false;
+        }
       }
     }
-    if (hydrated > 0) {
-      PdaDiagnosticsLog.instance.info(
-        'local',
-        'Hydrated $hydrated/${saved.length} persisted local session(s)',
+
+    var evicted = false;
+    if (_hydratedSessionIds.contains(cleanId) &&
+        isAvailable &&
+        _sessionStore.hasSession(cleanId)) {
+      _hydratedSessionIds.remove(cleanId);
+      _engineSubscribedSessionIds.remove(cleanId);
+      _pendingEvictionSessionIds.add(cleanId);
+      _clearIdleTracking(cleanId);
+      _sessionActiveModelIds.remove(cleanId);
+      final disconnectEnv = HubEnvelope(
+        type: LocalHubMessageType.sessionDisconnect,
+        nodeId: kLocalPhoneNodeId,
+        payload: <String, Object?>{'sessionId': cleanId, 'evict': true},
       );
+      _pendingEvictionCorrIdBySession[cleanId] = disconnectEnv.id;
+      sendEnvelope(disconnectEnv);
+      evicted = true;
     }
+    if (_sessionStore.evictRecordIfClean(cleanId)) {
+      evicted = true;
+    }
+    return evicted;
   }
 
   Future<void> _replaySavedProviders() async {
@@ -614,6 +795,18 @@ extension LocalAcpdRuntime on LocalAcpdService {
 
       final corrId = env.correlationId;
       if (corrId != null && corrId.isNotEmpty) {
+        // Clear pending eviction marker when the correlated disconnect ack lands.
+        String? ackedEvictedSid;
+        for (final entry in _pendingEvictionCorrIdBySession.entries) {
+          if (entry.value == corrId) {
+            ackedEvictedSid = entry.key;
+            break;
+          }
+        }
+        if (ackedEvictedSid != null) {
+          _pendingEvictionCorrIdBySession.remove(ackedEvictedSid);
+          _pendingEvictionSessionIds.remove(ackedEvictedSid);
+        }
         final pending = _pendingRpcs.remove(corrId);
         if (pending != null && !pending.isCompleted) {
           if (env.type == HubMessageType.error) {
@@ -645,6 +838,20 @@ extension LocalAcpdRuntime on LocalAcpdService {
         }
       }
 
+      var eventSessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
+      if (eventSessionId.isEmpty && env.payload['header'] is Map) {
+        eventSessionId =
+            ((env.payload['header']! as Map)['id'] as String?)?.trim() ?? '';
+      }
+      if (eventSessionId.isNotEmpty &&
+          _deletedSessionIds.contains(eventSessionId) &&
+          (env.type == HubMessageType.sessionSnapshot ||
+              env.type == HubMessageType.sessionDelta ||
+              env.type == HubMessageType.approvalRequested ||
+              env.type == HubMessageType.approvalResolved)) {
+        return;
+      }
+
       if (env.type == HubMessageType.sessionSnapshot ||
           env.type == HubMessageType.sessionDelta ||
           env.type == HubMessageType.nodeInventory) {
@@ -659,7 +866,7 @@ extension LocalAcpdRuntime on LocalAcpdService {
         final payload = env.payload;
         final hasAgentsField =
             payload.containsKey('agents') && payload['agents'] is List;
-        final updated = HubNodeInfo.fromJson(<String, Object?>{
+        final rawUpdated = HubNodeInfo.fromJson(<String, Object?>{
           ...payload,
           'nodeId': kLocalPhoneNodeId,
           'name': kLocalPhoneNodeName,
@@ -673,9 +880,46 @@ extension LocalAcpdRuntime on LocalAcpdService {
           'online': true,
           'status': 'online',
         });
+        final filteredSessions = _deletedSessionIds.isEmpty
+            ? rawUpdated.sessions
+            : rawUpdated.sessions
+                  .where((s) => !_deletedSessionIds.contains(s.id.trim()))
+                  .toList(growable: false);
+        final updated = rawUpdated.copyWith(
+          sessions: List<HubRemoteSession>.unmodifiable(filteredSessions),
+        );
+        final incomingIds = <String>{
+          for (final s in updated.sessions)
+            if (s.id.trim().isNotEmpty) s.id.trim(),
+        };
+        for (final evictedId in _pendingEvictionSessionIds.toList()) {
+          if (!incomingIds.contains(evictedId)) {
+            _pendingEvictionSessionIds.remove(evictedId);
+            _pendingEvictionCorrIdBySession.remove(evictedId);
+          }
+        }
+        // Reconcile `_hydratedSessionIds` against authoritative `node.inventory`
+        // so Rust-side evictions never leave stale hydrated entries behind.
+        final droppedHydrated = <String>[
+          for (final id in _hydratedSessionIds)
+            if (!incomingIds.contains(id) &&
+                !_hydrationInFlight.containsKey(id))
+              id,
+        ];
+        for (final id in droppedHydrated) {
+          _hydratedSessionIds.remove(id);
+          _engineSubscribedSessionIds.remove(id);
+        }
+        for (final id in incomingIds) {
+          if (!_pendingEvictionSessionIds.contains(id) &&
+              !_deletedSessionIds.contains(id)) {
+            _hydratedSessionIds.add(id);
+          }
+        }
         _localNode = reconcileLocalNodeInventory(
           updated,
           _sessionStore.records,
+          indexEntries: _sessionStore.indexEntries,
           previous: _localNode,
           hasAgentsField: hasAgentsField,
           pendingApprovalsBySession: _pendingApprovalsBySession,
@@ -686,20 +930,31 @@ extension LocalAcpdRuntime on LocalAcpdService {
               env.type == HubMessageType.sessionDelta ||
               env.type == HubMessageType.approvalRequested ||
               env.type == HubMessageType.approvalResolved)) {
-        var sid = (env.payload['sessionId'] as String?)?.trim() ?? '';
-        if (sid.isEmpty && env.payload['header'] is Map) {
-          sid = ((env.payload['header']! as Map)['id'] as String?)?.trim() ?? '';
+        final sid = eventSessionId;
+        if (sid.isNotEmpty &&
+            !_pendingEvictionSessionIds.contains(sid) &&
+            !_deletedSessionIds.contains(sid) &&
+            (env.type == HubMessageType.sessionSnapshot ||
+                env.type == HubMessageType.sessionDelta)) {
+          _hydratedSessionIds.add(sid);
+          _engineSubscribedSessionIds.add(sid);
         }
-        final storeRec = sid.isNotEmpty ? _sessionStore.records[sid] : null;
+        final storeRec =
+            sid.isNotEmpty ? _sessionStore.getLoadedRecord(sid) : null;
+        final storeIdx =
+            sid.isNotEmpty ? _sessionStore.indexEntryFor(sid) : null;
         final projected = projectLocalSessionEnvelope(
           currentNode: _localNode!,
           envelope: env,
           pendingApprovalsBySession: _pendingApprovalsBySession,
           storeRecord: storeRec,
-          storeEntryCount: storeRec?.entries.length,
+          storeIndexEntry: storeIdx,
+          storeEntryCount: storeRec?.entries.length ?? storeIdx?.entryCount,
           storeUpdatedAt: storeRec != null && storeRec.hasAuthoritativeTimestamp
               ? storeRec.sortTimestamp()
-              : null,
+              : (storeIdx != null && storeIdx.hasAuthoritativeTimestamp
+                    ? storeIdx.sortTimestamp()
+                    : null),
           localNodeId: kLocalPhoneNodeId,
         );
         if (projected != null) {
@@ -754,8 +1009,10 @@ extension LocalAcpdRuntime on LocalAcpdService {
   }
 
   bool _hasExistingTranscriptForSession(String sessionId) {
-    final rec = _sessionStore.records[sessionId];
+    final rec = _sessionStore.getLoadedRecord(sessionId);
     if (rec != null && rec.entries.isNotEmpty) return true;
+    final idx = _sessionStore.indexEntryFor(sessionId);
+    if (idx != null && idx.entryCount > 0) return true;
     final sessions = _localNode?.sessions;
     if (sessions != null) {
       for (final s in sessions) {

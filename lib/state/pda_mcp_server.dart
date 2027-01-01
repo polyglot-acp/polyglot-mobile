@@ -36,6 +36,15 @@ abstract interface class PdaMcpDelegate {
   List<HubNodeInfo> get allNodes;
   HubNodeInfo? get localNode;
   Map<String, LocalSessionRecord> get localSessionRecords;
+  Map<String, LocalSessionIndexEntry> get localSessionIndexEntries;
+
+  /// Loads a single persisted local session record on demand into the bounded
+  /// LRU cache (used by `polyglot_read_session` / `polyglot_read_session_diffs`).
+  LocalSessionRecord? loadLocalSessionRecord(String sessionId);
+
+  /// Reads a single local session record transiently without pinning cold
+  /// sessions in RAM (used by `polyglot_search_sessions`).
+  LocalSessionRecord? readLocalSessionRecordTransient(String sessionId);
 
   RemoteSessionMirror? mirrorFor(String nodeId, String sessionId);
   List<HubRemoteConfigOption> sessionConfigOptionsFor(

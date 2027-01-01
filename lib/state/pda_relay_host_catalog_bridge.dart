@@ -256,7 +256,7 @@ final class PdaRelayHostCatalogBridge {
     }
 
     final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
-    final rec = localAcpd.sessionStore.records[sessionId];
+    final rec = localAcpd.sessionStore.loadRecord(sessionId);
     if (sessionId.isEmpty || rec == null) {
       _emitError(
         correlationId: corr,
@@ -299,7 +299,7 @@ final class PdaRelayHostCatalogBridge {
     final routed = _bridge.handleEntryDetailGet(
       requestEnvelope: env,
       effectiveNodeId: nodeId,
-      sessionExists: (sid) => localAcpd.sessionStore.records.containsKey(sid),
+      sessionExists: (sid) => localAcpd.sessionStore.hasSession(sid),
       resolveSource: (req) => _resolveDetailSource(localAcpd, req),
     );
     _enqueueAndFlush(routed);
@@ -331,7 +331,7 @@ final class PdaRelayHostCatalogBridge {
       return;
     }
 
-    final rec = localAcpd.sessionStore.records[req.sessionId];
+    final rec = localAcpd.sessionStore.loadRecord(req.sessionId);
     if (rec == null) {
       _emitError(
         correlationId: corr,
@@ -655,7 +655,7 @@ final class PdaRelayHostCatalogBridge {
     required String entryId,
     String? traceEntryId,
   }) {
-    final rec = localAcpd.sessionStore.records[sessionId];
+    final rec = localAcpd.sessionStore.loadRecord(sessionId);
     if (rec == null) return null;
     for (final raw in rec.entries) {
       if (raw['id'] == entryId) {
@@ -681,7 +681,7 @@ final class PdaRelayHostCatalogBridge {
     String entryId,
   ) {
     final localAcpd = getLocalAcpd();
-    final rec = localAcpd?.sessionStore.records[sessionId];
+    final rec = localAcpd?.sessionStore.loadRecord(sessionId);
     if (rec == null) return null;
     final identity = getLocalIdentity();
     for (var i = 0; i < rec.entries.length; i++) {

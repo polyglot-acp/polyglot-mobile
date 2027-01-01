@@ -340,8 +340,10 @@ final class PdaController extends ChangeNotifier {
         MobileContextRadarHook(
           knowledgeService: _knowledgeService,
           hasExistingTranscriptProvider: (sessionId) {
-            final rec = _localAcpd.sessionStore.records[sessionId];
-            return rec != null && rec.entries.isNotEmpty;
+            final store = _localAcpd.sessionStore;
+            final rec = store.getLoadedRecord(sessionId);
+            if (rec != null) return rec.entries.isNotEmpty;
+            return (store.indexEntryFor(sessionId)?.entryCount ?? 0) > 0;
           },
         ),
       );
@@ -353,6 +355,18 @@ final class PdaController extends ChangeNotifier {
       _localAcpd.setMountedMcpServerNamesProvider(
         () => _mcpServer.mountedServerNames,
       );
+      _localAcpd.onSessionHydrated = (sessionId) {
+        if (_disposed) return;
+        final mirror = _mirrors.mirrorFor(kLocalPhoneNodeId, sessionId);
+        if (mirror != null &&
+            mirror.isSubscribed &&
+            !_localAcpd.isSessionSubscribedInEngine(sessionId)) {
+          _localAcpd.subscribeSession(
+            sessionId,
+            fromSeq: mirror.lastSeq > 0 ? mirror.lastSeq : null,
+          );
+        }
+      };
     }
     if (localRuntimeInstaller != null) {
       _localRuntimeInstaller = localRuntimeInstaller;
@@ -587,7 +601,9 @@ final class PdaController extends ChangeNotifier {
       mirrors: _mirrors,
       isLocalNode: isLocalNode,
       localSessionRecordFor: (sessionId) =>
-          _localAcpd?.sessionStore.records[sessionId],
+          _localAcpd?.sessionStore.getLoadedRecord(sessionId),
+      localSessionIndexEntryFor: (sessionId) =>
+          _localAcpd?.sessionStore.indexEntryFor(sessionId),
       nodeById: nodeById,
       cachedConfigOptionsForAgent: cachedConfigOptionsForAgent,
     );
@@ -601,7 +617,7 @@ final class PdaController extends ChangeNotifier {
       getLocalAgents: () =>
           _localAcpd?.localNode?.agents ?? const <HubRemoteAgent>[],
       localSessionRecordFor: (sessionId) =>
-          _localAcpd?.sessionStore.records[sessionId],
+          _localAcpd?.sessionStore.getLoadedRecord(sessionId),
       listRemoteSkillsRaw: ({required nodeId, workspacePath, agentId}) =>
           _transport.listRemoteSkillsRaw(
             nodeId: nodeId,

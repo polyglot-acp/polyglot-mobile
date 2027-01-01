@@ -314,7 +314,9 @@ extension _PdaMcpSessionHandlers on PdaMcpServer {
         'Missing required string argument "id" (or "sessionId").',
       );
     }
-    final record = delegate.localSessionRecords[sessionId];
+    final record =
+        delegate.loadLocalSessionRecord(sessionId) ??
+        delegate.localSessionRecords[sessionId];
     final mirror = delegate.mirrorFor(kLocalPhoneNodeId, sessionId);
     HubRemoteSession? header = mirror?.header;
     if (header == null && delegate.localNode != null) {
@@ -568,14 +570,48 @@ extension _PdaMcpSessionHandlers on PdaMcpServer {
         .clamp(1, 100);
 
     final hits = <Map<String, Object?>>[];
-    final records = delegate.localSessionRecords.values.toList()
-      ..sort((a, b) => b.sortTimestamp().compareTo(a.sortTimestamp()));
+    final candidates =
+        <
+          ({
+            String sessionId,
+            String title,
+            String? projectId,
+            String workspacePath,
+            String agentId,
+            DateTime sortTs,
+            LocalSessionRecord? loadedRecord,
+          })
+        >[];
+    final seenIds = <String>{};
+    for (final entry in delegate.localSessionIndexEntries.values) {
+      seenIds.add(entry.sessionId);
+      candidates.add((
+        sessionId: entry.sessionId,
+        title: entry.effectiveTitle.trim(),
+        projectId: entry.projectId,
+        workspacePath: entry.workspacePath,
+        agentId: entry.agentId,
+        sortTs: entry.sortTimestamp(),
+        loadedRecord: delegate.localSessionRecords[entry.sessionId],
+      ));
+    }
+    for (final rec in delegate.localSessionRecords.values) {
+      if (!seenIds.add(rec.sessionId)) continue;
+      candidates.add((
+        sessionId: rec.sessionId,
+        title: rec.effectiveTitle.trim(),
+        projectId: rec.projectId,
+        workspacePath: rec.workspacePath,
+        agentId: rec.agentId,
+        sortTs: rec.sortTimestamp(),
+        loadedRecord: rec,
+      ));
+    }
+    candidates.sort((a, b) => b.sortTs.compareTo(a.sortTs));
 
-    for (final rec in records) {
-      if (projectFilter != null && rec.projectId != projectFilter) continue;
-      final title = rec.customTitle?.trim().isNotEmpty == true
-          ? rec.customTitle!.trim()
-          : rec.title.trim();
+    for (final cand in candidates) {
+      if (projectFilter != null && cand.projectId != projectFilter) continue;
+      final title = cand.title;
 
       var matchCount = 0;
       String? bestSnippet;
@@ -586,30 +622,37 @@ extension _PdaMcpSessionHandlers on PdaMcpServer {
         bestSnippet = title;
       }
 
-      for (final entry in rec.entries) {
-        if (entry['detached'] == true) continue;
-        final text = _extractEntrySearchableText(entry);
-        if (text.isEmpty) continue;
-        final lower = text.toLowerCase();
-        if (_matchesAllTokens(lower, tokens)) {
-          matchCount++;
-          bestSnippet ??= _buildSnippet(text, tokens.first);
-          matchedEntryId ??= entry['id'] as String?;
+      // Stream cold session transcripts one by one without pinning every file
+      // in the bounded full-record LRU cache.
+      final rec =
+          cand.loadedRecord ??
+          delegate.readLocalSessionRecordTransient(cand.sessionId);
+      if (rec != null) {
+        for (final entry in rec.entries) {
+          if (entry['detached'] == true) continue;
+          final text = _extractEntrySearchableText(entry);
+          if (text.isEmpty) continue;
+          final lower = text.toLowerCase();
+          if (_matchesAllTokens(lower, tokens)) {
+            matchCount++;
+            bestSnippet ??= _buildSnippet(text, tokens.first);
+            matchedEntryId ??= entry['id'] as String?;
+          }
         }
       }
 
       if (matchCount > 0) {
         hits.add(<String, Object?>{
           'nodeId': kLocalPhoneNodeId,
-          'sessionId': rec.sessionId,
+          'sessionId': cand.sessionId,
           'sessionTitle': title.isNotEmpty ? title : 'Local Session',
-          if (rec.projectId != null) 'projectId': rec.projectId,
-          'workspacePath': rec.workspacePath,
-          'activeAgentId': rec.agentId,
+          if (cand.projectId != null) 'projectId': cand.projectId,
+          'workspacePath': cand.workspacePath,
+          'activeAgentId': cand.agentId,
           'entryId': ?matchedEntryId,
           'snippet': bestSnippet ?? '',
           'matchCount': matchCount,
-          'updatedAt': rec.sortTimestamp().toIso8601String(),
+          'updatedAt': cand.sortTs.toIso8601String(),
         });
         if (hits.length >= limit) break;
       }
@@ -710,7 +753,9 @@ extension _PdaMcpSessionHandlers on PdaMcpServer {
         'Missing required string argument "id" (or "sessionId").',
       );
     }
-    final record = delegate.localSessionRecords[sessionId];
+    final record =
+        delegate.loadLocalSessionRecord(sessionId) ??
+        delegate.localSessionRecords[sessionId];
     final mirror = delegate.mirrorFor(kLocalPhoneNodeId, sessionId);
     if (record == null && mirror == null) {
       return PdaMcpToolResult.error(
@@ -719,9 +764,14 @@ extension _PdaMcpSessionHandlers on PdaMcpServer {
       );
     }
 
-    final rawEntries = (mirror != null && mirror.entries.isNotEmpty)
+    // Prefer authoritative persisted LocalSessionRecord entries (which retain
+    // full history & raw diffs beyond the paginated mirror tail window) and
+    // fall back to live mirror entries only when no local record entries exist.
+    final rawEntries = (record != null && record.entries.isNotEmpty)
+        ? record.entries
+        : (mirror != null && mirror.entries.isNotEmpty)
         ? mirror.entries.map(_mirrorEntryToRawMap).toList(growable: false)
-        : (record?.entries ?? const <Map<String, Object?>>[]);
+        : const <Map<String, Object?>>[];
     final includeContent = args['includeContent'] == true;
     final maxChars = (args['maxCharsPerDiff'] is num
             ? (args['maxCharsPerDiff']! as num).toInt()
@@ -943,7 +993,9 @@ extension _PdaMcpSessionHandlers on PdaMcpServer {
   }
 
   int _countLocalMainlineTurns(String sessionId) {
-    final record = delegate.localSessionRecords[sessionId];
+    final record =
+        delegate.loadLocalSessionRecord(sessionId) ??
+        delegate.localSessionRecords[sessionId];
     final mirror = delegate.mirrorFor(kLocalPhoneNodeId, sessionId);
     final List<Map<String, Object?>> rawEntries;
     if (record != null && record.entries.isNotEmpty) {

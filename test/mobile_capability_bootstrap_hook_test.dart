@@ -502,7 +502,13 @@ void main() {
           2,
         );
 
-        // 6. Persisted session hydrated on init() attached hookSubscriptions.
+        // 6. Persisted session is indexed lazily on init() and attaches
+        // hookSubscriptions upon on-demand hydration.
+        expect(
+          harness.sent.where((e) => e.type == LocalHubMessageType.sessionHydrate),
+          isEmpty,
+        );
+        await harness.service.ensureSessionHydrated('sess_persisted');
         final hydrateEnv = harness.sent
             .where((e) => e.type == LocalHubMessageType.sessionHydrate)
             .single;

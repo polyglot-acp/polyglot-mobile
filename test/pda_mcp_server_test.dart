@@ -621,6 +621,12 @@ void main() {
       addTearDown(service2.dispose);
 
       await service2.init();
+      // Cold boot indexes lazily without eager hydration.
+      expect(
+        sentBoot2.where((e) => e.type == LocalHubMessageType.sessionHydrate),
+        isEmpty,
+      );
+      await service2.ensureSessionHydrated(created.id);
       final hydrateEnv = sentBoot2.firstWhere(
         (e) => e.type == LocalHubMessageType.sessionHydrate,
       );

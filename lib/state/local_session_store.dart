@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
@@ -8,30 +9,43 @@ import 'package:path/path.dart' as p;
 import 'package:polyglot_core/polyglot_core.dart';
 
 import 'async_file_write_queue.dart';
+import 'local_session_index.dart';
 import 'local_session_record.dart';
 import 'pda_branches.dart';
 import 'pda_diagnostics_log.dart';
 import 'tool_call_normalizer.dart';
 import 'transcript_entry_lifecycle.dart';
 
+export 'local_session_index.dart' show LocalSessionIndexEntry;
 export 'local_session_record.dart' show LocalSessionRecord;
 
 /// Debounce window for coalescing rapid streaming `text_append` writes before
 /// atomically flushing a local session JSON file to disk.
 const Duration kLocalSessionFlushDebounce = Duration(milliseconds: 500);
 
+/// Debounce window for coalescing lightweight `sessions_index.json` updates.
+const Duration kLocalSessionIndexFlushDebounce = Duration(milliseconds: 250);
+
+/// Maximum number of full [LocalSessionRecord] transcripts retained in memory
+/// concurrently when loading cold sessions on demand (Track B2 bounded LRU).
+const int kDefaultMaxLoadedLocalRecords = 3;
+
 /// Event-driven atomic JSON persistence store for on-device local sessions.
 ///
-/// Writes one file per session under `<sessionsDir>/<safeSessionId>.json`.
-/// Streaming `text_append` chunks coalesce behind a single cancellable
-/// per-session debounce timer; snapshots, affinity updates, queue changes,
-/// turn completions, backgrounding, and disposal flush immediately.
+/// Writes one file per session under `<sessionsDir>/<safeSessionId>.json` plus
+/// a lightweight `<sessionsDir>/sessions_index.json` header index so cold start
+/// populates Home, MCP, and Hub inventories without parsing multi-MB
+/// transcripts into RAM.
 final class LocalSessionStore {
   LocalSessionStore({
     String? sessionsDir,
     this.flushDebounce = kLocalSessionFlushDebounce,
+    this.indexFlushDebounce = kLocalSessionIndexFlushDebounce,
+    this.maxLoadedRecords = kDefaultMaxLoadedLocalRecords,
     @visibleForTesting
     Future<void> Function(File target, String payload)? writeFileOverride,
+    @visibleForTesting
+    Future<void> Function(File target, String payload)? indexWriteFileOverride,
   }) : _sessionsDir = sessionsDir ?? '' {
     _writeQueue = AsyncFileWriteQueue(
       onError: (filePath, err, _) {
@@ -42,17 +56,33 @@ final class LocalSessionStore {
       },
       writeFileOverride: writeFileOverride,
     );
+    _indexWriteQueue = AsyncFileWriteQueue(
+      onError: (filePath, err, _) {
+        PdaDiagnosticsLog.instance.warn(
+          'local',
+          'Failed persisting local session index ${p.basename(filePath)}: $err',
+        );
+      },
+      writeFileOverride: indexWriteFileOverride,
+    );
   }
 
   static const String _providerConfigCacheFileName =
       'provider_config_cache.json';
+  static const String _sessionsIndexFileName = 'sessions_index.json';
 
   final Duration flushDebounce;
+  final Duration indexFlushDebounce;
+  final int maxLoadedRecords;
   late final AsyncFileWriteQueue _writeQueue;
+  late final AsyncFileWriteQueue _indexWriteQueue;
 
   String _sessionsDir;
+  final Map<String, LocalSessionIndexEntry> _index =
+      <String, LocalSessionIndexEntry>{};
   final Map<String, LocalSessionRecord> _records =
       <String, LocalSessionRecord>{};
+  final LinkedHashSet<String> _recordLru = LinkedHashSet<String>();
   final Map<String, Map<String, int>> _entryIndexBySession =
       <String, Map<String, int>>{};
   final Map<String, List<Map<String, Object?>>> _providerConfigCache =
@@ -62,30 +92,253 @@ final class LocalSessionStore {
   final Map<String, int> _writeGenerationBySession = <String, int>{};
   final Set<String> _dirtyIds = <String>{};
   final Map<String, Timer> _flushTimers = <String, Timer>{};
+  Timer? _indexFlushTimer;
+  bool _indexDirty = false;
+  bool _retainAllRecordsForLoadAll = false;
   int _directoryEpoch = 0;
   int _diskWriteEnqueueCount = 0;
+  int _indexWriteEnqueueCount = 0;
+  int _fullDiskReadCount = 0;
   int _skippedNoOpSnapshotCount = 0;
   bool _disposed = false;
 
   String get sessionsDir => _sessionsDir;
 
-  /// Total number of JSON file write operations enqueued on [_writeQueue]
-  /// (including session snapshots/deltas and `provider_config_cache.json`).
+  /// Total number of session JSON / provider config cache write operations
+  /// enqueued on [_writeQueue].
   @visibleForTesting
   int get diskWriteEnqueueCountForTesting => _diskWriteEnqueueCount;
+
+  /// Total number of lightweight `sessions_index.json` writes enqueued on
+  /// [_indexWriteQueue].
+  @visibleForTesting
+  int get indexWriteEnqueueCountForTesting => _indexWriteEnqueueCount;
+
+  /// Total number of full `<sessionId>.json` disk parses performed by this
+  /// store instance (used to verify O(1) cold-start index hits).
+  @visibleForTesting
+  int get fullDiskReadCountForTesting => _fullDiskReadCount;
 
   /// Total number of incoming `session.snapshot` envelopes whose persisted
   /// fields matched the clean on-disk record and skipped disk re-encoding.
   @visibleForTesting
   int get skippedNoOpSnapshotCountForTesting => _skippedNoOpSnapshotCount;
 
+  /// Currently loaded full session records in memory (bounded LRU when opened
+  /// lazily via [loadIndex] + [loadRecord]).
   Map<String, LocalSessionRecord> get records =>
       Map<String, LocalSessionRecord>.unmodifiable(_records);
 
+  /// Lightweight header index for all known local sessions (strictly O(1),
+  /// zero disk I/O, no transcript `entries` payload).
+  Map<String, LocalSessionIndexEntry> get indexEntries =>
+      Map<String, LocalSessionIndexEntry>.unmodifiable(_index);
+
+  /// Returns `true` when [sessionId] exists in either the lightweight index or
+  /// the loaded record cache (strictly O(1), zero disk I/O).
+  bool hasSession(String sessionId) {
+    final cleanId = sessionId.trim();
+    if (cleanId.isEmpty) return false;
+    return _index.containsKey(cleanId) || _records.containsKey(cleanId);
+  }
+
+  /// Returns the lightweight [LocalSessionIndexEntry] for [sessionId] in O(1)
+  /// without reading disk.
+  LocalSessionIndexEntry? indexEntryFor(String sessionId) {
+    final cleanId = sessionId.trim();
+    if (cleanId.isEmpty) return null;
+    return _index[cleanId];
+  }
+
+  /// Returns the full [LocalSessionRecord] for [sessionId] if currently loaded
+  /// in memory (never touches disk).
+  LocalSessionRecord? getLoadedRecord(String sessionId) {
+    final cleanId = sessionId.trim();
+    if (cleanId.isEmpty) return null;
+    final rec = _records[cleanId];
+    if (rec != null) {
+      _touchRecordLru(cleanId);
+    }
+    return rec;
+  }
+
+  /// Returns `true` when [sessionId] has unsaved in-memory mutations or a
+  /// queued/in-flight disk write or delete operation.
+  bool isRecordDirtyOrPendingWrite(String sessionId) {
+    final cleanId = sessionId.trim();
+    if (cleanId.isEmpty) return false;
+    if (_dirtyIds.contains(cleanId) || _flushTimers.containsKey(cleanId)) {
+      return true;
+    }
+    if (_records.containsKey(cleanId) && !_persistedOnDisk.contains(cleanId)) {
+      return true;
+    }
+    if (_sessionsDir.isNotEmpty &&
+        _writeQueue.hasPendingWorkForPath(_sessionFilePath(cleanId))) {
+      return true;
+    }
+    return false;
+  }
+
   /// $O(1)$ in-memory lookup for a local session's latest human-readable
   /// message excerpt (never triggers disk I/O).
-  String? latestPreviewFor(String sessionId) =>
-      _records[sessionId.trim()]?.cachedLatestPreview;
+  String? latestPreviewFor(String sessionId) {
+    final cleanId = sessionId.trim();
+    if (cleanId.isEmpty) return null;
+    return _records[cleanId]?.cachedLatestPreview ??
+        _index[cleanId]?.cachedLatestPreview;
+  }
+
+  String _sessionFilePath(String sessionId) =>
+      p.join(_sessionsDir, safeFileNameForSession(sessionId));
+
+  void _touchRecordLru(String sessionId) {
+    _recordLru.remove(sessionId);
+    _recordLru.add(sessionId);
+  }
+
+  bool _isRecordCleanForEviction(String sessionId) {
+    if (!_records.containsKey(sessionId)) return false;
+    if (_dirtyIds.contains(sessionId) || _flushTimers.containsKey(sessionId)) {
+      return false;
+    }
+    if (!_persistedOnDisk.contains(sessionId)) return false;
+    if (_sessionsDir.isNotEmpty &&
+        _writeQueue.hasPendingWorkForPath(_sessionFilePath(sessionId))) {
+      return false;
+    }
+    return true;
+  }
+
+  void _syncIndexFromRecord(
+    LocalSessionRecord rec, {
+    int? fileSizeBytes,
+    int? fileModifiedMs,
+  }) {
+    final prev = _index[rec.sessionId];
+    _index[rec.sessionId] = LocalSessionIndexEntry.fromRecord(
+      rec,
+      fileSizeBytes: fileSizeBytes ?? prev?.fileSizeBytes ?? 0,
+      fileModifiedMs: fileModifiedMs ?? prev?.fileModifiedMs ?? 0,
+    );
+  }
+
+  /// Evicts [sessionId]'s full [LocalSessionRecord] from [_records] ONLY when
+  /// cleanly persisted on disk (never dirty or pending write), preserving its
+  /// lightweight [LocalSessionIndexEntry] in [_index].
+  bool evictRecordIfClean(String sessionId) {
+    final cleanId = sessionId.trim();
+    if (cleanId.isEmpty || !_isRecordCleanForEviction(cleanId)) return false;
+    final rec = _records.remove(cleanId);
+    if (rec != null) {
+      _syncIndexFromRecord(rec);
+    }
+    _entryIndexBySession.remove(cleanId);
+    _recordLru.remove(cleanId);
+    return true;
+  }
+
+  void _evictOverflowRecordsIfClean({String? excludeSessionId}) {
+    if (maxLoadedRecords <= 0 || _records.length <= maxLoadedRecords) return;
+    final order = _recordLru.toList(growable: false);
+    for (final id in order) {
+      if (_records.length <= maxLoadedRecords) break;
+      if (excludeSessionId != null && id == excludeSessionId) continue;
+      evictRecordIfClean(id);
+    }
+  }
+
+  /// Loads a single persisted [LocalSessionRecord] from disk on demand into the
+  /// bounded in-memory LRU cache if not already loaded.
+  LocalSessionRecord? loadRecord(String sessionId) {
+    final cleanId = sessionId.trim();
+    if (cleanId.isEmpty) return null;
+    final existing = _records[cleanId];
+    if (existing != null) {
+      _touchRecordLru(cleanId);
+      return existing;
+    }
+    if (_sessionsDir.isEmpty) return null;
+    final file = File(_sessionFilePath(cleanId));
+    if (!file.existsSync() || _writeQueue.isPendingDelete(file.path)) {
+      return null;
+    }
+    try {
+      final stat = file.statSync();
+      final raw = file.readAsStringSync();
+      _fullDiskReadCount++;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<Object?, Object?>) return null;
+      final rec = LocalSessionRecord.fromJson(
+        decoded.map((k, v) => MapEntry(k.toString(), v)),
+      );
+      if (rec == null || rec.sessionId.isEmpty) return null;
+      final migrated = rec.migrateIfNeeded();
+      _records[rec.sessionId] = rec;
+      _rebuildEntryIndex(rec.sessionId, rec);
+      _touchRecordLru(rec.sessionId);
+
+      final prevIndex = _index[rec.sessionId];
+      final size = stat.size;
+      final mtimeMs = stat.modified.millisecondsSinceEpoch;
+      _syncIndexFromRecord(rec, fileSizeBytes: size, fileModifiedMs: mtimeMs);
+      if (prevIndex == null ||
+          prevIndex.fileSizeBytes != size ||
+          prevIndex.fileModifiedMs != mtimeMs) {
+        _markIndexDirty(immediate: false);
+      }
+
+      if (migrated) {
+        _markDirtyAndFlush(rec.sessionId, immediate: true);
+      } else {
+        _writeGenerationBySession[rec.sessionId] =
+            (_writeGenerationBySession[rec.sessionId] ?? 0) + 1;
+        _persistedOnDisk.add(rec.sessionId);
+        _persistedSeqBySession[rec.sessionId] = rec.seq;
+      }
+      _evictOverflowRecordsIfClean(excludeSessionId: rec.sessionId);
+      return rec;
+    } catch (err) {
+      PdaDiagnosticsLog.instance.warn(
+        'local',
+        'Skipped unreadable local session file ${p.basename(file.path)}: $err',
+      );
+      return null;
+    }
+  }
+
+  /// Reads a single persisted [LocalSessionRecord] for transient inspection
+  /// (e.g. `polyglot_search_sessions`) without inserting cold files into
+  /// [_records] or disturbing the bounded LRU cache.
+  LocalSessionRecord? readRecordTransient(String sessionId) {
+    final cleanId = sessionId.trim();
+    if (cleanId.isEmpty) return null;
+    final loaded = _records[cleanId];
+    if (loaded != null) return loaded;
+    if (_sessionsDir.isEmpty) return null;
+    final file = File(_sessionFilePath(cleanId));
+    if (!file.existsSync() || _writeQueue.isPendingDelete(file.path)) {
+      return null;
+    }
+    try {
+      final raw = file.readAsStringSync();
+      _fullDiskReadCount++;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<Object?, Object?>) return null;
+      final rec = LocalSessionRecord.fromJson(
+        decoded.map((k, v) => MapEntry(k.toString(), v)),
+      );
+      if (rec == null || rec.sessionId.isEmpty) return null;
+      rec.migrateIfNeeded();
+      return rec;
+    } catch (err) {
+      PdaDiagnosticsLog.instance.warn(
+        'local',
+        'Skipped unreadable local session file ${p.basename(file.path)}: $err',
+      );
+      return null;
+    }
+  }
 
   /// Configures the backing directory (e.g. `<supportDir>/local_sessions`).
   void configureDirectory(String sessionsDir) {
@@ -109,17 +362,30 @@ final class LocalSessionStore {
     if (cached != null && cached.isNotEmpty) {
       return _copyMapList(cached);
     }
-    // Fallback to newest loaded session record for the same provider.
-    LocalSessionRecord? newest;
+    // Fallback to newest loaded session record or lightweight index entry for
+    // the same provider (zero disk I/O).
+    DateTime? newestTs;
+    List<Map<String, Object?>>? newestOpts;
     for (final rec in _records.values) {
       if (rec.agentId.trim() != cleanId || rec.configOptions.isEmpty) continue;
-      if (newest == null ||
-          rec.sortTimestamp().isAfter(newest.sortTimestamp())) {
-        newest = rec;
+      final ts = rec.sortTimestamp();
+      if (newestTs == null || ts.isAfter(newestTs)) {
+        newestTs = ts;
+        newestOpts = rec.configOptions;
       }
     }
-    if (newest == null) return const <Map<String, Object?>>[];
-    return _copyMapList(newest.configOptions);
+    for (final entry in _index.values) {
+      if (entry.agentId.trim() != cleanId || entry.configOptions.isEmpty) {
+        continue;
+      }
+      final ts = entry.sortTimestamp();
+      if (newestTs == null || ts.isAfter(newestTs)) {
+        newestTs = ts;
+        newestOpts = entry.configOptions;
+      }
+    }
+    if (newestOpts == null) return const <Map<String, Object?>>[];
+    return _copyMapList(newestOpts);
   }
 
   void _cacheProviderConfigOptions(
@@ -179,23 +445,177 @@ final class LocalSessionStore {
     return 'sess_${digest.substring(0, 24)}.json';
   }
 
+  Map<String, LocalSessionIndexEntry> _readPersistedIndexByFileName() {
+    final out = <String, LocalSessionIndexEntry>{};
+    if (_sessionsDir.isEmpty) return out;
+    final file = File(p.join(_sessionsDir, _sessionsIndexFileName));
+    if (!file.existsSync()) return out;
+    try {
+      final decoded = jsonDecode(file.readAsStringSync());
+      if (decoded is! Map<Object?, Object?>) return out;
+      final version = decoded['indexVersion'] is num
+          ? (decoded['indexVersion']! as num).toInt()
+          : 0;
+      if (version != LocalSessionIndexEntry.currentIndexSchemaVersion) {
+        return out;
+      }
+      final rawEntries = decoded['entries'];
+      if (rawEntries is! List) return out;
+      for (final raw in rawEntries) {
+        if (raw is! Map) continue;
+        final parsed = LocalSessionIndexEntry.fromJson(
+          raw.map((k, v) => MapEntry(k.toString(), v)),
+        );
+        if (parsed == null || parsed.sessionId.isEmpty) continue;
+        out[safeFileNameForSession(parsed.sessionId)] = parsed;
+      }
+    } catch (err) {
+      PdaDiagnosticsLog.instance.warn(
+        'local',
+        'Skipped unreadable $_sessionsIndexFileName: $err',
+      );
+    }
+    return out;
+  }
+
+  /// Loads lightweight session metadata from `sessions_index.json`, reconciling
+  /// against directory filenames + `mtime`/`size` and parsing ONLY missing or
+  /// modified `<sessionId>.json` files (dropping full `entries` immediately
+  /// after indexing). Returns entries sorted newest-first.
+  List<LocalSessionIndexEntry> loadIndex() {
+    _retainAllRecordsForLoadAll = false;
+    if (_sessionsDir.isEmpty) return const <LocalSessionIndexEntry>[];
+    final dir = Directory(_sessionsDir);
+    if (!dir.existsSync()) return const <LocalSessionIndexEntry>[];
+
+    _loadProviderConfigCache();
+    final indexFile = File(p.join(_sessionsDir, _sessionsIndexFileName));
+    final indexFileExisted = indexFile.existsSync();
+    final cachedByFileName = _readPersistedIndexByFileName();
+
+    final seenIds = <String>{};
+    var indexChanged = false;
+
+    for (final entity in dir.listSync()) {
+      if (entity is! File) continue;
+      if (_writeQueue.isPendingDelete(entity.path)) continue;
+      final name = p.basename(entity.path);
+      if (!name.endsWith('.json') ||
+          name == _providerConfigCacheFileName ||
+          name == _sessionsIndexFileName) {
+        continue;
+      }
+      try {
+        final stat = entity.statSync();
+        final size = stat.size;
+        final mtimeMs = stat.modified.millisecondsSinceEpoch;
+        final cached = cachedByFileName[name];
+        if (cached != null &&
+            cached.fileSizeBytes == size &&
+            cached.fileModifiedMs == mtimeMs &&
+            cached.schemaVersion >= LocalSessionRecord.currentSchemaVersion) {
+          _index[cached.sessionId] = cached;
+          seenIds.add(cached.sessionId);
+          continue;
+        }
+
+        // Index miss or stale file stat: parse this single file, migrate if
+        // needed, index its lightweight header, and drop full entries unless a
+        // v1->v2 migration needs to flush.
+        final raw = entity.readAsStringSync();
+        _fullDiskReadCount++;
+        final decoded = jsonDecode(raw);
+        if (decoded is! Map<Object?, Object?>) continue;
+        final rec = LocalSessionRecord.fromJson(
+          decoded.map((k, v) => MapEntry(k.toString(), v)),
+        );
+        if (rec == null || rec.sessionId.isEmpty) continue;
+        final migrated = rec.migrateIfNeeded();
+        if (migrated) {
+          _records[rec.sessionId] = rec;
+          _rebuildEntryIndex(rec.sessionId, rec);
+          _touchRecordLru(rec.sessionId);
+          _syncIndexFromRecord(
+            rec,
+            fileSizeBytes: size,
+            fileModifiedMs: mtimeMs,
+          );
+          _markDirtyAndFlush(rec.sessionId, immediate: true);
+        } else {
+          _index[rec.sessionId] = LocalSessionIndexEntry.fromRecord(
+            rec,
+            fileSizeBytes: size,
+            fileModifiedMs: mtimeMs,
+          );
+        }
+        seenIds.add(rec.sessionId);
+        indexChanged = true;
+      } catch (err) {
+        PdaDiagnosticsLog.instance.warn(
+          'local',
+          'Skipped unreadable local session file $name: $err',
+        );
+      }
+    }
+
+    // Prune stale index entries whose backing JSON files were removed on disk.
+    final staleIds = <String>[
+      for (final id in _index.keys)
+        if (!seenIds.contains(id) && !_dirtyIds.contains(id)) id,
+    ];
+    for (final id in staleIds) {
+      _index.remove(id);
+      indexChanged = true;
+    }
+
+    final sorted = _index.values.toList()
+      ..sort((a, b) {
+        final cmp = b.sortTimestamp().compareTo(a.sortTimestamp());
+        return cmp != 0 ? cmp : a.sessionId.compareTo(b.sessionId);
+      });
+
+    var seededCache = false;
+    for (final entry in sorted) {
+      final agentId = entry.agentId.trim();
+      if (agentId.isNotEmpty &&
+          entry.configOptions.isNotEmpty &&
+          !_providerConfigCache.containsKey(agentId)) {
+        _providerConfigCache[agentId] = _copyMapList(entry.configOptions);
+        seededCache = true;
+      }
+    }
+    if (seededCache) {
+      _enqueueProviderConfigCacheWrite();
+    }
+    if (indexChanged || (!indexFileExisted && sorted.isNotEmpty)) {
+      _markIndexDirty(immediate: true);
+    }
+    return List<LocalSessionIndexEntry>.unmodifiable(sorted);
+  }
+
   /// Loads all persisted session records from disk, sorted newest-first.
   List<LocalSessionRecord> loadAll() {
+    _retainAllRecordsForLoadAll = true;
     if (_sessionsDir.isEmpty) return const <LocalSessionRecord>[];
     final dir = Directory(_sessionsDir);
     if (!dir.existsSync()) return const <LocalSessionRecord>[];
 
     _loadProviderConfigCache();
     final loaded = <LocalSessionRecord>[];
+    final seenIds = <String>{};
     for (final entity in dir.listSync()) {
       if (entity is! File) continue;
       if (_writeQueue.isPendingDelete(entity.path)) continue;
       final name = p.basename(entity.path);
-      if (!name.endsWith('.json') || name == _providerConfigCacheFileName) {
+      if (!name.endsWith('.json') ||
+          name == _providerConfigCacheFileName ||
+          name == _sessionsIndexFileName) {
         continue;
       }
       try {
+        final stat = entity.statSync();
         final raw = entity.readAsStringSync();
+        _fullDiskReadCount++;
         final decoded = jsonDecode(raw);
         if (decoded is! Map<Object?, Object?>) continue;
         final rec = LocalSessionRecord.fromJson(
@@ -205,6 +625,13 @@ final class LocalSessionStore {
         final migrated = rec.migrateIfNeeded();
         _records[rec.sessionId] = rec;
         _rebuildEntryIndex(rec.sessionId, rec);
+        _touchRecordLru(rec.sessionId);
+        _syncIndexFromRecord(
+          rec,
+          fileSizeBytes: stat.size,
+          fileModifiedMs: stat.modified.millisecondsSinceEpoch,
+        );
+        seenIds.add(rec.sessionId);
         if (migrated) {
           _markDirtyAndFlush(rec.sessionId, immediate: true);
         } else {
@@ -221,6 +648,8 @@ final class LocalSessionStore {
         );
       }
     }
+
+    _index.removeWhere((id, _) => !seenIds.contains(id) && !_dirtyIds.contains(id));
 
     loaded.sort((a, b) => b.sortTimestamp().compareTo(a.sortTimestamp()));
     var seededCache = false;
@@ -248,7 +677,7 @@ final class LocalSessionStore {
   }) {
     if (_disposed || session.id.isEmpty) return;
     final nowIso = DateTime.now().toUtc().toIso8601String();
-    final existing = _records[session.id];
+    final existing = _records[session.id] ?? loadRecord(session.id);
     if (existing != null) {
       if (session.title.trim().isNotEmpty &&
           existing.authoritativeCustomTitle == null) {
@@ -270,10 +699,12 @@ final class LocalSessionStore {
         existing.configOptions = _copyMapList(configOptions);
       }
       if (existing.updatedAt == null || existing.updatedAt!.trim().isEmpty) {
-        existing.updatedAt = session.updatedAt?.toUtc().toIso8601String() ?? nowIso;
+        existing.updatedAt =
+            session.updatedAt?.toUtc().toIso8601String() ?? nowIso;
       }
+      _syncIndexFromRecord(existing);
     } else {
-      _records[session.id] = LocalSessionRecord(
+      final created = LocalSessionRecord(
         sessionId: session.id,
         agentId: session.agentId,
         projectId: session.projectId,
@@ -284,8 +715,12 @@ final class LocalSessionStore {
         bypassPermissions: bypassPermissions,
         configOptions: _copyMapList(configOptions),
       );
+      _records[session.id] = created;
+      _touchRecordLru(session.id);
+      _syncIndexFromRecord(created);
     }
     _markDirtyAndFlush(session.id, immediate: true);
+    _markIndexDirty(immediate: false);
   }
 
   /// Persists an updated config option override (especially permission mode /
@@ -296,7 +731,7 @@ final class LocalSessionStore {
     required String value,
   }) {
     if (_disposed || sessionId.trim().isEmpty) return;
-    final rec = _records[sessionId];
+    final rec = _records[sessionId] ?? loadRecord(sessionId);
     if (rec == null) return;
     final lower = configId.toLowerCase();
     if (lower == 'mode' ||
@@ -310,7 +745,9 @@ final class LocalSessionStore {
       }
     }
     rec.updatedAt = DateTime.now().toUtc().toIso8601String();
+    _syncIndexFromRecord(rec);
     _markDirtyAndFlush(sessionId, immediate: true);
+    _markIndexDirty(immediate: false);
   }
 
   /// Persists an updated execution plan (e.g. from `polyglot_plan:update_plan`).
@@ -319,11 +756,13 @@ final class LocalSessionStore {
     List<Map<String, Object?>> steps,
   ) {
     if (_disposed || sessionId.trim().isEmpty) return;
-    final rec = _records[sessionId];
+    final rec = _records[sessionId] ?? loadRecord(sessionId);
     if (rec == null) return;
     rec.plan = _copyMapList(steps);
     rec.updatedAt = DateTime.now().toUtc().toIso8601String();
+    _syncIndexFromRecord(rec);
     _markDirtyAndFlush(sessionId, immediate: true);
+    _markIndexDirty(immediate: false);
   }
 
   /// Persists updated session title and/or pinned state immediately.
@@ -333,8 +772,22 @@ final class LocalSessionStore {
     bool? pinned,
   }) {
     if (_disposed || sessionId.trim().isEmpty) return;
-    final rec = _records[sessionId];
-    if (rec == null) return;
+    final rec = _records[sessionId] ?? loadRecord(sessionId);
+    if (rec == null) {
+      final idxEntry = _index[sessionId];
+      if (idxEntry == null) return;
+      final clean = title?.trim();
+      _index[sessionId] = idxEntry.copyWith(
+        title: (clean != null && clean.isNotEmpty) ? clean : idxEntry.title,
+        customTitle: title != null
+            ? (clean != null && clean.isNotEmpty ? clean : null)
+            : idxEntry.customTitle,
+        clearCustomTitle: title != null && (clean == null || clean.isEmpty),
+        pinned: pinned ?? idxEntry.pinned,
+      );
+      _markIndexDirty(immediate: false);
+      return;
+    }
     if (title != null) {
       final clean = title.trim();
       rec.title = clean.isNotEmpty ? clean : rec.title;
@@ -346,7 +799,9 @@ final class LocalSessionStore {
     if (rec.updatedAt == null || rec.updatedAt!.trim().isEmpty) {
       rec.updatedAt = DateTime.now().toUtc().toIso8601String();
     }
+    _syncIndexFromRecord(rec);
     _markDirtyAndFlush(sessionId, immediate: true);
+    _markIndexDirty(immediate: false);
   }
 
   /// Force-settles all open active entries and usage flags for [sessionId]
@@ -354,7 +809,7 @@ final class LocalSessionStore {
   /// forced disconnect so persisted JSON never retains stale `in_progress`).
   void settleSessionAsTerminal(String sessionId, {bool failed = true}) {
     if (_disposed || sessionId.trim().isEmpty) return;
-    final rec = _records[sessionId];
+    final rec = _records[sessionId] ?? loadRecord(sessionId);
     if (rec == null) return;
     final nowIso = DateTime.now().toUtc().toIso8601String();
     var changed = settleOpenRawTranscriptEntries(
@@ -372,6 +827,14 @@ final class LocalSessionStore {
         changed = true;
       }
     }
+    for (final subagent in rec.subagents) {
+      final status =
+          (subagent['status'] as String?)?.trim().toLowerCase() ?? '';
+      if (status == 'running') {
+        subagent['status'] = failed ? 'failed' : 'cancelled';
+        changed = true;
+      }
+    }
     if (isUsageCompactionInProgress(rec.usage)) {
       rec.usage = settleUsageForTerminalState(rec.usage);
       changed = true;
@@ -380,7 +843,9 @@ final class LocalSessionStore {
       if (rec.updatedAt == null || rec.updatedAt!.trim().isEmpty) {
         rec.updatedAt = nowIso;
       }
+      _syncIndexFromRecord(rec);
       _markDirtyAndFlush(sessionId, immediate: true);
+      _markIndexDirty(immediate: false);
     }
   }
 
@@ -408,7 +873,7 @@ final class LocalSessionStore {
             .trim();
     if (sessionId.isEmpty) return;
 
-    final existing = _records[sessionId];
+    final existing = _records[sessionId] ?? loadRecord(sessionId);
     final nowIso = DateTime.now().toUtc().toIso8601String();
     final agentId =
         (header['agentId'] as String?)?.trim() ?? existing?.agentId ?? '';
@@ -603,10 +1068,14 @@ final class LocalSessionStore {
 
     _records[sessionId] = rec;
     _rebuildEntryIndex(sessionId, rec);
+    _touchRecordLru(sessionId);
+    _syncIndexFromRecord(rec);
     if (rec.agentId.isNotEmpty && rec.configOptions.isNotEmpty) {
       _cacheProviderConfigOptions(rec.agentId, rec.configOptions);
     }
     _markDirtyAndFlush(sessionId, immediate: true);
+    _markIndexDirty(immediate: false);
+    _evictOverflowRecordsIfClean(excludeSessionId: sessionId);
   }
 
   void _rebuildEntryIndex(String sessionId, LocalSessionRecord rec) {
@@ -669,15 +1138,18 @@ final class LocalSessionStore {
     if (rawOps is! List || rawOps.isEmpty) return;
 
     final nowIso = DateTime.now().toUtc().toIso8601String();
-    final rec = _records.putIfAbsent(
-      sessionId,
-      () => LocalSessionRecord(
-        sessionId: sessionId,
-        agentId: '',
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      ),
-    );
+    final loaded = _records[sessionId] ?? loadRecord(sessionId);
+    final rec = loaded ??
+        _records.putIfAbsent(
+          sessionId,
+          () => LocalSessionRecord(
+            sessionId: sessionId,
+            agentId: '',
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          ),
+        );
+    _touchRecordLru(sessionId);
 
     final rawSeq = payload['seq'];
     if (rawSeq is num && rawSeq.toInt() > rec.seq) {
@@ -1040,7 +1512,9 @@ final class LocalSessionStore {
           rec.updatedAt!.trim().isEmpty) {
         rec.updatedAt = nowIso;
       }
+      _syncIndexFromRecord(rec);
       _markDirtyAndFlush(sessionId, immediate: flushImmediately);
+      _markIndexDirty(immediate: false);
     }
   }
 
@@ -1052,9 +1526,13 @@ final class LocalSessionStore {
       final map = raw.map((k, v) => MapEntry(k.toString(), v));
       final id = (map['id'] as String?)?.trim() ?? '';
       if (id.isEmpty) continue;
+      // Only mutate already-loaded records; never load cold sessions from disk
+      // for non-authoritative `node.inventory` broadcasts.
       final rec = _records[id];
       if (rec != null && rec.applyInventoryHeader(map)) {
+        _syncIndexFromRecord(rec);
         _markDirtyAndFlush(id, immediate: false);
+        _markIndexDirty(immediate: false);
       }
     }
   }
@@ -1070,15 +1548,21 @@ final class LocalSessionStore {
     _persistedOnDisk.remove(trimmed);
     _persistedSeqBySession.remove(trimmed);
     _records.remove(trimmed);
+    _recordLru.remove(trimmed);
     _entryIndexBySession.remove(trimmed);
+    final removedIndex = _index.remove(trimmed) != null;
     if (_sessionsDir.isEmpty) return;
     _writeQueue.enqueueDelete(
       p.join(_sessionsDir, safeFileNameForSession(trimmed)),
     );
+    if (removedIndex) {
+      _markIndexDirty(immediate: true);
+    }
   }
 
-  /// Flushes all pending dirty session records and awaits queued async disk I/O.
-  Future<void> flush() {
+  /// Flushes all pending dirty session records and lightweight index metadata
+  /// and awaits queued async disk I/O.
+  Future<void> flush() async {
     for (final timer in _flushTimers.values) {
       timer.cancel();
     }
@@ -1088,7 +1572,14 @@ final class LocalSessionStore {
     for (final id in pending) {
       _enqueueSessionWrite(id);
     }
-    return _writeQueue.flush();
+    await _writeQueue.flush();
+    _indexFlushTimer?.cancel();
+    _indexFlushTimer = null;
+    if (_indexDirty) {
+      _indexDirty = false;
+      _enqueueIndexWrite();
+    }
+    await _indexWriteQueue.flush();
   }
 
   /// Backward-compatible alias for [flush].
@@ -1099,6 +1590,40 @@ final class LocalSessionStore {
   @visibleForTesting
   bool hasPendingDebouncedFlush(String sessionId) =>
       _flushTimers.containsKey(sessionId) || _dirtyIds.contains(sessionId);
+
+  void _markIndexDirty({required bool immediate}) {
+    if (_disposed || _sessionsDir.isEmpty) return;
+    _indexDirty = true;
+    if (immediate || indexFlushDebounce <= Duration.zero) {
+      _indexFlushTimer?.cancel();
+      _indexFlushTimer = null;
+      _indexDirty = false;
+      _enqueueIndexWrite();
+      return;
+    }
+    _indexFlushTimer?.cancel();
+    _indexFlushTimer = Timer(indexFlushDebounce, () {
+      _indexFlushTimer = null;
+      if (_disposed || !_indexDirty) return;
+      _indexDirty = false;
+      _enqueueIndexWrite();
+    });
+  }
+
+  void _enqueueIndexWrite() {
+    if (_sessionsDir.isEmpty) return;
+    final payload = jsonEncode(<String, Object?>{
+      'indexVersion': LocalSessionIndexEntry.currentIndexSchemaVersion,
+      'entries': _index.values
+          .map((e) => e.toJson())
+          .toList(growable: false),
+    });
+    _indexWriteEnqueueCount++;
+    _indexWriteQueue.enqueueWrite(
+      p.join(_sessionsDir, _sessionsIndexFileName),
+      payload,
+    );
+  }
 
   void _markDirtyAndFlush(String sessionId, {required bool immediate}) {
     if (_disposed || _sessionsDir.isEmpty) return;
@@ -1128,9 +1653,10 @@ final class LocalSessionStore {
     final gen = _writeGenerationBySession[sessionId] ?? 0;
     final dirEpoch = _directoryEpoch;
     final writtenSeq = rec.seq;
+    final filePath = _sessionFilePath(sessionId);
     _diskWriteEnqueueCount++;
     _writeQueue.enqueueWrite(
-      p.join(_sessionsDir, safeFileNameForSession(sessionId)),
+      filePath,
       jsonEncode(rec.toJson()),
       onWritten: () {
         if (_disposed || _directoryEpoch != dirEpoch) return;
@@ -1140,6 +1666,23 @@ final class LocalSessionStore {
             _records.containsKey(sessionId)) {
           _persistedOnDisk.add(sessionId);
           _persistedSeqBySession[sessionId] = writtenSeq;
+          final currentRec = _records[sessionId];
+          if (currentRec != null) {
+            try {
+              final stat = File(filePath).statSync();
+              _syncIndexFromRecord(
+                currentRec,
+                fileSizeBytes: stat.size,
+                fileModifiedMs: stat.modified.millisecondsSinceEpoch,
+              );
+              _markIndexDirty(immediate: false);
+            } catch (_) {
+              // Best-effort stat update (e.g. virtual test write overrides).
+            }
+          }
+          if (!_retainAllRecordsForLoadAll) {
+            _evictOverflowRecordsIfClean();
+          }
         }
       },
     );
@@ -1148,7 +1691,10 @@ final class LocalSessionStore {
   void dispose() {
     if (_disposed) return;
     unawaited(flush());
+    _indexFlushTimer?.cancel();
+    _indexFlushTimer = null;
     _entryIndexBySession.clear();
+    _recordLru.clear();
     _disposed = true;
   }
 }
@@ -1176,16 +1722,18 @@ bool _snapshotMatchesExistingRecord({
   if (existing.seq != seq ||
       existing.entries.length != incomingEntryCount ||
       existing.agentId != agentId ||
-      existing.projectId != projectId ||
+      _normNullableString(existing.projectId) != _normNullableString(projectId) ||
       existing.workspacePath != workspacePath ||
       existing.title != title ||
-      existing.customTitle != customTitle ||
+      _normNullableString(existing.customTitle) !=
+          _normNullableString(customTitle) ||
       existing.pinned != pinned ||
-      existing.createdAt != createdAt ||
-      existing.updatedAt != updatedAt ||
+      !_isoTimestampsEqual(existing.createdAt, createdAt) ||
+      !_isoTimestampsEqual(existing.updatedAt, updatedAt) ||
       existing.bypassPermissions != bypassPermissions ||
       existing.isQueuePaused != isQueuePaused ||
-      existing.queuePauseReason != queuePauseReason) {
+      _normNullableString(existing.queuePauseReason) !=
+          _normNullableString(queuePauseReason)) {
     return false;
   }
 
@@ -1195,7 +1743,11 @@ bool _snapshotMatchesExistingRecord({
     return false;
   }
   if (payload.containsKey('configOptions') &&
-      !_rawMapListEquals(existing.configOptions, payload['configOptions'])) {
+      !_rawMapListEquals(
+        existing.configOptions,
+        payload['configOptions'],
+        defaultValues: _kDefaultConfigOptionValues,
+      )) {
     return false;
   }
   if (payload.containsKey('availableCommands') &&
@@ -1240,20 +1792,27 @@ bool _recordsStructurallyEqual(
   if (existing.seq != next.seq ||
       existing.entries.length != next.entries.length ||
       existing.agentId != next.agentId ||
-      existing.projectId != next.projectId ||
+      _normNullableString(existing.projectId) !=
+          _normNullableString(next.projectId) ||
       existing.workspacePath != next.workspacePath ||
       existing.title != next.title ||
-      existing.customTitle != next.customTitle ||
+      _normNullableString(existing.customTitle) !=
+          _normNullableString(next.customTitle) ||
       existing.pinned != next.pinned ||
-      existing.createdAt != next.createdAt ||
-      existing.updatedAt != next.updatedAt ||
+      !_isoTimestampsEqual(existing.createdAt, next.createdAt) ||
+      !_isoTimestampsEqual(existing.updatedAt, next.updatedAt) ||
       existing.bypassPermissions != next.bypassPermissions ||
       existing.isQueuePaused != next.isQueuePaused ||
-      existing.queuePauseReason != next.queuePauseReason) {
+      _normNullableString(existing.queuePauseReason) !=
+          _normNullableString(next.queuePauseReason)) {
     return false;
   }
   if (!_jsonMapListEquals(existing.plan, next.plan) ||
-      !_jsonMapListEquals(existing.configOptions, next.configOptions) ||
+      !_jsonMapListEquals(
+        existing.configOptions,
+        next.configOptions,
+        defaultValues: _kDefaultConfigOptionValues,
+      ) ||
       !_jsonMapListEquals(existing.availableCommands, next.availableCommands) ||
       !_jsonMapEquals(existing.providerAffinities, next.providerAffinities) ||
       !_jsonMapListEquals(existing.sideBranches, next.sideBranches) ||
@@ -1333,13 +1892,15 @@ bool _rawEntryEqualsExisting(
 
 bool _rawMapListEquals(
   List<Map<String, Object?>> existing,
-  Object? rawIncoming,
-) {
+  Object? rawIncoming, {
+  Map<String, Object?>? defaultValues,
+}) {
   if (rawIncoming is! List) return existing.isEmpty;
   if (rawIncoming.length != existing.length) return false;
   for (var i = 0; i < existing.length; i++) {
     final item = rawIncoming[i];
-    if (item is! Map || !_jsonMapEquals(existing[i], item)) {
+    if (item is! Map ||
+        !_jsonMapEquals(existing[i], item, defaultValues: defaultValues)) {
       return false;
     }
   }
@@ -1356,12 +1917,13 @@ bool _rawStringMapEquals(
 
 bool _jsonMapListEquals(
   List<Map<String, Object?>> a,
-  List<Map<String, Object?>> b,
-) {
+  List<Map<String, Object?>> b, {
+  Map<String, Object?>? defaultValues,
+}) {
   if (identical(a, b)) return true;
   if (a.length != b.length) return false;
   for (var i = 0; i < a.length; i++) {
-    if (!_jsonMapEquals(a[i], b[i])) return false;
+    if (!_jsonMapEquals(a[i], b[i], defaultValues: defaultValues)) return false;
   }
   return true;
 }
@@ -1370,6 +1932,12 @@ const Set<String> _kDefaultFalseEntryKeys = <String>{
   'isStreaming',
   'isRunning',
   'detached',
+  'isError',
+  'contextDelivered',
+};
+
+const Map<String, Object?> _kDefaultConfigOptionValues = <String, Object?>{
+  'type': 'select',
 };
 
 const Set<String> _kDefaultFalseUsageKeys = <String>{
@@ -1379,6 +1947,23 @@ const Set<String> _kDefaultFalseUsageKeys = <String>{
   'context_usage_pending_refresh',
 };
 
+String? _normNullableString(String? value) {
+  final trimmed = value?.trim();
+  return (trimmed == null || trimmed.isEmpty) ? null : trimmed;
+}
+
+bool _isoTimestampsEqual(String? a, String? b) {
+  if (a == b) return true;
+  final na = _normNullableString(a);
+  final nb = _normNullableString(b);
+  if (na == nb) return true;
+  if (na == null || nb == null) return false;
+  final pa = DateTime.tryParse(na);
+  final pb = DateTime.tryParse(nb);
+  if (pa == null || pb == null) return false;
+  return pa.toUtc() == pb.toUtc();
+}
+
 bool _usageEquals(Map<Object?, Object?> a, Map<Object?, Object?> b) =>
     _jsonMapEquals(a, b, defaultFalseKeys: _kDefaultFalseUsageKeys);
 
@@ -1386,25 +1971,38 @@ bool _isOmittedEquivalent(
   Object? key,
   Object? value,
   Set<String>? defaultFalseKeys,
+  Map<String, Object?>? defaultValues,
 ) {
   if (value == null) return true;
-  return defaultFalseKeys != null &&
-      value == false &&
-      key is String &&
-      defaultFalseKeys.contains(key);
+  if (value is List && value.isEmpty) return true;
+  if (value is Map && value.isEmpty) return true;
+  if (key is String) {
+    if (defaultFalseKeys != null &&
+        value == false &&
+        defaultFalseKeys.contains(key)) {
+      return true;
+    }
+    if (defaultValues != null &&
+        defaultValues.containsKey(key) &&
+        defaultValues[key] == value) {
+      return true;
+    }
+  }
+  return false;
 }
 
 bool _jsonMapEquals(
   Map<Object?, Object?> a,
   Map<Object?, Object?> b, {
   Set<String>? defaultFalseKeys,
+  Map<String, Object?>? defaultValues,
 }) {
   if (identical(a, b)) return true;
   var aSignificant = 0;
   for (final entry in a.entries) {
     final key = entry.key;
     final aVal = entry.value;
-    if (_isOmittedEquivalent(key, aVal, defaultFalseKeys)) {
+    if (_isOmittedEquivalent(key, aVal, defaultFalseKeys, defaultValues)) {
       continue;
     }
     aSignificant++;
@@ -1415,7 +2013,12 @@ bool _jsonMapEquals(
   }
   var bSignificant = 0;
   for (final entry in b.entries) {
-    if (_isOmittedEquivalent(entry.key, entry.value, defaultFalseKeys)) {
+    if (_isOmittedEquivalent(
+      entry.key,
+      entry.value,
+      defaultFalseKeys,
+      defaultValues,
+    )) {
       continue;
     }
     bSignificant++;
@@ -1438,7 +2041,20 @@ bool _jsonValueEquals(Object? a, Object? b) {
   if (a == null || b == null) return false;
   if (a is Map && b is Map) return _jsonMapEquals(a, b);
   if (a is List && b is List) return _jsonListEquals(a, b);
-  return a == b;
+  if (a == b) return true;
+  if (a is String &&
+      b is String &&
+      a.length >= 19 &&
+      b.length >= 19 &&
+      a.contains('T') &&
+      b.contains('T')) {
+    final pa = DateTime.tryParse(a);
+    final pb = DateTime.tryParse(b);
+    if (pa != null && pb != null) {
+      return pa.toUtc() == pb.toUtc();
+    }
+  }
+  return false;
 }
 
 Map<String, Object?> _copyStringMap(Object? raw) =>
