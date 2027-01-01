@@ -184,6 +184,22 @@ final class _FakeDirectBinaryChannel implements HubBinaryTransferChannel {
     );
   }
 
+  Future<HubRemoteFileBytesResult> Function({
+    required String nodeId,
+    String? path,
+    String? workspacePath,
+    String? sessionId,
+    String? entryId,
+    String? assetId,
+    String? traceEntryId,
+    int? maxWidth,
+    String? ifNoneMatch,
+    int? maxBytes,
+    Duration? timeout,
+    HubRelayCancellationToken? cancelToken,
+  })?
+  onFetchRawStream;
+
   @override
   Future<HubRemoteFileBytesResult> fetchRawStream({
     required String nodeId,
@@ -198,7 +214,26 @@ final class _FakeDirectBinaryChannel implements HubBinaryTransferChannel {
     int? maxBytes,
     Duration? timeout,
     HubRelayCancellationToken? cancelToken,
-  }) => throw UnimplementedError();
+  }) {
+    final handler = onFetchRawStream;
+    if (handler != null) {
+      return handler(
+        nodeId: nodeId,
+        path: path,
+        workspacePath: workspacePath,
+        sessionId: sessionId,
+        entryId: entryId,
+        assetId: assetId,
+        traceEntryId: traceEntryId,
+        maxWidth: maxWidth,
+        ifNoneMatch: ifNoneMatch,
+        maxBytes: maxBytes,
+        timeout: timeout,
+        cancelToken: cancelToken,
+      );
+    }
+    throw UnimplementedError();
+  }
 }
 
 /// Real loopback HTTP + WebSocket Relay Hub test harness supporting
@@ -211,6 +246,7 @@ final class _LoopbackRelayHubStub {
   final List<({String nodeId, String transferId, int offset, List<int> bytes})>
   receivedHttpChunks =
       <({String nodeId, String transferId, int offset, List<int> bytes})>[];
+  final List<String> receivedRawFilePaths = <String>[];
   final List<WebSocket> sockets = <WebSocket>[];
   void Function(HubEnvelope env, WebSocket ws)? onWsFrame;
   List<Map<String, Object?>> nodesPayload = const <Map<String, Object?>>[];
@@ -279,6 +315,24 @@ final class _LoopbackRelayHubStub {
               'receivedOffset': offset + bytes.length,
             }),
           );
+        await req.response.close();
+        return;
+      }
+
+      final rawFileMatch = RegExp(
+        r'^/v1/nodes/([^/]+)/files/raw$',
+      ).firstMatch(req.uri.path);
+      if (req.method == 'GET' && rawFileMatch != null) {
+        stub.receivedRawFilePaths.add(
+          req.uri.queryParameters['path'] ??
+              '${req.uri.queryParameters['sessionId']}/${req.uri.queryParameters['entryId']}/${req.uri.queryParameters['assetId']}',
+        );
+        final body = utf8.encode('relay-fallback-bytes');
+        req.response
+          ..statusCode = HttpStatus.ok
+          ..headers.set(HttpHeaders.contentTypeHeader, 'text/plain')
+          ..contentLength = body.length
+          ..add(body);
         await req.response.close();
         return;
       }
@@ -1539,8 +1593,10 @@ void main() {
         );
 
         // --- Case 2: Pre-commit direct binary transport drop -> Relay HTTP fallback ---
+        final committedOffsetByTransfer = <String, int>{};
         hub.onWsFrame = (env, ws) {
           if (env.type == HubMessageType.nodeFileTransferInit) {
+            final tid = (env.payload['transferId'] as String?) ?? '';
             ws.add(
               jsonEncode(
                 HubEnvelope(
@@ -1549,10 +1605,10 @@ void main() {
                   correlationId: env.id,
                   payload: <String, Object?>{
                     'ok': true,
-                    'transferId': env.payload['transferId'],
+                    'transferId': tid,
                     'chunkSize': 16 * 1024,
                     'maxBytes': 50 * 1024 * 1024,
-                    'resumeOffset': 0,
+                    'resumeOffset': committedOffsetByTransfer[tid] ?? 0,
                   },
                 ).toJson(),
               ),
@@ -1582,8 +1638,9 @@ void main() {
         expect(ctrl.isConnected, isTrue);
 
         // Fail on the 2nd chunk over Direct LAN with 503 serviceUnavailable ->
-        // chunk 1 stays on Direct LAN, chunk 2 + chunk 3 resume cleanly over Relay HTTP,
-        // and commit completes over Relay WS!
+        // chunk 1 committed (16 KiB), failover reconciles authoritative
+        // resumeOffset via idempotent Relay init, and chunk 2 + chunk 3 resume
+        // cleanly over Relay HTTP before commit over Relay WS!
         var directAttemptsForFallback = 0;
         directBinary.onUploadChunk = ({
           required nodeId,
@@ -1595,6 +1652,7 @@ void main() {
         }) async {
           directAttemptsForFallback++;
           if (directAttemptsForFallback == 1) {
+            committedOffsetByTransfer[transferId] = offset + chunkBytes.length;
             return HubFileTransferChunkResult(
               transferId: transferId,
               receivedOffset: offset + chunkBytes.length,
@@ -1847,6 +1905,1464 @@ void main() {
           throwsA(isA<HubRelayException>()),
         );
         expect(unpairBinary.uploadedChunks, isEmpty);
+      },
+    );
+
+    test(
+      'P0-1 security: client direct link never invokes PdaRelayHostBridge, scopes approval.resolved by nodeId, and blocks targetNodeId/authorityNodeId/parentNodeId spoofing',
+      () async {
+        final hub = await _LoopbackRelayHubStub.start(
+          nodesPayload: const <Map<String, Object?>>[],
+        );
+        addTearDown(hub.close);
+
+        final ctrl = _createController(
+          initialSettings: PdaSettings(
+            serverUrl: hub.serverUrl,
+            token: 'tok_example0001',
+            deviceId: 'dev-mobile-01',
+            shareAsRelayNode: true,
+          ),
+        );
+        addTearDown(ctrl.dispose);
+        await ctrl.init(autoConnect: false);
+        await ctrl.connect();
+
+        // Seed pending approvals on BOTH node-victim-2 and node-mac-1.
+        ctrl.mirrorsForTesting.handleSessionSnapshot(
+          wireSnapshotEnvelope(
+            nodeId: 'node-victim-2',
+            sessionId: 'sess-v',
+            seq: 1,
+            extraPayload: const <String, Object?>{
+              'pendingApprovalIds': <String>['apr-shared'],
+            },
+          ),
+        );
+        ctrl.mirrorsForTesting.handleApprovalRequested(
+          HubEnvelope(
+            type: HubMessageType.approvalRequested,
+            nodeId: 'node-victim-2',
+            payload: PaginatedApprovalRequestedEvent(
+              approvalId: 'apr-shared',
+              nodeId: 'node-victim-2',
+              sessionId: 'sess-v',
+              kind: 'permission',
+              receivedAt: '2027-01-01T00:00:00Z',
+              permission: const PaginatedPendingPermissionPayload(
+                toolCallId: 'tc-v',
+                title: 'Run command',
+                kind: 'execute',
+                options: <Map<String, Object?>>[
+                  <String, Object?>{
+                    'optionId': 'allow',
+                    'name': 'Allow',
+                    'kind': 'allow_once',
+                  },
+                ],
+                changedFiles: <ToolFileChangeSummary>[],
+                details: [],
+                inlineDetail: <DetailPageItem>[],
+                hasMoreDetail: false,
+                nextDetailCursor: null,
+                totalDetailBytes: 0,
+              ),
+            ).toJson(),
+          ),
+        );
+        ctrl.mirrorsForTesting.handleSessionSnapshot(
+          wireSnapshotEnvelope(
+            nodeId: 'node-mac-1',
+            sessionId: 'sess-m',
+            seq: 1,
+            extraPayload: const <String, Object?>{
+              'pendingApprovalIds': <String>['apr-mac-only'],
+            },
+          ),
+        );
+        ctrl.mirrorsForTesting.handleApprovalRequested(
+          HubEnvelope(
+            type: HubMessageType.approvalRequested,
+            nodeId: 'node-mac-1',
+            payload: PaginatedApprovalRequestedEvent(
+              approvalId: 'apr-mac-only',
+              nodeId: 'node-mac-1',
+              sessionId: 'sess-m',
+              kind: 'permission',
+              receivedAt: '2027-01-01T00:00:00Z',
+              permission: const PaginatedPendingPermissionPayload(
+                toolCallId: 'tc-m',
+                title: 'Run command',
+                kind: 'execute',
+                options: <Map<String, Object?>>[
+                  <String, Object?>{
+                    'optionId': 'allow',
+                    'name': 'Allow',
+                    'kind': 'allow_once',
+                  },
+                ],
+                changedFiles: <ToolFileChangeSummary>[],
+                details: [],
+                inlineDetail: <DetailPageItem>[],
+                hasMoreDetail: false,
+                nextDetailCursor: null,
+                totalDetailBytes: 0,
+              ),
+            ).toJson(),
+          ),
+        );
+        expect(
+          ctrl.mirrorFor('node-victim-2', 'sess-v')?.pendingApprovals,
+          hasLength(1),
+        );
+
+        final lanCh = _FakeDirectFrameChannel(
+          channelId: 'lan-host-isolation-1',
+          pinnedNodeId: 'node-mac-1',
+          onSend: (env, ch) {
+            if (env.type == HubMessageType.sessionSubscribe) {
+              ch.emitIncoming(
+                HubEnvelope(
+                  type: HubMessageType.ack,
+                  nodeId: 'node-mac-1',
+                  correlationId: env.id,
+                  payload: const <String, Object?>{'detail': 'up_to_date'},
+                ),
+              );
+            }
+          },
+        );
+        final switched = await ctrl.peerRouteCoordinator.switchToLink(
+          nodeId: 'node-mac-1',
+          newLink: HubBoundLink(frameChannel: lanCh, nodeId: 'node-mac-1'),
+          trigger: ProbeTrigger.manual,
+        );
+        expect(switched, isTrue);
+        await pumpEventQueue();
+        hub.receivedWsFrames.clear();
+        lanCh.sent.clear();
+
+        // 1. Compromised direct peer sends host RPCs -> MUST NOT reach
+        //    PdaRelayHostBridge (zero ack/error responses on Relay WS or LAN).
+        lanCh.emitIncoming(
+          HubEnvelope(
+            type: HubMessageType.nodeMcpCall,
+            nodeId: 'node-mac-1',
+            payload: const <String, Object?>{
+              'nodeId': 'node-mac-1',
+              'toolName': 'polyglot_list_nodes',
+              'args': <String, Object?>{},
+            },
+          ),
+        );
+        lanCh.emitIncoming(
+          HubEnvelope(
+            type: HubMessageType.nodeSkillsList,
+            nodeId: 'node-mac-1',
+            payload: const <String, Object?>{'nodeId': 'node-mac-1'},
+          ),
+        );
+        lanCh.emitIncoming(
+          HubEnvelope(
+            type: HubMessageType.nodeFileStreamPull,
+            nodeId: 'node-mac-1',
+            payload: const <String, Object?>{
+              'nodeId': 'node-mac-1',
+              'streamId': 'stream-hijack',
+              'source': <String, Object?>{'kind': 'file', 'path': '/etc/hosts'},
+            },
+          ),
+        );
+        await pumpEventQueue();
+        expect(hub.receivedWsFrames, isEmpty);
+        expect(lanCh.sent, isEmpty);
+
+        // 2. Direct peer emits approval.resolved for victim's approvalId ->
+        //    victim's pending approval MUST remain untouched!
+        lanCh.emitIncoming(
+          HubEnvelope(
+            type: HubMessageType.approvalResolved,
+            nodeId: 'node-mac-1',
+            payload: const <String, Object?>{'approvalId': 'apr-shared'},
+          ),
+        );
+        await pumpEventQueue();
+        expect(
+          ctrl.mirrorFor('node-victim-2', 'sess-v')?.pendingApprovals,
+          hasLength(1),
+        );
+
+        // Direct peer resolving its OWN approvalId succeeds cleanly.
+        lanCh.emitIncoming(
+          HubEnvelope(
+            type: HubMessageType.approvalResolved,
+            nodeId: 'node-mac-1',
+            payload: const <String, Object?>{'approvalId': 'apr-mac-only'},
+          ),
+        );
+        await pumpEventQueue();
+        expect(
+          ctrl.mirrorFor('node-mac-1', 'sess-m')?.pendingApprovals,
+          isEmpty,
+        );
+
+        // 3. Extended peer-binding validator rejects targetNodeId,
+        //    authorityNodeId, and foreign parentNodeId on child_completed.
+        final localId = LocalNodeIdentity(
+          localEngineNodeId: 'android-local',
+          pairedDeviceId: 'dev-mobile-01',
+        );
+        expect(
+          PdaDirectTransportRouter.validateAndBindDirectEnvelope(
+            HubEnvelope(
+              type: HubMessageType.sessionDelta,
+              nodeId: 'node-mac-1',
+              payload: const <String, Object?>{'targetNodeId': 'node-victim-2'},
+            ),
+            boundNodeId: 'node-mac-1',
+            localIdentity: localId,
+          ),
+          isNull,
+        );
+        expect(
+          PdaDirectTransportRouter.validateAndBindDirectEnvelope(
+            HubEnvelope(
+              type: HubMessageType.sessionDelta,
+              nodeId: 'node-mac-1',
+              payload: const <String, Object?>{
+                'authorityNodeId': 'node-victim-2',
+              },
+            ),
+            boundNodeId: 'node-mac-1',
+            localIdentity: localId,
+          ),
+          isNull,
+        );
+        expect(
+          PdaDirectTransportRouter.validateAndBindDirectEnvelope(
+            HubEnvelope(
+              type: HubMessageType.orchestrationChildCompleted,
+              nodeId: 'node-mac-1',
+              payload: const <String, Object?>{
+                'sourceNodeId': 'node-mac-1',
+                'parentNodeId': 'node-victim-2',
+                'childSessionId': 'c1',
+                'parentSessionId': 'p1',
+              },
+            ),
+            boundNodeId: 'node-mac-1',
+            localIdentity: localId,
+          ),
+          isNull,
+        );
+        // Local phone parentNodeId IS permitted for child_completed!
+        expect(
+          PdaDirectTransportRouter.validateAndBindDirectEnvelope(
+            HubEnvelope(
+              type: HubMessageType.orchestrationChildCompleted,
+              nodeId: 'node-mac-1',
+              payload: const <String, Object?>{
+                'sourceNodeId': 'node-mac-1',
+                'parentNodeId': 'dev-mobile-01',
+                'childSessionId': 'c1',
+                'parentSessionId': 'p1',
+              },
+            ),
+            boundNodeId: 'node-mac-1',
+            localIdentity: localId,
+          ),
+          isNotNull,
+        );
+      },
+    );
+
+    test(
+      'P0-2 security: revocation and unpair abort in-flight direct binary uploads immediately via linked cancelToken with zero silent Relay HTTP fallback',
+      () async {
+        final tempDir = Directory.systemTemp.createTempSync('plg42_p0_rev_up_');
+        addTearDown(() {
+          if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+        });
+
+        final peerA = await PdaPeerIdentity.fromSeed(_seed(0x71));
+        final trustStore = PdaPeerTrustStore(
+          directoryProvider: () async => tempDir,
+        );
+        await trustStore.reconcileTrustedPeers(
+          revocationEpoch: 1,
+          peers: <HubTrustedPeer>[
+            HubTrustedPeer(
+              deviceId: 'dev-a',
+              peerPublicKey: peerA.publicKeyHex,
+              certFingerprint: 'c' * 64,
+            ),
+          ],
+        );
+        await trustStore.absorbNodeInfo(
+          HubNodeInfo(
+            nodeId: 'node-a',
+            deviceId: 'dev-a',
+            name: 'Node A',
+            kind: 'desktop',
+            peerPublicKey: peerA.publicKeyHex,
+          ),
+        );
+
+        final hub = await _LoopbackRelayHubStub.start(
+          nodesPayload: const <Map<String, Object?>>[
+            <String, Object?>{
+              'nodeId': 'node-a',
+              'deviceId': 'dev-a',
+              'name': 'Node A',
+              'kind': 'desktop',
+              'online': true,
+            },
+          ],
+        );
+        addTearDown(hub.close);
+
+        final syncClient = PdaPeerTrustSyncClient(
+          httpSender: (req) async {
+            if (req.method == 'PUT') {
+              return const PdaPeerTrustHttpResponse(
+                statusCode: HttpStatus.ok,
+                body: '{"ok":true}',
+              );
+            }
+            return PdaPeerTrustHttpResponse(
+              statusCode: HttpStatus.ok,
+              body: jsonEncode(const <String, Object?>{
+                'ok': true,
+                'revocationEpoch': 2,
+                'peers': <Map<String, Object?>>[],
+              }),
+            );
+          },
+        );
+
+        final ctrl = _createController(
+          initialSettings: PdaSettings(
+            serverUrl: hub.serverUrl,
+            token: 'tok_example0001',
+            deviceId: 'dev-mobile-01',
+          ),
+          peerIdentityStore: MemoryPdaPeerIdentityStore(
+            initialSeed: _seed(0x72),
+          ),
+          peerTrustStore: trustStore,
+          peerTrustSyncClient: syncClient,
+          fileBytesReaderOverride: (_) async =>
+              Uint8List.fromList(List<int>.filled(32 * 1024, 0x42)),
+        );
+        addTearDown(ctrl.dispose);
+        await ctrl.init(autoConnect: false);
+        await ctrl.connect();
+        expect(ctrl.isConnected, isTrue);
+
+        // 1. Revocation mid-upload aborts active direct chunk immediately and
+        //    NEVER falls back to Relay HTTP or commits!
+        final chunkStarted = Completer<void>();
+        var observedCancelFired = false;
+        final revBinary = _FakeDirectBinaryChannel()
+          ..onUploadChunk = ({
+            required nodeId,
+            required transferId,
+            required offset,
+            required chunkBytes,
+            required isLast,
+            cancelToken,
+          }) {
+            final c = Completer<HubFileTransferChunkResult>();
+            void onCancel() {
+              observedCancelFired = true;
+              if (!c.isCompleted) {
+                c.completeError(const HubRelayCancelledException());
+              }
+            }
+
+            cancelToken?.addListener(onCancel);
+            if (!chunkStarted.isCompleted) chunkStarted.complete();
+            return c.future;
+          };
+        final revLanCh = _FakeDirectFrameChannel(
+          channelId: 'lan-rev-inflight-1',
+          pinnedNodeId: 'node-a',
+          onSend: (env, ch) {
+            if (env.type == HubMessageType.nodeFileTransferInit) {
+              ch.emitIncoming(
+                HubEnvelope(
+                  type: HubMessageType.ack,
+                  nodeId: 'node-a',
+                  correlationId: env.id,
+                  payload: <String, Object?>{
+                    'ok': true,
+                    'transferId': env.payload['transferId'],
+                    'chunkSize': 16 * 1024,
+                    'maxBytes': 50 * 1024 * 1024,
+                    'resumeOffset': 0,
+                  },
+                ),
+              );
+            }
+          },
+        );
+        await ctrl.peerRouteCoordinator.switchToLink(
+          nodeId: 'node-a',
+          newLink: HubBoundLink(
+            frameChannel: revLanCh,
+            binaryChannel: revBinary,
+            nodeId: 'node-a',
+          ),
+          trigger: ProbeTrigger.manual,
+        );
+        await pumpEventQueue();
+        hub.receivedWsFrames.clear();
+        hub.receivedHttpChunks.clear();
+
+        final uploadExpectation = expectLater(
+          ctrl.uploadAttachmentToRemoteNode(
+            nodeId: 'node-a',
+            sessionId: 'sess-a',
+            localPath: '/virtual/secret.bin',
+            filename: 'secret.bin',
+            transferId: 'xfer_abort_on_revoke',
+          ),
+          throwsA(
+            isA<HubRelayException>().having(
+              (e) => e.code,
+              'code',
+              'peer_revoked',
+            ),
+          ),
+        );
+        await chunkStarted.future;
+
+        await ctrl.syncPeerIdentityAndTrust(force: true);
+        await uploadExpectation;
+        expect(observedCancelFired, isTrue);
+        expect(hub.receivedHttpChunks, isEmpty);
+        expect(
+          hub.receivedWsFrames.where(
+            (e) => e.type == HubMessageType.nodeFileTransferCommit,
+          ),
+          isEmpty,
+        );
+
+        // 2. unpair() mid-upload aborts active direct chunk immediately with
+        //    zero Relay HTTP fallback!
+        final unpairChunkStarted = Completer<void>();
+        var unpairCancelFired = false;
+        final unpairBinary = _FakeDirectBinaryChannel()
+          ..onUploadChunk = ({
+            required nodeId,
+            required transferId,
+            required offset,
+            required chunkBytes,
+            required isLast,
+            cancelToken,
+          }) {
+            final c = Completer<HubFileTransferChunkResult>();
+            cancelToken?.addListener(() {
+              unpairCancelFired = true;
+              if (!c.isCompleted) {
+                c.completeError(const HubRelayCancelledException());
+              }
+            });
+            if (!unpairChunkStarted.isCompleted) unpairChunkStarted.complete();
+            return c.future;
+          };
+        final unpairLanCh = _FakeDirectFrameChannel(
+          channelId: 'lan-unpair-inflight-1',
+          pinnedNodeId: 'node-b',
+          onSend: (env, ch) {
+            if (env.type == HubMessageType.nodeFileTransferInit) {
+              ch.emitIncoming(
+                HubEnvelope(
+                  type: HubMessageType.ack,
+                  nodeId: 'node-b',
+                  correlationId: env.id,
+                  payload: <String, Object?>{
+                    'ok': true,
+                    'transferId': env.payload['transferId'],
+                    'chunkSize': 16 * 1024,
+                    'maxBytes': 50 * 1024 * 1024,
+                    'resumeOffset': 0,
+                  },
+                ),
+              );
+            }
+          },
+        );
+        await ctrl.peerRouteCoordinator.switchToLink(
+          nodeId: 'node-b',
+          newLink: HubBoundLink(
+            frameChannel: unpairLanCh,
+            binaryChannel: unpairBinary,
+            nodeId: 'node-b',
+          ),
+          trigger: ProbeTrigger.manual,
+        );
+        await pumpEventQueue();
+        hub.receivedHttpChunks.clear();
+
+        final unpairUploadExpectation = expectLater(
+          ctrl.uploadAttachmentToRemoteNode(
+            nodeId: 'node-b',
+            sessionId: 'sess-b',
+            localPath: '/virtual/secret2.bin',
+            filename: 'secret2.bin',
+            transferId: 'xfer_abort_on_unpair',
+          ),
+          throwsA(
+            isA<HubRelayException>().having(
+              (e) => e.code,
+              'code',
+              'peer_revoked',
+            ),
+          ),
+        );
+        await unpairChunkStarted.future;
+        await ctrl.unpair();
+        await unpairUploadExpectation;
+        expect(unpairCancelFired, isTrue);
+        expect(hub.receivedHttpChunks, isEmpty);
+      },
+    );
+
+    test(
+      'P1-3 concurrency: MBB handover waits for replayed deltas after ack{replayed,seq} across multi-session targets and stages candidates without disrupting incumbent link on rejected commit',
+      () async {
+        final ctrl = _createController(
+          initialSettings: const PdaSettings(
+            serverUrl: 'https://hub.example.com',
+            token: 'tok_example0001',
+            deviceId: 'dev-mobile-01',
+          ),
+        );
+        addTearDown(ctrl.dispose);
+        await ctrl.init(autoConnect: false);
+
+        // Seed two subscribed sessions on node-mac-1.
+        ctrl.mirrorsForTesting.markSubscribed('node-mac-1', 'sess-1');
+        ctrl.mirrorsForTesting.handleSessionSnapshot(
+          wireSnapshotEnvelope(
+            nodeId: 'node-mac-1',
+            sessionId: 'sess-1',
+            seq: 2,
+            entries: <Map<String, Object?>>[
+              wireAssistantEntry(id: 'e1', text: 'AB', seq: 1, isStreaming: true),
+            ],
+          ),
+        );
+        ctrl.mirrorsForTesting.markSubscribed('node-mac-1', 'sess-2');
+        ctrl.mirrorsForTesting.handleSessionSnapshot(
+          wireSnapshotEnvelope(
+            nodeId: 'node-mac-1',
+            sessionId: 'sess-2',
+            seq: 1,
+            entries: <Map<String, Object?>>[
+              wireAssistantEntry(id: 'e2', text: 'X', seq: 1, isStreaming: true),
+            ],
+          ),
+        );
+
+        // Part A: ack { detail: 'replayed', seq: 4 } arrives BEFORE deltas 3 & 4,
+        // and sess-1 receives seq=5 while sess-2 is still verifying -> ZERO drops!
+        final lanV1 = _FakeDirectFrameChannel(
+          channelId: 'lan-replay-1',
+          pinnedNodeId: 'node-mac-1',
+          onSend: (env, ch) {
+            if (env.type != HubMessageType.sessionSubscribe) return;
+            final sid = env.payload['sessionId'] as String;
+            if (sid == 'sess-1') {
+              ch.emitIncoming(
+                HubEnvelope(
+                  type: HubMessageType.ack,
+                  nodeId: 'node-mac-1',
+                  correlationId: env.id,
+                  payload: const <String, Object?>{
+                    'detail': 'replayed',
+                    'sessionId': 'sess-1',
+                    'seq': 4,
+                  },
+                ),
+              );
+              scheduleMicrotask(() {
+                ch.emitIncoming(
+                  wireDeltaEnvelope(
+                    nodeId: 'node-mac-1',
+                    sessionId: 'sess-1',
+                    seq: 3,
+                    ops: const <Map<String, Object?>>[
+                      <String, Object?>{
+                        'op': 'text_append',
+                        'entryId': 'e1',
+                        'field': 'text',
+                        'delta': 'C',
+                      },
+                    ],
+                  ),
+                );
+                ch.emitIncoming(
+                  wireDeltaEnvelope(
+                    nodeId: 'node-mac-1',
+                    sessionId: 'sess-1',
+                    seq: 4,
+                    ops: const <Map<String, Object?>>[
+                      <String, Object?>{
+                        'op': 'text_append',
+                        'entryId': 'e1',
+                        'field': 'text',
+                        'delta': 'D',
+                      },
+                    ],
+                  ),
+                );
+              });
+            } else if (sid == 'sess-2') {
+              // Emit live seq=5 for sess-1 while sess-2 is verifying!
+              ch.emitIncoming(
+                wireDeltaEnvelope(
+                  nodeId: 'node-mac-1',
+                  sessionId: 'sess-1',
+                  seq: 5,
+                  ops: const <Map<String, Object?>>[
+                    <String, Object?>{
+                      'op': 'text_append',
+                      'entryId': 'e1',
+                      'field': 'text',
+                      'delta': 'E',
+                    },
+                  ],
+                ),
+              );
+              ch.emitIncoming(
+                HubEnvelope(
+                  type: HubMessageType.ack,
+                  nodeId: 'node-mac-1',
+                  correlationId: env.id,
+                  payload: const <String, Object?>{
+                    'detail': 'up_to_date',
+                    'sessionId': 'sess-2',
+                  },
+                ),
+              );
+            }
+          },
+        );
+        final switched1 = await ctrl.peerRouteCoordinator.switchToLink(
+          nodeId: 'node-mac-1',
+          newLink: HubBoundLink(frameChannel: lanV1, nodeId: 'node-mac-1'),
+          trigger: ProbeTrigger.manual,
+        );
+        expect(switched1, isTrue);
+        await pumpEventQueue();
+        expect(
+          ctrl.mirrorFor('node-mac-1', 'sess-1')?.entries.single.text,
+          equals('ABCDE'),
+        );
+        expect(ctrl.mirrorFor('node-mac-1', 'sess-1')?.lastSeq, equals(5));
+        expect(
+          ctrl.directRouterForTesting.stagedCandidateCountForTesting,
+          equals(0),
+        );
+
+        // Part B: Incumbent lanV1 has an in-flight RPC; a new candidate lanV2
+        // passes verifyPeerHandover right AFTER markNetworkChanged invalidates
+        // the commit -> lanV2 is rejected & closed, while lanV1 and its
+        // in-flight RPC survive completely untouched!
+        String? heldRpcId;
+        lanV1.onSend = (env, ch) {
+          if (env.type == HubMessageType.sessionConfigSet) {
+            heldRpcId = env.id;
+          }
+        };
+        final incumbentRpc = ctrl.setSessionConfig(
+          nodeId: 'node-mac-1',
+          sessionId: 'sess-1',
+          configId: 'model',
+          value: 'keep-alive-on-incumbent',
+        );
+        expect(heldRpcId, isNotNull);
+
+        final lanV2 = _FakeDirectFrameChannel(
+          channelId: 'lan-stale-cand-2',
+          pinnedNodeId: 'node-mac-1',
+          onSend: (env, ch) {
+            if (env.type == HubMessageType.sessionSubscribe) {
+              // Invalidate network epoch BEFORE returning ack so
+              // PeerRouteCoordinator._commitHandover rejects lanV2!
+              ctrl.peerRouteCoordinator.markNetworkChanged('wifi-new-epoch');
+              ch.emitIncoming(
+                HubEnvelope(
+                  type: HubMessageType.ack,
+                  nodeId: 'node-mac-1',
+                  correlationId: env.id,
+                  payload: const <String, Object?>{'detail': 'up_to_date'},
+                ),
+              );
+            }
+          },
+        );
+        final switched2 = await ctrl.peerRouteCoordinator.switchToLink(
+          nodeId: 'node-mac-1',
+          newLink: HubBoundLink(frameChannel: lanV2, nodeId: 'node-mac-1'),
+          trigger: ProbeTrigger.manual,
+        );
+        expect(switched2, isFalse);
+        expect(lanV2.isOpen, isFalse);
+        await pumpEventQueue();
+        expect(
+          ctrl.directRouterForTesting.stagedCandidateCountForTesting,
+          equals(0),
+        );
+
+        // Incumbent lanV1 is still active and resolves its held RPC cleanly!
+        lanV1.emitIncoming(
+          HubEnvelope(
+            type: HubMessageType.ack,
+            nodeId: 'node-mac-1',
+            correlationId: heldRpcId,
+            payload: const <String, Object?>{'ok': true},
+          ),
+        );
+        await incumbentRpc;
+        expect(
+          ctrl.peerRouteCoordinator.activeLinkFor('node-mac-1')?.channelId,
+          equals('lan-replay-1'),
+        );
+      },
+    );
+
+    test(
+      'P1-4 concurrency: sync direct send failure never double-sends prompt/subscribe on Relay, and unacked offline direct prompts replay when Relay reconnects (Wi-Fi -> 5G)',
+      () async {
+        final hub = await _LoopbackRelayHubStub.start(
+          nodesPayload: const <Map<String, Object?>>[
+            <String, Object?>{
+              'nodeId': 'node-mac-1',
+              'deviceId': 'dev-mac-1',
+              'name': 'MacBook',
+              'kind': 'desktop',
+              'online': true,
+            },
+          ],
+        );
+        addTearDown(hub.close);
+
+        final ctrl = _createController(
+          initialSettings: PdaSettings(
+            serverUrl: hub.serverUrl,
+            token: 'tok_example0001',
+            deviceId: 'dev-mobile-01',
+          ),
+        );
+        addTearDown(ctrl.dispose);
+        await ctrl.init(autoConnect: false);
+        await ctrl.connect();
+        expect(ctrl.isConnected, isTrue);
+
+        // Seed subscribed session so failover normally auto-resubscribes it.
+        ctrl.mirrorsForTesting.markSubscribed('node-mac-1', 'sess-1');
+        ctrl.mirrorsForTesting.handleSessionSnapshot(
+          wireSnapshotEnvelope(
+            nodeId: 'node-mac-1',
+            sessionId: 'sess-1',
+            seq: 2,
+          ),
+        );
+
+        // Part A1: Sync sendEncoded throw on sendMessage sends EXACTLY ONE
+        // prompt.send over Relay WS (zero double-send!).
+        final lanPromptDrop = _FakeDirectFrameChannel(
+          channelId: 'lan-sync-prompt-1',
+          pinnedNodeId: 'node-mac-1',
+          onSend: (env, ch) {
+            if (env.type == HubMessageType.sessionSubscribe) {
+              ch.emitIncoming(
+                HubEnvelope(
+                  type: HubMessageType.ack,
+                  nodeId: 'node-mac-1',
+                  correlationId: env.id,
+                  payload: const <String, Object?>{'detail': 'up_to_date'},
+                ),
+              );
+            }
+          },
+        );
+        await ctrl.peerRouteCoordinator.switchToLink(
+          nodeId: 'node-mac-1',
+          newLink: HubBoundLink(
+            frameChannel: lanPromptDrop,
+            nodeId: 'node-mac-1',
+          ),
+          trigger: ProbeTrigger.manual,
+        );
+        await pumpEventQueue();
+        hub.receivedWsFrames.clear();
+
+        // Fail ONLY the promptSend write (let the preceding subscribe pass or
+        // call sendRemotePrompt directly via directRouterForTesting).
+        lanPromptDrop.failNextSend = true;
+        ctrl.directRouterForTesting.sendRemotePrompt(
+          nodeId: 'node-mac-1',
+          sessionId: 'sess-1',
+          prompt: 'no duplicate on sync drop',
+        );
+        await pumpEventQueue();
+        final relayPrompts = hub.receivedWsFrames
+            .where((e) => e.type == HubMessageType.promptSend)
+            .toList();
+        expect(relayPrompts, hasLength(1));
+
+        // Part A2: Sync sendEncoded throw on subscribeRemoteSession sends
+        // EXACTLY ONE session.subscribe over Relay WS (not auto + manual!).
+        final lanSubDrop = _FakeDirectFrameChannel(
+          channelId: 'lan-sync-sub-2',
+          pinnedNodeId: 'node-mac-1',
+          onSend: (env, ch) {
+            if (env.type == HubMessageType.sessionSubscribe) {
+              ch.emitIncoming(
+                HubEnvelope(
+                  type: HubMessageType.ack,
+                  nodeId: 'node-mac-1',
+                  correlationId: env.id,
+                  payload: const <String, Object?>{'detail': 'up_to_date'},
+                ),
+              );
+            }
+          },
+        );
+        await ctrl.peerRouteCoordinator.switchToLink(
+          nodeId: 'node-mac-1',
+          newLink: HubBoundLink(frameChannel: lanSubDrop, nodeId: 'node-mac-1'),
+          trigger: ProbeTrigger.manual,
+        );
+        await pumpEventQueue();
+        hub.receivedWsFrames.clear();
+
+        lanSubDrop.failNextSend = true;
+        ctrl.subscribeSession(
+          'node-mac-1',
+          'sess-1',
+          trigger: HubSubscribeTrigger.manual,
+          forceFullSnapshot: true,
+        );
+        await pumpEventQueue();
+        final relaySubs = hub.receivedWsFrames
+            .where(
+              (e) =>
+                  e.type == HubMessageType.sessionSubscribe &&
+                  e.payload['sessionId'] == 'sess-1',
+            )
+            .toList();
+        expect(relaySubs, hasLength(1));
+        expect(relaySubs.single.payload['trigger'], equals('manual'));
+
+        // Part B: Wi-Fi -> 5G reconnect replays unacked direct prompt!
+        await ctrl.disconnect();
+        expect(ctrl.isConnected, isFalse);
+
+        final lanWifi = _FakeDirectFrameChannel(
+          channelId: 'lan-wifi-3',
+          pinnedNodeId: 'node-mac-1',
+        );
+        await ctrl.peerRouteCoordinator.switchToLink(
+          nodeId: 'node-mac-1',
+          newLink: HubBoundLink(frameChannel: lanWifi, nodeId: 'node-mac-1'),
+          trigger: ProbeTrigger.manual,
+        );
+        await pumpEventQueue();
+
+        // Send unacked prompt over LAN while Relay WS is offline.
+        ctrl.directRouterForTesting.sendRemotePrompt(
+          nodeId: 'node-mac-1',
+          sessionId: 'sess-1',
+          prompt: 'survive wifi to 5g',
+        );
+        final sentOverWifi = lanWifi.sent.singleWhere(
+          (e) => e.type == HubMessageType.promptSend,
+        );
+        final wifiCmid = sentOverWifi.payload['clientMessageId'] as String;
+
+        // Drop Wi-Fi LAN while Relay is still offline -> prompt stays queued.
+        await lanWifi.close(1006, 'wifi_gone');
+        await pumpEventQueue();
+        expect(
+          ctrl.directRouterForTesting.pendingDirectPromptsForTesting.map(
+            (p) => p.clientMessageId,
+          ),
+          contains(wifiCmid),
+        );
+
+        // Now reconnect Relay WS on 5G -> unacked direct prompt replays!
+        hub.receivedWsFrames.clear();
+        await ctrl.connect(preserveMirrors: true);
+        await pumpEventQueue();
+        final replayedOn5g = hub.receivedWsFrames
+            .where((e) => e.type == HubMessageType.promptSend)
+            .toList();
+        expect(replayedOn5g, hasLength(1));
+        expect(replayedOn5g.single.payload['clientMessageId'], equals(wifiCmid));
+      },
+    );
+
+    test(
+      'P1-5 offline LAN isolation: Relay disconnect spares healthy Direct LAN detail/mirror state, handleAppResumed re-subscribes Direct LAN while Relay is offline, and offline direct drop marks only that node stale',
+      () async {
+        final hub = await _LoopbackRelayHubStub.start(
+          nodesPayload: const <Map<String, Object?>>[
+            <String, Object?>{
+              'nodeId': 'node-mac-1',
+              'deviceId': 'dev-mac-1',
+              'name': 'MacBook',
+              'kind': 'desktop',
+              'online': true,
+            },
+            <String, Object?>{
+              'nodeId': 'node-cloud-2',
+              'deviceId': 'dev-cloud-2',
+              'name': 'Cloud',
+              'kind': 'desktop',
+              'online': true,
+            },
+          ],
+        );
+        addTearDown(hub.close);
+
+        hub.onWsFrame = (env, ws) {
+          if (env.type == HubMessageType.sessionEntryDetailGet &&
+              ws.readyState == WebSocket.open) {
+            final sid = env.payload['sessionId'] as String;
+            try {
+              ws.add(
+                jsonEncode(
+                  HubEnvelope(
+                    type: HubMessageType.sessionEntryDetailResult,
+                    nodeId: env.nodeId,
+                    correlationId: env.id,
+                    payload: SessionEntryDetailResult(
+                      sessionId: sid,
+                      target: const EntryDetailTarget(entryId: 't-cloud'),
+                      detailTag: 'tag-cloud',
+                      notModified: false,
+                      resetToStart: false,
+                      items: <DetailPageItem>[
+                        ThoughtDetailItem(
+                          partIndex: 0,
+                          partGeneration: 'g1',
+                          replaced: false,
+                          text: 'cloud detail',
+                          slice: TextByteSlice(
+                            offsetBytes: 0,
+                            lengthBytes: 12,
+                            totalBytes: 12,
+                            isComplete: true,
+                          ),
+                        ),
+                      ],
+                      hasMore: false,
+                      nextCursor: null,
+                    ).toJson(),
+                  ).toJson(),
+                ),
+              );
+            } on StateError {
+              // Ignore late writes while test server socket is closing.
+            }
+          }
+        };
+
+        final ctrl = _createController(
+          initialSettings: PdaSettings(
+            serverUrl: hub.serverUrl,
+            token: 'tok_example0001',
+            deviceId: 'dev-mobile-01',
+          ),
+        );
+        addTearDown(ctrl.dispose);
+        await ctrl.init(autoConnect: false);
+        await ctrl.connect();
+
+        // Seed both nodes with a catalog thought entry to expand.
+        ctrl.mirrorsForTesting.markSubscribed('node-mac-1', 'sess-lan');
+        ctrl.mirrorsForTesting.handleSessionSnapshot(
+          wireSnapshotEnvelope(
+            nodeId: 'node-mac-1',
+            sessionId: 'sess-lan',
+            seq: 2,
+            entries: <Map<String, Object?>>[
+              wireCatalogThoughtEntry(id: 't-lan', detailTag: 'tag-lan'),
+            ],
+          ),
+        );
+        ctrl.mirrorsForTesting.markSubscribed('node-cloud-2', 'sess-cloud');
+        ctrl.mirrorsForTesting.handleSessionSnapshot(
+          wireSnapshotEnvelope(
+            nodeId: 'node-cloud-2',
+            sessionId: 'sess-cloud',
+            seq: 2,
+            entries: <Map<String, Object?>>[
+              wireCatalogThoughtEntry(id: 't-cloud', detailTag: 'tag-cloud'),
+            ],
+          ),
+        );
+
+        final lanCh = _FakeDirectFrameChannel(
+          channelId: 'lan-isolation-1',
+          pinnedNodeId: 'node-mac-1',
+          onSend: (env, ch) {
+            if (env.type == HubMessageType.sessionSubscribe) {
+              ch.emitIncoming(
+                HubEnvelope(
+                  type: HubMessageType.ack,
+                  nodeId: 'node-mac-1',
+                  correlationId: env.id,
+                  payload: const <String, Object?>{'detail': 'up_to_date'},
+                ),
+              );
+            } else if (env.type == HubMessageType.sessionEntryDetailGet) {
+              ch.emitIncoming(
+                HubEnvelope(
+                  type: HubMessageType.sessionEntryDetailResult,
+                  nodeId: 'node-mac-1',
+                  correlationId: env.id,
+                  payload: SessionEntryDetailResult(
+                    sessionId: 'sess-lan',
+                    target: const EntryDetailTarget(entryId: 't-lan'),
+                    detailTag: 'tag-lan',
+                    notModified: false,
+                    resetToStart: false,
+                    items: <DetailPageItem>[
+                      ThoughtDetailItem(
+                        partIndex: 0,
+                        partGeneration: 'g1',
+                        replaced: false,
+                        text: 'lan detail',
+                        slice: TextByteSlice(
+                          offsetBytes: 0,
+                          lengthBytes: 10,
+                          totalBytes: 10,
+                          isComplete: true,
+                        ),
+                      ),
+                    ],
+                    hasMore: false,
+                    nextCursor: null,
+                  ).toJson(),
+                ),
+              );
+            }
+          },
+        );
+        await ctrl.peerRouteCoordinator.switchToLink(
+          nodeId: 'node-mac-1',
+          newLink: HubBoundLink(frameChannel: lanCh, nodeId: 'node-mac-1'),
+          trigger: ProbeTrigger.manual,
+        );
+        await pumpEventQueue();
+
+        // Expand detail cards on both nodes.
+        await ctrl.requestEntryDetail(
+          nodeId: 'node-mac-1',
+          sessionId: 'sess-lan',
+          entryId: 't-lan',
+        );
+        await ctrl.requestEntryDetail(
+          nodeId: 'node-cloud-2',
+          sessionId: 'sess-cloud',
+          entryId: 't-cloud',
+        );
+        expect(
+          ctrl.catalogOverlayFor('node-mac-1', 'sess-lan')?.entryMeta('t-lan')?.isDetailStale,
+          isFalse,
+        );
+        expect(
+          ctrl.catalogOverlayFor('node-cloud-2', 'sess-cloud')?.entryMeta('t-cloud')?.isDetailStale,
+          isFalse,
+        );
+
+        // Shut down Relay Hub so Relay WS drops unexpectedly and stays offline ->
+        // node-cloud-2 goes stale/awaitingResync, while live Direct LAN
+        // node-mac-1 stays completely healthy!
+        await hub.close();
+        await pumpEventQueue();
+        expect(ctrl.isConnected, isFalse);
+
+        expect(
+          ctrl.mirrorsForTesting.isAwaitingResync('node-cloud-2', 'sess-cloud'),
+          isTrue,
+        );
+        expect(
+          ctrl.catalogOverlayFor('node-cloud-2', 'sess-cloud')?.entryMeta('t-cloud')?.isDetailStale,
+          isTrue,
+        );
+        expect(
+          ctrl.mirrorsForTesting.isAwaitingResync('node-mac-1', 'sess-lan'),
+          isFalse,
+        );
+        expect(
+          ctrl.catalogOverlayFor('node-mac-1', 'sess-lan')?.entryMeta('t-lan')?.isDetailStale,
+          isFalse,
+        );
+
+        // handleAppResumed() while Relay WS is offline MUST still re-subscribe
+        // active Direct LAN mirrors!
+        lanCh.sent.clear();
+        ctrl.handleAppResumed();
+        await pumpEventQueue();
+        expect(
+          lanCh.sent.any(
+            (e) =>
+                e.type == HubMessageType.sessionSubscribe &&
+                e.payload['sessionId'] == 'sess-lan',
+          ),
+          isTrue,
+        );
+
+        // Dropping node-mac-1's Direct LAN link while Relay is offline marks
+        // node-mac-1's mirror & expanded detail card stale cleanly.
+        await lanCh.close(1006, 'lan_dropped_offline');
+        await pumpEventQueue();
+        expect(
+          ctrl.mirrorsForTesting.isAwaitingResync('node-mac-1', 'sess-lan'),
+          isTrue,
+        );
+        expect(
+          ctrl.catalogOverlayFor('node-mac-1', 'sess-lan')?.entryMeta('t-lan')?.isDetailStale,
+          isTrue,
+        );
+      },
+    );
+
+    test(
+      'P1-6 + P2 hardening: fails fast offline without binaryChannel, reconciles resumeOffset when chunk committed before drop, trusts empty direct inventory lists, requires pinnedNodeId, and avoids Relay retry on 404/403 file fetches',
+      () async {
+        final payloadBytes = Uint8List.fromList(
+          List<int>.generate(40 * 1024, (i) => i & 0xff),
+        );
+        final hub = await _LoopbackRelayHubStub.start(
+          nodesPayload: const <Map<String, Object?>>[
+            <String, Object?>{
+              'nodeId': 'node-mac-1',
+              'deviceId': 'dev-mac-1',
+              'name': 'MacBook',
+              'kind': 'desktop',
+              'online': true,
+              'sessions': <Map<String, Object?>>[
+                <String, Object?>{
+                  'id': 'stale-relay-sess',
+                  'nodeId': 'node-mac-1',
+                  'title': 'Stale',
+                  'agentId': 'demo-acp',
+                  'status': 'idle',
+                },
+              ],
+            },
+          ],
+        );
+        addTearDown(hub.close);
+
+        final ctrl = _createController(
+          initialSettings: PdaSettings(
+            serverUrl: hub.serverUrl,
+            token: 'tok_example0001',
+            deviceId: 'dev-mobile-01',
+          ),
+          fileBytesReaderOverride: (_) async => payloadBytes,
+        );
+        addTearDown(ctrl.dispose);
+        await ctrl.init(autoConnect: false);
+
+        // P2-2: Direct link with null/empty pinnedNodeId is rejected fail-closed.
+        final unpinnedCh = _FakeDirectFrameChannel(
+          channelId: 'lan-unpinned',
+          pinnedNodeId: '',
+        );
+        ctrl.directRouterForTesting.attachDirectLink(
+          'node-mac-1',
+          HubBoundLink(frameChannel: unpinnedCh, nodeId: 'node-mac-1'),
+        );
+        expect(ctrl.directRouterForTesting.hasAnyDirectLink, isFalse);
+
+        // P1-6a: Offline direct link WITHOUT binaryChannel fails fast BEFORE
+        // sending node.file.transfer.init (zero leaked staging transfer!).
+        final noBinaryCh = _FakeDirectFrameChannel(
+          channelId: 'lan-no-bin-1',
+          pinnedNodeId: 'node-mac-1',
+        );
+        await ctrl.peerRouteCoordinator.switchToLink(
+          nodeId: 'node-mac-1',
+          newLink: HubBoundLink(frameChannel: noBinaryCh, nodeId: 'node-mac-1'),
+          trigger: ProbeTrigger.manual,
+        );
+        await pumpEventQueue();
+        await expectLater(
+          ctrl.uploadAttachmentToRemoteNode(
+            nodeId: 'node-mac-1',
+            sessionId: 'sess-1',
+            localPath: '/virtual/x.bin',
+            filename: 'x.bin',
+          ),
+          throwsA(
+            isA<HubRelayException>().having(
+              (e) => e.code,
+              'code',
+              'binary_channel_unavailable',
+            ),
+          ),
+        );
+        expect(
+          noBinaryCh.sent.where(
+            (e) => e.type == HubMessageType.nodeFileTransferInit,
+          ),
+          isEmpty,
+        );
+
+        // P1-6b + P2-1 + P2-4: Connect Relay WS, attach direct link with binaryChannel.
+        await ctrl.connect();
+        expect(
+          ctrl.nodeById('node-mac-1')?.sessions.map((s) => s.id),
+          contains('stale-relay-sess'),
+        );
+
+        final binCh = _FakeDirectBinaryChannel();
+        final lanCh = _FakeDirectFrameChannel(
+          channelId: 'lan-p16-2',
+          pinnedNodeId: 'node-mac-1',
+          onSend: (env, ch) {
+            if (env.type == HubMessageType.nodeFileTransferInit) {
+              ch.emitIncoming(
+                HubEnvelope(
+                  type: HubMessageType.ack,
+                  nodeId: 'node-mac-1',
+                  correlationId: env.id,
+                  payload: <String, Object?>{
+                    'ok': true,
+                    'transferId': env.payload['transferId'],
+                    'chunkSize': 16 * 1024,
+                    'maxBytes': 50 * 1024 * 1024,
+                    'resumeOffset': 0,
+                  },
+                ),
+              );
+            }
+          },
+        );
+        await ctrl.peerRouteCoordinator.switchToLink(
+          nodeId: 'node-mac-1',
+          newLink: HubBoundLink(
+            frameChannel: lanCh,
+            binaryChannel: binCh,
+            nodeId: 'node-mac-1',
+          ),
+          trigger: ProbeTrigger.manual,
+        );
+        await pumpEventQueue();
+
+        // P2-1: Authoritative empty direct node.inventory replaces stale Relay sessions!
+        lanCh.emitIncoming(
+          HubEnvelope(
+            type: HubMessageType.nodeInventory,
+            nodeId: 'node-mac-1',
+            payload: const <String, Object?>{
+              'nodeId': 'node-mac-1',
+              'sessions': <Map<String, Object?>>[],
+            },
+          ),
+        );
+        await pumpEventQueue();
+        expect(ctrl.nodeById('node-mac-1')?.sessions, isEmpty);
+
+        // P2-3: Acking a prompt by clientMessageId cleans _directPromptEnvelopeToCmid.
+        ctrl.directRouterForTesting.sendRemotePrompt(
+          nodeId: 'node-mac-1',
+          sessionId: 'sess-1',
+          prompt: 'clean cmid map',
+          clientMessageId: 'cmid_cleanup_1',
+        );
+        expect(
+          ctrl.directRouterForTesting.promptEnvelopeToCmidCountForTesting,
+          equals(1),
+        );
+        lanCh.emitIncoming(
+          HubEnvelope(
+            type: HubMessageType.ack,
+            nodeId: 'node-mac-1',
+            payload: const <String, Object?>{
+              'ok': true,
+              'clientMessageId': 'cmid_cleanup_1',
+            },
+          ),
+        );
+        await pumpEventQueue();
+        expect(
+          ctrl.directRouterForTesting.promptEnvelopeToCmidCountForTesting,
+          equals(0),
+        );
+
+        // P2-4a: HTTP 404 on direct fetchRemoteFileBytes rethrows directly
+        // without falling back to Relay HTTP or dropping the healthy LAN link!
+        binCh.onFetchRawStream = ({
+          required nodeId,
+          path,
+          workspacePath,
+          sessionId,
+          entryId,
+          assetId,
+          traceEntryId,
+          maxWidth,
+          ifNoneMatch,
+          maxBytes,
+          timeout,
+          cancelToken,
+        }) async => throw const HubRelayException(
+          'File not found',
+          statusCode: HttpStatus.notFound,
+          code: 'not_found',
+        );
+        await expectLater(
+          ctrl.fetchRemoteFileBytes(nodeId: 'node-mac-1', path: 'missing.txt'),
+          throwsA(
+            isA<HubRelayException>().having(
+              (e) => e.statusCode,
+              'statusCode',
+              HttpStatus.notFound,
+            ),
+          ),
+        );
+        expect(hub.receivedRawFilePaths, isEmpty);
+        expect(
+          ctrl.activeTransportKindFor('node-mac-1'),
+          equals(HubTransportKind.lanDirect),
+        );
+
+        // P1-6b: Chunk #2 commits on host (advancing host resumeOffset to 32 KiB)
+        // before HTTP 200 drops (503) -> Relay idempotent init reconciles
+        // resumeOffset=32 KiB so Relay uploads ONLY chunk #3 (offset 32 KiB)!
+        var relayReconcileInitCount = 0;
+        hub.onWsFrame = (env, ws) {
+          if (env.type == HubMessageType.nodeFileTransferInit) {
+            relayReconcileInitCount++;
+            ws.add(
+              jsonEncode(
+                HubEnvelope(
+                  type: HubMessageType.ack,
+                  nodeId: 'node-mac-1',
+                  correlationId: env.id,
+                  payload: <String, Object?>{
+                    'ok': true,
+                    'transferId': env.payload['transferId'],
+                    'chunkSize': 16 * 1024,
+                    'maxBytes': 50 * 1024 * 1024,
+                    'resumeOffset': 32 * 1024,
+                  },
+                ).toJson(),
+              ),
+            );
+          } else if (env.type == HubMessageType.nodeFileTransferCommit) {
+            ws.add(
+              jsonEncode(
+                HubEnvelope(
+                  type: HubMessageType.ack,
+                  nodeId: 'node-mac-1',
+                  correlationId: env.id,
+                  payload: <String, Object?>{
+                    'ok': true,
+                    'file': <String, Object?>{
+                      'resolvedPath': '/staging/reconciled.bin',
+                      'displayName': 'reconciled.bin',
+                      'byteSize': payloadBytes.length,
+                    },
+                  },
+                ).toJson(),
+              ),
+            );
+          }
+        };
+
+        var chunkCalls = 0;
+        binCh.onUploadChunk = ({
+          required nodeId,
+          required transferId,
+          required offset,
+          required chunkBytes,
+          required isLast,
+          cancelToken,
+        }) async {
+          chunkCalls++;
+          if (chunkCalls == 1) {
+            return HubFileTransferChunkResult(
+              transferId: transferId,
+              receivedOffset: offset + chunkBytes.length,
+            );
+          }
+          // Chunk #2 committed on host before HTTP 200 was lost!
+          throw const HubRelayException(
+            'Lost HTTP 200 after write',
+            statusCode: HttpStatus.serviceUnavailable,
+          );
+        };
+
+        final reconciledRes = await ctrl.uploadAttachmentToRemoteNode(
+          nodeId: 'node-mac-1',
+          sessionId: 'sess-1',
+          localPath: '/virtual/reconciled.bin',
+          filename: 'reconciled.bin',
+          transferId: 'xfer_reconcile_32k',
+        );
+        expect(reconciledRes.resolvedPath, equals('/staging/reconciled.bin'));
+        expect(relayReconcileInitCount, equals(1));
+        final relayChunks = hub.receivedHttpChunks
+            .where((c) => c.transferId == 'xfer_reconcile_32k')
+            .toList();
+        expect(relayChunks, hasLength(1));
+        expect(relayChunks.single.offset, equals(32 * 1024));
+
+        // P2-4b: Direct fetchRemoteFileBytes 503 transport drop triggers
+        // failover and succeeds via Relay HTTP!
+        final lanForFetch = _FakeDirectFrameChannel(
+          channelId: 'lan-fetch-503',
+          pinnedNodeId: 'node-mac-1',
+        );
+        final binForFetch = _FakeDirectBinaryChannel()
+          ..onFetchRawStream = ({
+            required nodeId,
+            path,
+            workspacePath,
+            sessionId,
+            entryId,
+            assetId,
+            traceEntryId,
+            maxWidth,
+            ifNoneMatch,
+            maxBytes,
+            timeout,
+            cancelToken,
+          }) async => throw const HubRelayException(
+            'LAN peer unreachable',
+            statusCode: HttpStatus.serviceUnavailable,
+          );
+        await ctrl.peerRouteCoordinator.switchToLink(
+          nodeId: 'node-mac-1',
+          newLink: HubBoundLink(
+            frameChannel: lanForFetch,
+            binaryChannel: binForFetch,
+            nodeId: 'node-mac-1',
+          ),
+          trigger: ProbeTrigger.manual,
+        );
+        await pumpEventQueue();
+        final fetched = await ctrl.fetchRemoteFileBytes(
+          nodeId: 'node-mac-1',
+          path: 'readme.txt',
+        );
+        expect(utf8.decode(fetched.bytes), equals('relay-fallback-bytes'));
+        expect(hub.receivedRawFilePaths, contains('readme.txt'));
+        expect(
+          ctrl.activeTransportKindFor('node-mac-1'),
+          equals(HubTransportKind.relayWs),
+        );
       },
     );
   });

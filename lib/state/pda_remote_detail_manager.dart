@@ -496,23 +496,46 @@ final class PdaRemoteDetailManager {
   /// `isDetailLoading = false` so the UI surfaces a clear stale/reconnect/retry
   /// notice without blanking, and clears [_expandedBySession] so reconnect
   /// emits **0** automatic detail requests.
-  void stopAllOnDisconnect() {
-    for (final map in _pullControllersBySession.values) {
-      for (final c in map.values) {
+  static String _nodeIdFromSessionKey(String sessionKey) {
+    final sep = sessionKey.indexOf('::');
+    return sep > 0 ? sessionKey.substring(0, sep) : '';
+  }
+
+  /// Called on WebSocket disconnect: stops all active running detail pulls and
+  /// in-flight detail requests for affected nodes, marks expanded cards with a
+  /// stale notice without blanking, and clears [_expandedBySession] so
+  /// reconnect emits **0** automatic detail requests.
+  ///
+  /// When [excludeNodePredicate] returns `true` for a node (e.g. a healthy
+  /// peer-pinned direct LAN link), that node's active pulls and expanded
+  /// session state remain completely untouched.
+  void stopAllOnDisconnect({
+    bool Function(String nodeId)? excludeNodePredicate,
+  }) {
+    bool isExcluded(String sessionKey) =>
+        excludeNodePredicate != null &&
+        excludeNodePredicate(_nodeIdFromSessionKey(sessionKey));
+
+    for (final entry in _pullControllersBySession.entries.toList()) {
+      if (isExcluded(entry.key)) continue;
+      for (final c in entry.value.values) {
         c.collapse();
       }
+      _pullControllersBySession.remove(entry.key);
     }
-    _pullControllersBySession.clear();
-    for (final map in _activeCancelTokens.values) {
-      for (final t in map.values) {
+    for (final entry in _activeCancelTokens.entries.toList()) {
+      if (isExcluded(entry.key)) continue;
+      for (final t in entry.value.values) {
         t.cancel();
       }
+      _activeCancelTokens.remove(entry.key);
     }
-    _activeCancelTokens.clear();
 
-    for (final entry in _expandedBySession.entries) {
+    for (final entry in _expandedBySession.entries.toList()) {
       final sessionKey = entry.key;
+      if (isExcluded(sessionKey)) continue;
       final expandedKeys = entry.value;
+      _expandedBySession.remove(sessionKey);
       if (expandedKeys.isEmpty) continue;
       _disconnectedExpandedBySession
           .putIfAbsent(sessionKey, () => <String>{})
@@ -548,7 +571,14 @@ final class PdaRemoteDetailManager {
         );
       }
     }
-    _expandedBySession.clear();
+  }
+
+  /// Stops active detail pulls and marks expanded cards stale for a single
+  /// remote [nodeId] (used when a direct link drops while Relay WS is offline).
+  void stopNodeOnDisconnect(String nodeId) {
+    final cleanNodeId = nodeId.trim();
+    if (cleanNodeId.isEmpty) return;
+    stopAllOnDisconnect(excludeNodePredicate: (n) => n != cleanNodeId);
   }
 
   void clearAll() {

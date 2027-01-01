@@ -909,6 +909,19 @@ final class PdaSessionMirrorStore {
     }
   }
 
+  /// Marks only mirrors belonging to [nodeId] as awaiting catch-up resync
+  /// (used when a peer-pinned direct link drops while Relay WS is offline).
+  void beginReconnectResyncForNode(String nodeId) {
+    final cleanNodeId = nodeId.trim();
+    if (cleanNodeId.isEmpty) return;
+    final now = _clock();
+    for (final entry in _trackers.entries) {
+      if (_nodeIdFromMirrorKey(entry.key) != cleanNodeId) continue;
+      entry.value.beginReconnectResync();
+      _resyncRequestedAt[entry.key] = now;
+    }
+  }
+
   /// Clears only remote mirrors, preserving [localIdentity] / [localNodeId]
   /// mirrors across Relay Hub disconnects/unpair cycles.
   void clearRemoteMirrors({

@@ -526,16 +526,24 @@ final class PdaSessionDispatcher {
     });
   }
 
-  void cancelRemoteWatchdogs() {
+  void cancelRemoteWatchdogs({
+    bool Function(String nodeId)? excludeNodePredicate,
+  }) {
     if (_cancelWatchdogs.isEmpty) return;
     final identity = _getLocalNodeIdentity();
     for (final key in _cancelWatchdogs.keys.toList(growable: false)) {
       final sep = key.indexOf('::');
       final nId = sep > 0 ? key.substring(0, sep) : '';
-      if (!identity.matchesExplicit(nId)) {
-        _cancelWatchdogs.remove(key)?.cancel();
-      }
+      if (identity.matchesExplicit(nId)) continue;
+      if (excludeNodePredicate != null && excludeNodePredicate(nId)) continue;
+      _cancelWatchdogs.remove(key)?.cancel();
     }
+  }
+
+  void cancelWatchdogsForNode(String nodeId) {
+    final cleanNodeId = nodeId.trim();
+    if (cleanNodeId.isEmpty || _cancelWatchdogs.isEmpty) return;
+    cancelRemoteWatchdogs(excludeNodePredicate: (n) => n != cleanNodeId);
   }
 
   void cancelSettledWatchdogs(PdaMirrorChangeEvent event) {

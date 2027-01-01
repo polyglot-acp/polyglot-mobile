@@ -51,7 +51,7 @@ final class PdaConnectionCoordinator {
     required this._resetRelayHostConnectionState,
     required this._sendRemoteSubscribe,
     required this._handleSubscribeUpToDate,
-    required this._handleRemoteHubEnvelope,
+    required this._handleDirectPeerEnvelope,
     required this._syncKeepAliveWorkload,
     required this._trackContainerInstall,
     required this._trackProviderAuth,
@@ -96,7 +96,8 @@ final class PdaConnectionCoordinator {
   })
   _sendRemoteSubscribe;
   final void Function(String nodeId, String sessionId) _handleSubscribeUpToDate;
-  final void Function(HubEnvelope env) _handleRemoteHubEnvelope;
+  final void Function(HubEnvelope env, {required String boundNodeId})
+  _handleDirectPeerEnvelope;
   final void Function() _syncKeepAliveWorkload;
   final Future<LocalLinuxContainerStatus> Function(
     Future<LocalLinuxContainerStatus> Function() action,
@@ -474,6 +475,7 @@ final class PdaConnectionCoordinator {
     _getDirectRouter().detachAllDirectLinks(
       reason: 'disconnected',
       clearInventories: true,
+      cancelTransfers: true,
     );
     await _clearAllDirectLinks();
     detachManagedRelayFallbackLink(reason: 'disconnected');
@@ -502,6 +504,7 @@ final class PdaConnectionCoordinator {
     _getDirectRouter().detachAllDirectLinks(
       reason: 'unpaired',
       clearInventories: true,
+      cancelTransfers: true,
     );
     for (final nodeId in peerNodeIds) {
       await routeCoordinator.clearDirectLink(nodeId);
@@ -556,25 +559,34 @@ final class PdaConnectionCoordinator {
     unawaited(_selfUpdater.ensureLocalVersionLoaded(force: true));
     unawaited(_refreshRoomPack());
     _syncKeepAliveWorkload();
-    if (!_getSettings().isPaired) return;
-    if (!_getTransport().isConnected) {
-      _diagnosticsLog.info(
-        'sync',
-        'App resumed while disconnected; triggering reconnect',
-      );
-      unawaited(connect(preserveMirrors: true));
-      return;
+    final directRouter = _getDirectRouter();
+    final relayConnected = _getTransport().isConnected;
+    if (_getSettings().isPaired) {
+      if (!relayConnected) {
+        _diagnosticsLog.info(
+          'sync',
+          'App resumed while disconnected; triggering reconnect',
+        );
+        unawaited(connect(preserveMirrors: true));
+      } else {
+        unawaited(refreshNodes());
+      }
     }
-    unawaited(refreshNodes());
+    if (!relayConnected && !directRouter.hasAnyDirectLink) return;
     final targets = _mirrors.resubscribeTargets();
-    if (targets.isNotEmpty) {
+    final reachableTargets = <({String nodeId, String sessionId, int? fromSeq})>[
+      for (final target in targets)
+        if (!_isLocalNode(target.nodeId) &&
+            directRouter.isNodeReachable(target.nodeId))
+          target,
+    ];
+    if (reachableTargets.isNotEmpty) {
       _diagnosticsLog.info(
         'sync',
-        'App resumed; re-subscribing ${targets.length} remote session(s)',
+        'App resumed; re-subscribing ${reachableTargets.length} remote session(s)',
       );
     }
-    for (final target in targets) {
-      if (_isLocalNode(target.nodeId)) continue;
+    for (final target in reachableTargets) {
       _sendRemoteSubscribe(
         target.nodeId,
         target.sessionId,
@@ -946,10 +958,12 @@ final class PdaConnectionCoordinator {
 
   /// Make-Before-Break handover verifier passed to [PeerRouteCoordinator].
   ///
-  /// Re-subscribes all currently subscribed mirrors for [nodeId] on
-  /// [candidateLink] using each session's `fromSeq` cursor before permitting
-  /// the atomic route pointer swap. Any error, disconnect, dispose, or timeout
-  /// aborts the switch while keeping [previousLink] completely undisturbed.
+  /// Maintains ONE continuous `incoming` / `healthStream` subscription on
+  /// [candidateLink] across every subscribed mirror for [nodeId] so replayed
+  /// `session.delta` frames arriving after `ack { detail: 'replayed', seq }`
+  /// or for earlier targets are never dropped, and stages [candidateLink]
+  /// keyed by `channelId` without touching [previousLink] until
+  /// [PeerRouteCoordinator] atomically commits the route swap.
   Future<bool> verifyPeerHandover(
     String nodeId,
     HubBoundLink candidateLink,
@@ -960,59 +974,33 @@ final class PdaConnectionCoordinator {
     if (targets.isEmpty) {
       final ok = !_isDisposed() && candidateLink.isOpen;
       if (ok && candidateLink.kind.isDirect) {
-        _getDirectRouter().attachDirectLink(nodeId, candidateLink);
+        _getDirectRouter().stageCandidateDirectLink(nodeId, candidateLink);
       }
       return ok;
     }
-    for (final target in targets) {
-      if (_isDisposed() || !candidateLink.isOpen) return false;
-      final verified = await _verifySingleSessionHandover(
-        nodeId: nodeId,
-        sessionId: target.sessionId,
-        fromSeq: target.fromSeq,
-        candidateLink: candidateLink,
-      );
-      if (!verified) return false;
-    }
-    final ok = !_isDisposed() && candidateLink.isOpen;
-    if (ok && candidateLink.kind.isDirect) {
-      // Attach synchronously before returning so post-handover frames never
-      // fall into the microtask gap prior to `routeSwitches` delivery.
-      _getDirectRouter().attachDirectLink(nodeId, candidateLink);
-    }
-    return ok;
-  }
 
-  Future<bool> _verifySingleSessionHandover({
-    required String nodeId,
-    required String sessionId,
-    required int? fromSeq,
-    required HubBoundLink candidateLink,
-  }) async {
-    final env = HubEnvelope(
-      type: HubMessageType.sessionSubscribe,
-      nodeId: nodeId,
-      payload: <String, Object?>{
-        'nodeId': nodeId,
-        'sessionId': sessionId,
-        'trigger': HubSubscribeTrigger.auto.wireValue,
-        if (fromSeq != null && fromSeq > 0) 'fromSeq': fromSeq,
-      },
-    );
-    final requestId = env.id;
+    String? activeSessionId;
+    String? activeRequestId;
+    int? awaitingReplayTargetSeq;
+    Completer<bool>? targetCompleter;
+    Timer? targetTimeout;
+    var linkFailed = false;
 
-    final completer = Completer<bool>();
-    void settle(bool ok) {
-      if (!completer.isCompleted) {
-        completer.complete(ok);
+    void settleActive(bool ok) {
+      targetTimeout?.cancel();
+      targetTimeout = null;
+      final c = targetCompleter;
+      if (c != null && !c.isCompleted) {
+        c.complete(ok);
       }
     }
 
-    final timeoutTimer = Timer(handoverVerifyTimeout, () => settle(false));
-    void cancelOnDispose() {
-      timeoutTimer.cancel();
-      settle(false);
+    void failHandover() {
+      linkFailed = true;
+      settleActive(false);
     }
+
+    void cancelOnDispose() => failHandover();
 
     _activeHandoverCancelers.add(cancelOnDispose);
     StreamSubscription<HubEnvelope>? incomingSub;
@@ -1021,11 +1009,12 @@ final class PdaConnectionCoordinator {
     try {
       incomingSub = candidateLink.frameChannel.incoming.listen(
         (rawFrame) {
-          if (_isDisposed() || completer.isCompleted) return;
+          if (_isDisposed() || linkFailed) return;
           final frame = candidateLink.kind.isDirect
               ? PdaDirectTransportRouter.validateAndBindDirectEnvelope(
                   rawFrame,
                   boundNodeId: nodeId,
+                  localIdentity: _getLocalNodeIdentity(),
                 )
               : rawFrame;
           if (frame == null) {
@@ -1034,66 +1023,135 @@ final class PdaConnectionCoordinator {
               'Aborted direct handover for $nodeId: spoofed inbound frame '
                   '(type=${rawFrame.type}, claimedNodeId=${rawFrame.nodeId ?? '-'})',
             );
-            settle(false);
+            failHandover();
             return;
           }
           if (frame.type == HubMessageType.nodeInventory) {
             _getDirectRouter().ingestDirectNodeInventory(nodeId, frame);
             return;
           }
+          final curSessionId = activeSessionId;
+          final curRequestId = activeRequestId;
           if (frame.type == HubMessageType.error &&
-              frame.correlationId == requestId) {
-            settle(false);
+              curRequestId != null &&
+              frame.correlationId == curRequestId) {
+            failHandover();
             return;
           }
-          if (frame.type == HubMessageType.ack) {
+          if (frame.type == HubMessageType.ack && curSessionId != null) {
             final detail = (frame.payload['detail'] as String?)?.trim() ?? '';
-            final isCorrelatedAck = frame.correlationId == requestId;
+            final isCorrelatedAck =
+                curRequestId != null && frame.correlationId == curRequestId;
             final isSessionUpToDateAck =
                 frame.correlationId == null &&
                 detail == 'up_to_date' &&
-                _frameMatchesSession(frame, nodeId, sessionId);
+                _frameMatchesSession(frame, nodeId, curSessionId);
             if (isCorrelatedAck || isSessionUpToDateAck) {
               if (detail == 'up_to_date') {
-                _handleSubscribeUpToDate(nodeId, sessionId);
+                _handleSubscribeUpToDate(nodeId, curSessionId);
+                settleActive(true);
+              } else if (detail == 'replayed') {
+                final rawSeq =
+                    frame.payload['seq'] ??
+                    frame.payload['latestSeq'] ??
+                    frame.payload['toSeq'];
+                final targetSeq = rawSeq is num ? rawSeq.toInt() : null;
+                final currentSeq =
+                    _mirrors.mirrorFor(nodeId, curSessionId)?.lastSeq ?? 0;
+                if (targetSeq != null && targetSeq > currentSeq) {
+                  awaitingReplayTargetSeq = targetSeq;
+                } else {
+                  settleActive(true);
+                }
+              } else {
+                settleActive(true);
               }
-              settle(true);
             }
             return;
           }
-          if (frame.type == HubMessageType.sessionSnapshot &&
-              (frame.correlationId == requestId ||
-                  _frameMatchesSession(frame, nodeId, sessionId))) {
-            _handleRemoteHubEnvelope(frame);
-            settle(true);
+          if (frame.type == HubMessageType.sessionSnapshot) {
+            _handleDirectPeerEnvelope(frame, boundNodeId: nodeId);
+            if (curSessionId != null &&
+                ((curRequestId != null &&
+                        frame.correlationId == curRequestId) ||
+                    _frameMatchesSession(frame, nodeId, curSessionId))) {
+              settleActive(true);
+            }
             return;
           }
-          if (frame.type == HubMessageType.sessionDelta &&
-              _frameMatchesSession(frame, nodeId, sessionId)) {
-            _handleRemoteHubEnvelope(frame);
-            if (frame.correlationId == requestId) {
-              settle(true);
+          if (frame.type == HubMessageType.sessionDelta) {
+            _handleDirectPeerEnvelope(frame, boundNodeId: nodeId);
+            if (curSessionId != null &&
+                _frameMatchesSession(frame, nodeId, curSessionId)) {
+              final currentSeq =
+                  _mirrors.mirrorFor(nodeId, curSessionId)?.lastSeq ?? 0;
+              if (awaitingReplayTargetSeq != null) {
+                if (currentSeq >= awaitingReplayTargetSeq!) {
+                  settleActive(true);
+                }
+              } else if (curRequestId != null &&
+                  frame.correlationId == curRequestId) {
+                settleActive(true);
+              }
             }
           }
         },
-        onError: (Object _, StackTrace _) => settle(false),
-        onDone: () => settle(false),
+        onError: (Object _, StackTrace _) => failHandover(),
+        onDone: () => failHandover(),
       );
       healthSub = candidateLink.frameChannel.healthStream.listen(
         (health) {
-          if (_isDisposed() || completer.isCompleted) return;
-          if (!health.connected) settle(false);
+          if (_isDisposed() || linkFailed) return;
+          if (!health.connected) failHandover();
         },
-        onDone: () => settle(false),
+        onDone: () => failHandover(),
       );
 
-      candidateLink.frameChannel.sendEncoded(jsonEncode(env.toJson()));
-      return await completer.future;
+      for (final target in targets) {
+        if (_isDisposed() || linkFailed || !candidateLink.isOpen) return false;
+        final env = HubEnvelope(
+          type: HubMessageType.sessionSubscribe,
+          nodeId: nodeId,
+          payload: <String, Object?>{
+            'nodeId': nodeId,
+            'sessionId': target.sessionId,
+            'trigger': HubSubscribeTrigger.auto.wireValue,
+            if (target.fromSeq != null && target.fromSeq! > 0)
+              'fromSeq': target.fromSeq,
+          },
+        );
+        activeSessionId = target.sessionId;
+        activeRequestId = env.id;
+        awaitingReplayTargetSeq = null;
+        final completer = Completer<bool>();
+        targetCompleter = completer;
+        targetTimeout?.cancel();
+        targetTimeout = Timer(handoverVerifyTimeout, () => settleActive(false));
+
+        candidateLink.frameChannel.sendEncoded(jsonEncode(env.toJson()));
+        final verified = await completer.future;
+        targetTimeout?.cancel();
+        targetTimeout = null;
+        activeSessionId = null;
+        activeRequestId = null;
+        awaitingReplayTargetSeq = null;
+        targetCompleter = null;
+        if (!verified) return false;
+      }
+
+      final ok = !_isDisposed() && !linkFailed && candidateLink.isOpen;
+      if (ok && candidateLink.kind.isDirect) {
+        // Stage candidate BEFORE cancelling the handover subscription so there
+        // is zero microtask frame-drop gap while leaving the incumbent direct
+        // link completely untouched until `PeerRouteCoordinator` commits.
+        _getDirectRouter().stageCandidateDirectLink(nodeId, candidateLink);
+      }
+      return ok;
     } catch (_) {
       return false;
     } finally {
       _activeHandoverCancelers.remove(cancelOnDispose);
-      timeoutTimer.cancel();
+      targetTimeout?.cancel();
       if (incomingSub != null) {
         unawaited(incomingSub.cancel());
       }
@@ -1242,6 +1300,7 @@ final class PdaConnectionCoordinator {
               invalidatedNodeId,
               reason: 'Peer revoked or key rotated.',
               clearInventory: true,
+              cancelTransfers: true,
             );
             await routeCoordinator.clearDirectLink(
               invalidatedNodeId,

@@ -15,38 +15,105 @@ const int _kMaxExpiredDirectPageRequestIds = 128;
 /// `session.entry.detail.get` RPCs (`ADR 0007 §4.3`).
 const Duration _kDefaultDirectPageDeadline = Duration(seconds: 15);
 
+/// Maximum frames buffered on a staged MBB candidate channel while awaiting
+/// atomic route commit (prevents unbounded memory growth if a peer floods
+/// frames before handover commit).
+const int _kMaxStagedCandidateBufferedFrames = 128;
+
 final class _ActiveDirectSubscription {
   _ActiveDirectSubscription({
     required this.nodeId,
     required this.link,
+    required this._onData,
+    required this._onError,
+    required this._onDone,
+    required this._onHealth,
+    required this._onHealthDone,
+  }) {
+    _incomingSub = link.frameChannel.incoming.listen(
+      (env) => _onData(env),
+      onError: (Object err, StackTrace st) => _onError(err, st),
+      onDone: () => _onDone(),
+    );
+    _healthSub = link.frameChannel.healthStream.listen(
+      (health) => _onHealth(health),
+      onDone: () => _onHealthDone(),
+    );
+  }
+
+  final String nodeId;
+  final HubBoundLink link;
+  void Function(HubEnvelope env) _onData;
+  void Function(Object err, StackTrace st) _onError;
+  void Function() _onDone;
+  void Function(HubLinkHealth health) _onHealth;
+  void Function() _onHealthDone;
+  late final StreamSubscription<HubEnvelope> _incomingSub;
+  late final StreamSubscription<HubLinkHealth> _healthSub;
+
+  String get channelId => link.channelId;
+
+  /// Atomically rebinds callbacks when promoting a staged MBB candidate
+  /// subscription into the active slot without cancelling or re-listening.
+  void rebind({
     required void Function(HubEnvelope env) onData,
     required void Function(Object err, StackTrace st) onError,
     required void Function() onDone,
     required void Function(HubLinkHealth health) onHealth,
     required void Function() onHealthDone,
   }) {
-    _incomingSub = link.frameChannel.incoming.listen(
-      onData,
-      onError: onError,
-      onDone: onDone,
-    );
-    _healthSub = link.frameChannel.healthStream.listen(
-      onHealth,
-      onDone: onHealthDone,
-    );
+    _onData = onData;
+    _onError = onError;
+    _onDone = onDone;
+    _onHealth = onHealth;
+    _onHealthDone = onHealthDone;
   }
-
-  final String nodeId;
-  final HubBoundLink link;
-  late final StreamSubscription<HubEnvelope> _incomingSub;
-  late final StreamSubscription<HubLinkHealth> _healthSub;
-
-  String get channelId => link.channelId;
 
   Future<void> cancel() async {
     await _incomingSub.cancel();
     await _healthSub.cancel();
   }
+}
+
+final class _StagedDirectCandidate {
+  _StagedDirectCandidate({
+    required this.nodeId,
+    required this.link,
+    required this.subscription,
+  });
+
+  final String nodeId;
+  final HubBoundLink link;
+  final _ActiveDirectSubscription subscription;
+  final List<HubEnvelope> bufferedFrames = <HubEnvelope>[];
+}
+
+final class _DirectNodeInventoryRecord {
+  const _DirectNodeInventoryRecord({
+    required this.node,
+    required this.hasAgents,
+    required this.hasProjects,
+    required this.hasSessions,
+  });
+
+  final HubNodeInfo node;
+  final bool hasAgents;
+  final bool hasProjects;
+  final bool hasSessions;
+}
+
+final class _ActiveDirectUpload {
+  _ActiveDirectUpload({
+    required this.nodeId,
+    required this.transferId,
+    required this.linkedToken,
+  });
+
+  final String nodeId;
+  final String transferId;
+  final HubRelayCancellationToken linkedToken;
+  bool revokedOrDetached = false;
+  String? revokeReason;
 }
 
 final class _PendingDirectWaiter<T> {
@@ -90,7 +157,7 @@ bool _isRetryableTransferError(Object err) {
 
 /// Returns `true` when [err] represents a direct binary transport drop or
 /// authentication/TLS link failure that can safely fail over to Relay HTTP
-/// before `node.file.transfer.commit`.
+/// (never matching business 4xx errors like 400/403/404/409/413).
 bool _isDirectBinaryFailoverError(Object err) {
   if (err is HubRelayCancelledException) return false;
   if (err is SocketException ||
@@ -105,7 +172,8 @@ bool _isDirectBinaryFailoverError(Object err) {
     if (code == 'file_too_large' ||
         code == 'invalid_payload' ||
         code == 'offset_mismatch' ||
-        code == 'response_too_large') {
+        code == 'response_too_large' ||
+        code == 'peer_revoked') {
       return false;
     }
     final status = err.statusCode;
@@ -149,7 +217,7 @@ Future<void> _delayWithCancellation(
   return completer.future;
 }
 
-/// Unified end-to-end frame and attachment chunk router bridging
+/// Unified end-to-end frame and binary transfer router bridging
 /// [PeerRouteCoordinator]'s active peer-pinned direct links (`PLG-42` LAN
 /// Direct / future `PLG-43` iroh P2P) with [HubClientTransport]'s always-warm
 /// Relay WebSocket + HTTP fallback.
@@ -160,23 +228,29 @@ Future<void> _delayWithCancellation(
 ///   open direct link exists, while leaving Relay Hub control frames on
 ///   [HubClientTransport].
 /// - Subscribes to inbound direct `frameChannel.incoming` streams with strict
-///   fail-closed peer-binding validation (rejecting cross-node spoofing and
-///   Relay-only `node.presence` frames).
-/// - Maintains direct-link `node.inventory` state so trusted LAN peers work
-///   end-to-end even while the Relay Hub WebSocket is offline.
+///   fail-closed peer-binding validation and client-only envelope dispatch
+///   (never invoking `PdaRelayHostBridge`).
+/// - Stages MBB candidate subscriptions without disturbing the incumbent
+///   direct link until `PeerRouteCoordinator` commits the switch.
+/// - Maintains direct-link `node.inventory` state (trusting authoritative
+///   empty lists) so trusted LAN peers work end-to-end even while Relay WS is
+///   offline.
 /// - Handles zero-drop failover (Direct -> Relay WS): fails pending direct
 ///   RPC futures immediately without leaks, replays unacknowledged
-///   `clientMessageId`-protected `prompt.send` frames, and notifies callers to
-///   resubscribe active mirrors from `fromSeq`.
-/// - Routes `node.file.transfer.*` chunk uploads over
-///   `activeLink.binaryChannel.uploadChunk(...)` with clean pre-commit
-///   fallback to Relay HTTP when Relay is online.
+///   `clientMessageId`-protected `prompt.send` frames (including across
+///   Wi-Fi -> 5G reconnect), and resubscribes active mirrors from `fromSeq`.
+/// - Routes `node.file.transfer.*` chunk uploads and raw file/asset fetches
+///   over `activeLink.binaryChannel`, reconciling `resumeOffset` via
+///   idempotent `init` on pre-commit Direct -> Relay failover and aborting
+///   in-flight uploads immediately without Relay fallback on peer revocation
+///   or unpair.
 final class PdaDirectTransportRouter {
   PdaDirectTransportRouter({
     required this._getTransport,
     required this._getPeerRouteCoordinator,
     required this._relayClient,
     required this._getConnectionConfig,
+    required this._getLocalNodeIdentity,
     required this._isLocalNode,
     required this._isDisposed,
     required this._diagnosticsLog,
@@ -187,6 +261,7 @@ final class PdaDirectTransportRouter {
     required this._onDirectNodesChanged,
     required this._onDirectFailoverToRelay,
     required this._onDirectUpgradedFromRelay,
+    required this._onDirectDisconnectedOffline,
     DateTime Function()? clock,
     this._promptRetryMaxAge = HubClientTransport.defaultPromptRetryMaxAge,
     this._maxOutboundFrameBytes =
@@ -200,17 +275,20 @@ final class PdaDirectTransportRouter {
   final PeerRouteCoordinator Function() _getPeerRouteCoordinator;
   final HubRelayClient _relayClient;
   final HubClientConnectionConfig? Function() _getConnectionConfig;
+  final LocalNodeIdentity Function() _getLocalNodeIdentity;
   final bool Function(String nodeId) _isLocalNode;
   final bool Function() _isDisposed;
   final PdaDiagnosticsLog _diagnosticsLog;
-  final void Function(HubEnvelope env) _onInboundEnvelope;
+  final void Function(HubEnvelope env, String boundNodeId) _onInboundEnvelope;
   final void Function(String nodeId, String sessionId) _onSubscribeUpToDate;
   final void Function(String nodeId, String sessionId) _onAutoResubscribePaused;
   final void Function(String nodeId, List<HubRemoteSession> sessions)
   _onNodeInventorySessions;
   final void Function() _onDirectNodesChanged;
-  final void Function(String nodeId) _onDirectFailoverToRelay;
+  final void Function(String nodeId, {String? excludeSessionId})
+  _onDirectFailoverToRelay;
   final void Function(String nodeId) _onDirectUpgradedFromRelay;
+  final void Function(String nodeId) _onDirectDisconnectedOffline;
   final DateTime Function() _clock;
   final Duration _promptRetryMaxAge;
   final int _maxOutboundFrameBytes;
@@ -219,34 +297,45 @@ final class PdaDirectTransportRouter {
   final Map<String, String> _directPromptEnvelopeToCmid = <String, String>{};
   final Map<String, _ActiveDirectSubscription> _directSubs =
       <String, _ActiveDirectSubscription>{};
+  final Map<String, _StagedDirectCandidate> _stagedCandidates =
+      <String, _StagedDirectCandidate>{};
   final Map<String, _PendingDirectWaiter<Map<String, Object?>>>
   _directAckWaiters = <String, _PendingDirectWaiter<Map<String, Object?>>>{};
-  final Map<String, _PendingDirectWaiter<Map<String, Object?>>>
-  _directDispatchWaiters =
-      <String, _PendingDirectWaiter<Map<String, Object?>>>{};
   final Map<String, _PendingDirectWaiter<Object?>> _directPageWaiters =
       <String, _PendingDirectWaiter<Object?>>{};
   final Map<String, _PendingDirectSubscribe> _pendingDirectSubscribes =
       <String, _PendingDirectSubscribe>{};
   final Set<String> _expiredDirectPageRequestIds = <String>{};
-  final Map<String, HubNodeInfo> _directNodes = <String, HubNodeInfo>{};
+  final Map<String, _DirectNodeInventoryRecord> _directNodes =
+      <String, _DirectNodeInventoryRecord>{};
   final Map<String, String> _lastFailoverChannelByNode = <String, String>{};
+  final Set<_ActiveDirectUpload> _activeDirectUploads = <_ActiveDirectUpload>{};
 
-  /// Number of currently pending direct correlated/page/dispatch RPC waiters.
+  /// Number of currently pending direct correlated/page RPC waiters.
   @visibleForTesting
   int get pendingDirectWaiterCountForTesting =>
-      _directAckWaiters.length +
-      _directDispatchWaiters.length +
-      _directPageWaiters.length;
+      _directAckWaiters.length + _directPageWaiters.length;
 
   /// Unacknowledged direct prompts awaiting ack or failover replay.
   @visibleForTesting
   List<PendingIdempotentPrompt> get pendingDirectPromptsForTesting =>
       _directPromptIdempotency.pendingRetries;
 
+  /// Number of tracked prompt-envelope -> clientMessageId mappings.
+  @visibleForTesting
+  int get promptEnvelopeToCmidCountForTesting =>
+      _directPromptEnvelopeToCmid.length;
+
+  /// Number of currently staged MBB candidate subscriptions awaiting commit.
+  @visibleForTesting
+  int get stagedCandidateCountForTesting => _stagedCandidates.length;
+
   /// Direct-link node inventories received from live peer-pinned connections.
-  Map<String, HubNodeInfo> get directNodes =>
-      Map<String, HubNodeInfo>.unmodifiable(_directNodes);
+  Map<String, HubNodeInfo> get directNodes => Map<String, HubNodeInfo>.unmodifiable(
+    <String, HubNodeInfo>{
+      for (final entry in _directNodes.entries) entry.key: entry.value.node,
+    },
+  );
 
   /// Returns `true` if at least one remote peer currently has an open direct
   /// link attached.
@@ -287,7 +376,8 @@ final class PdaDirectTransportRouter {
   }
 
   /// Returns a cached [HubNodeInfo] received over a direct link for [nodeId].
-  HubNodeInfo? directNodeById(String nodeId) => _directNodes[nodeId.trim()];
+  HubNodeInfo? directNodeById(String nodeId) =>
+      _directNodes[nodeId.trim()]?.node;
 
   /// Looks up a session header known via direct `node.inventory` or direct
   /// `session.create` / `session.switch_provider` for `(nodeId, sessionId)`.
@@ -295,9 +385,9 @@ final class PdaDirectTransportRouter {
     String nodeId,
     String sessionId,
   ) {
-    final node = _directNodes[nodeId.trim()];
-    if (node == null) return null;
-    for (final session in node.sessions) {
+    final record = _directNodes[nodeId.trim()];
+    if (record == null) return null;
+    for (final session in record.node.sessions) {
       if (session.id == sessionId) return session;
     }
     return null;
@@ -305,7 +395,8 @@ final class PdaDirectTransportRouter {
 
   /// Merges [relayNodes] with live direct-link node inventories so offline LAN
   /// peers remain visible and online while Relay WS is disconnected, and live
-  /// direct inventories overlay stale Relay snapshots seamlessly.
+  /// direct inventories (including authoritative empty lists) overlay stale
+  /// Relay snapshots seamlessly.
   List<HubNodeInfo> mergeRemoteNodes(List<HubNodeInfo> relayNodes) {
     if (_directNodes.isEmpty) return relayNodes;
     final byId = <String, HubNodeInfo>{
@@ -317,31 +408,31 @@ final class PdaDirectTransportRouter {
     for (final entry in _directNodes.entries) {
       final nodeId = entry.key;
       final directLinkOpen = activeDirectLinkFor(nodeId) != null;
-      final directNode = entry.value;
+      final record = entry.value;
+      final directNode = record.node;
       final existing = byId[nodeId];
       if (existing == null) {
         if (!directLinkOpen) continue;
         byId[nodeId] = directNode.copyWith(online: true);
         orderedIds.add(nodeId);
       } else if (directLinkOpen) {
+        final effectiveSessions = record.hasSessions
+            ? directNode.sessions
+            : existing.sessions;
         byId[nodeId] = existing.copyWith(
           name: directNode.name.isNotEmpty && directNode.name != nodeId
               ? directNode.name
               : existing.name,
           online: true,
-          agents: directNode.agents.isNotEmpty
-              ? directNode.agents
-              : existing.agents,
-          projects: directNode.projects.isNotEmpty
+          agents: record.hasAgents ? directNode.agents : existing.agents,
+          projects: record.hasProjects
               ? directNode.projects
               : existing.projects,
-          sessions: directNode.sessions.isNotEmpty
-              ? directNode.sessions
-              : existing.sessions,
-          activeSessionCount: directNode.sessions.isNotEmpty
-              ? directNode.sessions.length
+          sessions: effectiveSessions,
+          activeSessionCount: record.hasSessions
+              ? effectiveSessions.length
               : existing.activeSessionCount,
-          runningSessionCount: directNode.sessions.isNotEmpty
+          runningSessionCount: record.hasSessions
               ? directNode.runningSessionCount
               : existing.runningSessionCount,
           lastSeenAt: directNode.lastSeenAt ?? existing.lastSeenAt,
@@ -361,11 +452,15 @@ final class PdaDirectTransportRouter {
   /// - Multi-node Relay Hub broadcasts (`node.presence`).
   /// - Any envelope whose outer `nodeId`, `payload['nodeId']`,
   ///   `payload['sourceNodeId']`, `payload['childNodeId']`,
+  ///   `payload['targetNodeId']`, `payload['authorityNodeId']`,
   ///   `payload['header']['nodeId']`, `payload['session']['nodeId']`,
   ///   `payload['sessions'][i]['nodeId']`,
   ///   `payload['pendingApproval']['nodeId']`, or
   ///   `payload['pendingApprovals'][i]['nodeId']` is non-string or claims a
   ///   different node ID than [boundNodeId].
+  /// - For `orchestration.child_completed`: any `payload['parentNodeId']` that
+  ///   is non-string or claims a node other than [boundNodeId] or
+  ///   [localIdentity].
   ///
   /// When valid and outer `env.nodeId` was omitted, stamps `nodeId: boundNodeId`
   /// so downstream mirror and inventory reducers attribute the frame strictly
@@ -373,6 +468,7 @@ final class PdaDirectTransportRouter {
   static HubEnvelope? validateAndBindDirectEnvelope(
     HubEnvelope env, {
     required String boundNodeId,
+    LocalNodeIdentity? localIdentity,
   }) {
     final cleanBound = boundNodeId.trim();
     if (cleanBound.isEmpty) return null;
@@ -393,8 +489,24 @@ final class PdaDirectTransportRouter {
     final payload = env.payload;
     if (mismatch(payload['nodeId']) ||
         mismatch(payload['sourceNodeId']) ||
-        mismatch(payload['childNodeId'])) {
+        mismatch(payload['childNodeId']) ||
+        mismatch(payload['targetNodeId']) ||
+        mismatch(payload['authorityNodeId'])) {
       return null;
+    }
+
+    if (env.type == HubMessageType.orchestrationChildCompleted) {
+      final rawParent = payload['parentNodeId'];
+      if (rawParent != null) {
+        if (rawParent is! String) return null;
+        final trimmedParent = rawParent.trim();
+        if (trimmedParent.isNotEmpty &&
+            trimmedParent != cleanBound &&
+            !(localIdentity != null &&
+                localIdentity.matchesExplicit(trimmedParent))) {
+          return null;
+        }
+      }
     }
 
     final header = payload['header'];
@@ -444,9 +556,84 @@ final class PdaDirectTransportRouter {
     );
   }
 
-  /// Attaches inbound frame and health listeners to a peer-pinned direct
-  /// [link] for [nodeId] (idempotent when already attached to the same
-  /// `channelId`).
+  bool _validateDirectLinkPeerBinding(String cleanNodeId, HubBoundLink link) {
+    final linkNode = link.nodeId?.trim() ?? '';
+    final pinnedNode = link.frameChannel.pinnedNodeId?.trim() ?? '';
+    if (pinnedNode.isEmpty || pinnedNode != cleanNodeId) {
+      _diagnosticsLog.warn(
+        'security',
+        'Refused direct link ${link.channelId}: missing or mismatched '
+            'pinnedNodeId (expected=$cleanNodeId, pinned=$pinnedNode)',
+      );
+      return false;
+    }
+    if (linkNode.isNotEmpty && linkNode != cleanNodeId) {
+      _diagnosticsLog.warn(
+        'security',
+        'Refused direct link ${link.channelId}: mismatched link.nodeId '
+            '(expected=$cleanNodeId, linkNode=$linkNode)',
+      );
+      return false;
+    }
+    return true;
+  }
+
+  /// Stages an inbound subscription on a verified MBB candidate [link] keyed
+  /// strictly by `link.channelId`, leaving any incumbent active direct link
+  /// and its pending RPC waiters completely untouched until
+  /// [PeerRouteCoordinator] atomically commits the route switch.
+  void stageCandidateDirectLink(String nodeId, HubBoundLink link) {
+    if (_isDisposed()) return;
+    final cleanNodeId = nodeId.trim();
+    if (cleanNodeId.isEmpty ||
+        _isLocalNode(cleanNodeId) ||
+        !link.kind.isDirect ||
+        !link.isOpen) {
+      return;
+    }
+    if (!_validateDirectLinkPeerBinding(cleanNodeId, link)) return;
+    if (_directSubs[cleanNodeId]?.channelId == link.channelId) return;
+    if (_stagedCandidates.containsKey(link.channelId)) return;
+
+    late final _StagedDirectCandidate staged;
+    final sub = _ActiveDirectSubscription(
+      nodeId: cleanNodeId,
+      link: link,
+      onData: (env) {
+        if (!identical(_stagedCandidates[link.channelId], staged)) return;
+        if (staged.bufferedFrames.length >= _kMaxStagedCandidateBufferedFrames) {
+          staged.bufferedFrames.removeAt(0);
+        }
+        staged.bufferedFrames.add(env);
+      },
+      onError: (Object _, StackTrace _) {
+        _discardStagedCandidate(link.channelId);
+      },
+      onDone: () => _discardStagedCandidate(link.channelId),
+      onHealth: (health) {
+        if (!health.connected) {
+          _discardStagedCandidate(link.channelId);
+        }
+      },
+      onHealthDone: () => _discardStagedCandidate(link.channelId),
+    );
+    staged = _StagedDirectCandidate(
+      nodeId: cleanNodeId,
+      link: link,
+      subscription: sub,
+    );
+    _stagedCandidates[link.channelId] = staged;
+  }
+
+  void _discardStagedCandidate(String channelId) {
+    final staged = _stagedCandidates.remove(channelId);
+    if (staged == null) return;
+    staged.bufferedFrames.clear();
+    unawaited(staged.subscription.cancel());
+  }
+
+  /// Attaches (or promotes a staged MBB candidate) inbound frame and health
+  /// listeners to a peer-pinned direct [link] for [nodeId].
   void attachDirectLink(String nodeId, HubBoundLink link) {
     if (_isDisposed()) return;
     final cleanNodeId = nodeId.trim();
@@ -456,18 +643,7 @@ final class PdaDirectTransportRouter {
         !link.isOpen) {
       return;
     }
-    final linkNode = link.nodeId?.trim() ?? '';
-    final pinnedNode = link.frameChannel.pinnedNodeId?.trim() ?? '';
-    if ((linkNode.isNotEmpty && linkNode != cleanNodeId) ||
-        (pinnedNode.isNotEmpty && pinnedNode != cleanNodeId)) {
-      _diagnosticsLog.warn(
-        'security',
-        'Refused attaching direct link ${link.channelId} with mismatched '
-            'peer binding (expected=$cleanNodeId, linkNode=$linkNode, '
-            'pinned=$pinnedNode)',
-      );
-      return;
-    }
+    if (!_validateDirectLinkPeerBinding(cleanNodeId, link)) return;
 
     final existing = _directSubs[cleanNodeId];
     if (existing != null && existing.channelId == link.channelId) {
@@ -482,37 +658,85 @@ final class PdaDirectTransportRouter {
       );
     }
 
-    _directSubs[cleanNodeId] = _ActiveDirectSubscription(
-      nodeId: cleanNodeId,
-      link: link,
-      onData: (env) => _handleDirectIncomingFrame(cleanNodeId, link, env),
-      onError: (Object err, StackTrace _) {
-        _diagnosticsLog.warn(
-          'route',
-          'Direct frame error on $cleanNodeId (${link.channelId}): $err',
-        );
-      },
-      onDone: () => _handleDirectChannelDropped(
-        cleanNodeId,
-        link,
-        reason: 'Direct link closed.',
-      ),
-      onHealth: (health) {
-        if (!health.connected) {
-          _handleDirectChannelDropped(
-            cleanNodeId,
-            link,
-            reason: health.failureReason ?? 'Direct link disconnected.',
+    final staged = _stagedCandidates.remove(link.channelId);
+    final List<HubEnvelope> flushFrames;
+    if (staged != null && staged.nodeId == cleanNodeId) {
+      staged.subscription.rebind(
+        onData: (env) => _handleDirectIncomingFrame(cleanNodeId, link, env),
+        onError: (Object err, StackTrace _) {
+          _diagnosticsLog.warn(
+            'route',
+            'Direct frame error on $cleanNodeId (${link.channelId}): $err',
           );
-        }
-      },
-      onHealthDone: () => _handleDirectChannelDropped(
-        cleanNodeId,
-        link,
-        reason: 'Direct link health stream closed.',
-      ),
-    );
+        },
+        onDone: () => _handleDirectChannelDropped(
+          cleanNodeId,
+          link,
+          reason: 'Direct link closed.',
+        ),
+        onHealth: (health) {
+          if (!health.connected) {
+            _handleDirectChannelDropped(
+              cleanNodeId,
+              link,
+              reason: health.failureReason ?? 'Direct link disconnected.',
+            );
+          }
+        },
+        onHealthDone: () => _handleDirectChannelDropped(
+          cleanNodeId,
+          link,
+          reason: 'Direct link health stream closed.',
+        ),
+      );
+      _directSubs[cleanNodeId] = staged.subscription;
+      flushFrames = List<HubEnvelope>.of(staged.bufferedFrames);
+      staged.bufferedFrames.clear();
+    } else {
+      if (staged != null) {
+        staged.bufferedFrames.clear();
+        unawaited(staged.subscription.cancel());
+      }
+      _directSubs[cleanNodeId] = _ActiveDirectSubscription(
+        nodeId: cleanNodeId,
+        link: link,
+        onData: (env) => _handleDirectIncomingFrame(cleanNodeId, link, env),
+        onError: (Object err, StackTrace _) {
+          _diagnosticsLog.warn(
+            'route',
+            'Direct frame error on $cleanNodeId (${link.channelId}): $err',
+          );
+        },
+        onDone: () => _handleDirectChannelDropped(
+          cleanNodeId,
+          link,
+          reason: 'Direct link closed.',
+        ),
+        onHealth: (health) {
+          if (!health.connected) {
+            _handleDirectChannelDropped(
+              cleanNodeId,
+              link,
+              reason: health.failureReason ?? 'Direct link disconnected.',
+            );
+          }
+        },
+        onHealthDone: () => _handleDirectChannelDropped(
+          cleanNodeId,
+          link,
+          reason: 'Direct link health stream closed.',
+        ),
+      );
+      flushFrames = const <HubEnvelope>[];
+    }
     _lastFailoverChannelByNode.remove(cleanNodeId);
+
+    for (final frame in flushFrames) {
+      if (_isDisposed() || !identical(_directSubs[cleanNodeId]?.link, link)) {
+        break;
+      }
+      _handleDirectIncomingFrame(cleanNodeId, link, frame);
+    }
   }
 
   /// Processes an authoritative [PeerRouteSwitchedEvent] from
@@ -563,13 +787,27 @@ final class PdaDirectTransportRouter {
 
   /// Detaches and fails pending direct operations for a single [nodeId] (used
   /// on revocation, key rotation, or explicit direct-link teardown).
+  ///
+  /// When [cancelTransfers] is `true`, immediately aborts all in-flight direct
+  /// binary uploads for [nodeId] with zero silent Relay HTTP fallback.
   void detachDirectLinkForNode(
     String nodeId, {
     String reason = 'Direct link closed.',
     bool clearInventory = false,
+    bool cancelTransfers = false,
   }) {
     final cleanNodeId = nodeId.trim();
     if (cleanNodeId.isEmpty) return;
+    if (cancelTransfers) {
+      _abortActiveDirectUploadsForNode(cleanNodeId, reason: reason);
+    }
+    final stagedToDiscard = <String>[
+      for (final entry in _stagedCandidates.entries)
+        if (entry.value.nodeId == cleanNodeId) entry.key,
+    ];
+    for (final chId in stagedToDiscard) {
+      _discardStagedCandidate(chId);
+    }
     final sub = _directSubs.remove(cleanNodeId);
     if (sub != null) {
       unawaited(sub.cancel());
@@ -590,7 +828,15 @@ final class PdaDirectTransportRouter {
   void detachAllDirectLinks({
     String reason = 'Direct links detached.',
     bool clearInventories = false,
+    bool cancelTransfers = false,
   }) {
+    if (cancelTransfers) {
+      _abortAllActiveDirectUploads(reason: reason);
+    }
+    final stagedIds = _stagedCandidates.keys.toList(growable: false);
+    for (final chId in stagedIds) {
+      _discardStagedCandidate(chId);
+    }
     final subs = _directSubs.values.toList(growable: false);
     _directSubs.clear();
     for (final sub in subs) {
@@ -612,6 +858,21 @@ final class PdaDirectTransportRouter {
     }
   }
 
+  /// Replays unacknowledged direct `prompt.send` frames over Relay WS once the
+  /// Relay WebSocket reconnects (e.g. Wi-Fi -> 5G transition where both LAN
+  /// and Relay were briefly offline simultaneously).
+  void replayPendingPromptsOnRelayReconnect() {
+    if (_isDisposed() || !_getTransport().isConnected) return;
+    _directPromptIdempotency.pruneExpired(_promptRetryMaxAge);
+    final pendingNodeIds = <String>{
+      for (final item in _directPromptIdempotency.pendingRetries) item.nodeId,
+    };
+    for (final nodeId in pendingNodeIds) {
+      if (activeDirectLinkFor(nodeId) != null) continue;
+      _replayPendingDirectPromptsOverRelay(nodeId);
+    }
+  }
+
   /// Ingests a validated direct `node.inventory` envelope (also callable from
   /// handover verification so initial post-`direct.ready` inventory pushes are
   /// never dropped).
@@ -619,6 +880,7 @@ final class PdaDirectTransportRouter {
     final validated = validateAndBindDirectEnvelope(
       env,
       boundNodeId: boundNodeId,
+      localIdentity: _getLocalNodeIdentity(),
     );
     if (validated == null || validated.type != HubMessageType.nodeInventory) {
       return;
@@ -631,7 +893,8 @@ final class PdaDirectTransportRouter {
   // ---------------------------------------------------------------------------
 
   /// Subscribes to `(nodeId, sessionId)` over the active direct link when
-  /// available, transparently falling back to Relay WS on send failure.
+  /// available, transparently falling back to Relay WS on send failure without
+  /// issuing a duplicate `session.subscribe`.
   void subscribeRemoteSession(
     String nodeId,
     String sessionId, {
@@ -661,6 +924,7 @@ final class PdaDirectTransportRouter {
         cleanNodeId,
         env,
         throwOnOversize: true,
+        excludeFailoverResubscribeSessionId: sessionId,
       );
       if (sent) return;
       _pendingDirectSubscribes.remove(env.id);
@@ -709,7 +973,8 @@ final class PdaDirectTransportRouter {
 
   /// Sends a `prompt.send` frame with stable `clientMessageId` idempotency
   /// over the active direct link when available, failing over cleanly to Relay
-  /// WS (preserving the exact same `clientMessageId`) if the direct link drops.
+  /// WS (preserving the exact same `clientMessageId` with zero double-send) if
+  /// the direct link drops.
   void sendRemotePrompt({
     required String nodeId,
     required String sessionId,
@@ -736,6 +1001,7 @@ final class PdaDirectTransportRouter {
 
     final directLink = activeDirectLinkFor(cleanNodeId);
     if (directLink != null) {
+      _directPromptIdempotency.pruneExpired(_promptRetryMaxAge);
       final deviceName =
           (senderDeviceName != null && senderDeviceName.isNotEmpty)
           ? senderDeviceName
@@ -769,8 +1035,8 @@ final class PdaDirectTransportRouter {
         _directPromptIdempotency.acknowledge(pending.clientMessageId);
         rethrow;
       }
-      _directPromptEnvelopeToCmid.remove(env.id);
-      _directPromptIdempotency.acknowledge(pending.clientMessageId);
+      // `_sendEncodedOnDirectLink` already detached this failing envelope's
+      // cmid before triggering failover so only this single fallback sends it.
       if (_getTransport().isConnected) {
         _getTransport().sendRemotePrompt(
           nodeId: cleanNodeId,
@@ -1316,14 +1582,133 @@ final class PdaDirectTransportRouter {
   }
 
   // ---------------------------------------------------------------------------
-  // Attachment Chunk Upload Routing (Direct Binary Channel + Relay Fallback)
+  // Direct Binary File / Asset Fetch & Attachment Chunk Upload Routing
   // ---------------------------------------------------------------------------
+
+  /// Streams raw workspace file bytes via `activeLink.binaryChannel` when an
+  /// active direct link is open, falling back to Relay HTTP ONLY on real
+  /// transport/link drops (never retrying 403/404/413 business errors).
+  Future<HubRemoteFileBytesResult> fetchRemoteFileBytes({
+    required String nodeId,
+    required String path,
+    String? workspacePath,
+    int? maxWidth,
+    String? ifNoneMatch,
+    HubRelayCancellationToken? cancelToken,
+  }) async {
+    final cleanNodeId = nodeId.trim();
+    final activeDirect = activeDirectLinkFor(cleanNodeId);
+    final directBinary = activeDirect?.binaryChannel;
+    if (directBinary != null && activeDirect != null) {
+      try {
+        return await directBinary.fetchRawStream(
+          nodeId: cleanNodeId,
+          path: path,
+          workspacePath: workspacePath,
+          maxWidth: maxWidth,
+          ifNoneMatch: ifNoneMatch,
+          cancelToken: cancelToken,
+        );
+      } on HubRelayCancelledException {
+        rethrow;
+      } catch (err) {
+        if (!_isDirectBinaryFailoverError(err) || !_getTransport().isConnected) {
+          rethrow;
+        }
+        _diagnosticsLog.warn(
+          'route',
+          'Direct file fetch failed for $cleanNodeId ($path); failing over to Relay HTTP: $err',
+        );
+        _handleDirectChannelDropped(
+          cleanNodeId,
+          activeDirect,
+          reason: 'Direct file fetch failed: $err',
+        );
+      }
+    }
+    return _getTransport().fetchRemoteFileBytes(
+      nodeId: cleanNodeId,
+      path: path,
+      workspacePath: workspacePath,
+      maxWidth: maxWidth,
+      ifNoneMatch: ifNoneMatch,
+      cancelToken: cancelToken,
+    );
+  }
+
+  /// Streams raw catalog entry asset bytes via `activeLink.binaryChannel` when
+  /// an active direct link is open, falling back to Relay HTTP ONLY on real
+  /// transport/link drops (never retrying 403/404/413 business errors).
+  Future<HubRemoteFileBytesResult> fetchRemoteEntryAssetBytes({
+    required String nodeId,
+    required String sessionId,
+    required String entryId,
+    required String assetId,
+    String? traceEntryId,
+    int? maxWidth,
+    String? ifNoneMatch,
+    HubRelayCancellationToken? cancelToken,
+  }) async {
+    final cleanNodeId = nodeId.trim();
+    final activeDirect = activeDirectLinkFor(cleanNodeId);
+    final directBinary = activeDirect?.binaryChannel;
+    if (directBinary != null && activeDirect != null) {
+      try {
+        return await directBinary.fetchRawStream(
+          nodeId: cleanNodeId,
+          sessionId: sessionId,
+          entryId: entryId,
+          assetId: assetId,
+          traceEntryId: traceEntryId,
+          maxWidth: maxWidth,
+          ifNoneMatch: ifNoneMatch,
+          cancelToken: cancelToken,
+        );
+      } on HubRelayCancelledException {
+        rethrow;
+      } catch (err) {
+        if (!_isDirectBinaryFailoverError(err) || !_getTransport().isConnected) {
+          rethrow;
+        }
+        _diagnosticsLog.warn(
+          'route',
+          'Direct entry asset fetch failed for $cleanNodeId ($sessionId/$entryId/$assetId); '
+              'failing over to Relay HTTP: $err',
+        );
+        _handleDirectChannelDropped(
+          cleanNodeId,
+          activeDirect,
+          reason: 'Direct entry asset fetch failed: $err',
+        );
+      }
+    }
+    return _getTransport().fetchRemoteEntryAssetBytes(
+      nodeId: cleanNodeId,
+      sessionId: sessionId,
+      entryId: entryId,
+      assetId: assetId,
+      traceEntryId: traceEntryId,
+      maxWidth: maxWidth,
+      ifNoneMatch: ifNoneMatch,
+      cancelToken: cancelToken,
+    );
+  }
 
   /// Uploads file bytes to [nodeId] via the canonical `node.file.transfer.*`
   /// protocol, routing `init` / `commit` control RPCs over the active direct
   /// `frameChannel` and raw chunks over `activeLink.binaryChannel.uploadChunk`
-  /// when available, with clean pre-commit fallback to Relay HTTP when Relay
-  /// WS is online.
+  /// when available.
+  ///
+  /// Invariants:
+  /// - Fails fast BEFORE `node.file.transfer.init` when the active direct link
+  ///   lacks a `binaryChannel` and Relay WS is offline (zero leaked staging).
+  /// - Immediately aborts in-flight HTTP chunks on peer revocation/unpair
+  ///   without falling back to Relay HTTP or sending `commit`.
+  /// - On pre-commit Direct -> Relay binary transport drop (while peer remains
+  ///   trusted and Relay is online), re-issues idempotent
+  ///   `node.file.transfer.init` over Relay WS to reconcile authoritative
+  ///   `resumeOffset` (short-circuiting if `alreadyCommitted`) before resuming
+  ///   chunks over Relay HTTP.
   Future<HubFileTransferResultFile> uploadFileToRemoteNode({
     required String nodeId,
     required String filename,
@@ -1362,103 +1747,222 @@ final class PdaDirectTransportRouter {
       );
     }
 
+    // Fail fast BEFORE issuing `node.file.transfer.init` if neither a direct
+    // binary channel nor an online Relay HTTP channel can accept chunks.
+    final initialRelayCfg = _getConnectionConfig();
+    final canUseRelayBinary =
+        _getTransport().isConnected &&
+        initialRelayCfg != null &&
+        initialRelayCfg.hasPairing;
+    if (initialDirect.binaryChannel == null && !canUseRelayBinary) {
+      throw HubRelayException(
+        'No binary upload channel available for $cleanNodeId and Relay Hub is offline.',
+        code: 'binary_channel_unavailable',
+      );
+    }
+
     final effectiveTransferId =
         (transferId != null && transferId.trim().isNotEmpty)
         ? transferId.trim()
         : generateHubTransferId();
-    onProgress?.call(0);
 
-    final initPayload = await sendCorrelatedRpc(
-      HubEnvelope(
-        type: HubMessageType.nodeFileTransferInit,
-        nodeId: cleanNodeId,
-        payload: <String, Object?>{
-          'nodeId': cleanNodeId,
-          'transferId': effectiveTransferId,
-          'filename': filename.trim().isEmpty ? 'attachment.bin' : filename,
-          'byteSize': bytes.length,
-          if (mimeType != null && mimeType.trim().isNotEmpty)
-            'mimeType': mimeType.trim(),
-          if (sessionId != null && sessionId.trim().isNotEmpty)
-            'sessionId': sessionId.trim(),
-          if (workspacePath != null && workspacePath.trim().isNotEmpty)
-            'workspacePath': workspacePath.trim(),
-          'targetScope': 'staging',
-          'preferredTransport': 'relay_chunked',
-        },
-      ),
-      timeoutMessage: 'Timed out initializing remote file transfer.',
+    final linkedToken = HubRelayCancellationToken();
+    final upload = _ActiveDirectUpload(
+      nodeId: cleanNodeId,
+      transferId: effectiveTransferId,
+      linkedToken: linkedToken,
     );
-    final init = HubFileTransferInitResult.fromJson(initPayload);
-    if (cancelToken?.isCancelled == true) {
-      throw const HubRelayCancelledException();
-    }
-    if (init.alreadyCommitted && init.file != null) {
-      onProgress?.call(100);
-      return init.file!;
-    }
-    if (bytes.length > init.maxBytes) {
-      final mb = (init.maxBytes / (1024 * 1024)).toStringAsFixed(0);
-      throw HubRelayException(
-        'File "$filename" exceeds remote node limit ($mb MB).',
-      );
+    void onCallerCancel() {
+      linkedToken.cancel();
     }
 
-    final chunkSize =
-        (init.chunkSize > 0
-                ? init.chunkSize
-                : HubClientTransport.defaultUploadChunkBytes)
-            .clamp(16 * 1024, HubClientTransport.maxUploadChunkBytes);
-    var offset = init.resumeOffset.clamp(0, bytes.length);
-    if (bytes.isNotEmpty && offset > 0) {
-      onProgress?.call(((offset * 100) ~/ bytes.length).clamp(0, 99));
-    }
+    cancelToken?.addListener(onCallerCancel);
+    _activeDirectUploads.add(upload);
 
-    while (offset < bytes.length) {
-      if (cancelToken?.isCancelled == true) {
+    void checkNotRevokedOrCancelled() {
+      if (upload.revokedOrDetached) {
+        throw HubRelayException(
+          upload.revokeReason ??
+              'Direct upload aborted: peer revoked or detached.',
+          code: 'peer_revoked',
+        );
+      }
+      if (cancelToken?.isCancelled == true || linkedToken.isCancelled) {
         throw const HubRelayCancelledException();
       }
-      final end = (offset + chunkSize).clamp(offset, bytes.length);
-      final slice = bytes.sublist(offset, end);
-      final isLast = end >= bytes.length;
-
-      final chunkAck = await _uploadSingleChunkDirectOrFallback(
-        nodeId: cleanNodeId,
-        transferId: effectiveTransferId,
-        offset: offset,
-        slice: slice,
-        isLast: isLast,
-        cancelToken: cancelToken,
-      );
-      offset = chunkAck.receivedOffset > end ? chunkAck.receivedOffset : end;
-      onProgress?.call(((offset * 100) ~/ bytes.length).clamp(0, 99));
     }
 
-    if (cancelToken?.isCancelled == true) {
-      throw const HubRelayCancelledException();
-    }
-
-    final commitPayload = await sendCorrelatedRpc(
-      HubEnvelope(
-        type: HubMessageType.nodeFileTransferCommit,
-        nodeId: cleanNodeId,
-        payload: <String, Object?>{
-          'nodeId': cleanNodeId,
-          'transferId': effectiveTransferId,
-        },
-      ),
-      timeoutMessage: 'Timed out committing remote file transfer.',
+    HubEnvelope buildInitEnvelope() => HubEnvelope(
+      type: HubMessageType.nodeFileTransferInit,
+      nodeId: cleanNodeId,
+      payload: <String, Object?>{
+        'nodeId': cleanNodeId,
+        'transferId': effectiveTransferId,
+        'filename': filename.trim().isEmpty ? 'attachment.bin' : filename,
+        'byteSize': bytes.length,
+        if (mimeType != null && mimeType.trim().isNotEmpty)
+          'mimeType': mimeType.trim(),
+        if (sessionId != null && sessionId.trim().isNotEmpty)
+          'sessionId': sessionId.trim(),
+        if (workspacePath != null && workspacePath.trim().isNotEmpty)
+          'workspacePath': workspacePath.trim(),
+        'targetScope': 'staging',
+        'preferredTransport': 'relay_chunked',
+      },
     );
-    final rawFile = commitPayload['file'];
-    if (rawFile is! Map) {
-      throw const HubRelayException(
-        'Remote node did not return staged file metadata on commit.',
+
+    try {
+      onProgress?.call(0);
+      final initPayload = await sendCorrelatedRpc(
+        buildInitEnvelope(),
+        timeoutMessage: 'Timed out initializing remote file transfer.',
       );
+      checkNotRevokedOrCancelled();
+
+      final init = HubFileTransferInitResult.fromJson(initPayload);
+      if (init.alreadyCommitted && init.file != null) {
+        onProgress?.call(100);
+        return init.file!;
+      }
+      if (bytes.length > init.maxBytes) {
+        final mb = (init.maxBytes / (1024 * 1024)).toStringAsFixed(0);
+        throw HubRelayException(
+          'File "$filename" exceeds remote node limit ($mb MB).',
+        );
+      }
+
+      var chunkSize =
+          (init.chunkSize > 0
+                  ? init.chunkSize
+                  : HubClientTransport.defaultUploadChunkBytes)
+              .clamp(16 * 1024, HubClientTransport.maxUploadChunkBytes);
+      var offset = init.resumeOffset.clamp(0, bytes.length);
+      if (bytes.isNotEmpty && offset > 0) {
+        onProgress?.call(((offset * 100) ~/ bytes.length).clamp(0, 99));
+      }
+
+      while (offset < bytes.length) {
+        checkNotRevokedOrCancelled();
+        final end = (offset + chunkSize).clamp(offset, bytes.length);
+        final slice = bytes.sublist(offset, end);
+        final isLast = end >= bytes.length;
+
+        final activeDirect = activeDirectLinkFor(cleanNodeId);
+        final directBinary = activeDirect?.binaryChannel;
+        if (directBinary != null && activeDirect != null) {
+          final outcome = await _uploadChunkOnDirectLink(
+            upload: upload,
+            activeDirect: activeDirect,
+            directBinary: directBinary,
+            offset: offset,
+            slice: slice,
+            isLast: isLast,
+            callerCancelToken: cancelToken,
+          );
+          checkNotRevokedOrCancelled();
+
+          if (outcome.shouldReconcileOnRelay) {
+            // Re-issue idempotent `node.file.transfer.init` over Relay WS to
+            // discover the authoritative `resumeOffset` in case the host
+            // committed the in-flight chunk before the direct HTTP 200 dropped.
+            final reconciledPayload = await _getTransport().sendCorrelatedRpc(
+              buildInitEnvelope(),
+              timeoutMessage:
+                  'Timed out reconciling remote file transfer offset on Relay.',
+            );
+            checkNotRevokedOrCancelled();
+            final reconciled = HubFileTransferInitResult.fromJson(
+              reconciledPayload,
+            );
+            if (reconciled.alreadyCommitted && reconciled.file != null) {
+              onProgress?.call(100);
+              return reconciled.file!;
+            }
+            if (reconciled.chunkSize > 0) {
+              chunkSize = reconciled.chunkSize.clamp(
+                16 * 1024,
+                HubClientTransport.maxUploadChunkBytes,
+              );
+            }
+            offset = reconciled.resumeOffset.clamp(0, bytes.length);
+            if (bytes.isNotEmpty && offset > 0) {
+              onProgress?.call(((offset * 100) ~/ bytes.length).clamp(0, 99));
+            }
+            continue;
+          }
+
+          final chunkAck = outcome.result!;
+          offset = chunkAck.receivedOffset > end
+              ? chunkAck.receivedOffset
+              : end;
+          onProgress?.call(((offset * 100) ~/ bytes.length).clamp(0, 99));
+          continue;
+        }
+
+        // Relay HTTP path (either direct link lacked binaryChannel or already
+        // failed over to Relay). Never fall back if revoked/detached!
+        checkNotRevokedOrCancelled();
+        final relayConfig = _getConnectionConfig();
+        if (!_getTransport().isConnected ||
+            relayConfig == null ||
+            !relayConfig.hasPairing) {
+          throw HubRelayException(
+            'No binary upload channel available for $cleanNodeId and Relay Hub is offline.',
+            code: 'binary_channel_unavailable',
+          );
+        }
+        final chunkAck = await _uploadChunkViaRelayWithRetry(
+          config: relayConfig,
+          nodeId: cleanNodeId,
+          transferId: effectiveTransferId,
+          offset: offset,
+          slice: slice,
+          isLast: isLast,
+          cancelToken: linkedToken,
+        );
+        checkNotRevokedOrCancelled();
+        offset = chunkAck.receivedOffset > end ? chunkAck.receivedOffset : end;
+        onProgress?.call(((offset * 100) ~/ bytes.length).clamp(0, 99));
+      }
+
+      checkNotRevokedOrCancelled();
+
+      final commitPayload = await sendCorrelatedRpc(
+        HubEnvelope(
+          type: HubMessageType.nodeFileTransferCommit,
+          nodeId: cleanNodeId,
+          payload: <String, Object?>{
+            'nodeId': cleanNodeId,
+            'transferId': effectiveTransferId,
+          },
+        ),
+        timeoutMessage: 'Timed out committing remote file transfer.',
+      );
+      checkNotRevokedOrCancelled();
+
+      final rawFile = commitPayload['file'];
+      if (rawFile is! Map) {
+        throw const HubRelayException(
+          'Remote node did not return staged file metadata on commit.',
+        );
+      }
+      onProgress?.call(100);
+      return HubFileTransferResultFile.fromJson(
+        rawFile.map((k, v) => MapEntry(k.toString(), v)),
+      );
+    } on HubRelayCancelledException {
+      if (upload.revokedOrDetached) {
+        throw HubRelayException(
+          upload.revokeReason ??
+              'Direct upload aborted: peer revoked or detached.',
+          code: 'peer_revoked',
+        );
+      }
+      rethrow;
+    } finally {
+      _activeDirectUploads.remove(upload);
+      cancelToken?.removeListener(onCallerCancel);
     }
-    onProgress?.call(100);
-    return HubFileTransferResultFile.fromJson(
-      rawFile.map((k, v) => MapEntry(k.toString(), v)),
-    );
   }
 
   /// Best-effort cancellation notification for an aborted remote file transfer
@@ -1495,90 +1999,80 @@ final class PdaDirectTransportRouter {
     }
   }
 
-  Future<HubFileTransferChunkResult> _uploadSingleChunkDirectOrFallback({
-    required String nodeId,
-    required String transferId,
+  Future<({HubFileTransferChunkResult? result, bool shouldReconcileOnRelay})>
+  _uploadChunkOnDirectLink({
+    required _ActiveDirectUpload upload,
+    required HubBoundLink activeDirect,
+    required HubBinaryTransferChannel directBinary,
     required int offset,
     required List<int> slice,
     required bool isLast,
-    HubRelayCancellationToken? cancelToken,
+    required HubRelayCancellationToken? callerCancelToken,
   }) async {
-    final activeDirect = activeDirectLinkFor(nodeId);
-    final directBinary = activeDirect?.binaryChannel;
-    if (directBinary != null && activeDirect != null) {
-      var attempt = 0;
-      while (true) {
-        try {
-          return await directBinary.uploadChunk(
-            nodeId: nodeId,
-            transferId: transferId,
-            offset: offset,
-            chunkBytes: slice,
-            isLast: isLast,
-            cancelToken: cancelToken,
-          );
-        } on HubRelayCancelledException {
-          rethrow;
-        } catch (err) {
-          if (_isDirectBinaryFailoverError(err)) {
-            final relayConfig = _getConnectionConfig();
-            final canFallbackToRelay =
-                _getTransport().isConnected &&
-                relayConfig != null &&
-                relayConfig.hasPairing;
-            if (canFallbackToRelay) {
-              _diagnosticsLog.warn(
-                'route',
-                'Direct binary chunk upload failed for $nodeId ($transferId@$offset); '
-                    'failing over to Relay HTTP: $err',
-              );
-              _handleDirectChannelDropped(
-                nodeId,
-                activeDirect,
-                reason: 'Direct binary chunk upload failed: $err',
-              );
-              return _uploadChunkViaRelayWithRetry(
-                config: relayConfig,
-                nodeId: nodeId,
-                transferId: transferId,
-                offset: offset,
-                slice: slice,
-                isLast: isLast,
-                cancelToken: cancelToken,
-              );
-            }
-          }
-          if (attempt >= HubClientTransport.maxUploadChunkRetries ||
-              !_isRetryableTransferError(err)) {
-            rethrow;
-          }
-          attempt += 1;
-          await _delayWithCancellation(
-            Duration(milliseconds: 300 * attempt * attempt),
-            cancelToken,
+    var attempt = 0;
+    while (true) {
+      try {
+        final ack = await directBinary.uploadChunk(
+          nodeId: upload.nodeId,
+          transferId: upload.transferId,
+          offset: offset,
+          chunkBytes: slice,
+          isLast: isLast,
+          cancelToken: upload.linkedToken,
+        );
+        return (result: ack, shouldReconcileOnRelay: false);
+      } on HubRelayCancelledException {
+        if (upload.revokedOrDetached) {
+          throw HubRelayException(
+            upload.revokeReason ??
+                'Direct upload aborted: peer revoked or detached.',
+            code: 'peer_revoked',
           );
         }
+        rethrow;
+      } catch (err) {
+        if (upload.revokedOrDetached) {
+          throw HubRelayException(
+            upload.revokeReason ??
+                'Direct upload aborted: peer revoked or detached.',
+            code: 'peer_revoked',
+          );
+        }
+        if (callerCancelToken?.isCancelled == true) {
+          throw const HubRelayCancelledException();
+        }
+        if (_isDirectBinaryFailoverError(err)) {
+          final relayConfig = _getConnectionConfig();
+          final canFallbackToRelay =
+              _getTransport().isConnected &&
+              relayConfig != null &&
+              relayConfig.hasPairing;
+          if (canFallbackToRelay) {
+            _diagnosticsLog.warn(
+              'route',
+              'Direct binary chunk upload failed for ${upload.nodeId} '
+                  '(${upload.transferId}@$offset); failing over to Relay HTTP '
+                  'with resumeOffset reconciliation: $err',
+            );
+            _handleDirectChannelDropped(
+              upload.nodeId,
+              activeDirect,
+              reason: 'Direct binary chunk upload failed: $err',
+            );
+            return (result: null, shouldReconcileOnRelay: true);
+          }
+        }
+        if (attempt >= HubClientTransport.maxUploadChunkRetries ||
+            !_isRetryableTransferError(err)) {
+          rethrow;
+        }
+        attempt += 1;
+        await _delayWithCancellation(
+          Duration(milliseconds: 300 * attempt * attempt),
+          upload.linkedToken,
+        );
       }
     }
-
-    final relayConfig = _getConnectionConfig();
-    if (!_getTransport().isConnected ||
-        relayConfig == null ||
-        !relayConfig.hasPairing) {
-      throw HubRelayException(
-        'No binary upload channel available for $nodeId and Relay Hub is offline.',
-        code: 'binary_channel_unavailable',
-      );
-    }
-    return _uploadChunkViaRelayWithRetry(
-      config: relayConfig,
-      nodeId: nodeId,
-      transferId: transferId,
-      offset: offset,
-      slice: slice,
-      isLast: isLast,
-      cancelToken: cancelToken,
-    );
   }
 
   Future<HubFileTransferChunkResult> _uploadChunkViaRelayWithRetry({
@@ -1621,6 +2115,26 @@ final class PdaDirectTransportRouter {
     }
   }
 
+  void _abortActiveDirectUploadsForNode(
+    String nodeId, {
+    required String reason,
+  }) {
+    for (final upload in _activeDirectUploads.toList(growable: false)) {
+      if (upload.nodeId != nodeId) continue;
+      upload.revokedOrDetached = true;
+      upload.revokeReason = reason;
+      upload.linkedToken.cancel();
+    }
+  }
+
+  void _abortAllActiveDirectUploads({required String reason}) {
+    for (final upload in _activeDirectUploads.toList(growable: false)) {
+      upload.revokedOrDetached = true;
+      upload.revokeReason = reason;
+      upload.linkedToken.cancel();
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // Internal Direct Inbound Handling & Failover
   // ---------------------------------------------------------------------------
@@ -1637,6 +2151,7 @@ final class PdaDirectTransportRouter {
     final env = validateAndBindDirectEnvelope(
       rawEnv,
       boundNodeId: boundNodeId,
+      localIdentity: _getLocalNodeIdentity(),
     );
     if (env == null) {
       _diagnosticsLog.warn(
@@ -1670,11 +2185,15 @@ final class PdaDirectTransportRouter {
         final ackCmid = env.payload['clientMessageId'];
         if (ackCmid is String && ackCmid.isNotEmpty) {
           _directPromptIdempotency.acknowledge(ackCmid);
+          _directPromptEnvelopeToCmid.removeWhere((_, cmid) => cmid == ackCmid);
         }
         if (corr != null) {
           final trackedCmid = _directPromptEnvelopeToCmid.remove(corr);
           if (trackedCmid != null && trackedCmid.isNotEmpty) {
             _directPromptIdempotency.acknowledge(trackedCmid);
+            _directPromptEnvelopeToCmid.removeWhere(
+              (_, cmid) => cmid == trackedCmid,
+            );
           }
           final pageWaiter = _directPageWaiters.remove(corr);
           if (pageWaiter != null) {
@@ -1717,16 +2236,12 @@ final class PdaDirectTransportRouter {
             }
             return;
           }
-          final dispatchWaiter = _directDispatchWaiters.remove(corr);
-          if (dispatchWaiter != null && !dispatchWaiter.completer.isCompleted) {
-            dispatchWaiter.completer.completeError(err);
-          }
           final ackWaiter = _directAckWaiters.remove(corr);
           if (ackWaiter != null && !ackWaiter.completer.isCompleted) {
             ackWaiter.completer.completeError(err);
           }
         } else {
-          _onInboundEnvelope(env);
+          _onInboundEnvelope(env, boundNodeId);
         }
       case HubMessageType.nodeInventory:
         _handleDirectNodeInventory(boundNodeId, env);
@@ -1738,15 +2253,7 @@ final class PdaDirectTransportRouter {
             waiter.completer.complete(env.payload);
           }
         }
-        _onInboundEnvelope(env);
-      case HubMessageType.sendToSessionResult:
-        final corr = env.correlationId;
-        if (corr != null && corr.isNotEmpty) {
-          final waiter = _directDispatchWaiters.remove(corr);
-          if (waiter != null && !waiter.completer.isCompleted) {
-            waiter.completer.complete(env.payload);
-          }
-        }
+        _onInboundEnvelope(env, boundNodeId);
       case HubMessageType.sessionEntriesPageResult:
       case HubMessageType.sessionEntryDetailResult:
         final corr = env.correlationId;
@@ -1765,7 +2272,7 @@ final class PdaDirectTransportRouter {
           _pendingDirectSubscribes.remove(corr);
         }
         try {
-          _onInboundEnvelope(env);
+          _onInboundEnvelope(env, boundNodeId);
         } finally {
           if (corr != null) {
             final waiter = _directPageWaiters.remove(corr);
@@ -1788,7 +2295,7 @@ final class PdaDirectTransportRouter {
             return;
           }
         }
-        _onInboundEnvelope(env);
+        _onInboundEnvelope(env, boundNodeId);
     }
   }
 
@@ -1831,8 +2338,9 @@ final class PdaDirectTransportRouter {
               .toList(growable: false)
         : null;
 
+    final existingRecord = _directNodes[boundNodeId];
     final existing =
-        _directNodes[boundNodeId] ?? _getTransport().nodeById(boundNodeId);
+        existingRecord?.node ?? _getTransport().nodeById(boundNodeId);
     final payloadName = (env.payload['name'] as String?)?.trim();
     final payloadDeviceId = (env.payload['deviceId'] as String?)?.trim();
     final payloadKind = (env.payload['kind'] as String?)?.trim();
@@ -1880,7 +2388,12 @@ final class PdaDirectTransportRouter {
             runningSessionCount: runningCount,
             lastSeenAt: _clock(),
           );
-    _directNodes[boundNodeId] = updated;
+    _directNodes[boundNodeId] = _DirectNodeInventoryRecord(
+      node: updated,
+      hasAgents: agents != null || (existingRecord?.hasAgents ?? false),
+      hasProjects: projects != null || (existingRecord?.hasProjects ?? false),
+      hasSessions: sessions != null || (existingRecord?.hasSessions ?? false),
+    );
     if (sessions != null) {
       _onNodeInventorySessions(boundNodeId, sessions);
     }
@@ -1893,15 +2406,20 @@ final class PdaDirectTransportRouter {
     if (transport.nodeById(cleanNodeId) != null) {
       transport.upsertKnownRemoteSession(cleanNodeId, session);
     }
-    final existingDirect = _directNodes[cleanNodeId];
-    if (existingDirect != null) {
-      final filtered = existingDirect.sessions
+    final existingRecord = _directNodes[cleanNodeId];
+    if (existingRecord != null) {
+      final filtered = existingRecord.node.sessions
           .where((s) => s.id != session.id)
           .toList();
       filtered.insert(0, session);
-      _directNodes[cleanNodeId] = existingDirect.copyWith(
-        sessions: List<HubRemoteSession>.unmodifiable(filtered),
-        activeSessionCount: filtered.length,
+      _directNodes[cleanNodeId] = _DirectNodeInventoryRecord(
+        node: existingRecord.node.copyWith(
+          sessions: List<HubRemoteSession>.unmodifiable(filtered),
+          activeSessionCount: filtered.length,
+        ),
+        hasAgents: existingRecord.hasAgents,
+        hasProjects: existingRecord.hasProjects,
+        hasSessions: true,
       );
       _onDirectNodesChanged();
     }
@@ -1911,6 +2429,7 @@ final class PdaDirectTransportRouter {
     String nodeId,
     HubBoundLink droppedLink, {
     required String reason,
+    String? excludeFailoverResubscribeSessionId,
   }) {
     final current = _directSubs[nodeId];
     if (current == null || !identical(current.link, droppedLink)) return;
@@ -1935,7 +2454,10 @@ final class PdaDirectTransportRouter {
         _triggerFailoverToRelayOnce(
           nodeId,
           droppedChannelId: droppedLink.channelId,
+          excludeSessionId: excludeFailoverResubscribeSessionId,
         );
+      } else {
+        _onDirectDisconnectedOffline(nodeId);
       }
       _onDirectNodesChanged();
     }
@@ -1944,6 +2466,7 @@ final class PdaDirectTransportRouter {
   void _triggerFailoverToRelayOnce(
     String nodeId, {
     required String droppedChannelId,
+    String? excludeSessionId,
   }) {
     if (_isDisposed() || !_getTransport().isConnected) return;
     if (droppedChannelId.isNotEmpty &&
@@ -1954,7 +2477,7 @@ final class PdaDirectTransportRouter {
       _lastFailoverChannelByNode[nodeId] = droppedChannelId;
     }
     _replayPendingDirectPromptsOverRelay(nodeId);
-    _onDirectFailoverToRelay(nodeId);
+    _onDirectFailoverToRelay(nodeId, excludeSessionId: excludeSessionId);
   }
 
   void _replayPendingDirectPromptsOverRelay(String nodeId) {
@@ -2086,6 +2609,7 @@ final class PdaDirectTransportRouter {
     String nodeId,
     HubEnvelope env, {
     bool throwOnOversize = false,
+    String? excludeFailoverResubscribeSessionId,
   }) {
     final encoded = jsonEncode(env.toJson());
     final byteLength = utf8.encode(encoded).length;
@@ -2110,30 +2634,41 @@ final class PdaDirectTransportRouter {
         if (throwOnOversize) rethrow;
         return false;
       }
-      // Detach this request's own waiter before failing unrelated in-flight
-      // waiters on the dead channel so synchronous Relay fallback never leaves
-      // an unhandled error on an unawaited completer.
-      _directAckWaiters.remove(env.id);
-      _directDispatchWaiters.remove(env.id);
-      _directPageWaiters.remove(env.id);
-      _pendingDirectSubscribes.remove(env.id);
+      _detachSelfBeforeFailover(env.id);
       _handleDirectChannelDropped(
         nodeId,
         link,
         reason: 'Direct send failed: ${err.message}',
+        excludeFailoverResubscribeSessionId:
+            excludeFailoverResubscribeSessionId,
       );
       return false;
     } catch (err) {
-      _directAckWaiters.remove(env.id);
-      _directDispatchWaiters.remove(env.id);
-      _directPageWaiters.remove(env.id);
-      _pendingDirectSubscribes.remove(env.id);
+      _detachSelfBeforeFailover(env.id);
       _handleDirectChannelDropped(
         nodeId,
         link,
         reason: 'Direct send failed: $err',
+        excludeFailoverResubscribeSessionId:
+            excludeFailoverResubscribeSessionId,
       );
       return false;
+    }
+  }
+
+  /// Detaches the synchronously failing envelope's own waiter and prompt
+  /// idempotency entry BEFORE [_handleDirectChannelDropped] runs so:
+  /// 1. Synchronous Relay fallback never leaves an unhandled error on an
+  ///    unawaited completer.
+  /// 2. `sendRemotePrompt` never double-sends the failing prompt (once via
+  ///    failover replay and once via its synchronous fallback branch).
+  void _detachSelfBeforeFailover(String envelopeId) {
+    _directAckWaiters.remove(envelopeId);
+    _directPageWaiters.remove(envelopeId);
+    _pendingDirectSubscribes.remove(envelopeId);
+    final failingCmid = _directPromptEnvelopeToCmid.remove(envelopeId);
+    if (failingCmid != null && failingCmid.isNotEmpty) {
+      _directPromptIdempotency.acknowledge(failingCmid);
     }
   }
 
@@ -2141,11 +2676,6 @@ final class PdaDirectTransportRouter {
     final err = HubRelayException(reason, code: 'direct_link_closed');
     _failMatchingWaiters(
       _directAckWaiters,
-      (w) => w.channelId == channelId,
-      err,
-    );
-    _failMatchingWaiters(
-      _directDispatchWaiters,
       (w) => w.channelId == channelId,
       err,
     );
@@ -2160,11 +2690,6 @@ final class PdaDirectTransportRouter {
   void _failWaitersForNode(String nodeId, {required String reason}) {
     final err = HubRelayException(reason, code: 'direct_link_closed');
     _failMatchingWaiters(_directAckWaiters, (w) => w.nodeId == nodeId, err);
-    _failMatchingWaiters(
-      _directDispatchWaiters,
-      (w) => w.nodeId == nodeId,
-      err,
-    );
     _failMatchingWaiters(_directPageWaiters, (w) => w.nodeId == nodeId, err);
     _pendingDirectSubscribes.removeWhere((_, s) => s.nodeId == nodeId);
   }
@@ -2172,7 +2697,6 @@ final class PdaDirectTransportRouter {
   void _failAllRemainingWaiters(String reason) {
     final err = HubRelayException(reason, code: 'direct_link_closed');
     _failMatchingWaiters(_directAckWaiters, (_) => true, err);
-    _failMatchingWaiters(_directDispatchWaiters, (_) => true, err);
     _failMatchingWaiters(_directPageWaiters, (_) => true, err);
     _pendingDirectSubscribes.clear();
   }
@@ -2267,11 +2791,13 @@ final class PdaDirectTransportRouter {
         },
       );
 
-  /// Releases all direct subscriptions, waiters, and cached direct state.
+  /// Releases all direct subscriptions, waiters, active uploads, and cached
+  /// direct state.
   void dispose() {
     detachAllDirectLinks(
       reason: 'Direct transport router disposed.',
       clearInventories: true,
+      cancelTransfers: true,
     );
   }
 }

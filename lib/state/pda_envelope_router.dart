@@ -172,6 +172,23 @@ final class PdaEnvelopeRouter {
     _handleEnvelope(env);
   }
 
+  /// Client-only inbound envelope handler for peer-pinned direct links
+  /// (`PLG-42` LAN Direct / future `PLG-43` iroh P2P).
+  ///
+  /// Security invariant: NEVER routes through [PdaRelayHostBridge] or
+  /// [HubKnowledgeSyncPort], so a compromised remote peer on a client-dialed
+  /// direct link cannot invoke host RPCs (`node.mcp.call`,
+  /// `node.file.stream.pull`, `node.skills.list`, etc.) on the phone.
+  void handleDirectPeerEnvelope(
+    HubEnvelope env, {
+    required String boundNodeId,
+  }) {
+    if (_isDisposed()) return;
+    final cleanBound = boundNodeId.trim();
+    if (cleanBound.isEmpty || _isLocalNode(cleanBound)) return;
+    _handleEnvelope(env);
+  }
+
   String? _resolveSessionTitleForNotice(String nodeId, String sessionId) {
     final cleanNode = nodeId.trim();
     final cleanSession = sessionId.trim();
