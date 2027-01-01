@@ -728,4 +728,35 @@ final class PdaControllerMcpDelegate implements PdaMcpDelegate {
       return null;
     }
   }
+
+  @override
+  ({String? providerId, bool bypassPermissions}) resolveLocalSessionCallerMeta(
+    String sessionId,
+  ) {
+    final trimmed = sessionId.trim();
+    if (trimmed.isEmpty) {
+      return (providerId: null, bypassPermissions: false);
+    }
+    final rec =
+        _localAcpd?.sessionStore.records[trimmed] ??
+        (_localAcpd?.sessionStore.indexEntries.containsKey(trimmed) == true
+            ? _localAcpd?.sessionStore.loadRecord(trimmed)
+            : null);
+    if (rec != null) {
+      final agent = rec.agentId.trim();
+      return (
+        providerId: agent.isNotEmpty ? agent : null,
+        bypassPermissions: rec.bypassPermissions,
+      );
+    }
+    final mirror = _getMirrors().mirrorFor(kLocalPhoneNodeId, trimmed);
+    final headerAgent = mirror?.header?.agentId.trim();
+    // Fail closed on bypassPermissions when no authoritative local record exists.
+    return (
+      providerId: (headerAgent != null && headerAgent.isNotEmpty)
+          ? headerAgent
+          : null,
+      bypassPermissions: false,
+    );
+  }
 }

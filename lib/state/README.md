@@ -4,7 +4,7 @@ Headless application state, session mirror, in-process `libacpd_ffi.so` engine a
 
 ## Boundaries (Must NOT Enter)
 - **No Flutter widget or UI-kit imports:** `package:flutter/material.dart`, `widgets.dart`, `cupertino.dart`, `package:material_ui/`, and `package:polyglot_ui_kit/` are forbidden (`test/architecture_boundary_test.dart`); `package:flutter/foundation.dart` is permitted for `ChangeNotifier` / `ValueListenable`.
-- **Allowlisted platform channels only:** `package:flutter/services.dart` is restricted to the eight allowlisted bridges in `test/architecture_boundary_test.dart` (`lan_mdns_discovery.dart`, `local_acpd_service.dart`, `pda_attachments.dart`, `pda_keep_alive_coordinator.dart`, `pda_secret_store.dart`, `pda_self_updater.dart`, `pda_voice_audio_bridge.dart`, `phone_use_service.dart`).
+- **Allowlisted platform channels only:** `package:flutter/services.dart` is restricted to the nine allowlisted bridges in `test/architecture_boundary_test.dart` (`lan_mdns_discovery.dart`, `local_acpd_service.dart`, `pda_attachments.dart`, `pda_keep_alive_coordinator.dart`, `pda_keyring_channel.dart`, `pda_secret_store.dart`, `pda_self_updater.dart`, `pda_voice_audio_bridge.dart`, `phone_use_service.dart`).
 - **Non-blocking persistence & structural decomposition:** `local_session_store.dart` forbids synchronous `writeAsStringSync` (persist via `AsyncFileWriteQueue`, enforced by `test/architecture_boundary_test.dart`). Split files by cohesive responsibilities and dependency direction rather than mechanical line count; org-wide `polyglot_guard` blocks new cross-file import cycles and new handwritten Dart `part`/`part of` directives (fan-out, mutable fields, and complexity are non-blocking PR advisories).
 
 ## File Responsibility Index
@@ -88,6 +88,8 @@ Headless application state, session mirror, in-process `libacpd_ffi.so` engine a
 
 ### Settings, Media, Security & Platform Utilities
 - `pda_settings_store.dart` — Persisted pairing credentials, theme/accent, UI mode, and per-model auto-compaction policy store.
+- `pda_keyring_channel.dart` — Android platform-channel `KeyringGatewayClient` bridging Control/Data JSON planes and strict `https://` OAuth URL launch to `KeyringBridgeHandler.kt`.
+- `pda_external_mcp_controller.dart` — Widget-free `ChangeNotifier` managing local keyring vault status, external MCP connectors, bounded OAuth 2.1 polling/manual fallback, and `ExternalMcpGatewayDispatcher`.
 - `pda_secret_store.dart` — `AndroidKeyStore` AES-256-GCM platform-channel cipher and in-memory test cipher for encrypted secrets.
 - `pda_peer_identity_store.dart` — Keystore-backed persistent Ed25519 device identity (`PdaSecretCipher`), canonical PoP signing (`polyglot-pair-key-v1:` / `polyglot-peer-key-v1:`), and direct-transcript signing for `PLG-41`/`PLG-42`.
 - `pda_peer_trust_store.dart` — Atomic file-backed `PeerTrustCache` persistence, monotonic `revocationEpoch` pruning, `HubNodeInfo` direct-hint absorption, and `polyglot-server` peer-key / trusted-peers HTTP sync with 404/405 legacy graceful downgrade.

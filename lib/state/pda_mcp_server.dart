@@ -14,6 +14,7 @@ import 'local_acpd_service.dart';
 import 'local_session_store.dart';
 import 'mcp_http_security.dart';
 import 'pda_diagnostics_log.dart';
+import 'pda_external_mcp_controller.dart';
 import 'pda_mcp_tool_definitions.dart';
 import 'pda_mcp_tool_result.dart';
 import 'phone_use_service.dart';
@@ -151,6 +152,12 @@ abstract interface class PdaMcpDelegate {
     required String sessionId,
     int limit = 80,
   });
+
+  /// Resolves host-verified session metadata for constructing a trusted
+  /// `KeyringCallerContext` on external MCP tool calls (never sourced from
+  /// untrusted agent arguments).
+  ({String? providerId, bool bypassPermissions})
+  resolveLocalSessionCallerMeta(String sessionId);
 }
 
 /// Embedded loopback Streamable HTTP MCP server (`127.0.0.1:0`) injected into
@@ -175,6 +182,7 @@ final class PdaMcpServer {
     required this.delegate,
     this.phoneUseService,
     MobileKnowledgeService? knowledgeService,
+    this.externalMcpController,
     this.maxBodyBytes = kDefaultMaxMcpBodyBytes,
   }) : _taxonomyHandler = knowledgeService == null
            ? null
@@ -192,6 +200,7 @@ final class PdaMcpServer {
   final PhoneUseService? phoneUseService;
   final PdaMcpTaxonomyHandler? _taxonomyHandler;
   final PdaMcpKbHandler? _kbHandler;
+  final PdaExternalMcpController? externalMcpController;
   final int maxBodyBytes;
 
   HttpServer? _server;
@@ -203,17 +212,21 @@ final class PdaMcpServer {
   int? get port => _server?.port;
   bool get isTaxonomyExposed => _taxonomyHandler != null;
   bool get isKbExposed => _kbHandler != null;
+  bool get isExternalMcpExposed => externalMcpController != null;
   int get appToolCount => _effectiveAppToolDefinitions.length;
   int get phoneUseToolCount => _PdaMcpPhoneUse._phoneUseToolDefinitions.length;
 
   List<Map<String, Object?>> get _effectiveAppToolDefinitions {
-    if (_taxonomyHandler == null && _kbHandler == null) {
+    if (_taxonomyHandler == null &&
+        _kbHandler == null &&
+        externalMcpController == null) {
       return _appToolDefinitions;
     }
     return List<Map<String, Object?>>.unmodifiable(<Map<String, Object?>>[
       ..._appToolDefinitions,
       if (_taxonomyHandler != null) ...pdaTaxonomyMcpToolDefinitions,
       if (_kbHandler != null) ...pdaKbMcpToolDefinitions,
+      if (externalMcpController != null) ...pdaExternalMcpToolDefinitions,
     ]);
   }
 
@@ -269,8 +282,11 @@ final class PdaMcpServer {
   /// server instructions during MCP handshake.
   String buildAppServerInstructions() {
     final servers = mountedServerNames.join(', ');
-    return 'Polyglot Mobile client. Mounted Polyglot MCP servers: $servers. '
+    final base =
+        'Polyglot Mobile client. Mounted Polyglot MCP servers: $servers. '
         '${RichInlineCapabilities.compactSummary}';
+    if (!isExternalMcpExposed) return base;
+    return '$base\n\n$kExternalMcpAdditionalInstructions';
   }
 
   @visibleForTesting

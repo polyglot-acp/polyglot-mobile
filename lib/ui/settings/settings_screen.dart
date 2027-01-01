@@ -10,6 +10,7 @@ import '../terminal_screen.dart';
 import '../widgets/aerospace_controls.dart';
 import 'auto_compact_section.dart';
 import 'developer_diagnostics_screen.dart';
+import 'external_mcp_settings_section.dart';
 import 'settings_sections.dart';
 import 'voice_settings_section.dart';
 
@@ -44,6 +45,7 @@ final class _SettingsScreenState extends State<SettingsScreen> {
       widget.controller.selfUpdater,
       widget.controller.keepAlive,
       widget.controller.phoneUse,
+      widget.controller.externalMcp,
       widget.controller.voiceStore,
     ]);
     unawaited(widget.controller.selfUpdater.ensureLocalVersionLoaded());
@@ -277,6 +279,28 @@ final class _SettingsScreenState extends State<SettingsScreen> {
                         MaterialPageRoute<void>(
                           builder: (_) =>
                               DeveloperDiagnosticsScreen(controller: ctrl),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+                const SizedBox(height: 10),
+                SettingsNavigationTileCard(
+                  tileKey: const ValueKey<String>('settings-external-mcp-row'),
+                  icon: Icons.extension_outlined,
+                  title: 'External MCP Connectors',
+                  subtitle: ctrl.externalMcp.vaultStatus != null
+                      ? '${ctrl.externalMcp.vaultStatus!.securityLevel.wireValue} · '
+                            '${ctrl.externalMcp.connectors.length} '
+                            '${ctrl.externalMcp.connectors.length == 1 ? 'connector' : 'connectors'}'
+                      : 'Local keyring vault, OAuth 2.1 & API key connectors',
+                  onTap: () {
+                    unawaited(
+                      Navigator.of(context).push<void>(
+                        MaterialPageRoute<void>(
+                          builder: (_) => ExternalMcpSettingsScreen(
+                            controller: ctrl.externalMcp,
+                          ),
                         ),
                       ),
                     );
