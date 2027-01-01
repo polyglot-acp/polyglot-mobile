@@ -1,7 +1,15 @@
+import 'package:polyglot_core/polyglot_core.dart';
+
 /// Declarative JSON-RPC `tools/list` schema definitions for the PDA
 /// `polyglot_app` MCP server (`PdaMcpServer`).
 final List<Map<String, Object?>> pdaAppMcpToolDefinitions =
     _buildAppToolDefinitions();
+
+/// Canonical `PLG-8`/`PLG-9` external MCP tool definitions sourced directly
+/// from `package:polyglot_core` (`additionalProperties: false`, never augmented
+/// with untrusted `nodeId` or privilege fields).
+final List<Map<String, Object?>> pdaExternalMcpToolDefinitions =
+    List<Map<String, Object?>>.unmodifiable(buildExternalMcpToolDefinitions());
 
 List<Map<String, Object?>> _buildAppToolDefinitions() {
   const nodeIdSchema = <String, Object?>{

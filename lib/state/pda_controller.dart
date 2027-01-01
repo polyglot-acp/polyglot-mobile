@@ -23,6 +23,7 @@ import 'pda_controller_slices.dart';
 import 'pda_diagnostics_log.dart';
 import 'pda_direct_transport_router.dart';
 import 'pda_envelope_router.dart';
+import 'pda_external_mcp_controller.dart';
 import 'pda_iroh_route_bridge.dart';
 import 'pda_keep_alive_coordinator.dart';
 import 'pda_keep_alive_workload_tracker.dart';
@@ -68,6 +69,7 @@ final class PdaController extends ChangeNotifier {
     PdaDiagnosticsLog? diagnosticsLog,
     PdaKeepAliveCoordinator? keepAliveCoordinator,
     PhoneUseService? phoneUseService,
+    PdaExternalMcpController? externalMcpController,
     PdaAttachmentPicker? attachmentPicker,
     PdaRoomPackLoader? roomPackLoader,
     PdaVoiceStore? voiceStore,
@@ -149,6 +151,14 @@ final class PdaController extends ChangeNotifier {
       _ownsSelfUpdater = true;
     }
     _selfUpdater.addListener(_notifySettingsChanged);
+    if (externalMcpController != null) {
+      _externalMcp = externalMcpController;
+      _ownsExternalMcp = false;
+    } else {
+      _externalMcp = PdaExternalMcpController();
+      _ownsExternalMcp = true;
+    }
+    _externalMcp.addListener(_notifySettingsChanged);
     _localAcpd = (enableLocalAcpd || localAcpdService != null)
         ? (localAcpdService ?? LocalAcpdService())
         : null;
@@ -359,6 +369,7 @@ final class PdaController extends ChangeNotifier {
       ),
       phoneUseService: _phoneUse,
       knowledgeService: _knowledgeService,
+      externalMcpController: _externalMcp,
     );
     if (_localAcpd != null) {
       _localAcpd.hookPipeline.addRunner(
@@ -983,6 +994,8 @@ final class PdaController extends ChangeNotifier {
   late final bool _ownsKeepAlive;
   late final PhoneUseService _phoneUse;
   late final bool _ownsPhoneUse;
+  late final PdaExternalMcpController _externalMcp;
+  late final bool _ownsExternalMcp;
   late final PdaPeerIdentityStore _peerIdentityStore;
   late final PdaPeerTrustStore _peerTrustStore;
   late final PdaPeerTrustSyncClient _peerTrustSyncClient;
@@ -1941,6 +1954,7 @@ final class PdaController extends ChangeNotifier {
   LocalRuntimeInstaller get localRuntimeInstaller => _localRuntimeInstaller;
   PdaSelfUpdater get selfUpdater => _selfUpdater;
   PhoneUseService get phoneUse => _phoneUse;
+  PdaExternalMcpController get externalMcp => _externalMcp;
   bool get phoneUseEnabled => _settingsController.settings.phoneUseEnabled;
   bool get mcpPhoneUseEnabled => _mcpServer.isPhoneUseExposed;
   int get mcpPhoneUseToolCount => _mcpServer.phoneUseToolCount;
@@ -1995,6 +2009,8 @@ final class PdaController extends ChangeNotifier {
     if (_ownsKeepAlive) _keepAlive.dispose();
     _phoneUse.removeListener(_notifySettingsChanged);
     if (_ownsPhoneUse) _phoneUse.dispose();
+    _externalMcp.removeListener(_notifySettingsChanged);
+    if (_ownsExternalMcp) _externalMcp.dispose();
     _knowledgeService.removeListener(_notifySettingsChanged);
     if (_ownsKnowledgeService) _knowledgeService.dispose();
     _knowledgeSyncPort.dispose();

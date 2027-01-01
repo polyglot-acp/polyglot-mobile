@@ -22,6 +22,7 @@ class MainActivity : FlutterActivity() {
     private lateinit var attachmentPicker: AttachmentPickerHelper
     private lateinit var voiceAudioHelper: VoiceAudioHelper
     private lateinit var lanNetworkHelper: LanNetworkHelper
+    private lateinit var keyringBridgeHandler: KeyringBridgeHandler
     private val secretStoreHelper = SecretStoreHelper()
 
     private var attachmentsChannel: MethodChannel? = null
@@ -32,6 +33,7 @@ class MainActivity : FlutterActivity() {
     private var lanNetworkEventChannel: EventChannel? = null
     private var lanMdnsEventChannel: EventChannel? = null
     private var secretStoreChannel: MethodChannel? = null
+    private var keyringChannel: MethodChannel? = null
     private var browserChannel: MethodChannel? = null
     private var keepAliveChannel: MethodChannel? = null
     private var phoneUseChannel: MethodChannel? = null
@@ -68,6 +70,7 @@ class MainActivity : FlutterActivity() {
         attachmentPicker = AttachmentPickerHelper(this)
         voiceAudioHelper = VoiceAudioHelper(this)
         lanNetworkHelper = LanNetworkHelper(this)
+        keyringBridgeHandler = KeyringBridgeHandler(this)
 
         attachmentsChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
@@ -130,6 +133,15 @@ class MainActivity : FlutterActivity() {
         ).also { channel ->
             channel.setMethodCallHandler { call, result ->
                 secretStoreHelper.handleMethodCall(call, result)
+            }
+        }
+
+        keyringChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            KeyringBridgeHandler.CHANNEL_NAME,
+        ).also { channel ->
+            channel.setMethodCallHandler { call, result ->
+                keyringBridgeHandler.handleMethodCall(call, result)
             }
         }
 
@@ -656,6 +668,11 @@ class MainActivity : FlutterActivity() {
         }
         secretStoreChannel?.setMethodCallHandler(null)
         secretStoreChannel = null
+        keyringChannel?.setMethodCallHandler(null)
+        keyringChannel = null
+        if (::keyringBridgeHandler.isInitialized) {
+            keyringBridgeHandler.dispose()
+        }
         browserChannel?.setMethodCallHandler(null)
         browserChannel = null
         keepAliveChannel?.setMethodCallHandler(null)

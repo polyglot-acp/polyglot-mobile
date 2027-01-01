@@ -140,6 +140,17 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
       return PdaMcpToolResult.ok(_describeNodes());
     }
 
+    if (externalMcpController != null &&
+        (toolName == kToolExternalMcpSearch ||
+            toolName == kToolExternalMcpCall)) {
+      return _handleExternalMcpTool(
+        toolName: toolName,
+        args: args,
+        callerNodeId: callerNodeId,
+        callerSessionId: callerSessionId,
+      );
+    }
+
     final explicitNodeId = args['nodeId'] is String
         ? (args['nodeId']! as String).trim()
         : '';
@@ -280,6 +291,56 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
       default:
         return null;
     }
+  }
+
+  Future<PdaMcpToolResult> _handleExternalMcpTool({
+    required String toolName,
+    required Map<String, Object?> args,
+    String? callerNodeId,
+    String? callerSessionId,
+  }) async {
+    final controller = externalMcpController!;
+    final trimmedNode = callerNodeId?.trim() ?? '';
+    final effectiveNodeId = trimmedNode.isNotEmpty
+        ? trimmedNode
+        : delegate.localNodeIdentity.effectiveNodeId;
+    final trimmedSession = callerSessionId?.trim();
+    final hasSession = trimmedSession != null && trimmedSession.isNotEmpty;
+
+    // Resolve privilege and provider metadata strictly from trusted host state;
+    // never read `bypassPermissions` or `approvalToken` from agent arguments.
+    final callerMeta = hasSession
+        ? delegate.resolveLocalSessionCallerMeta(trimmedSession)
+        : (providerId: null, bypassPermissions: false);
+
+    final ExternalMcpDispatchResult dispatchResult;
+    if (toolName == kToolExternalMcpSearch) {
+      dispatchResult = await controller.dispatcher.handleSearch(
+        callerNodeId: effectiveNodeId,
+        callerSessionId: hasSession ? trimmedSession : null,
+        callerProviderId: callerMeta.providerId,
+        callerBypassPermissions: callerMeta.bypassPermissions,
+        args: args,
+      );
+    } else {
+      dispatchResult = await controller.dispatcher.handleCall(
+        callerNodeId: effectiveNodeId,
+        callerSessionId: hasSession ? trimmedSession : null,
+        callerProviderId: callerMeta.providerId,
+        callerBypassPermissions: callerMeta.bypassPermissions,
+        args: args,
+        requestApproval: controller.hasInteractiveApprovalHandler
+            ? (challenge) => controller.requestApproval(
+                challenge: challenge,
+                callerSessionId: hasSession ? trimmedSession : null,
+              )
+            : null,
+      );
+    }
+    return PdaMcpToolResult(
+      statusCode: dispatchResult.statusCode,
+      body: dispatchResult.body,
+    );
   }
 
   Future<PdaMcpToolResult> _setLocalUiMode(Map<String, Object?> args) async {

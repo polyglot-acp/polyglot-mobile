@@ -45,6 +45,12 @@ android {
         disable += "ExpiredTargetSdkVersion"
     }
 
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+        }
+    }
+
     packaging {
         jniLibs {
             // Keep legacy packaging enabled so Android unpacks libproot.so and

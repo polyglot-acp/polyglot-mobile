@@ -85,10 +85,17 @@ jobs:
             echo "ERROR: No aarch64-linux-android*-clang linker found under $TOOLCHAIN_BIN" >&2
             exit 1
           fi
+          ANDROID_LLVM_AR="$TOOLCHAIN_BIN/llvm-ar"
+          if [[ ! -x "$ANDROID_LLVM_AR" ]]; then
+            echo "ERROR: Expected NDK llvm-ar not found: $ANDROID_LLVM_AR" >&2
+            exit 1
+          fi
           echo "ANDROID_NDK_HOME=$NDK_PATH" >> "$GITHUB_ENV"
           echo "ACPD_ANDROID_LINKER=$ACPD_LINKER" >> "$GITHUB_ENV"
+          echo "ANDROID_LLVM_AR=$ANDROID_LLVM_AR" >> "$GITHUB_ENV"
           echo "Using NDK: $NDK_PATH"
           echo "Using Rust Android linker: $ACPD_LINKER"
+          echo "Using Rust Android archiver: $ANDROID_LLVM_AR"
 
       - name: Cache PRoot native binaries
         id: cache-proot
@@ -146,11 +153,53 @@ jobs:
           cp -f "$ACPD_DIR/target/aarch64-linux-android/release/libacpd_ffi.so" \
             android/app/src/main/jniLibs/arm64-v8a/libacpd_ffi.so
 
+      - name: Fetch pinned polyglot-keyring revision
+        shell: bash
+        env:
+          # Pinned for reproducible Android ARM64 libkeyring_ffi.so builds (PLG-9).
+          KEYRING_REF: be4cad1158e7d133db59f2f845f928160ca28b18
+        run: |
+          set -euo pipefail
+          KEYRING_DIR="$RUNNER_TEMP/polyglot-keyring"
+          rm -rf "$KEYRING_DIR"
+          git init "$KEYRING_DIR"
+          git -C "$KEYRING_DIR" remote add origin https://github.com/polyglot-acp/polyglot-keyring.git
+          git -C "$KEYRING_DIR" fetch --depth 1 origin "$KEYRING_REF"
+          git -C "$KEYRING_DIR" checkout --detach FETCH_HEAD
+          KEYRING_SHA="$(git -C "$KEYRING_DIR" rev-parse HEAD)"
+          echo "KEYRING_DIR=$KEYRING_DIR" >> "$GITHUB_ENV"
+          echo "KEYRING_SHA=$KEYRING_SHA" >> "$GITHUB_ENV"
+          echo "polyglot-keyring pinned SHA: $KEYRING_SHA"
+
+      - name: Cache keyring-ffi ARM64 library
+        id: cache-keyring-ffi
+        uses: actions/cache@v4
+        with:
+          path: android/app/src/main/jniLibs/arm64-v8a/libkeyring_ffi.so
+          key: keyring-ffi-arm64-${{ env.KEYRING_SHA }}
+
+      - name: Build Android ARM64 libkeyring_ffi.so (16 KB aligned)
+        if: steps.cache-keyring-ffi.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup target add aarch64-linux-android
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a
+          pushd "$KEYRING_DIR" >/dev/null
+          CC_aarch64_linux_android="$ACPD_ANDROID_LINKER" \
+            AR_aarch64_linux_android="$ANDROID_LLVM_AR" \
+            CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ACPD_ANDROID_LINKER" \
+            RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384" \
+            cargo build --release --target aarch64-linux-android -p keyring-ffi
+          popd >/dev/null
+          cp -f "$KEYRING_DIR/target/aarch64-linux-android/release/libkeyring_ffi.so" \
+            android/app/src/main/jniLibs/arm64-v8a/libkeyring_ffi.so
+
       - name: Verify staged ARM64 native libraries
         shell: bash
         run: |
           set -euo pipefail
-          for lib in libproot.so libproot_loader.so libacpd_ffi.so; do
+          for lib in libproot.so libproot_loader.so libacpd_ffi.so libkeyring_ffi.so; do
             test -s "android/app/src/main/jniLibs/arm64-v8a/$lib"
           done
           ls -lh android/app/src/main/jniLibs/arm64-v8a/
@@ -210,7 +259,7 @@ jobs:
         run: |
           set -euo pipefail
           APK="dist/polyglot-pda-arm64.apk"
-          for lib in lib/arm64-v8a/libproot.so lib/arm64-v8a/libproot_loader.so lib/arm64-v8a/libacpd_ffi.so; do
+          for lib in lib/arm64-v8a/libproot.so lib/arm64-v8a/libproot_loader.so lib/arm64-v8a/libacpd_ffi.so lib/arm64-v8a/libkeyring_ffi.so lib/arm64-v8a/libkeyring_jni.so; do
             unzip -l "$APK" | grep -q "$lib" || { echo "ERROR: Missing $lib inside APK" >&2; exit 1; }
           done
           SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
@@ -226,7 +275,7 @@ jobs:
             echo "ERROR: APK is unexpectedly signed with the debug certificate." >&2
             exit 1
           fi
-          echo "APK verification passed (all 3 ARM64 native libs + Release cert)."
+          echo "APK verification passed (all 5 ARM64 native libs + Release cert)."
 
       - name: Generate SHA256SUMS.txt and version.json
         shell: bash
@@ -299,7 +348,7 @@ jobs:
           Signed Android ARM64 sideload build for Polyglot PDA (\`${VERSION_NAME}+${BUILD_NUMBER}\`).
 
           - Commit: \`${SHORT_SHA}\` — ${COMMIT_MSG}
-          - Bundled native libs: \`libacpd_ffi.so\` (\`${ACPD_SHA::7}\`), \`libproot.so\`, \`libproot_loader.so\`
+          - Bundled native libs: \`libacpd_ffi.so\` (\`${ACPD_SHA::7}\`), \`libkeyring_ffi.so\` (\`${KEYRING_SHA::7}\`), \`libkeyring_jni.so\`, \`libproot.so\`, \`libproot_loader.so\`
           - Verify integrity against \`SHA256SUMS.txt\` or update in-app via **Settings → App Self-Update (CI)**.
           EOF
           )

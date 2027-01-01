@@ -25,6 +25,7 @@ const Set<String> _stateServicesAllowlist = <String>{
   'lib/state/local_acpd_service.dart',
   'lib/state/pda_attachments.dart',
   'lib/state/pda_keep_alive_coordinator.dart',
+  'lib/state/pda_keyring_channel.dart',
   'lib/state/pda_secret_store.dart',
   'lib/state/pda_self_updater.dart',
   'lib/state/pda_voice_audio_bridge.dart',

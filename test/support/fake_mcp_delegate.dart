@@ -429,6 +429,21 @@ final class FakeMcpDelegate implements PdaMcpDelegate {
     required String sessionId,
     int limit = 80,
   }) async => remoteEntriesFallbackHandler?.call(nodeId, sessionId, limit);
+
+  @override
+  ({String? providerId, bool bypassPermissions}) resolveLocalSessionCallerMeta(
+    String sessionId,
+  ) {
+    final rec = localSessionRecords[sessionId.trim()];
+    if (rec == null) {
+      return (providerId: null, bypassPermissions: false);
+    }
+    final agent = rec.agentId.trim();
+    return (
+      providerId: agent.isNotEmpty ? agent : null,
+      bypassPermissions: rec.bypassPermissions,
+    );
+  }
 }
 
 /// Shared loopback JSON-RPC POST helper for local [PdaMcpServer] tests.
