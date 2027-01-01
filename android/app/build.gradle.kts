@@ -10,7 +10,9 @@ plugins {
 android {
     namespace = "dev.polyglot.polyglot_mobile"
     compileSdk = flutter.compileSdkVersion
-    ndkVersion = flutter.ndkVersion
+    // Aligned with iroh_flutter 1.7.0 (NDK r28+/r29 required for 16 KB page
+    // alignment and cargokit native compilation).
+    ndkVersion = "29.0.14206865"
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -22,7 +24,8 @@ android {
         applicationId = "dev.polyglot.polyglot_mobile"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
-        minSdk = flutter.minSdkVersion
+        // iroh_flutter 1.7.0 requires minSdk >= 24.
+        minSdk = maxOf(flutter.minSdkVersion, 24)
         // Sideload runtime profile (ADR 0011 Stage 1.5 Option 3A):
         // Keep compileSdk at Android 16 while pinning targetSdk = 28 so the
         // embedded relocatable Linux toolchain inside files/runtime/ can run

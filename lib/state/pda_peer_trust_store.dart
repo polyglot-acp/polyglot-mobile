@@ -9,6 +9,7 @@ import 'package:polyglot_core/polyglot_core.dart';
 
 import 'pda_peer_identity_store.dart';
 import 'pda_secret_store.dart';
+import 'pda_settings_store.dart';
 
 /// Fallback subnet bucket key used when absorbing LAN direct hints before an
 /// OS network/SSID identifier is reported.
@@ -697,7 +698,8 @@ final class PdaPeerTrustStore {
         peerPublicKey: peer.peerPublicKey,
         certFingerprint: resolvedCertFp,
         lanAddrsBySubnet: prev?.lanAddrsBySubnet ?? const <String, List<String>>{},
-        irohEndpointId: prev?.irohEndpointId,
+        irohEndpointId: keyRotated ? null : prev?.irohEndpointId,
+        irohRelayUrl: keyRotated ? null : prev?.irohRelayUrl,
         revocationEpoch: revocationEpoch,
         trustedAt: now,
       );
@@ -787,11 +789,26 @@ final class PdaPeerTrustStore {
       final hints = node.directHints;
       if (hints != null && hints.isNotEmpty) {
         if (hints.irohEndpointId != null &&
+            hints.irohEndpointId == updatedRecord.peerPublicKey &&
             hints.irohEndpointId != updatedRecord.irohEndpointId) {
           updatedRecord = updatedRecord.copyWith(
             irohEndpointId: hints.irohEndpointId,
           );
           changed = true;
+        }
+        final rawIrohRelayUrl = hints.irohRelayUrl;
+        if (rawIrohRelayUrl != null) {
+          final normalizedRelayUrl = PdaSettings.tryNormalizeIrohRelayUrl(
+            rawIrohRelayUrl,
+          );
+          if (normalizedRelayUrl != null &&
+              normalizedRelayUrl.isNotEmpty &&
+              normalizedRelayUrl != updatedRecord.irohRelayUrl) {
+            updatedRecord = updatedRecord.copyWith(
+              irohRelayUrl: normalizedRelayUrl,
+            );
+            changed = true;
+          }
         }
         // Authoritative certFingerprint pinned from `/v1/devices/trusted-peers`
         // must never be overwritten by unverified presence hints.

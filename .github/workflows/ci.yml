@@ -89,6 +89,24 @@ jobs:
         if: steps.scope.outputs.build_apk == 'true'
         run: flutter pub get
 
+      - name: Setup Rust toolchain (iroh_flutter cargokit)
+        if: steps.scope.outputs.build_apk == 'true'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+
+      - name: Cache Cargo registry, git, and iroh_flutter native build
+        if: steps.scope.outputs.build_apk == 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            build/iroh_flutter/build
+          key: cargo-android-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
+          restore-keys: |
+            cargo-android-${{ runner.os }}-
+
       - name: Setup Java 21
         if: steps.scope.outputs.build_apk == 'true'
         uses: actions/setup-java@v4
@@ -99,6 +117,19 @@ jobs:
       - name: Setup Gradle
         if: steps.scope.outputs.build_apk == 'true'
         uses: gradle/actions/setup-gradle@v4
+
+      - name: Ensure Android NDK 29.0.14206865 is installed (iroh_flutter cargokit)
+        if: steps.scope.outputs.build_apk == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          NDK_VERSION="29.0.14206865"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [[ ! -f "${SDK_ROOT}/ndk/${NDK_VERSION}/package.xml" ]]; then
+            SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+            yes | "${SDKMANAGER}" --licenses >/dev/null || true
+            "${SDKMANAGER}" "ndk;${NDK_VERSION}"
+          fi
 
       - name: Build Android debug APK
         if: steps.scope.outputs.build_apk == 'true'

@@ -186,6 +186,7 @@ final class PdaSettings {
     this.sleepTier = 'l1',
     this.phoneUseEnabled = false,
     this.shareAsRelayNode = false,
+    this.irohRelayUrl = '',
     this.modelCompactionPolicies = const <String, ModelCompactionPolicy>{},
     this.preferredAgentByNode = const <String, String>{},
     this.uiMode = uiModeRoom,
@@ -267,6 +268,9 @@ final class PdaSettings {
       },
       phoneUseEnabled: json['phoneUseEnabled'] == true,
       shareAsRelayNode: json['shareAsRelayNode'] == true,
+      irohRelayUrl: json['irohRelayUrl'] is String
+          ? (tryNormalizeIrohRelayUrl(json['irohRelayUrl']! as String) ?? '')
+          : '',
       modelCompactionPolicies:
           Map<String, ModelCompactionPolicy>.unmodifiable(policies),
       preferredAgentByNode: Map<String, String>.unmodifiable(preferredAgents),
@@ -322,6 +326,59 @@ final class PdaSettings {
   /// Opt-in switch that registers this phone's embedded `acpd-ffi` engine as a
   /// controllable `dual` Node on the paired Relay Hub (`node.register`).
   final bool shareAsRelayNode;
+
+  /// Optional self-hosted `iroh-relay` HTTPS URL override enabling Direct UDP
+  /// P2P hole-punching (`PLG-43`). Empty string falls back to trusted peers'
+  /// advertised `irohRelayUrl` hints (never public n0 relays).
+  final String irohRelayUrl;
+
+  /// Whether a validated self-hosted `https://` iroh relay URL override is set.
+  bool get hasValidIrohRelayUrl =>
+      tryNormalizeIrohRelayUrl(irohRelayUrl)?.isNotEmpty == true;
+
+  /// Normalizes and validates an optional `iroh-relay` URL (`PLG-43`),
+  /// matching Desktop `AppSettings.tryNormalizeIrohRelayUrl`.
+  ///
+  /// Returns `''` when [raw] is empty/whitespace (unset), the canonical
+  /// `https://` URL string when valid, or `null` if malformed, non-HTTPS,
+  /// missing a host, using port `0` / out-of-range port, containing query
+  /// parameters or fragments, or carrying credentials / `@` in the authority.
+  static String? tryNormalizeIrohRelayUrl(String? raw) {
+    final trimmed = raw?.trim() ?? '';
+    if (trimmed.isEmpty) return '';
+    final parsed = Uri.tryParse(trimmed);
+    if (parsed == null) return null;
+    if (parsed.scheme.toLowerCase() != 'https') return null;
+    if (parsed.host.trim().isEmpty) return null;
+    if (parsed.userInfo.isNotEmpty) return null;
+    if (parsed.hasQuery || parsed.hasFragment) return null;
+    if (parsed.hasPort && (parsed.port <= 0 || parsed.port > 65535)) {
+      return null;
+    }
+    final schemeEnd = trimmed.indexOf('://');
+    if (schemeEnd < 0) return null;
+    final afterScheme = trimmed.substring(schemeEnd + 3);
+    final slashIdx = afterScheme.indexOf('/');
+    final authoritySegment = slashIdx >= 0
+        ? afterScheme.substring(0, slashIdx)
+        : afterScheme;
+    if (authoritySegment.contains('@')) return null;
+    return parsed.toString();
+  }
+
+  /// Validates [raw] via [tryNormalizeIrohRelayUrl], throwing [ArgumentError]
+  /// if non-empty and not a valid `https://` URL without credentials.
+  static String validateIrohRelayUrl(String raw) {
+    final normalized = tryNormalizeIrohRelayUrl(raw);
+    if (normalized == null) {
+      throw ArgumentError.value(
+        raw,
+        'irohRelayUrl',
+        'iroh relay URL must be empty or a valid https:// URL with a host.',
+      );
+    }
+    return normalized;
+  }
 
   /// Per-model auto-compaction policies keyed by `agentId::modelId`
   /// (`ADR 0009 v2`).
@@ -523,6 +580,7 @@ final class PdaSettings {
     String? sleepTier,
     bool? phoneUseEnabled,
     bool? shareAsRelayNode,
+    String? irohRelayUrl,
     Map<String, ModelCompactionPolicy>? modelCompactionPolicies,
     Map<String, String>? preferredAgentByNode,
     String? uiMode,
@@ -543,6 +601,7 @@ final class PdaSettings {
     sleepTier: sleepTier ?? this.sleepTier,
     phoneUseEnabled: phoneUseEnabled ?? this.phoneUseEnabled,
     shareAsRelayNode: shareAsRelayNode ?? this.shareAsRelayNode,
+    irohRelayUrl: irohRelayUrl ?? this.irohRelayUrl,
     modelCompactionPolicies:
         modelCompactionPolicies ?? this.modelCompactionPolicies,
     preferredAgentByNode: preferredAgentByNode != null
@@ -576,6 +635,7 @@ final class PdaSettings {
     'sleepTier': sleepTier,
     'phoneUseEnabled': phoneUseEnabled,
     'shareAsRelayNode': shareAsRelayNode,
+    if (irohRelayUrl.trim().isNotEmpty) 'irohRelayUrl': irohRelayUrl.trim(),
     if (modelCompactionPolicies.isNotEmpty)
       'modelCompactionPolicies': <String, Object?>{
         for (final entry in modelCompactionPolicies.entries)

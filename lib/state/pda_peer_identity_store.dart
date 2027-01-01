@@ -271,6 +271,30 @@ final class PdaPeerIdentity {
     return _signToHex(transcript);
   }
 
+  /// Extracts a freshly allocated 32-byte copy of this device's Ed25519
+  /// private seed strictly for binding local QUIC/iroh transport endpoints
+  /// (`PLG-43`).
+  ///
+  /// Callers MUST overwrite the returned [Uint8List] with zeroes inside a
+  /// `try/finally` block immediately after passing it to the transport layer.
+  Future<Uint8List> extractTransportSeedBytes() async {
+    final raw = await _keyPair.extractPrivateKeyBytes();
+    try {
+      if (raw.length != _kEd25519SeedBytes) {
+        throw StateError(
+          'Unexpected Ed25519 private seed length (${raw.length}).',
+        );
+      }
+      return Uint8List.fromList(raw);
+    } finally {
+      try {
+        raw.fillRange(0, raw.length, 0);
+      } catch (_) {
+        // Best-effort zeroization if the backing list is unmodifiable.
+      }
+    }
+  }
+
   Future<String> _signToHex(List<int> message) async {
     final sig = await _ed25519.sign(message, keyPair: _keyPair);
     final hex = _encodeLowerHex(sig.bytes);
@@ -307,6 +331,13 @@ abstract interface class PdaPeerIdentityStore {
 
   /// Signs raw direct-link handshake transcript bytes for `PLG-42`.
   Future<String> signDirectTranscript(Uint8List transcript);
+
+  /// Extracts a freshly allocated 32-byte copy of the device's Ed25519 private
+  /// seed for binding local QUIC/iroh transport endpoints (`PLG-43`).
+  ///
+  /// Callers MUST overwrite the returned [Uint8List] with zeroes in a
+  /// `try/finally` block immediately after use.
+  Future<Uint8List> extractTransportSeedBytes();
 
   /// Deletes the stored identity and clears the in-memory cache.
   Future<void> clear();
@@ -504,6 +535,10 @@ final class FilePdaPeerIdentityStore implements PdaPeerIdentityStore {
       (await loadOrCreate()).signDirectTranscript(transcript);
 
   @override
+  Future<Uint8List> extractTransportSeedBytes() async =>
+      (await loadOrCreate()).extractTransportSeedBytes();
+
+  @override
   Future<void> clear() {
     _cached = null;
     final next = _writeQueue.then((_) async {
@@ -563,6 +598,10 @@ final class MemoryPdaPeerIdentityStore implements PdaPeerIdentityStore {
   @override
   Future<String> signDirectTranscript(Uint8List transcript) async =>
       (await loadOrCreate()).signDirectTranscript(transcript);
+
+  @override
+  Future<Uint8List> extractTransportSeedBytes() async =>
+      (await loadOrCreate()).extractTransportSeedBytes();
 
   @override
   Future<void> clear() async {

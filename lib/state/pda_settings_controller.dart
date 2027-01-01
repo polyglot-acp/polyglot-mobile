@@ -32,6 +32,7 @@ final class PdaSettingsController {
     required this._onCompactionPolicyChanged,
     required this._onShareAsRelayNodeDisabled,
     required this._onShareAsRelayNodeSaved,
+    this._onIrohRelayUrlChanged,
     required this._isLocalNode,
     required this._agentsForNode,
     required this._cachedConfigOptionsForAgent,
@@ -56,6 +57,7 @@ final class PdaSettingsController {
   _onCompactionPolicyChanged;
   final VoidCallback _onShareAsRelayNodeDisabled;
   final Future<void> Function(bool enabled) _onShareAsRelayNodeSaved;
+  final Future<void> Function(String normalizedUrl)? _onIrohRelayUrlChanged;
   final bool Function(String nodeId) _isLocalNode;
   final List<HubRemoteAgent> Function(String nodeId) _agentsForNode;
   final List<HubRemoteConfigOption> Function(String nodeId, String agentId)
@@ -78,6 +80,7 @@ final class PdaSettingsController {
   PdaSleepTier get sleepTier => PdaSleepTier.fromId(_settings.sleepTier);
   bool get isPaired => _settings.isPaired;
   bool get shareAsRelayNode => _settings.shareAsRelayNode;
+  String get irohRelayUrl => _settings.irohRelayUrl;
   bool get phoneUseEnabled => _settings.phoneUseEnabled;
 
   /// Unified local node identity covering both the embedded engine ID
@@ -364,6 +367,26 @@ final class PdaSettingsController {
     await _settingsStore.save(_settings);
     if (!_settings.isPaired) return;
     await _onShareAsRelayNodeSaved(enabled);
+  }
+
+  /// Validates and persists the optional self-hosted `https://` `iroh-relay`
+  /// URL override (`PLG-43`), triggering immediate iroh endpoint teardown /
+  /// rebind when the normalized URL changes.
+  ///
+  /// Passing an empty or whitespace string clears the override. Throws
+  /// [ArgumentError] if [rawUrl] is non-empty and fails strict `https://`
+  /// validation.
+  Future<void> setIrohRelayUrl(String rawUrl) async {
+    final normalized = PdaSettings.validateIrohRelayUrl(rawUrl);
+    if (_settings.irohRelayUrl == normalized) return;
+    _settings = _settings.copyWith(irohRelayUrl: normalized);
+    _notifySettingsChanged();
+    await _settingsStore.save(_settings);
+    if (_isDisposed()) return;
+    final callback = _onIrohRelayUrlChanged;
+    if (callback != null) {
+      await callback(normalized);
+    }
   }
 
   /// Returns the persisted default execution provider ID for [nodeId], or
