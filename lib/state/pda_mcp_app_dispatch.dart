@@ -145,7 +145,8 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
         (callerNodeId != null && callerNodeId.trim().isNotEmpty);
 
     if (toolName == kToolExternalMcpSearch ||
-        toolName == kToolExternalMcpCall) {
+        toolName == kToolExternalMcpCall ||
+        toolName == kToolExternalMcpConfigure) {
       if (isRemoteCaller) {
         return PdaMcpToolResult(
           statusCode: HttpStatus.forbidden,
@@ -333,6 +334,21 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
         callerProviderId: callerMeta.providerId,
         callerBypassPermissions: callerMeta.bypassPermissions,
         args: args,
+      );
+    } else if (toolName == kToolExternalMcpConfigure) {
+      dispatchResult = await controller.dispatcher.handleConfigure(
+        callerNodeId: effectiveNodeId,
+        callerSessionId: hasSession ? trimmedSession : null,
+        callerProviderId: callerMeta.providerId,
+        callerBypassPermissions: callerMeta.bypassPermissions,
+        args: args,
+        requestConfigureApproval:
+            controller.hasInteractiveConfigureApprovalHandler
+            ? (challenge) => controller.requestConfigureApproval(
+                challenge: challenge,
+                callerSessionId: hasSession ? trimmedSession : null,
+              )
+            : null,
       );
     } else {
       dispatchResult = await controller.dispatcher.handleCall(

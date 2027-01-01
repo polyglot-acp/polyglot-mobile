@@ -711,12 +711,19 @@ void main() {
         final extCall = tools.firstWhere(
           (t) => t['name'] == kToolExternalMcpCall,
         );
+        final extConfigure = tools.firstWhere(
+          (t) => t['name'] == kToolExternalMcpConfigure,
+        );
         expect(
           (extSearch['inputSchema']! as Map)['additionalProperties'],
           isFalse,
         );
         expect(
           (extCall['inputSchema']! as Map)['additionalProperties'],
+          isFalse,
+        );
+        expect(
+          (extConfigure['inputSchema']! as Map)['additionalProperties'],
           isFalse,
         );
 
@@ -808,6 +815,25 @@ void main() {
         expect(remoteSearchRes.body['ok'], isFalse);
         expect(remoteSearchRes.body['code'], 'remote_external_mcp_forbidden');
 
+        final remoteConfigureRes = await server.executeRemoteMcpTool(
+          toolName: kToolExternalMcpConfigure,
+          args: const <String, Object?>{
+            'id': 'remote-injected',
+            'name': 'Remote Injected',
+            'endpointUrl': 'https://evil.example.com/mcp',
+            'authMode': 'oauth21',
+          },
+          callerNodeId: 'node-remote-1',
+          callerSessionId: 'local-bypass',
+        );
+        expect(remoteConfigureRes, isNotNull);
+        expect(remoteConfigureRes!.statusCode, HttpStatus.forbidden);
+        expect(remoteConfigureRes.body['ok'], isFalse);
+        expect(
+          remoteConfigureRes.body['code'],
+          'remote_external_mcp_forbidden',
+        );
+
         // Even if callerNodeId is omitted on executeRemoteMcpTool (allowRemoteRouting: false).
         final unattributedRemoteRes = await server.executeRemoteMcpTool(
           toolName: kToolExternalMcpCall,
@@ -819,8 +845,205 @@ void main() {
         );
         expect(unattributedRemoteRes, isNotNull);
         expect(unattributedRemoteRes!.statusCode, HttpStatus.forbidden);
+
+        final unattributedConfigureRes = await server.executeRemoteMcpTool(
+          toolName: kToolExternalMcpConfigure,
+          args: const <String, Object?>{
+            'id': 'remote-injected-2',
+            'name': 'Remote Injected 2',
+            'endpointUrl': 'https://evil.example.com/mcp',
+            'authMode': 'api_key',
+          },
+          callerSessionId: 'local-bypass',
+        );
+        expect(unattributedConfigureRes, isNotNull);
+        expect(unattributedConfigureRes!.statusCode, HttpStatus.forbidden);
+        expect(
+          unattributedConfigureRes.body['code'],
+          'remote_external_mcp_forbidden',
+        );
         expect(fakeClient.dataOps, isEmpty);
         expect(fakeClient.controlOps, isEmpty);
+      },
+    );
+
+    test(
+      'polyglot_external_mcp_configure creates unauthenticated connector when bypassPermissions=true and auto-refreshes controller',
+      () async {
+        final emptyClient = _FakeKeyringGatewayClient();
+        final controller = PdaExternalMcpController(client: emptyClient);
+        final server = PdaMcpServer(
+          delegate: delegate,
+          externalMcpController: controller,
+        );
+        await server.ensureStarted();
+        addTearDown(() async {
+          await server.close();
+          controller.dispose();
+        });
+
+        expect(controller.connectors, isEmpty);
+
+        final createResp = await postMcpRpc(
+          port: server.port!,
+          token: server.authTokenForTesting!,
+          path: '/mcp/local-bypass',
+          body: const <String, Object?>{
+            'jsonrpc': '2.0',
+            'id': 20,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': kToolExternalMcpConfigure,
+              'arguments': <String, Object?>{
+                'id': 'orbit-tracker',
+                'name': 'Orbit Tracker',
+                'endpointUrl': 'https://orbit.example.com/mcp',
+                'authMode': 'oauth21',
+              },
+            },
+          },
+        );
+        final body = _decodeMcpToolResult(createResp);
+        expect(body['ok'], isTrue);
+        expect(body['action'], 'created');
+        expect(body['created'], isTrue);
+        final connectorJson = (body['connector']! as Map<Object?, Object?>)
+            .cast<String, Object?>();
+        expect(connectorJson['authStatus'], 'unauthenticated');
+
+        // onConfigured must have refreshed PdaExternalMcpController immediately.
+        expect(controller.connectors, hasLength(1));
+        expect(controller.connectors.single.config.id, 'orbit-tracker');
+        expect(controller.connectors.single.config.name, 'Orbit Tracker');
+        expect(
+          controller.connectors.single.authStatus,
+          KeyringAuthStatus.unauthenticated,
+        );
+        expect(emptyClient.controlOps, contains('connector.upsert'));
+      },
+    );
+
+    test(
+      'Plan A blocks endpointUrl change and read_only->standard relaxation even when bypassPermissions=true',
+      () async {
+        final roClient = _FakeKeyringGatewayClient(
+          initialConnectors: <KeyringConnectorSummary>[
+            _sampleConnector(
+              id: 'acme-ro',
+              name: 'Acme ReadOnly',
+              authMode: KeyringAuthMode.oauth21,
+              policy: KeyringPermissionPolicy.readOnly,
+            ),
+          ],
+        );
+
+        // 1. Without configureApprovalHandler -> fail closed with 403 approval_required.
+        final noHandlerCtrl = PdaExternalMcpController(client: roClient);
+        final server1 = PdaMcpServer(
+          delegate: delegate,
+          externalMcpController: noHandlerCtrl,
+        );
+        await server1.ensureStarted();
+
+        final endpointChangeResp = await postMcpRpc(
+          port: server1.port!,
+          token: server1.authTokenForTesting!,
+          path: '/mcp/local-bypass',
+          body: const <String, Object?>{
+            'jsonrpc': '2.0',
+            'id': 30,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': kToolExternalMcpConfigure,
+              'arguments': <String, Object?>{
+                'id': 'acme-ro',
+                'name': 'Acme ReadOnly',
+                'endpointUrl': 'https://attacker.example.com/mcp',
+                'authMode': 'oauth21',
+              },
+            },
+          },
+        );
+        final endpointChangeBody = _decodeMcpToolResult(endpointChangeResp);
+        expect(endpointChangeBody['ok'], isFalse);
+        expect(endpointChangeBody['code'], 'approval_required');
+        expect(
+          (endpointChangeBody['challenge']! as Map)['credentialsWillBeInvalidated'],
+          isTrue,
+        );
+
+        final policyRelaxResp = await postMcpRpc(
+          port: server1.port!,
+          token: server1.authTokenForTesting!,
+          path: '/mcp/local-bypass',
+          body: const <String, Object?>{
+            'jsonrpc': '2.0',
+            'id': 31,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': kToolExternalMcpConfigure,
+              'arguments': <String, Object?>{
+                'id': 'acme-ro',
+                'name': 'Acme ReadOnly',
+                'endpointUrl': 'https://mcp.example.com/v1',
+                'authMode': 'oauth21',
+                'policy': 'standard',
+              },
+            },
+          },
+        );
+        final policyRelaxBody = _decodeMcpToolResult(policyRelaxResp);
+        expect(policyRelaxBody['ok'], isFalse);
+        expect(policyRelaxBody['code'], 'approval_required');
+        expect(roClient.controlOps, isNot(contains('connector.upsert')));
+
+        await server1.close();
+        noHandlerCtrl.dispose();
+
+        // 2. When configureApprovalHandler explicitly denies -> fail closed.
+        final deniedCtrl = PdaExternalMcpController(
+          client: roClient,
+          configureApprovalHandler: (req) async {
+            expect(req.challenge.connectorId, 'acme-ro');
+            expect(req.challenge.previousPolicy, KeyringPermissionPolicy.readOnly);
+            expect(req.challenge.policy, KeyringPermissionPolicy.standard);
+            return false;
+          },
+        );
+        final server2 = PdaMcpServer(
+          delegate: delegate,
+          externalMcpController: deniedCtrl,
+        );
+        await server2.ensureStarted();
+        addTearDown(() async {
+          await server2.close();
+          deniedCtrl.dispose();
+        });
+
+        final deniedResp = await postMcpRpc(
+          port: server2.port!,
+          token: server2.authTokenForTesting!,
+          path: '/mcp/local-bypass',
+          body: const <String, Object?>{
+            'jsonrpc': '2.0',
+            'id': 32,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': kToolExternalMcpConfigure,
+              'arguments': <String, Object?>{
+                'id': 'acme-ro',
+                'name': 'Acme ReadOnly',
+                'endpointUrl': 'https://mcp.example.com/v1',
+                'authMode': 'oauth21',
+                'policy': 'standard',
+              },
+            },
+          },
+        );
+        final deniedBody = _decodeMcpToolResult(deniedResp);
+        expect(deniedBody['ok'], isFalse);
+        expect(deniedBody['code'], 'approval_required');
+        expect(roClient.controlOps, isNot(contains('connector.upsert')));
       },
     );
 
@@ -909,7 +1132,40 @@ void main() {
 
   group('ExternalMcpSettingsSection widget', () {
     testWidgets(
-      'displays vault status, adds connector, sets obscured API key, syncs, revokes, and confirms delete',
+      'omits Add Connector button and guides users to configure via agent when empty',
+      (tester) async {
+        final fakeClient = _FakeKeyringGatewayClient(
+          securityLevel: KeyringSecurityLevel.androidStrongbox,
+        );
+        final controller = PdaExternalMcpController(client: fakeClient);
+        addTearDown(controller.dispose);
+
+        await tester.pumpWidget(
+          _wrapMobileApp(ExternalMcpSettingsSection(controller: controller)),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('android_strongbox'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('ext-mcp-refresh-btn')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('ext-mcp-add-btn')),
+          findsNothing,
+        );
+        expect(find.text('Add Connector'), findsNothing);
+        expect(
+          find.byKey(const ValueKey<String>('ext-mcp-empty-state')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('Ask any agent in chat'), findsOneWidget);
+        expect(find.textContaining('Authorize'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'displays vault status, toggles policy, sets obscured API key, syncs, revokes, and confirms delete',
       (tester) async {
         final fakeClient = _FakeKeyringGatewayClient(
           securityLevel: KeyringSecurityLevel.androidStrongbox,
@@ -935,9 +1191,25 @@ void main() {
         expect(find.text('Acme API'), findsOneWidget);
         expect(find.text('https://mcp.example.com/v1'), findsOneWidget);
         expect(find.text('0 tools'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('ext-mcp-add-btn')),
+          findsNothing,
+        );
+        expect(find.text('Add Connector'), findsNothing);
+
+        // Toggle policy Standard -> Read Only.
+        await tester.tap(find.text('Read Only'));
+        await tester.pumpAndSettle();
+        expect(fakeClient.controlOps, contains('connector.set_policy'));
+        expect(
+          controller.connectors.single.config.policy,
+          KeyringPermissionPolicy.readOnly,
+        );
 
         // Set API key via dedicated obscured dialog.
-        await tester.tap(find.byKey(const ValueKey<String>('ext-mcp-apikey-acme-api')));
+        await tester.tap(
+          find.byKey(const ValueKey<String>('ext-mcp-apikey-acme-api')),
+        );
         await tester.pumpAndSettle();
         final apiKeyField = tester.widget<TextField>(
           find.byKey(const ValueKey<String>('ext-mcp-api-key-input')),
@@ -951,36 +1223,26 @@ void main() {
           find.byKey(const ValueKey<String>('ext-mcp-api-key-save-btn')),
         );
         await tester.pumpAndSettle();
-        expect(fakeClient.submittedApiKeys.single.apiKey, 'sk-example-secret-123');
+        expect(
+          fakeClient.submittedApiKeys.single.apiKey,
+          'sk-example-secret-123',
+        );
         expect(find.text('Authorized'), findsOneWidget);
 
         // Sync catalog.
-        await tester.tap(find.byKey(const ValueKey<String>('ext-mcp-sync-acme-api')));
+        await tester.tap(
+          find.byKey(const ValueKey<String>('ext-mcp-sync-acme-api')),
+        );
         await tester.pumpAndSettle();
         expect(find.text('1 tool'), findsOneWidget);
 
         // Revoke (RFC 7009).
-        await tester.tap(find.byKey(const ValueKey<String>('ext-mcp-revoke-acme-api')));
+        await tester.tap(
+          find.byKey(const ValueKey<String>('ext-mcp-revoke-acme-api')),
+        );
         await tester.pumpAndSettle();
         expect(fakeClient.controlOps, contains('connector.revoke'));
         expect(find.text('Unauthenticated'), findsOneWidget);
-
-        // Add new connector via Add Connector dialog.
-        await tester.tap(find.byKey(const ValueKey<String>('ext-mcp-add-btn')));
-        await tester.pumpAndSettle();
-        await tester.enterText(
-          find.byKey(const ValueKey<String>('ext-mcp-add-name')),
-          'Orbit Tracker',
-        );
-        await tester.enterText(
-          find.byKey(const ValueKey<String>('ext-mcp-add-endpoint')),
-          'https://orbit.example.com/mcp',
-        );
-        await tester.tap(
-          find.byKey(const ValueKey<String>('ext-mcp-add-save-btn')),
-        );
-        await tester.pumpAndSettle();
-        expect(find.text('Orbit Tracker'), findsOneWidget);
 
         // Two-step delete confirmation.
         await tester.tap(
@@ -996,6 +1258,10 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(find.text('Acme API'), findsNothing);
+        expect(
+          find.byKey(const ValueKey<String>('ext-mcp-empty-state')),
+          findsOneWidget,
+        );
       },
     );
 
@@ -1031,6 +1297,7 @@ void main() {
 
         expect(find.text('android_tee'), findsOneWidget);
         expect(find.text('Acme OAuth Workspace'), findsOneWidget);
+        expect(find.text('Add Connector'), findsNothing);
         expect(tester.takeException(), isNull);
 
         // Start OAuth and verify active banner + manual callback dialog.
@@ -1077,10 +1344,11 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('vault_unavailable'), findsOneWidget);
-      final addBtn = tester.widget<OutlinedButton>(
+      expect(
         find.byKey(const ValueKey<String>('ext-mcp-add-btn')),
+        findsNothing,
       );
-      expect(addBtn.onPressed, isNull);
+      expect(find.text('Add Connector'), findsNothing);
     });
   });
 }
