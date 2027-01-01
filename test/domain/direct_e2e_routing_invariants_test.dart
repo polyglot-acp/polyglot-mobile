@@ -243,6 +243,8 @@ final class _LoopbackRelayHubStub {
 
   final HttpServer server;
   final List<HubEnvelope> receivedWsFrames = <HubEnvelope>[];
+  final StreamController<HubEnvelope> _wsFrameStream =
+      StreamController<HubEnvelope>.broadcast();
   final List<({String nodeId, String transferId, int offset, List<int> bytes})>
   receivedHttpChunks =
       <({String nodeId, String transferId, int offset, List<int> bytes})>[];
@@ -252,6 +254,18 @@ final class _LoopbackRelayHubStub {
   List<Map<String, Object?>> nodesPayload = const <Map<String, Object?>>[];
 
   String get serverUrl => 'http://127.0.0.1:${server.port}';
+
+  Future<HubEnvelope> waitForWsFrame(
+    bool Function(HubEnvelope env) predicate, {
+    Duration timeout = const Duration(seconds: 2),
+  }) {
+    for (final existing in receivedWsFrames) {
+      if (predicate(existing)) {
+        return Future<HubEnvelope>.value(existing);
+      }
+    }
+    return _wsFrameStream.stream.firstWhere(predicate).timeout(timeout);
+  }
 
   static Future<_LoopbackRelayHubStub> start({
     List<Map<String, Object?>> nodesPayload = const <Map<String, Object?>>[],
@@ -268,6 +282,9 @@ final class _LoopbackRelayHubStub {
           final map = jsonDecode(raw) as Map<String, Object?>;
           final env = HubEnvelope.fromJson(map);
           stub.receivedWsFrames.add(env);
+          if (!stub._wsFrameStream.isClosed) {
+            stub._wsFrameStream.add(env);
+          }
           stub.onWsFrame?.call(env, ws);
         });
         return;
@@ -359,7 +376,32 @@ final class _LoopbackRelayHubStub {
         await ws.close();
       } catch (_) {}
     }
+    if (!_wsFrameStream.isClosed) {
+      await _wsFrameStream.close();
+    }
     await server.close(force: true);
+  }
+}
+
+Future<void> _waitForControllerCondition(
+  PdaController ctrl,
+  bool Function() predicate, {
+  Duration timeout = const Duration(seconds: 2),
+}) async {
+  if (predicate()) return;
+  final done = Completer<void>();
+  void listener() {
+    if (predicate() && !done.isCompleted) {
+      done.complete();
+    }
+  }
+
+  ctrl.addListener(listener);
+  try {
+    if (predicate()) return;
+    await done.future.timeout(timeout);
+  } finally {
+    ctrl.removeListener(listener);
   }
 }
 
@@ -790,7 +832,7 @@ void main() {
             payload: const <String, Object?>{'cursor': 0},
           ),
         );
-        await pumpEventQueue();
+        await hub.waitForWsFrame((e) => e.type == 'knowledge.snapshot.req');
         expect(
           hub.receivedWsFrames.any((e) => e.type == 'knowledge.snapshot.req'),
           isTrue,
@@ -1179,7 +1221,10 @@ void main() {
           'sess-mbb',
           trigger: HubSubscribeTrigger.manual,
         );
-        await pumpEventQueue();
+        await _waitForControllerCondition(
+          ctrl,
+          () => (ctrl.mirrorFor('node-mac-1', 'sess-mbb')?.lastSeq ?? 0) >= 1,
+        );
         hub.sendWs(
           wireDeltaEnvelope(
             nodeId: 'node-mac-1',
@@ -1195,7 +1240,10 @@ void main() {
             ],
           ),
         );
-        await pumpEventQueue();
+        await _waitForControllerCondition(
+          ctrl,
+          () => (ctrl.mirrorFor('node-mac-1', 'sess-mbb')?.lastSeq ?? 0) >= 2,
+        );
         expect(
           ctrl.mirrorFor('node-mac-1', 'sess-mbb')?.entries.single.text,
           equals('AB'),
@@ -1262,6 +1310,15 @@ void main() {
           trigger: ProbeTrigger.manual,
         );
         expect(upgraded, isTrue);
+        await hub.waitForWsFrame(
+          (e) =>
+              e.type == HubMessageType.sessionUnsubscribe &&
+              e.payload['sessionId'] == 'sess-mbb',
+        );
+        await _waitForControllerCondition(
+          ctrl,
+          () => (ctrl.mirrorFor('node-mac-1', 'sess-mbb')?.lastSeq ?? 0) >= 3,
+        );
         await pumpEventQueue();
 
         expect(handoverFromSeq, equals(2));
@@ -1338,6 +1395,15 @@ void main() {
         // Drop Direct LAN!
         await lanCh.close(1006, 'wifi_lost');
         await inFlightRpc;
+        await hub.waitForWsFrame(
+          (e) =>
+              e.type == HubMessageType.promptSend &&
+              e.payload['clientMessageId'] == originalCmid,
+        );
+        await _waitForControllerCondition(
+          ctrl,
+          () => (ctrl.mirrorFor('node-mac-1', 'sess-mbb')?.lastSeq ?? 0) >= 5,
+        );
         await pumpEventQueue();
 
         // Zero leaked pending direct waiters!
@@ -2741,6 +2807,7 @@ void main() {
           sessionId: 'sess-1',
           prompt: 'no duplicate on sync drop',
         );
+        await hub.waitForWsFrame((e) => e.type == HubMessageType.promptSend);
         await pumpEventQueue();
         final relayPrompts = hub.receivedWsFrames
             .where((e) => e.type == HubMessageType.promptSend)
@@ -2779,6 +2846,11 @@ void main() {
           'sess-1',
           trigger: HubSubscribeTrigger.manual,
           forceFullSnapshot: true,
+        );
+        await hub.waitForWsFrame(
+          (e) =>
+              e.type == HubMessageType.sessionSubscribe &&
+              e.payload['sessionId'] == 'sess-1',
         );
         await pumpEventQueue();
         final relaySubs = hub.receivedWsFrames
@@ -2830,6 +2902,7 @@ void main() {
         // Now reconnect Relay WS on 5G -> unacked direct prompt replays!
         hub.receivedWsFrames.clear();
         await ctrl.connect(preserveMirrors: true);
+        await hub.waitForWsFrame((e) => e.type == HubMessageType.promptSend);
         await pumpEventQueue();
         final replayedOn5g = hub.receivedWsFrames
             .where((e) => e.type == HubMessageType.promptSend)
