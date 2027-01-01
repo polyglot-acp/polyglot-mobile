@@ -13,9 +13,38 @@ permissions:
   contents: read
 
 jobs:
-  analyze-test-android:
-    name: Analyze, Test & Build Android APK
+  analyze-and-test:
+    name: Analyze & Test
     runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check pinned polyglot-client package refs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/check_pinned_client_refs.py --check-upstream
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Static analysis
+        run: flutter analyze --fatal-infos
+
+      - name: Unit & widget tests
+        run: flutter test
+
+  build-debug-apk:
+    name: Build Android Debug APK
+    runs-on: ubuntu-latest
+    outputs:
+      build_apk: ${{ steps.scope.outputs.build_apk }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -49,25 +78,16 @@ jobs:
             echo "Pure Dart/UI/test changes -> skipping Android debug APK build."
           fi
 
-      - name: Check pinned polyglot-client package refs
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 scripts/check_pinned_client_refs.py --check-upstream
-
       - name: Setup Flutter
+        if: steps.scope.outputs.build_apk == 'true'
         uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
 
       - name: Install dependencies
+        if: steps.scope.outputs.build_apk == 'true'
         run: flutter pub get
-
-      - name: Static analysis
-        run: flutter analyze --fatal-infos
-
-      - name: Unit & widget tests
-        run: flutter test
 
       - name: Setup Java 21
         if: steps.scope.outputs.build_apk == 'true'
@@ -83,6 +103,35 @@ jobs:
       - name: Build Android debug APK
         if: steps.scope.outputs.build_apk == 'true'
         run: flutter build apk --debug
+
+  analyze-test-android:
+    name: Analyze, Test & Build Android APK
+    needs: [analyze-and-test, build-debug-apk]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify parallel CI jobs succeeded
+        shell: bash
+        env:
+          ANALYZE_TEST_RESULT: ${{ needs.analyze-and-test.result }}
+          BUILD_APK_RESULT: ${{ needs.build-debug-apk.result }}
+          APK_BUILT: ${{ needs.build-debug-apk.outputs.build_apk }}
+        run: |
+          set -euo pipefail
+          echo "analyze-and-test: ${ANALYZE_TEST_RESULT}"
+          echo "build-debug-apk: ${BUILD_APK_RESULT} (build_apk=${APK_BUILT:-unknown})"
+          if [[ "${ANALYZE_TEST_RESULT}" != "success" ]]; then
+            echo "::error::analyze-and-test did not succeed (result=${ANALYZE_TEST_RESULT})."
+            exit 1
+          fi
+          if [[ "${BUILD_APK_RESULT}" != "success" ]]; then
+            echo "::error::build-debug-apk did not succeed (result=${BUILD_APK_RESULT})."
+            exit 1
+          fi
+          if [[ "${APK_BUILT:-}" != "true" && "${APK_BUILT:-}" != "false" ]]; then
+            echo "::error::build-debug-apk did not emit a valid build_apk decision (got '${APK_BUILT:-}')."
+            exit 1
+          fi
 
   guard:
     name: Engineering Guard
