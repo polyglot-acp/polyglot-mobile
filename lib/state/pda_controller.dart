@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:polyglot_core/polyglot_core.dart';
+import 'package:polyglot_iroh_transport/polyglot_iroh_transport.dart';
 
 import '../knowledge/hub_knowledge_sync_port.dart';
 import '../knowledge/mobile_context_radar_hook.dart';
@@ -22,6 +23,7 @@ import 'pda_controller_slices.dart';
 import 'pda_diagnostics_log.dart';
 import 'pda_direct_transport_router.dart';
 import 'pda_envelope_router.dart';
+import 'pda_iroh_route_bridge.dart';
 import 'pda_keep_alive_coordinator.dart';
 import 'pda_keep_alive_workload_tracker.dart';
 import 'pda_mcp_server.dart';
@@ -81,6 +83,11 @@ final class PdaController extends ChangeNotifier {
     LanMdnsDiscoveryService? lanMdnsDiscovery,
     LanDirectHubConnector? lanDirectConnector,
     bool enableLanDirect = true,
+    IrohTransportBackend? irohBackend,
+    bool enableIrohP2p = true,
+    Duration irohDirectUpgradeBudget = kDefaultIrohDirectUpgradeBudget,
+    Duration irohDegradedGracePeriod = kDefaultIrohDegradedGracePeriod,
+    @visibleForTesting bool? isWebOverride,
     Duration handoverVerifyTimeout = const Duration(seconds: 5),
     this.remoteFileUploaderOverride,
     this.remoteFileAborterOverride,
@@ -192,6 +199,8 @@ final class PdaController extends ChangeNotifier {
           await connect(preserveMirrors: true);
         }
       },
+      onIrohRelayUrlChanged: (normalizedUrl) =>
+          _connectionCoordinator.handleIrohRelayUrlChanged(normalizedUrl),
       isLocalNode: isLocalNode,
       agentsForNode: agentsForNode,
       cachedConfigOptionsForAgent: cachedConfigOptionsForAgent,
@@ -517,6 +526,11 @@ final class PdaController extends ChangeNotifier {
       getPeerRouteCoordinator: () => _peerRouteCoordinator,
       usesExternalRouteCoordinator: peerRouteCoordinator != null,
       getLanMdnsDiscovery: () => _lanMdnsDiscovery,
+      onIrohNotifyNetworkChanged: () =>
+          _irohRouteBridge?.notifyNetworkChanged() ?? Future<void>.value(),
+      onIrohCloseEndpoint: ({String reason = 'closed'}) =>
+          _irohRouteBridge?.closeEndpoint(reason: reason) ??
+          Future<void>.value(),
       isDisposed: () => _disposed,
       getSettings: () => _settingsController.settings,
       replaceSettings: _settingsController.replaceSettings,
@@ -550,6 +564,7 @@ final class PdaController extends ChangeNotifier {
       // and detach a single managed Relay fallback link automatically.
       _peerRouteCoordinator = PeerRouteCoordinator(
         verifyHandover: _connectionCoordinator.verifyPeerHandover,
+        irohDirectBudget: irohDirectUpgradeBudget,
         clock: resolvedClock,
       );
       _ownsPeerRouteCoordinator = true;
@@ -657,6 +672,27 @@ final class PdaController extends ChangeNotifier {
       _connectionCoordinator.registerTransportConnector(connector);
     } else {
       _lanDirectConnector = null;
+    }
+    final isWebPlatform = isWebOverride ?? kIsWeb;
+    if (enableIrohP2p &&
+        !isWebPlatform &&
+        (irohBackend != null || peerRouteCoordinator == null)) {
+      final bridge = PdaIrohRouteBridge(
+        peerIdentityStore: _peerIdentityStore,
+        peerTrustStore: _peerTrustStore,
+        getConfiguredIrohRelayUrl: () => _settingsController.settings.irohRelayUrl,
+        diagnosticsLog: _diagnosticsLog,
+        backend: irohBackend,
+        enabled: enableIrohP2p,
+        isWebOverride: isWebPlatform,
+        directUpgradeBudget: irohDirectUpgradeBudget,
+        degradedGracePeriod: irohDegradedGracePeriod,
+        clock: resolvedClock,
+      );
+      _irohRouteBridge = bridge;
+      _connectionCoordinator.registerTransportConnector(bridge);
+    } else {
+      _irohRouteBridge = null;
     }
     _networkChangeSub = _lanNetworkBridge.networkChanges.listen(
       handleNetworkChanged,
@@ -959,6 +995,7 @@ final class PdaController extends ChangeNotifier {
   late final LanMdnsDiscoveryService _lanMdnsDiscovery;
   late final bool _ownsLanMdnsDiscovery;
   late final LanDirectHubConnector? _lanDirectConnector;
+  late final PdaIrohRouteBridge? _irohRouteBridge;
   late final StreamSubscription<String> _networkChangeSub;
 
   @visibleForTesting
@@ -1194,6 +1231,8 @@ final class PdaController extends ChangeNotifier {
   PeerRouteCoordinator get peerRouteCoordinator => _peerRouteCoordinator;
   LanMdnsDiscoveryService get lanMdnsDiscovery => _lanMdnsDiscovery;
   LanDirectHubConnector? get lanDirectConnector => _lanDirectConnector;
+  PdaIrohRouteBridge? get irohRouteBridge => _irohRouteBridge;
+  String get irohRelayUrl => _settingsController.irohRelayUrl;
   Stream<PeerRouteSwitchedEvent> get peerRouteSwitches =>
       _peerRouteCoordinator.routeSwitches;
 
@@ -1277,6 +1316,8 @@ final class PdaController extends ChangeNotifier {
       _settingsController.discoverLocalCompactionModels();
   Future<void> setShareAsRelayNode(bool enabled) =>
       _settingsController.setShareAsRelayNode(enabled);
+  Future<void> setIrohRelayUrl(String rawUrl) =>
+      _settingsController.setIrohRelayUrl(rawUrl);
   String? preferredAgentForNode(String nodeId) =>
       _settingsController.preferredAgentForNode(nodeId);
   Future<void> setPreferredAgentForNode(String nodeId, String? agentId) =>
@@ -1969,6 +2010,9 @@ final class PdaController extends ChangeNotifier {
     }
     _directRouter.dispose();
     _connectionCoordinator.dispose();
+    if (_irohRouteBridge != null) {
+      unawaited(_irohRouteBridge.dispose());
+    }
     if (_ownsPeerRouteCoordinator) {
       unawaited(_peerRouteCoordinator.dispose());
     }

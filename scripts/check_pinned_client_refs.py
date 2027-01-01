@@ -2,15 +2,14 @@
 """Verify pinned polyglot-client git refs in pubspec.yaml.
 
 Hard gate (exits non-zero):
-- `acp`, `polyglot_core`, and `polyglot_ui_kit` must each be pinned to an
-  explicit 40-character commit SHA from `polyglot-client.git`, and all three
-  refs must be identical.
+- `acp`, `polyglot_core`, `polyglot_ui_kit`, `polyglot_iroh_transport`, and
+  `polyglot_iroh_flutter` must each be pinned to an explicit 40-character commit
+  SHA from `polyglot-client.git`, and all five refs must be identical.
 
 Advisory notice (`--check-upstream`, never fails):
 - Compares the pinned commit against upstream `polyglot-acp/polyglot-client`
-  `main`. If upstream `main` is ahead and touched `packages/acp`,
-  `packages/polyglot_core`, or `packages/polyglot_ui_kit`, emits a warning
-  and lists the relevant commits.
+  `main`. If upstream `main` is ahead and touched any of the shared packages,
+  emits a warning and lists the relevant commits.
 """
 
 from __future__ import annotations
@@ -29,6 +28,8 @@ EXPECTED_PACKAGES = (
     ("acp", "packages/acp"),
     ("polyglot_core", "packages/polyglot_core"),
     ("polyglot_ui_kit", "packages/polyglot_ui_kit"),
+    ("polyglot_iroh_transport", "packages/polyglot_iroh_transport"),
+    ("polyglot_iroh_flutter", "packages/polyglot_iroh_flutter"),
 )
 UPSTREAM_REPO = "polyglot-acp/polyglot-client"
 UPSTREAM_BRANCH = "main"
@@ -114,7 +115,7 @@ def validate_refs(refs: dict[str, dict[str, str]]) -> tuple[str | None, list[str
     if len(unique_shas) > 1:
         detail = ", ".join(f"{pkg}={sha}" for pkg, sha in found_shas.items())
         errors.append(
-            f"Pinned polyglot-client refs must match across all three packages: {detail}"
+            f"Pinned polyglot-client refs must match across all {len(EXPECTED_PACKAGES)} packages: {detail}"
         )
 
     pinned_sha = next(iter(unique_shas)) if len(unique_shas) == 1 and not errors else None
@@ -264,9 +265,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     assert pinned_sha is not None
-    print(
-        f"OK: acp, polyglot_core, and polyglot_ui_kit are uniformly pinned to {pinned_sha}."
-    )
+    pkg_names = ", ".join(name for name, _ in EXPECTED_PACKAGES)
+    print(f"OK: {pkg_names} are uniformly pinned to {pinned_sha}.")
     if args.check_upstream:
         token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
         check_upstream_lag(pinned_sha, token)

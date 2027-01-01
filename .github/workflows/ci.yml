@@ -89,6 +89,24 @@ jobs:
         if: steps.scope.outputs.build_apk == 'true'
         run: flutter pub get
 
+      - name: Setup Rust toolchain (iroh_flutter cargokit)
+        if: steps.scope.outputs.build_apk == 'true'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+
+      - name: Cache Cargo registry, git, and iroh_flutter native build
+        if: steps.scope.outputs.build_apk == 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            build/iroh_flutter/build
+          key: cargo-android-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
+          restore-keys: |
+            cargo-android-${{ runner.os }}-
+
       - name: Setup Java 21
         if: steps.scope.outputs.build_apk == 'true'
         uses: actions/setup-java@v4

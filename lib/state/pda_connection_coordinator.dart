@@ -40,6 +40,8 @@ final class PdaConnectionCoordinator {
     required this._getPeerRouteCoordinator,
     required this._usesExternalRouteCoordinator,
     this._getLanMdnsDiscovery,
+    this._onIrohNotifyNetworkChanged,
+    this._onIrohCloseEndpoint,
     required this._isDisposed,
     required this._getSettings,
     required this._replaceSettings,
@@ -77,6 +79,8 @@ final class PdaConnectionCoordinator {
   final PeerRouteCoordinator Function() _getPeerRouteCoordinator;
   final bool _usesExternalRouteCoordinator;
   final LanMdnsDiscoveryService? Function()? _getLanMdnsDiscovery;
+  final Future<void> Function()? _onIrohNotifyNetworkChanged;
+  final Future<void> Function({String reason})? _onIrohCloseEndpoint;
   final Duration handoverVerifyTimeout;
   final bool Function() _isDisposed;
   final PdaSettings Function() _getSettings;
@@ -478,6 +482,7 @@ final class PdaConnectionCoordinator {
       cancelTransfers: true,
     );
     await _clearAllDirectLinks();
+    await _onIrohCloseEndpoint?.call(reason: 'disconnected');
     detachManagedRelayFallbackLink(reason: 'disconnected');
     await _getTransport().disconnect(clearError: true);
   }
@@ -511,6 +516,7 @@ final class PdaConnectionCoordinator {
     }
     await routeCoordinator.clearAllLinks(closeFallbackLink: false);
     _activeDirectLinkNodeIds.clear();
+    await _onIrohCloseEndpoint?.call(reason: 'unpaired');
     detachManagedRelayFallbackLink(reason: 'unpaired');
     await transport.disconnect(clearError: true, clearConfig: true);
     _resetRelayHostConnectionState(clearRoleError: true);
@@ -558,6 +564,7 @@ final class PdaConnectionCoordinator {
     unawaited(_phoneUse.refreshStatus());
     unawaited(_selfUpdater.ensureLocalVersionLoaded(force: true));
     unawaited(_refreshRoomPack());
+    unawaited(_onIrohNotifyNetworkChanged?.call());
     _syncKeepAliveWorkload();
     final directRouter = _getDirectRouter();
     final relayConnected = _getTransport().isConnected;
@@ -794,6 +801,7 @@ final class PdaConnectionCoordinator {
     final mergedHints = PeerDirectHints(
       lanAddrs: mergedLanAddrs,
       irohEndpointId: liveHints?.irohEndpointId ?? cachedHints.irohEndpointId,
+      irohRelayUrl: liveHints?.irohRelayUrl ?? cachedHints.irohRelayUrl,
       certFingerprint: trusted.certFingerprint ?? liveHints?.certFingerprint,
     );
     return PeerRouteCandidate(
@@ -836,7 +844,7 @@ final class PdaConnectionCoordinator {
       bypassNegativeCache: bypassNegativeCache,
     );
     if (_isDisposed() || _pairingEpoch != startEpoch) return initialLink;
-    if (initialLink != null && initialLink.kind == HubTransportKind.lanDirect) {
+    if (initialLink != null && initialLink.kind.isDirect) {
       return initialLink;
     }
 
@@ -887,6 +895,7 @@ final class PdaConnectionCoordinator {
           if (existingHints != null) ...existingHints.lanAddrs,
         ],
         irohEndpointId: existingHints?.irohEndpointId,
+        irohRelayUrl: existingHints?.irohRelayUrl,
         certFingerprint: existingHints?.certFingerprint,
       ),
       networkId: latestCandidate.networkId,
@@ -907,6 +916,7 @@ final class PdaConnectionCoordinator {
     final trimmedKey = networkKey.trim();
     final coordinator = _getPeerRouteCoordinator();
     coordinator.markNetworkChanged(trimmedKey);
+    unawaited(_onIrohNotifyNetworkChanged?.call());
     _diagnosticsLog.info(
       'route',
       'Network changed (${trimmedKey.isEmpty ? 'unknown' : trimmedKey}); '
@@ -954,6 +964,30 @@ final class PdaConnectionCoordinator {
         ),
       );
     }
+  }
+
+  /// Tears down active `irohP2p` peer links (aborting any in-flight binary
+  /// transfers on those links) and closes the bound local `iroh` endpoint so
+  /// subsequent probes rebind cleanly against the updated `irohRelayUrl`.
+  Future<void> handleIrohRelayUrlChanged(String normalizedUrl) async {
+    if (_isDisposed()) return;
+    final coordinator = _getPeerRouteCoordinator();
+    final directRouter = _getDirectRouter();
+    final irohNodeIds = <String>[
+      for (final nodeId in _activeDirectLinkNodeIds)
+        if (coordinator.activeLinkFor(nodeId)?.kind == HubTransportKind.irohP2p)
+          nodeId,
+    ];
+    for (final nodeId in irohNodeIds) {
+      _activeDirectLinkNodeIds.remove(nodeId);
+      directRouter.detachDirectLinkForNode(
+        nodeId,
+        reason: 'iroh relay URL changed.',
+        cancelTransfers: true,
+      );
+      await coordinator.clearDirectLink(nodeId, trigger: ProbeTrigger.failover);
+    }
+    await _onIrohCloseEndpoint?.call(reason: 'relay_url_changed');
   }
 
   /// Make-Before-Break handover verifier passed to [PeerRouteCoordinator].

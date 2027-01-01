@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../../state/pda_controller.dart';
+import '../../state/pda_settings_store.dart';
 
 export 'settings_automation_cards.dart';
 
@@ -270,8 +271,178 @@ final class SettingsConnectionNodesCard extends StatelessWidget {
               },
               child: const Text('Pair Relay Hub'),
             ),
+          const SizedBox(height: 12),
+          Divider(height: 1, thickness: 1, color: c.borderSubtle),
+          const SizedBox(height: 12),
+          _SettingsIrohRelayUrlRow(controller: controller),
         ],
       ),
+    );
+  }
+}
+
+final class _SettingsIrohRelayUrlRow extends StatefulWidget {
+  const _SettingsIrohRelayUrlRow({required this.controller});
+
+  final PdaController controller;
+
+  @override
+  State<_SettingsIrohRelayUrlRow> createState() =>
+      _SettingsIrohRelayUrlRowState();
+}
+
+final class _SettingsIrohRelayUrlRowState
+    extends State<_SettingsIrohRelayUrlRow> {
+  late final TextEditingController _textController;
+  late String _syncedUrl;
+  bool _saving = false;
+  String? _feedback;
+  bool _isError = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncedUrl = widget.controller.irohRelayUrl;
+    _textController = TextEditingController(text: _syncedUrl);
+  }
+
+  @override
+  void didUpdateWidget(covariant _SettingsIrohRelayUrlRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final latest = widget.controller.irohRelayUrl;
+    if (latest != _syncedUrl && _textController.text.trim() == _syncedUrl) {
+      _syncedUrl = latest;
+      _textController.text = latest;
+    }
+  }
+
+  @override
+  void dispose() {
+    _textController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (_saving) return;
+    final raw = _textController.text.trim();
+    if (PdaSettings.tryNormalizeIrohRelayUrl(raw) == null) {
+      setState(() {
+        _isError = true;
+        _feedback =
+            'Enter a valid https:// URL without credentials, query, or fragment (or leave empty).';
+      });
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _feedback = null;
+      _isError = false;
+    });
+    try {
+      await widget.controller.setIrohRelayUrl(raw);
+      if (!mounted) return;
+      final saved = widget.controller.irohRelayUrl;
+      _syncedUrl = saved;
+      _textController.text = saved;
+      setState(() {
+        _isError = false;
+        _feedback = saved.isEmpty
+            ? 'iroh relay override cleared (uses trusted peer hints only)'
+            : 'iroh relay URL saved';
+      });
+    } catch (err) {
+      if (!mounted) return;
+      setState(() {
+        _isError = true;
+        _feedback = err.toString();
+      });
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          'iroh P2P Relay (Optional)',
+          style: PolyglotTypography.uiLabel(
+            c.textPrimary,
+            size: 12.5,
+            weight: FontWeight.w600,
+          ),
+        ),
+        const SizedBox(height: 2),
+        Text(
+          'Self-hosted https:// iroh-relay for Direct UDP hole-punching outside LAN. Leave empty to use trusted peer hints only.',
+          style: PolyglotTypography.uiLabel(c.textMuted, size: 11),
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                key: const ValueKey<String>('settings-iroh-relay-url-field'),
+                controller: _textController,
+                keyboardType: TextInputType.url,
+                autocorrect: false,
+                enableSuggestions: false,
+                style: PolyglotTypography.mono(c.textPrimary, size: 12),
+                decoration: InputDecoration(
+                  isDense: true,
+                  hintText: 'https://relay.example.com',
+                  hintStyle: PolyglotTypography.mono(c.textMuted, size: 12),
+                  filled: true,
+                  fillColor: c.bgCanvas,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 10,
+                  ),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: BorderSide(color: c.borderSubtle),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: BorderSide(color: c.borderSubtle),
+                  ),
+                ),
+                onSubmitted: (_) => unawaited(_save()),
+              ),
+            ),
+            const SizedBox(width: 8),
+            OutlinedButton(
+              key: const ValueKey<String>('settings-iroh-relay-url-save'),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: c.accentPrimary,
+                side: BorderSide(
+                  color: c.accentPrimary.withValues(alpha: 0.65),
+                ),
+                minimumSize: const Size(64, 40),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+              ),
+              onPressed: _saving ? null : () => unawaited(_save()),
+              child: const Text('Save'),
+            ),
+          ],
+        ),
+        if (_feedback != null) ...[
+          const SizedBox(height: 6),
+          Text(
+            _feedback!,
+            key: const ValueKey<String>('settings-iroh-relay-url-feedback'),
+            style: PolyglotTypography.uiLabel(
+              _isError ? c.statusDanger : c.statusOk,
+              size: 11,
+            ),
+          ),
+        ],
+      ],
     );
   }
 }
