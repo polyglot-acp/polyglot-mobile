@@ -745,7 +745,21 @@ void main() {
         final localSent = <HubEnvelope>[];
         final localAcpd = LocalAcpdService(
           supportDirProvider: () async => tmpDir,
-          testEnvelopeSender: (env) => localSent.add(env),
+          testEnvelopeSender: (env) {
+            localSent.add(env);
+            if (env.type == LocalHubMessageType.sessionHydrate) {
+              scheduleMicrotask(() {
+                events.add(<String, Object?>{
+                  'version': 1,
+                  'id': 'ack-${env.id}',
+                  'type': HubMessageType.ack,
+                  'nodeId': kLocalPhoneNodeId,
+                  'correlationId': env.id,
+                  'payload': const <String, Object?>{'ok': true},
+                });
+              });
+            }
+          },
           testEngineEvents: events.stream,
           initialLocalNode: const HubNodeInfo(
             nodeId: kLocalPhoneNodeId,
@@ -800,6 +814,7 @@ void main() {
             status: 'idle',
           ),
         );
+        await localAcpd.ensureSessionHydrated('phone-parent-1');
 
         final wakeupGate = CrossSessionWakeupGate();
         final bridge = PdaRelayHostBridge(

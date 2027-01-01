@@ -827,6 +827,14 @@ final class LocalSessionStore {
         changed = true;
       }
     }
+    for (final subagent in rec.subagents) {
+      final status =
+          (subagent['status'] as String?)?.trim().toLowerCase() ?? '';
+      if (status == 'running') {
+        subagent['status'] = failed ? 'failed' : 'cancelled';
+        changed = true;
+      }
+    }
     if (isUsageCompactionInProgress(rec.usage)) {
       rec.usage = settleUsageForTerminalState(rec.usage);
       changed = true;

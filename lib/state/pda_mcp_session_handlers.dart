@@ -993,7 +993,9 @@ extension _PdaMcpSessionHandlers on PdaMcpServer {
   }
 
   int _countLocalMainlineTurns(String sessionId) {
-    final record = delegate.localSessionRecords[sessionId];
+    final record =
+        delegate.loadLocalSessionRecord(sessionId) ??
+        delegate.localSessionRecords[sessionId];
     final mirror = delegate.mirrorFor(kLocalPhoneNodeId, sessionId);
     final List<Map<String, Object?>> rawEntries;
     if (record != null && record.entries.isNotEmpty) {

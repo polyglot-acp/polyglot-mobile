@@ -386,6 +386,10 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
     final settledBranches = PdaSideBranch.listFromJson(record.sideBranches)
         .map((b) => b.isRunning ? b.copyWith(turnStatus: 'idle') : b)
         .toList(growable: false);
+    final settledSubagents = _settleRunningSubagents(
+      _parseSubagentsList(record.subagents),
+      SubagentStatus.cancelled,
+    );
 
     final effectivePageSize = math.max(
       localInitialSnapshotPageSize,
@@ -471,6 +475,7 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
       steerBufferedPrompts: const <PdaQueuedPrompt>[],
       plan: List<Map<String, Object?>>.unmodifiable(parsedPlan),
       sideBranches: List<PdaSideBranch>.unmodifiable(settledBranches),
+      subagents: settledSubagents,
       backgroundTasks: const <PdaBackgroundTask>[],
       childCompletions:
           prevRt?.childCompletions ?? const <PdaChildCompletionNotice>[],
@@ -486,6 +491,7 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
             .copyWith(
               header: resolvedHeader,
               entries: unmodifiableEntries,
+              subagents: settledSubagents,
               configOptions: configOptions,
               pendingApprovals: const <HubRemoteApprovalRequest>[],
               lastSeq: record.seq,

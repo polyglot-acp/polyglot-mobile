@@ -1140,6 +1140,8 @@ void main() {
           deleteLocalSession: (_) async {},
           setUiModeFromMcp: ({required mode, force = false}) async =>
               const <String, Object?>{'ok': true},
+          wakeupGate: CrossSessionWakeupGate(),
+          deliverParkedChildCompleted: (_) {},
           sendMessage: ({
             required nodeId,
             required sessionId,
@@ -1147,6 +1149,7 @@ void main() {
             sourceNodeId,
             sourceSessionId,
             notifyParentOnComplete,
+            dispatchId,
           }) async {},
         );
         final mcp = PdaMcpServer(delegate: delegate);
@@ -1929,6 +1932,8 @@ void main() {
             deleteLocalSession: (_) async {},
             setUiModeFromMcp: ({required mode, force = false}) async =>
                 const <String, Object?>{'ok': true},
+            wakeupGate: CrossSessionWakeupGate(),
+            deliverParkedChildCompleted: (_) {},
             sendMessage: ({
               required nodeId,
               required sessionId,
@@ -1936,6 +1941,7 @@ void main() {
               sourceNodeId,
               sourceSessionId,
               notifyParentOnComplete,
+              dispatchId,
             }) async {},
           ),
         );
@@ -2019,6 +2025,86 @@ void main() {
                   as Map<String, Object?>;
           expect(raw['schemaVersion'], LocalSessionRecord.currentSchemaVersion);
         }
+      },
+    );
+
+    test(
+      'cold local materialization and terminal settlement preserve and settle subagents (PLG-26 + Track B2)',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync('b2_subagents_');
+        addTearDown(() {
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+        final sessionsDir = p.join(tmp.path, 'local_sessions');
+        Directory(sessionsDir).createSync(recursive: true);
+        final ts = DateTime.utc(2026, 12, 31, 10, 0).toIso8601String();
+        File(p.join(sessionsDir, 'sess-sub.json')).writeAsStringSync(
+          jsonEncode(<String, Object?>{
+            'schemaVersion': LocalSessionRecord.currentSchemaVersion,
+            'sessionId': 'sess-sub',
+            'agentId': 'agy',
+            'title': 'Subagent Cold Test',
+            'createdAt': ts,
+            'updatedAt': ts,
+            'seq': 4,
+            'entries': <Object?>[
+              <String, Object?>{
+                'id': 'u-1',
+                'type': 'user_prompt',
+                'timestamp': ts,
+                'text': 'Run subagents',
+              },
+            ],
+            'subagents': <Object?>[
+              <String, Object?>{
+                'id': 'sa-done',
+                'title': 'Finished worker',
+                'status': 'completed',
+                'entryCount': 2,
+              },
+              <String, Object?>{
+                'id': 'sa-running',
+                'title': 'Interrupted worker',
+                'status': 'running',
+                'entryCount': 1,
+              },
+            ],
+          }),
+        );
+
+        final store = LocalSessionStore(
+          sessionsDir: sessionsDir,
+          flushDebounce: Duration.zero,
+          indexFlushDebounce: Duration.zero,
+        );
+        addTearDown(store.dispose);
+        store.loadIndex();
+        final loaded = store.loadRecord('sess-sub')!;
+
+        final mirrors = PdaSessionMirrorStore(
+          streamingCoalesceWindow: Duration.zero,
+        );
+        addTearDown(mirrors.dispose);
+        mirrors.applyColdLocalRecord(nodeId: kLocalPhoneNodeId, record: loaded);
+
+        final mirror = mirrors.mirrorFor(kLocalPhoneNodeId, 'sess-sub')!;
+        final rt = mirrors.runtimeStateFor(kLocalPhoneNodeId, 'sess-sub');
+        expect(mirror.subagents, hasLength(2));
+        expect(rt.subagents, hasLength(2));
+        expect(mirror.subagents[0].status, SubagentStatus.completed);
+        expect(mirror.subagents[1].status, SubagentStatus.cancelled);
+
+        store.settleSessionAsTerminal('sess-sub', failed: true);
+        await store.flush();
+        final rawOnDisk =
+            jsonDecode(
+                  File(p.join(sessionsDir, 'sess-sub.json')).readAsStringSync(),
+                )
+                as Map<String, Object?>;
+        final diskSubagents = (rawOnDisk['subagents']! as List)
+            .cast<Map<String, Object?>>();
+        expect(diskSubagents[0]['status'], 'completed');
+        expect(diskSubagents[1]['status'], 'failed');
       },
     );
   });
