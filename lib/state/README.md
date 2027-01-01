@@ -12,6 +12,7 @@ Headless application state, session mirror, in-process `libacpd_ffi.so` engine a
 ### App Controller & Workspace State
 - `pda_controller.dart` — Top-level `ChangeNotifier` composition root wiring Relay Hub transport, `LocalAcpdService`, session mirrors, settings, voice, Phone Use, knowledge sync, and acyclic state collaborators with unified disposal ownership.
 - `pda_connection_coordinator.dart` — Relay Hub pairing/reconnection, Local Mode entry/exit, local runtime/provider proxy actions, node inventory visibility, knowledge tenant binding, and app background/resume lifecycle hooks.
+- `pda_direct_transport_router.dart` — Unified E2E direct-link frame & attachment chunk router multiplexing node-bound `HubEnvelope` RPC/control/delta frames and `node.file.transfer.*` uploads over `PeerRouteCoordinator.activeLinkFor(nodeId)` with fail-closed peer-binding validation, offline LAN inventory, and zero-drop failover to Relay WS/HTTP.
 - `pda_envelope_router.dart` — Routes local engine and remote Hub envelopes, manages auto-resubscribe budgets, triggers room-pack refresh on delta, and projects mirror change events onto granular slices.
 - `pda_session_dispatcher.dart` — Dispatches prompts, `/compact`, inline `!`/`!!` shell commands, prompt-queue controls, approvals, config writes, attachments, history pagination, side-branch RPCs, and cancel recovery watchdogs.
 - `pda_session_lifecycle_service.dart` — Session subscription, forced resync, session creation, provider switching, rename/pin mutations, and coordinated local/remote session deletion.

@@ -9,6 +9,7 @@ import 'local_acpd_service.dart';
 import 'pda_attachments.dart';
 import 'pda_branches.dart';
 import 'pda_diagnostics_log.dart';
+import 'pda_direct_transport_router.dart';
 import 'pda_session_mirror.dart';
 
 /// Dispatches prompts, `/compact`, inline `!` / `!!` shell commands, queue
@@ -27,7 +28,7 @@ final class PdaSessionDispatcher {
     required this._isLocalNode,
     required this._getLocalAcpd,
     required this._requireLocalAcpd,
-    required this._getTransport,
+    required this._getDirectRouter,
     required this._getDeviceName,
     required this._syncKeepAliveWorkload,
     required this._subscribeSession,
@@ -46,7 +47,7 @@ final class PdaSessionDispatcher {
   final bool Function(String nodeId) _isLocalNode;
   final LocalAcpdService? Function() _getLocalAcpd;
   final LocalAcpdService Function() _requireLocalAcpd;
-  final HubClientTransport Function() _getTransport;
+  final PdaDirectTransportRouter Function() _getDirectRouter;
   final String Function() _getDeviceName;
   final VoidCallback _syncKeepAliveWorkload;
   final void Function(
@@ -116,7 +117,7 @@ final class PdaSessionDispatcher {
         nodeId,
         sessionId,
         isLocal: _isLocalNode(nodeId),
-        isConnected: _getTransport().isConnected,
+        isConnected: _getDirectRouter().isNodeReachable(nodeId),
       );
 
   /// Returns the staging directory for attachments picked inside
@@ -174,7 +175,7 @@ final class PdaSessionDispatcher {
         ?.header
         ?.workspacePath
         .trim();
-    return _getTransport().uploadFileToRemoteNode(
+    return _getDirectRouter().uploadFileToRemoteNode(
       nodeId: nodeId,
       filename: filename,
       bytes: bytes,
@@ -200,7 +201,7 @@ final class PdaSessionDispatcher {
     if (aborter != null) {
       return aborter(transferId, reason: reason);
     }
-    return _getTransport().abortRemoteFileTransfer(
+    return _getDirectRouter().abortRemoteFileTransfer(
       nodeId: nodeId,
       transferId: transferId,
       reason: reason,
@@ -245,7 +246,7 @@ final class PdaSessionDispatcher {
         .remove(PdaSessionMirrorStore.mirrorKey(nodeId, sessionId))
         ?.cancel();
 
-    final transport = _getTransport();
+    final router = _getDirectRouter();
     if (attachments.isEmpty &&
         (trimmed == '/compact' || trimmed.startsWith('/compact '))) {
       final instructions = trimmed.length > '/compact'.length
@@ -262,7 +263,7 @@ final class PdaSessionDispatcher {
         );
         return;
       }
-      await transport.compactRemoteSession(
+      await router.compactRemoteSession(
         nodeId: nodeId,
         sessionId: sessionId,
         instructions: instructions,
@@ -293,7 +294,7 @@ final class PdaSessionDispatcher {
         );
         return;
       }
-      await transport.runRemoteShellCommand(
+      await router.runRemoteShellCommand(
         nodeId: nodeId,
         sessionId: sessionId,
         command: cmd,
@@ -327,7 +328,7 @@ final class PdaSessionDispatcher {
       return;
     }
 
-    if (transport.isConnected) {
+    if (router.isNodeReachable(nodeId)) {
       final stuck = _mirrors.isAwaitingResync(nodeId, sessionId);
       _subscribeSession(
         nodeId,
@@ -337,7 +338,7 @@ final class PdaSessionDispatcher {
       );
     }
 
-    transport.sendRemotePrompt(
+    router.sendRemotePrompt(
       nodeId: nodeId,
       sessionId: sessionId,
       prompt: trimmed,
@@ -406,7 +407,7 @@ final class PdaSessionDispatcher {
         taskId: cleanTaskId,
       );
     } else {
-      await _getTransport().sendCorrelatedRpc(
+      await _getDirectRouter().sendCorrelatedRpc(
         HubEnvelope(
           type: LocalHubMessageType.sessionBackgroundTaskCancel,
           nodeId: cleanNodeId,
@@ -456,8 +457,8 @@ final class PdaSessionDispatcher {
       return;
     }
 
-    final transport = _getTransport();
-    if (transport.isConnected) {
+    final router = _getDirectRouter();
+    if (router.isNodeReachable(nodeId)) {
       final stuck = _mirrors.isAwaitingResync(nodeId, sessionId);
       _subscribeSession(
         nodeId,
@@ -466,7 +467,7 @@ final class PdaSessionDispatcher {
         forceFullSnapshot: stuck,
       );
     }
-    await transport.controlRemoteQueue(
+    await router.controlRemoteQueue(
       nodeId: nodeId,
       sessionId: sessionId,
       action: action,
@@ -481,7 +482,7 @@ final class PdaSessionDispatcher {
     if (_isLocalNode(nodeId)) {
       _getLocalAcpd()?.cancelTurn(sessionId);
     } else {
-      _getTransport().cancelRemoteTurn(nodeId: nodeId, sessionId: sessionId);
+      _getDirectRouter().cancelRemoteTurn(nodeId: nodeId, sessionId: sessionId);
     }
     _armCancelRecoveryWatchdog(nodeId, sessionId);
   }
@@ -513,7 +514,7 @@ final class PdaSessionDispatcher {
         );
       } else {
         _mirrors.forceSettleCancelled(nodeId, sessionId);
-        if (_getTransport().isConnected) {
+        if (_getDirectRouter().isNodeReachable(nodeId)) {
           _subscribeSession(
             nodeId,
             sessionId,
@@ -525,16 +526,24 @@ final class PdaSessionDispatcher {
     });
   }
 
-  void cancelRemoteWatchdogs() {
+  void cancelRemoteWatchdogs({
+    bool Function(String nodeId)? excludeNodePredicate,
+  }) {
     if (_cancelWatchdogs.isEmpty) return;
     final identity = _getLocalNodeIdentity();
     for (final key in _cancelWatchdogs.keys.toList(growable: false)) {
       final sep = key.indexOf('::');
       final nId = sep > 0 ? key.substring(0, sep) : '';
-      if (!identity.matchesExplicit(nId)) {
-        _cancelWatchdogs.remove(key)?.cancel();
-      }
+      if (identity.matchesExplicit(nId)) continue;
+      if (excludeNodePredicate != null && excludeNodePredicate(nId)) continue;
+      _cancelWatchdogs.remove(key)?.cancel();
     }
+  }
+
+  void cancelWatchdogsForNode(String nodeId) {
+    final cleanNodeId = nodeId.trim();
+    if (cleanNodeId.isEmpty || _cancelWatchdogs.isEmpty) return;
+    cancelRemoteWatchdogs(excludeNodePredicate: (n) => n != cleanNodeId);
   }
 
   void cancelSettledWatchdogs(PdaMirrorChangeEvent event) {
@@ -594,7 +603,7 @@ final class PdaSessionDispatcher {
       return null;
     }
     try {
-      _getTransport().decideRemoteApproval(
+      _getDirectRouter().decideRemoteApproval(
         approvalId: request.approvalId,
         nodeId: request.nodeId,
         sessionId: request.sessionId,
@@ -633,7 +642,7 @@ final class PdaSessionDispatcher {
         value: value,
       );
     } else {
-      await _getTransport().setRemoteSessionConfig(
+      await _getDirectRouter().setRemoteSessionConfig(
         nodeId: cleanNodeId,
         sessionId: cleanSessionId,
         configId: cleanConfigId,
@@ -702,12 +711,12 @@ final class PdaSessionDispatcher {
       return;
     }
 
-    final transport = _getTransport();
-    if (!transport.isConnected) return;
+    final router = _getDirectRouter();
+    if (!router.isNodeReachable(nodeId)) return;
 
     _mirrors.setLoadingMoreBefore(nodeId, sessionId, loading: true);
     try {
-      final page = await transport.fetchRemoteSessionEntriesPage(
+      final page = await router.fetchRemoteSessionEntriesPage(
         nodeId: nodeId,
         sessionId: sessionId,
         beforeCursor: beforeCursor,
@@ -751,8 +760,8 @@ final class PdaSessionDispatcher {
       _syncKeepAliveWorkload();
       return created;
     }
-    final transport = _getTransport();
-    if (transport.isConnected) {
+    final router = _getDirectRouter();
+    if (router.isNodeReachable(nodeId)) {
       final stuck = _mirrors.isAwaitingResync(nodeId, sessionId);
       _subscribeSession(
         nodeId,
@@ -773,7 +782,7 @@ final class PdaSessionDispatcher {
         if (attachments.isNotEmpty) 'attachments': attachments,
       },
     );
-    final result = await transport.sendCorrelatedRpc(
+    final result = await router.sendCorrelatedRpc(
       env,
       timeoutMessage: 'Timed out broadcasting side branches.',
     );
@@ -807,8 +816,8 @@ final class PdaSessionDispatcher {
       _syncKeepAliveWorkload();
       return;
     }
-    final transport = _getTransport();
-    if (transport.isConnected) {
+    final router = _getDirectRouter();
+    if (router.isNodeReachable(nodeId)) {
       final stuck = _mirrors.isAwaitingResync(nodeId, sessionId);
       _subscribeSession(
         nodeId,
@@ -828,7 +837,7 @@ final class PdaSessionDispatcher {
         if (bypassPermissions) 'bypassPermissions': true,
       },
     );
-    await transport.sendCorrelatedRpc(
+    await router.sendCorrelatedRpc(
       env,
       timeoutMessage: 'Timed out sending branch prompt.',
     );
@@ -865,7 +874,7 @@ final class PdaSessionDispatcher {
         'landedBy': 'user',
       },
     );
-    await _getTransport().sendCorrelatedRpc(
+    await _getDirectRouter().sendCorrelatedRpc(
       env,
       timeoutMessage: 'Timed out landing side branch.',
     );
@@ -898,7 +907,7 @@ final class PdaSessionDispatcher {
         'reason': 'pruned',
       },
     );
-    await _getTransport().sendCorrelatedRpc(
+    await _getDirectRouter().sendCorrelatedRpc(
       env,
       timeoutMessage: 'Timed out pruning side branch.',
     );
@@ -931,7 +940,7 @@ final class PdaSessionDispatcher {
         'branchId': branchId,
       },
     );
-    await _getTransport().sendCorrelatedRpc(
+    await _getDirectRouter().sendCorrelatedRpc(
       env,
       timeoutMessage: 'Timed out cancelling side branch.',
     );

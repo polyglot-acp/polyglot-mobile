@@ -2086,12 +2086,25 @@ extension _PdaSessionMirrorReducer on PdaSessionMirrorStore {
     _coalescer.flushStructural(nodeId: req.nodeId, sessionId: req.sessionId);
   }
 
-  /// Handles `approval.resolved` across all mirrors.
+  /// Handles `approval.resolved`, scoped strictly to the owning `nodeId`
+  /// whenever `env.nodeId` (or `payload['nodeId']`) is present so a peer
+  /// cannot dismiss pending approvals belonging to another node.
   void _applyApprovalResolved(HubEnvelope env) {
     final approvalId = (env.payload['approvalId'] as String?) ?? '';
     if (approvalId.isEmpty) return;
+    final scopedNodeId =
+        (env.nodeId ?? (env.payload['nodeId'] as String?) ?? '').trim();
+    final scopeIsLocal =
+        scopedNodeId.isNotEmpty && _isLocalEngineNode(scopedNodeId);
     final affected = <({String nodeId, String sessionId})>[];
     for (final entry in _mirrors.entries.toList()) {
+      if (scopedNodeId.isNotEmpty) {
+        final mirrorNodeId = entry.value.nodeId.trim();
+        final matchesScope = scopeIsLocal
+            ? _isLocalEngineNode(mirrorNodeId)
+            : mirrorNodeId == scopedNodeId;
+        if (!matchesScope) continue;
+      }
       final before = entry.value.pendingApprovals;
       final after = before
           .where((a) => a.approvalId != approvalId)

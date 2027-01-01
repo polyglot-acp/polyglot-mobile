@@ -20,6 +20,7 @@ import 'pda_connection_coordinator.dart';
 import 'pda_controller_mcp_delegate.dart';
 import 'pda_controller_slices.dart';
 import 'pda_diagnostics_log.dart';
+import 'pda_direct_transport_router.dart';
 import 'pda_envelope_router.dart';
 import 'pda_keep_alive_coordinator.dart';
 import 'pda_keep_alive_workload_tracker.dart';
@@ -101,6 +102,7 @@ final class PdaController extends ChangeNotifier {
        _knowledgeSupportDirProvider =
            knowledgeSupportDirProvider ?? getApplicationSupportDirectory {
     final resolvedSettingsStore = settingsStore ?? FilePdaSettingsStore();
+    final resolvedRelayClient = relayClient ?? const HubRelayClient();
     final resolvedVoiceSecretStore =
         voiceSecretStore ?? KeystorePdaVoiceSecretStore();
     final resolvedVoiceAudioBridge =
@@ -279,6 +281,7 @@ final class PdaController extends ChangeNotifier {
         requireLocalAcpd: () => _connectionCoordinator.requireLocalAcpd(),
         getMirrors: () => _mirrors,
         getTransport: () => _transport,
+        getDirectRouter: () => _directRouter,
         isDisposed: () => _disposed,
         getAppVersion: () {
           final v = _selfUpdater.localVersion.versionName.trim();
@@ -401,7 +404,8 @@ final class PdaController extends ChangeNotifier {
           }
           return null;
         }
-        return _transport.findKnownSessionHeader(nodeId, sessionId);
+        return _directRouter.findKnownDirectSessionHeader(nodeId, sessionId) ??
+            _transport.findKnownSessionHeader(nodeId, sessionId);
       },
       onRequestResync: (nodeId, sessionId, fromSeq) {
         if (isLocalNode(nodeId)) {
@@ -411,7 +415,7 @@ final class PdaController extends ChangeNotifier {
           );
           return;
         }
-        if (_transport.isConnected) {
+        if (_directRouter.isNodeReachable(nodeId)) {
           _envelopeRouter.sendRemoteSubscribe(
             nodeId,
             sessionId,
@@ -454,7 +458,8 @@ final class PdaController extends ChangeNotifier {
       onMirrorChanged: (event) => _envelopeRouter.handleMirrorChanged(event),
     );
     _remoteDetailManager = PdaRemoteDetailManager(
-      isConnected: () => _transport.isConnected,
+      isConnected: () =>
+          _transport.isConnected || _directRouter.hasAnyDirectLink,
       getEntries: _mirrors.entriesByKey,
       getOverlay: _mirrors.catalogOverlayByKey,
       applyUpdate: _mirrors.applyRemoteDetailUpdate,
@@ -471,13 +476,13 @@ final class PdaController extends ChangeNotifier {
       hasLocalAcpd: () => _localAcpd != null,
       getLocalSessions: () =>
           _localAcpd?.localNode?.sessions ?? const <HubRemoteSession>[],
-      isTransportConnected: () => _transport.isConnected,
+      isNodeReachable: (nodeId) => _directRouter.isNodeReachable(nodeId),
       subscribeRemoteTransport: (
         nodeId,
         sessionId, {
         required trigger,
         fromSeq,
-      }) => _transport.subscribeRemoteSession(
+      }) => _directRouter.subscribeRemoteSession(
         nodeId,
         sessionId,
         trigger: trigger,
@@ -519,11 +524,12 @@ final class PdaController extends ChangeNotifier {
       getLocalNodeIdentity: () => localNodeIdentity,
       isLocalNode: isLocalNode,
       getTransport: () => _transport,
+      getDirectRouter: () => _directRouter,
       resetRelayHostConnectionState: ({clearRoleError = false}) =>
           _relayHostBridge.resetConnectionState(clearRoleError: clearRoleError),
       sendRemoteSubscribe: _envelopeRouter.sendRemoteSubscribe,
       handleSubscribeUpToDate: _envelopeRouter.handleSubscribeUpToDate,
-      handleRemoteHubEnvelope: _envelopeRouter.handleRemoteHubEnvelope,
+      handleDirectPeerEnvelope: _envelopeRouter.handleDirectPeerEnvelope,
       syncKeepAliveWorkload: _syncKeepAliveWorkload,
       trackContainerInstall: (action) =>
           _keepAliveTracker.trackContainerInstall(action),
@@ -548,6 +554,65 @@ final class PdaController extends ChangeNotifier {
       );
       _ownsPeerRouteCoordinator = true;
     }
+    _directRouter = PdaDirectTransportRouter(
+      getTransport: () => _transport,
+      getPeerRouteCoordinator: () => _peerRouteCoordinator,
+      relayClient: resolvedRelayClient,
+      getConnectionConfig: _connectionCoordinator.currentConnectionConfig,
+      getLocalNodeIdentity: () => localNodeIdentity,
+      isLocalNode: isLocalNode,
+      isDisposed: () => _disposed,
+      diagnosticsLog: _diagnosticsLog,
+      onInboundEnvelope: (env, boundNodeId) =>
+          _envelopeRouter.handleDirectPeerEnvelope(
+            env,
+            boundNodeId: boundNodeId,
+          ),
+      onSubscribeUpToDate: _envelopeRouter.handleSubscribeUpToDate,
+      onAutoResubscribePaused: _envelopeRouter.handleAutoResubscribePaused,
+      onNodeInventorySessions: _mirrors.syncHeadersFromInventory,
+      onDirectNodesChanged: _notifyNodesChanged,
+      onDirectFailoverToRelay: (nodeId, {String? excludeSessionId}) {
+        if (_disposed || !_transport.isConnected) return;
+        final targets = _mirrors.resubscribeTargetsForNode(nodeId);
+        for (final target in targets) {
+          if (excludeSessionId != null &&
+              target.sessionId == excludeSessionId) {
+            continue;
+          }
+          _envelopeRouter.sendRemoteSubscribe(
+            target.nodeId,
+            target.sessionId,
+            trigger: HubSubscribeTrigger.auto,
+            fromSeq: target.fromSeq,
+            autoReason: 'direct_failover',
+          );
+        }
+      },
+      onDirectUpgradedFromRelay: (nodeId) {
+        if (_disposed || !_transport.isConnected) return;
+        final targets = _mirrors.resubscribeTargetsForNode(nodeId);
+        for (final target in targets) {
+          _transport.sendIfOpen(
+            HubEnvelope(
+              type: HubMessageType.sessionUnsubscribe,
+              nodeId: target.nodeId,
+              payload: <String, Object?>{
+                'nodeId': target.nodeId,
+                'sessionId': target.sessionId,
+              },
+            ),
+          );
+        }
+      },
+      onDirectDisconnectedOffline: (nodeId) {
+        if (_disposed) return;
+        _remoteDetailManager.stopNodeOnDisconnect(nodeId);
+        _sessionDispatcher.cancelWatchdogsForNode(nodeId);
+        _mirrors.beginReconnectResyncForNode(nodeId);
+      },
+      clock: resolvedClock,
+    );
     _routeSwitchSub = _peerRouteCoordinator.routeSwitches.listen((event) {
       if (_disposed) return;
       _connectionCoordinator.handleRouteSwitched(event);
@@ -598,7 +663,7 @@ final class PdaController extends ChangeNotifier {
       onError: (Object _) {},
     );
     _transport = HubClientTransport(
-      client: relayClient,
+      client: resolvedRelayClient,
       autoReconnect: autoReconnect,
       configProvider: _connectionCoordinator.currentConnectionConfig,
       shouldReconnect: () => _settingsController.settings.isPaired && !_disposed,
@@ -631,7 +696,10 @@ final class PdaController extends ChangeNotifier {
         _relayHostBridge.resetConnectionState();
         _knowledgeService.handleHubDisconnected();
         if (preserveMirrors) {
-          _remoteDetailManager.stopAllOnDisconnect();
+          _remoteDetailManager.stopAllOnDisconnect(
+            excludeNodePredicate: (nodeId) =>
+                _directRouter.activeDirectLinkFor(nodeId) != null,
+          );
           _envelopeRouter.refundUnansweredResubscribes();
         } else {
           _remoteDetailManager.clearAll();
@@ -648,18 +716,31 @@ final class PdaController extends ChangeNotifier {
         _connectionCoordinator.detachManagedRelayFallbackLink(
           reason: 'unexpected_disconnect',
         );
-        _remoteDetailManager.stopAllOnDisconnect();
+        bool hasDirectLink(String nodeId) =>
+            _directRouter.activeDirectLinkFor(nodeId) != null;
+        _remoteDetailManager.stopAllOnDisconnect(
+          excludeNodePredicate: hasDirectLink,
+        );
         _envelopeRouter.refundUnansweredResubscribes();
-        _sessionDispatcher.cancelRemoteWatchdogs();
+        _sessionDispatcher.cancelRemoteWatchdogs(
+          excludeNodePredicate: hasDirectLink,
+        );
         _relayHostBridge.resetConnectionState();
         _knowledgeService.handleHubDisconnected();
-        _mirrors.beginReconnectResyncAll(excludeIdentity: localNodeIdentity);
+        _mirrors.beginReconnectResyncAll(
+          excludeIdentity: localNodeIdentity,
+          excludeNodePredicate: hasDirectLink,
+        );
       },
       onAfterConnectedRefresh: ({
         required isAutoReconnect,
         required preserveMirrors,
       }) {
         _knowledgeService.handleHubConnected();
+        // Schedule after `HubClientTransport.connect` finishes its own
+        // `_replayPendingIdempotentPrompts()` pass so replayed direct prompts
+        // are never immediately re-sent a second time on the same reconnect.
+        scheduleMicrotask(_directRouter.replayPendingPromptsOnRelayReconnect);
         if (!isAutoReconnect && !preserveMirrors) return;
         final targets = _mirrors.resubscribeTargets();
         if (targets.isNotEmpty) {
@@ -670,6 +751,9 @@ final class PdaController extends ChangeNotifier {
         }
         for (final target in targets) {
           if (isLocalNode(target.nodeId)) continue;
+          if (_directRouter.activeDirectLinkFor(target.nodeId) != null) {
+            continue;
+          }
           if (_transport.isConnected) {
             _envelopeRouter.sendRemoteSubscribe(
               target.nodeId,
@@ -707,7 +791,7 @@ final class PdaController extends ChangeNotifier {
     _workspaceCatalog = PdaWorkspaceCatalogService(
       mirrors: _mirrors,
       isLocalNode: isLocalNode,
-      isTransportConnected: () => _transport.isConnected,
+      isNodeReachable: (nodeId) => _directRouter.isNodeReachable(nodeId),
       getLocalRuntimeDir: () => _localAcpd?.runtimeDir ?? '',
       getNodes: () => nodes,
       agentsForNode: agentsForNode,
@@ -716,7 +800,7 @@ final class PdaController extends ChangeNotifier {
       localSessionRecordFor: (sessionId) =>
           _localAcpd?.sessionStore.getLoadedRecord(sessionId),
       listRemoteSkillsRaw: ({required nodeId, workspacePath, agentId}) =>
-          _transport.listRemoteSkillsRaw(
+          _directRouter.listRemoteSkillsRaw(
             nodeId: nodeId,
             workspacePath: workspacePath,
             agentId: agentId,
@@ -735,7 +819,7 @@ final class PdaController extends ChangeNotifier {
       isLocalNode: isLocalNode,
       getLocalAcpd: () => _localAcpd,
       requireLocalAcpd: _connectionCoordinator.requireLocalAcpd,
-      getTransport: () => _transport,
+      getDirectRouter: () => _directRouter,
       getDeviceName: () => _settingsController.settings.deviceName,
       syncKeepAliveWorkload: _syncKeepAliveWorkload,
       subscribeSession: subscribeSession,
@@ -750,7 +834,7 @@ final class PdaController extends ChangeNotifier {
       isLocalNode: isLocalNode,
       getLocalAcpd: () => _localAcpd,
       requireLocalAcpd: _connectionCoordinator.requireLocalAcpd,
-      getTransport: () => _transport,
+      getDirectRouter: () => _directRouter,
       getDeviceName: () => _settingsController.settings.deviceName,
       nodeById: nodeById,
       getNodesOverride: () => _connectionCoordinator.nodesOverride,
@@ -775,7 +859,7 @@ final class PdaController extends ChangeNotifier {
       isLocalNode: isLocalNode,
       getLocalAcpd: () => _localAcpd,
       requireLocalAcpd: _connectionCoordinator.requireLocalAcpd,
-      isTransportConnected: () => _transport.isConnected,
+      isNodeReachable: (nodeId) => _directRouter.isNodeReachable(nodeId),
       nodeById: nodeById,
       getNodesOverride: () => _connectionCoordinator.nodesOverride,
       setNodesOverride: (next) => _connectionCoordinator.nodesOverride = next,
@@ -868,6 +952,7 @@ final class PdaController extends ChangeNotifier {
   late final PdaPeerTrustSyncClient _peerTrustSyncClient;
   late final PeerRouteCoordinator _peerRouteCoordinator;
   late final bool _ownsPeerRouteCoordinator;
+  late final PdaDirectTransportRouter _directRouter;
   late final StreamSubscription<PeerRouteSwitchedEvent> _routeSwitchSub;
   late final LanNetworkPlatformBridge _lanNetworkBridge;
   late final bool _ownsLanNetworkBridge;
@@ -887,6 +972,8 @@ final class PdaController extends ChangeNotifier {
   @visibleForTesting
   PdaRemoteDetailManager get remoteDetailManagerForTesting =>
       _remoteDetailManager;
+  @visibleForTesting
+  PdaDirectTransportRouter get directRouterForTesting => _directRouter;
   late final StreamSubscription<void>? _localChangeSub;
   late final StreamSubscription<HubEnvelope>? _localEnvelopeSub;
   late final HubClientTransport _transport;
@@ -1654,26 +1741,7 @@ final class PdaController extends ChangeNotifier {
         ifNoneMatch: ifNoneMatch,
       );
     }
-    final activeLink = _peerRouteCoordinator.activeLinkFor(nodeId);
-    final directBinary = (activeLink != null && activeLink.kind.isDirect)
-        ? activeLink.binaryChannel
-        : null;
-    if (directBinary != null) {
-      try {
-        return await directBinary.fetchRawStream(
-          nodeId: nodeId,
-          path: path,
-          workspacePath: workspacePath,
-          maxWidth: maxWidth,
-          ifNoneMatch: ifNoneMatch,
-        );
-      } on HubRelayCancelledException {
-        rethrow;
-      } catch (_) {
-        if (!_transport.isConnected) rethrow;
-      }
-    }
-    return _transport.fetchRemoteFileBytes(
+    return _directRouter.fetchRemoteFileBytes(
       nodeId: nodeId,
       path: path,
       workspacePath: workspacePath,
@@ -1705,28 +1773,7 @@ final class PdaController extends ChangeNotifier {
         ifNoneMatch: ifNoneMatch,
       );
     }
-    final activeLink = _peerRouteCoordinator.activeLinkFor(nodeId);
-    final directBinary = (activeLink != null && activeLink.kind.isDirect)
-        ? activeLink.binaryChannel
-        : null;
-    if (directBinary != null) {
-      try {
-        return await directBinary.fetchRawStream(
-          nodeId: nodeId,
-          sessionId: sessionId,
-          entryId: entryId,
-          assetId: assetId,
-          traceEntryId: traceEntryId,
-          maxWidth: maxWidth,
-          ifNoneMatch: ifNoneMatch,
-        );
-      } on HubRelayCancelledException {
-        rethrow;
-      } catch (_) {
-        if (!_transport.isConnected) rethrow;
-      }
-    }
-    return _transport.fetchRemoteEntryAssetBytes(
+    return _directRouter.fetchRemoteEntryAssetBytes(
       nodeId: nodeId,
       sessionId: sessionId,
       entryId: entryId,
@@ -1760,7 +1807,7 @@ final class PdaController extends ChangeNotifier {
         cancelToken: cancelToken,
       );
     }
-    return _transport.fetchRemoteSessionEntryDetail(
+    return _directRouter.fetchRemoteSessionEntryDetail(
       nodeId: nodeId,
       sessionId: sessionId,
       target: target,
@@ -1920,6 +1967,7 @@ final class PdaController extends ChangeNotifier {
     if (_ownsLanNetworkBridge) {
       _lanNetworkBridge.dispose();
     }
+    _directRouter.dispose();
     _connectionCoordinator.dispose();
     if (_ownsPeerRouteCoordinator) {
       unawaited(_peerRouteCoordinator.dispose());

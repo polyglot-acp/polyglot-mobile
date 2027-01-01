@@ -23,7 +23,7 @@ final class PdaEnvelopeRouter {
     required this._isLocalNode,
     required this._hasLocalAcpd,
     required this._getLocalSessions,
-    required this._isTransportConnected,
+    required this._isNodeReachable,
     required this._subscribeRemoteTransport,
     required this._forwardLocalEnvelopeToRelayHost,
     required this._handleKnowledgeEnvelope,
@@ -42,7 +42,7 @@ final class PdaEnvelopeRouter {
   final bool Function(String nodeId) _isLocalNode;
   final bool Function() _hasLocalAcpd;
   final List<HubRemoteSession> Function() _getLocalSessions;
-  final bool Function() _isTransportConnected;
+  final bool Function(String nodeId) _isNodeReachable;
   final void Function(
     String nodeId,
     String sessionId, {
@@ -126,7 +126,7 @@ final class PdaEnvelopeRouter {
     String? autoReason,
   }) {
     final ref = _remoteSessionRef(nodeId, sessionId);
-    if (ref == null || !_isTransportConnected()) return false;
+    if (ref == null || !_isNodeReachable(ref.nodeId)) return false;
     if (trigger == HubSubscribeTrigger.manual) {
       _autoResubscribe.refill(ref, clearNodePause: true);
     } else if (!_autoResubscribe.trySpend(ref)) {
@@ -169,6 +169,23 @@ final class PdaEnvelopeRouter {
         _getLocalNodeIdentity().matchesExplicit(env.nodeId)) {
       return;
     }
+    _handleEnvelope(env);
+  }
+
+  /// Client-only inbound envelope handler for peer-pinned direct links
+  /// (`PLG-42` LAN Direct / future `PLG-43` iroh P2P).
+  ///
+  /// Security invariant: NEVER routes through [PdaRelayHostBridge] or
+  /// [HubKnowledgeSyncPort], so a compromised remote peer on a client-dialed
+  /// direct link cannot invoke host RPCs (`node.mcp.call`,
+  /// `node.file.stream.pull`, `node.skills.list`, etc.) on the phone.
+  void handleDirectPeerEnvelope(
+    HubEnvelope env, {
+    required String boundNodeId,
+  }) {
+    if (_isDisposed()) return;
+    final cleanBound = boundNodeId.trim();
+    if (cleanBound.isEmpty || _isLocalNode(cleanBound)) return;
     _handleEnvelope(env);
   }
 
