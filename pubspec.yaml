@@ -13,27 +13,27 @@ dependencies:
   acp:
     git:
       url: https://github.com/polyglot-acp/polyglot-client.git
-      ref: fc7769d4ce985ed5f6cddfa3133d65c96c9987e4
+      ref: f8194c0874517793a33977ba1e69b61515a28c99
       path: packages/acp
   polyglot_core:
     git:
       url: https://github.com/polyglot-acp/polyglot-client.git
-      ref: fc7769d4ce985ed5f6cddfa3133d65c96c9987e4
+      ref: f8194c0874517793a33977ba1e69b61515a28c99
       path: packages/polyglot_core
   polyglot_iroh_flutter:
     git:
       url: https://github.com/polyglot-acp/polyglot-client.git
-      ref: fc7769d4ce985ed5f6cddfa3133d65c96c9987e4
+      ref: f8194c0874517793a33977ba1e69b61515a28c99
       path: packages/polyglot_iroh_flutter
   polyglot_iroh_transport:
     git:
       url: https://github.com/polyglot-acp/polyglot-client.git
-      ref: fc7769d4ce985ed5f6cddfa3133d65c96c9987e4
+      ref: f8194c0874517793a33977ba1e69b61515a28c99
       path: packages/polyglot_iroh_transport
   polyglot_ui_kit:
     git:
       url: https://github.com/polyglot-acp/polyglot-client.git
-      ref: fc7769d4ce985ed5f6cddfa3133d65c96c9987e4
+      ref: f8194c0874517793a33977ba1e69b61515a28c99
       path: packages/polyglot_ui_kit
   crypto: ^3.0.6
   cryptography: ^2.7.0

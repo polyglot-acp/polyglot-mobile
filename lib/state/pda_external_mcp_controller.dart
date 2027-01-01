@@ -33,6 +33,23 @@ final class PendingPdaExternalMcpApproval {
   final DateTime createdAt;
 }
 
+/// Pending interactive confirmation prompt for `polyglot_external_mcp_configure`
+/// on Mobile (`PLG-9` Plan A).
+@immutable
+final class PendingPdaExternalMcpConfigureApproval {
+  const PendingPdaExternalMcpConfigureApproval({
+    required this.id,
+    required this.challenge,
+    required this.createdAt,
+    this.callerSessionId,
+  });
+
+  final String id;
+  final KeyringConfigureApprovalChallenge challenge;
+  final String? callerSessionId;
+  final DateTime createdAt;
+}
+
 /// Parsed fields from either a pasted OAuth callback URL or raw code string.
 @immutable
 final class ParsedOAuthCallbackInput {
@@ -56,6 +73,7 @@ final class PdaExternalMcpController extends ChangeNotifier {
     KeyringGatewayClient? client,
     Future<bool> Function(String url)? openAuthorizeUrl,
     this.approvalHandler,
+    this.configureApprovalHandler,
     this.oauthPollInterval = kDefaultPdaOAuthPollInterval,
     this.oauthPollTimeout = kDefaultPdaOAuthPollTimeout,
     this.approvalTimeout = kDefaultPdaExternalMcpApprovalTimeout,
@@ -75,6 +93,7 @@ final class PdaExternalMcpController extends ChangeNotifier {
     _dispatcher = ExternalMcpGatewayDispatcher(
       dataClient: _client,
       controlClient: _client,
+      onConfigured: () => refresh(),
     );
   }
 
@@ -90,6 +109,13 @@ final class PdaExternalMcpController extends ChangeNotifier {
   final Future<bool> Function(PendingPdaExternalMcpApproval request)?
   approvalHandler;
 
+  /// Optional interactive confirmation callback for challenged
+  /// `polyglot_external_mcp_configure` requests (Plan A). When `null` and no
+  /// listener is attached to [pendingConfigureApprovals], challenged writes
+  /// fail closed with `403 approval_required`.
+  final Future<bool> Function(PendingPdaExternalMcpConfigureApproval request)?
+  configureApprovalHandler;
+
   final Duration oauthPollInterval;
   final Duration oauthPollTimeout;
   final Duration approvalTimeout;
@@ -99,6 +125,13 @@ final class PdaExternalMcpController extends ChangeNotifier {
         const <PendingPdaExternalMcpApproval>[],
       );
   final Map<String, Completer<bool>> _approvalCompleters =
+      <String, Completer<bool>>{};
+  final ValueNotifier<List<PendingPdaExternalMcpConfigureApproval>>
+  _pendingConfigureApprovals =
+      ValueNotifier<List<PendingPdaExternalMcpConfigureApproval>>(
+        const <PendingPdaExternalMcpConfigureApproval>[],
+      );
+  final Map<String, Completer<bool>> _configureApprovalCompleters =
       <String, Completer<bool>>{};
   int _approvalSeq = 0;
 
@@ -138,10 +171,19 @@ final class PdaExternalMcpController extends ChangeNotifier {
   ValueListenable<List<PendingPdaExternalMcpApproval>> get pendingApprovals =>
       _pendingApprovals;
 
+  ValueListenable<List<PendingPdaExternalMcpConfigureApproval>>
+  get pendingConfigureApprovals => _pendingConfigureApprovals;
+
   /// True when an interactive approval handler (or UI subscriber) can answer
   /// `approval_required` challenges synchronously.
   bool get hasInteractiveApprovalHandler =>
       approvalHandler != null || _pendingApprovals.hasListeners;
+
+  /// True when an interactive confirmation handler (or UI subscriber) can
+  /// answer `polyglot_external_mcp_configure` Plan A challenges synchronously.
+  bool get hasInteractiveConfigureApprovalHandler =>
+      configureApprovalHandler != null ||
+      _pendingConfigureApprovals.hasListeners;
 
   /// Parses either a pasted OAuth redirect URL (`?code=...&state=...&iss=...`)
   /// or a raw authorization code string for manual callback submission.
@@ -224,6 +266,68 @@ final class PdaExternalMcpController extends ChangeNotifier {
     }
   }
 
+  /// Requests host user confirmation for a challenged
+  /// `polyglot_external_mcp_configure` call (`PLG-9` Plan A).
+  Future<bool> requestConfigureApproval({
+    required KeyringConfigureApprovalChallenge challenge,
+    String? callerSessionId,
+  }) async {
+    if (_disposed) return false;
+    _approvalSeq++;
+    final id = 'pda-ext-mcp-configure-$_approvalSeq';
+    final pending = PendingPdaExternalMcpConfigureApproval(
+      id: id,
+      challenge: challenge,
+      callerSessionId: callerSessionId,
+      createdAt: _clock().toUtc(),
+    );
+
+    if (configureApprovalHandler != null) {
+      return configureApprovalHandler!(pending);
+    }
+
+    if (!_pendingConfigureApprovals.hasListeners) {
+      return false;
+    }
+
+    final completer = Completer<bool>();
+    _configureApprovalCompleters[id] = completer;
+    _pendingConfigureApprovals.value =
+        List<PendingPdaExternalMcpConfigureApproval>.unmodifiable(
+          <PendingPdaExternalMcpConfigureApproval>[
+            ..._pendingConfigureApprovals.value,
+            pending,
+          ],
+        );
+
+    try {
+      return await completer.future.timeout(
+        approvalTimeout,
+        onTimeout: () {
+          resolveConfigureApproval(id, false);
+          return false;
+        },
+      );
+    } catch (_) {
+      resolveConfigureApproval(id, false);
+      return false;
+    }
+  }
+
+  /// Resolves a pending interactive configure approval card by [approvalId].
+  void resolveConfigureApproval(String approvalId, bool approved) {
+    final completer = _configureApprovalCompleters.remove(approvalId);
+    _pendingConfigureApprovals.value =
+        List<PendingPdaExternalMcpConfigureApproval>.unmodifiable(
+          _pendingConfigureApprovals.value.where(
+            (item) => item.id != approvalId,
+          ),
+        );
+    if (completer != null && !completer.isCompleted) {
+      completer.complete(approved);
+    }
+  }
+
   void clearNotice() {
     if (_statusNotice == null && _lastError == null) return;
     _statusNotice = null;
@@ -262,22 +366,6 @@ final class PdaExternalMcpController extends ChangeNotifier {
         _notifyIfAlive();
       }
     }
-  }
-
-  Future<KeyringUpsertConnectorResult> upsertConnector(
-    KeyringUpsertConnectorRequest request,
-  ) async {
-    return _runConnectorAction(request.id, () async {
-      final result = await _client.upsertConnector(request);
-      final invalidated = result.credentialsInvalidated
-          ? ' Prior credentials were cleared because the endpoint changed.'
-          : '';
-      _statusNotice =
-          'Saved connector "${result.connector.config.name}".$invalidated';
-      _lastError = null;
-      await refresh();
-      return result;
-    });
   }
 
   Future<KeyringConnectorSummary> setPolicy({
@@ -580,6 +668,18 @@ final class PdaExternalMcpController extends ChangeNotifier {
     }
     _pendingApprovals.value = const <PendingPdaExternalMcpApproval>[];
     _pendingApprovals.dispose();
+    final pendingConfigure = Map<String, Completer<bool>>.of(
+      _configureApprovalCompleters,
+    );
+    _configureApprovalCompleters.clear();
+    for (final completer in pendingConfigure.values) {
+      if (!completer.isCompleted) {
+        completer.complete(false);
+      }
+    }
+    _pendingConfigureApprovals.value =
+        const <PendingPdaExternalMcpConfigureApproval>[];
+    _pendingConfigureApprovals.dispose();
     if (_ownsClient) {
       unawaited(_client.close());
     }

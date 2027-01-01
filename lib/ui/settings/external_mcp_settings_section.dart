@@ -56,12 +56,15 @@ final class ExternalMcpSettingsScreen extends StatelessWidget {
 ///
 /// Surfaces:
 /// - Vault backend health (`android_strongbox` / `android_tee` / unavailable)
-/// - Connector list (name, endpoint URL, auth status badge, tool count,
-///   `Standard` / `Read Only` toggle)
+/// - Connector list (name, endpoint URL, auth mode, auth status badge, tool
+///   count, `Standard` / `Read Only` toggle)
 /// - OAuth 2.1 **Authorize** with bounded polling + manual callback fallback
 /// - Dedicated obscured **Set API Key** dialog
-/// - **Sync**, **Revoke** (RFC 7009), **Delete** (two-step confirmation), and
-///   **Add Connector**
+/// - **Sync**, **Revoke** (RFC 7009), and **Delete** (two-step confirmation)
+///
+/// Connector creation is handled conversationally by agents via
+/// `polyglot_external_mcp_configure`; this screen intentionally omits any
+/// manual "Add Connector" form.
 final class ExternalMcpSettingsSection extends StatefulWidget {
   const ExternalMcpSettingsSection({
     super.key,
@@ -88,19 +91,6 @@ final class _ExternalMcpSettingsSectionState
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) unawaited(widget.controller.refresh());
       });
-    }
-  }
-
-  Future<void> _openAddConnectorDialog() async {
-    final request = await showDialog<KeyringUpsertConnectorRequest>(
-      context: context,
-      builder: (_) => const ExternalMcpAddConnectorDialog(),
-    );
-    if (request == null || !mounted) return;
-    try {
-      await widget.controller.upsertConnector(request);
-    } catch (_) {
-      // Error surfaced reactively through controller.lastError.
     }
   }
 
@@ -255,28 +245,9 @@ final class _ExternalMcpSettingsSectionState
                 ),
               ],
               const SizedBox(height: 12),
-              SizedBox(
-                width: double.infinity,
-                child: OutlinedButton.icon(
-                  key: const ValueKey<String>('ext-mcp-add-btn'),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: c.accentPrimary,
-                    side: BorderSide(
-                      color: c.accentPrimary.withValues(alpha: 0.65),
-                    ),
-                    minimumSize: const Size.fromHeight(42),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                  ),
-                  onPressed: ready ? () => unawaited(_openAddConnectorDialog()) : null,
-                  icon: const Icon(Icons.add_rounded, size: 17),
-                  label: const Text('Add Connector'),
-                ),
-              ),
-              const SizedBox(height: 12),
               if (connectors.isEmpty)
                 Container(
+                  key: const ValueKey<String>('ext-mcp-empty-state'),
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
                     color: c.bgElevated,
@@ -285,7 +256,7 @@ final class _ExternalMcpSettingsSectionState
                   ),
                   child: Text(
                     ready
-                        ? 'No external MCP connectors configured yet. Add an HTTPS Streamable HTTP MCP server to discover tools on demand.'
+                        ? 'Ask any agent in chat to configure an external MCP connector — once configured, it will appear here so you can tap Authorize or set an API key.'
                         : 'Keyring vault unavailable on this runtime. Build with libkeyring_ffi.so on Android or tap Refresh to retry.',
                     style: PolyglotTypography.uiLabel(c.textMuted, size: 11.5),
                   ),
