@@ -2032,12 +2032,26 @@ void main() {
             }
           },
         );
+        final upgradedUnsub = Completer<void>();
+        hub.onWsFrame = (env, _) {
+          if (env.type == HubMessageType.sessionUnsubscribe &&
+              env.nodeId == 'node-mac-1' &&
+              !upgradedUnsub.isCompleted) {
+            upgradedUnsub.complete();
+          }
+        };
         final switched = await ctrl.peerRouteCoordinator.switchToLink(
           nodeId: 'node-mac-1',
           newLink: HubBoundLink(frameChannel: lanCh, nodeId: 'node-mac-1'),
           trigger: ProbeTrigger.manual,
         );
         expect(switched, isTrue);
+        // Wait deterministically for the loopback TCP Relay WS delivery of
+        // `session.unsubscribe` emitted by `onDirectUpgradedFromRelay` before
+        // clearing `receivedWsFrames` so Linux socket scheduling cannot race
+        // with the post-clear empty assertion.
+        await upgradedUnsub.future.timeout(const Duration(seconds: 2));
+        hub.onWsFrame = null;
         await pumpEventQueue();
         hub.receivedWsFrames.clear();
         lanCh.sent.clear();
