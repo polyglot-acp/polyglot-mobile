@@ -7,6 +7,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
+import androidx.annotation.Keep
 import androidx.annotation.RequiresApi
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -71,6 +72,7 @@ class KeyringKeystoreWrapper(context: Context) {
      * Wraps a plaintext KEK (typically 32 bytes) into `iv12 || ciphertextWithGcmTag`.
      * Returns `null` on failure so Java exceptions never escape back into C/Rust.
      */
+    @Keep
     fun wrapKek(plaintext: ByteArray): ByteArray? {
         if (plaintext.isEmpty() || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
             return null
@@ -98,6 +100,7 @@ class KeyringKeystoreWrapper(context: Context) {
      * Unwraps a previously wrapped KEK blob (`iv12 || ciphertextWithGcmTag`).
      * Returns `null` on failure so Java exceptions never escape back into C/Rust.
      */
+    @Keep
     fun unwrapKek(wrapped: ByteArray): ByteArray? {
         if (wrapped.size <= IV_BYTES + TAG_BYTES || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
             return null
@@ -119,6 +122,7 @@ class KeyringKeystoreWrapper(context: Context) {
     /**
      * Deletes the wrapping key material from AndroidKeyStore.
      */
+    @Keep
     fun deleteKek(): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
             return false

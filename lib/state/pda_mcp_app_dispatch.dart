@@ -140,15 +140,31 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
       return PdaMcpToolResult.ok(_describeNodes());
     }
 
-    if (externalMcpController != null &&
-        (toolName == kToolExternalMcpSearch ||
-            toolName == kToolExternalMcpCall)) {
-      return _handleExternalMcpTool(
-        toolName: toolName,
-        args: args,
-        callerNodeId: callerNodeId,
-        callerSessionId: callerSessionId,
-      );
+    final isRemoteCaller =
+        !allowRemoteRouting ||
+        (callerNodeId != null && callerNodeId.trim().isNotEmpty);
+
+    if (toolName == kToolExternalMcpSearch ||
+        toolName == kToolExternalMcpCall) {
+      if (isRemoteCaller) {
+        return PdaMcpToolResult(
+          statusCode: HttpStatus.forbidden,
+          body: const <String, Object?>{
+            'ok': false,
+            'code': 'remote_external_mcp_forbidden',
+            'error':
+                'External MCP keyring tools are local-only and cannot be invoked by remote callers.',
+          },
+        );
+      }
+      if (externalMcpController != null) {
+        return _handleExternalMcpTool(
+          toolName: toolName,
+          args: args,
+          callerNodeId: callerNodeId,
+          callerSessionId: callerSessionId,
+        );
+      }
     }
 
     final explicitNodeId = args['nodeId'] is String
@@ -224,10 +240,6 @@ extension _PdaMcpAppDispatch on PdaMcpServer {
         callerSessionId: callerSessionId,
       );
     }
-
-    final isRemoteCaller =
-        !allowRemoteRouting ||
-        (callerNodeId != null && callerNodeId.trim().isNotEmpty);
 
     switch (toolName) {
       case 'polyglot_list_projects':

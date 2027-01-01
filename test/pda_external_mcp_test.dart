@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter/services.dart';
@@ -769,6 +770,57 @@ void main() {
         expect(fakeClient.recordedCallers.last.providerId, 'codex');
         expect(fakeClient.recordedCallers.last.bypassPermissions, isTrue);
         expect(fakeClient.recordedCallers.last.nodeId, kLocalPhoneNodeId);
+      },
+    );
+
+    test(
+      'fails closed with 403 when remote node.mcp.call invokes external MCP tools (confused-deputy guard)',
+      () async {
+        final controller = PdaExternalMcpController(client: fakeClient);
+        final server = PdaMcpServer(
+          delegate: delegate,
+          externalMcpController: controller,
+        );
+        addTearDown(controller.dispose);
+
+        final remoteCallRes = await server.executeRemoteMcpTool(
+          toolName: kToolExternalMcpCall,
+          args: const <String, Object?>{
+            'connectorId': 'acme-docs',
+            'toolName': 'delete_note',
+          },
+          callerNodeId: 'node-remote-1',
+          callerSessionId: 'local-bypass',
+        );
+        expect(remoteCallRes, isNotNull);
+        expect(remoteCallRes!.statusCode, HttpStatus.forbidden);
+        expect(remoteCallRes.body['ok'], isFalse);
+        expect(remoteCallRes.body['code'], 'remote_external_mcp_forbidden');
+
+        final remoteSearchRes = await server.executeRemoteMcpTool(
+          toolName: kToolExternalMcpSearch,
+          args: const <String, Object?>{'query': 'notes'},
+          callerNodeId: 'node-remote-1',
+          callerSessionId: 'local-bypass',
+        );
+        expect(remoteSearchRes, isNotNull);
+        expect(remoteSearchRes!.statusCode, HttpStatus.forbidden);
+        expect(remoteSearchRes.body['ok'], isFalse);
+        expect(remoteSearchRes.body['code'], 'remote_external_mcp_forbidden');
+
+        // Even if callerNodeId is omitted on executeRemoteMcpTool (allowRemoteRouting: false).
+        final unattributedRemoteRes = await server.executeRemoteMcpTool(
+          toolName: kToolExternalMcpCall,
+          args: const <String, Object?>{
+            'connectorId': 'acme-docs',
+            'toolName': 'search_notes',
+          },
+          callerSessionId: 'local-bypass',
+        );
+        expect(unattributedRemoteRes, isNotNull);
+        expect(unattributedRemoteRes!.statusCode, HttpStatus.forbidden);
+        expect(fakeClient.dataOps, isEmpty);
+        expect(fakeClient.controlOps, isEmpty);
       },
     );
 

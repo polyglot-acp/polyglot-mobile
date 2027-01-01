@@ -325,8 +325,8 @@ final class _ExternalMcpSetApiKeyDialogState
     });
     try {
       await widget.onSubmit(key);
-      _apiKeyController.clear();
       if (!mounted) return;
+      _apiKeyController.clear();
       Navigator.of(context).pop(true);
     } catch (error) {
       if (!mounted) return;
@@ -489,8 +489,8 @@ final class _ExternalMcpManualOAuthDialogState
     });
     try {
       await widget.onSubmit(code: parsed.code, state: state, iss: iss);
-      _codeOrUrlController.clear();
       if (!mounted) return;
+      _codeOrUrlController.clear();
       Navigator.of(context).pop(true);
     } catch (error) {
       if (!mounted) return;

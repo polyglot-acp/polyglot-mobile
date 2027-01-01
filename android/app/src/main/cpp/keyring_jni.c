@@ -564,6 +564,16 @@ Java_dev_polyglot_polyglot_1mobile_KeyringNativeBridge_nativeCreateWithCallbacks
     return (jlong)(uintptr_t)ctx;
 }
 
+static void secure_zero_cstring(char* str) {
+    if (str == NULL) {
+        return;
+    }
+    volatile unsigned char* p = (volatile unsigned char*)str;
+    while (*p != '\0') {
+        *p++ = 0;
+    }
+}
+
 static jbyteArray dispatch_plane_json(
     JNIEnv* env,
     jlong handle_ptr,
@@ -584,6 +594,7 @@ static jbyteArray dispatch_plane_json(
     char* resp_cstr = is_control
         ? g_syms.call_control_json(ctx->rust_handle, req_cstr)
         : g_syms.call_data_json(ctx->rust_handle, req_cstr);
+    secure_zero_cstring(req_cstr);
     free(req_cstr);
 
     jbyteArray out = cstring_to_jbytearray(env, resp_cstr);
@@ -623,7 +634,7 @@ Java_dev_polyglot_polyglot_1mobile_KeyringNativeBridge_nativeDestroy(
         return;
     }
     JniKeyringContext* ctx = (JniKeyringContext*)(uintptr_t)handle_ptr;
-    if (g_syms.loaded && ctx->rust_handle != NULL) {
+    if (ensure_keyring_symbols() && ctx->rust_handle != NULL) {
         /* Drain all in-flight Tokio callbacks before releasing the global ref. */
         g_syms.destroy(ctx->rust_handle);
         ctx->rust_handle = NULL;

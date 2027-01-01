@@ -12,6 +12,7 @@ import java.io.File
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
 import kotlin.concurrent.write
@@ -116,6 +117,7 @@ class KeyringBridgeHandler(context: Context) {
                 }
                 try {
                     val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                        addCategory(Intent.CATEGORY_BROWSABLE)
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
                     appContext.startActivity(intent)
@@ -129,9 +131,17 @@ class KeyringBridgeHandler(context: Context) {
                 }
             }
             "dispose" -> {
-                executor.execute {
-                    destroyHandleLocked()
-                    mainHandler.post { result.success(true) }
+                if (disposed || executor.isShutdown) {
+                    result.success(true)
+                    return
+                }
+                try {
+                    executor.execute {
+                        destroyHandleLocked()
+                        mainHandler.post { result.success(true) }
+                    }
+                } catch (_: RejectedExecutionException) {
+                    result.success(true)
                 }
             }
             else -> result.notImplemented()
@@ -149,11 +159,17 @@ class KeyringBridgeHandler(context: Context) {
             )
             return
         }
-        executor.execute {
-            val responseJson = executePlaneJson(requestJson, isControl)
-            mainHandler.post {
-                result.success(responseJson)
+        try {
+            executor.execute {
+                val responseJson = executePlaneJson(requestJson, isControl)
+                mainHandler.post {
+                    result.success(responseJson)
+                }
             }
+        } catch (_: RejectedExecutionException) {
+            result.success(
+                buildVaultUnavailableJson("Keyring bridge has been disposed."),
+            )
         }
     }
 
