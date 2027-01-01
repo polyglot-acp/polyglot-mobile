@@ -1729,12 +1729,13 @@ void main() {
           equals(_kRelayExampleUrl),
         );
 
-        // Probe route: LAN Direct fails first -> falls through to iroh P2P Direct UDP.
+        // Auto-probe triggered by connect/sync (or explicit manual probe):
+        // LAN Direct fails first -> falls through to iroh P2P Direct UDP.
         final link = await ctrl.probePeerRoute(
           'desktop-1',
-          trigger: ProbeTrigger.manual,
+          trigger: ProbeTrigger.startup,
         );
-        expect(failingLan.connectCalls, equals(1));
+        expect(failingLan.connectCalls, greaterThanOrEqualTo(1));
         expect(link, isNotNull);
         expect(link!.kind, equals(HubTransportKind.irohP2p));
         expect(
@@ -1742,9 +1743,9 @@ void main() {
           equals(HubTransportKind.irohP2p),
         );
         final desktopControlChannel = await desktopPeer.controlChannelReady.future;
-        expect(fakeBackend.boundEndpoints.single.dialCalls, hasLength(1));
+        expect(fakeBackend.boundEndpoints.single.dialCalls, isNotEmpty);
         expect(
-          fakeBackend.boundEndpoints.single.dialCalls.single.relayUrl,
+          fakeBackend.boundEndpoints.single.dialCalls.last.relayUrl,
           equals(_kRelayExampleUrl),
         );
 

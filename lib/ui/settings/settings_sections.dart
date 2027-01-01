@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../../state/pda_controller.dart';
@@ -170,6 +171,38 @@ final class SettingsConnectionNodesCard extends StatelessWidget {
         : connected
         ? c.statusOk
         : c.accentSecondary;
+    final remoteNodes = <HubNodeInfo>[
+      for (final node in controller.nodes)
+        if (node.online && !controller.isLocalNode(node.nodeId)) node,
+    ];
+    String? transportSummary;
+    Color transportColor = c.textMuted;
+    if (isPaired && remoteNodes.isNotEmpty) {
+      HubTransportKind? best;
+      for (final node in remoteNodes) {
+        final kind = controller.activeTransportKindFor(node.nodeId);
+        if (kind == HubTransportKind.lanDirect) {
+          best = kind;
+          break;
+        }
+        if (kind == HubTransportKind.irohP2p &&
+            best != HubTransportKind.lanDirect) {
+          best = kind;
+        } else if (kind != null && best == null) {
+          best = kind;
+        }
+      }
+      if (best == HubTransportKind.lanDirect) {
+        transportSummary = 'LAN Direct';
+        transportColor = c.statusOk;
+      } else if (best == HubTransportKind.irohP2p) {
+        transportSummary = 'iroh P2P';
+        transportColor = c.accentPrimary;
+      } else if (best == HubTransportKind.relayWs) {
+        transportSummary = 'Cloud Relay';
+        transportColor = c.textMuted;
+      }
+    }
 
     return SettingsSectionCard(
       child: Column(
@@ -207,9 +240,25 @@ final class SettingsConnectionNodesCard extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 8),
-              Text(
-                '$statusLabel · $onlineNodeCount online',
-                style: PolyglotTypography.monoBadge(statusColor, size: 10.5),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Text(
+                    '$statusLabel · $onlineNodeCount online',
+                    style: PolyglotTypography.monoBadge(statusColor, size: 10.5),
+                  ),
+                  if (transportSummary != null) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      transportSummary,
+                      key: const ValueKey<String>('settings-transport-tier'),
+                      style: PolyglotTypography.monoBadge(
+                        transportColor,
+                        size: 10,
+                      ),
+                    ),
+                  ],
+                ],
               ),
             ],
           ),
@@ -227,7 +276,18 @@ final class SettingsConnectionNodesCard extends StatelessWidget {
                         borderRadius: BorderRadius.circular(10),
                       ),
                     ),
-                    onPressed: () => unawaited(controller.connect()),
+                    onPressed: () {
+                      unawaited(controller.connect());
+                      for (final node in remoteNodes) {
+                        unawaited(
+                          controller.probePeerRoute(
+                            node.nodeId,
+                            trigger: ProbeTrigger.manual,
+                            bypassNegativeCache: true,
+                          ),
+                        );
+                      }
+                    },
                     child: const Text('Reconnect'),
                   ),
                 ),
