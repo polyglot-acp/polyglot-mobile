@@ -6,6 +6,8 @@ import 'package:polyglot_core/polyglot_core.dart';
 
 import '../knowledge/mobile_knowledge_service.dart';
 import '../knowledge/mobile_knowledge_store.dart';
+import 'lan_direct_hub_connector.dart';
+import 'lan_mdns_discovery.dart';
 import 'local_acpd_service.dart';
 import 'local_linux_container.dart';
 import 'pda_diagnostics_log.dart';
@@ -36,6 +38,7 @@ final class PdaConnectionCoordinator {
     required this._peerTrustSyncClient,
     required this._getPeerRouteCoordinator,
     required this._usesExternalRouteCoordinator,
+    this._getLanMdnsDiscovery,
     required this._isDisposed,
     required this._getSettings,
     required this._replaceSettings,
@@ -71,6 +74,7 @@ final class PdaConnectionCoordinator {
   final PdaPeerTrustSyncClient _peerTrustSyncClient;
   final PeerRouteCoordinator Function() _getPeerRouteCoordinator;
   final bool _usesExternalRouteCoordinator;
+  final LanMdnsDiscoveryService? Function()? _getLanMdnsDiscovery;
   final Duration handoverVerifyTimeout;
   final bool Function() _isDisposed;
   final PdaSettings Function() _getSettings;
@@ -770,17 +774,91 @@ final class PdaConnectionCoordinator {
   }
 
   /// Runs an event-driven Happy Eyeballs route probe for [nodeId].
+  ///
+  /// When fast unicast LAN probing (`800 ms` budget inside
+  /// [PeerRouteCoordinator]) does not establish a `lanDirect` link, and either
+  /// the Relay Hub is currently offline or [trigger] is [ProbeTrigger.manual],
+  /// runs a single bounded (`<= 1500 ms`) on-demand mDNS/NSD discovery pass
+  /// OUTSIDE the `800 ms` unicast timeout, injects any `fp`-matched endpoint
+  /// into a fresh trust-anchored candidate, and re-probes with
+  /// `bypassNegativeCache: true`.
   Future<HubBoundLink?> probePeerRoute(
     String nodeId, {
     ProbeTrigger trigger = ProbeTrigger.manual,
     bool bypassNegativeCache = false,
-  }) {
-    if (_isDisposed()) return Future<HubBoundLink?>.value(null);
-    final candidate = buildRouteCandidateFor(nodeId);
-    return _getPeerRouteCoordinator().probeRoute(
+  }) async {
+    if (_isDisposed()) return null;
+    final trimmed = nodeId.trim();
+    if (trimmed.isEmpty) return null;
+
+    final startEpoch = _pairingEpoch;
+    final coordinator = _getPeerRouteCoordinator();
+    final candidate = buildRouteCandidateFor(trimmed);
+    final initialLink = await coordinator.probeRoute(
       candidate,
       trigger: trigger,
       bypassNegativeCache: bypassNegativeCache,
+    );
+    if (_isDisposed() || _pairingEpoch != startEpoch) return initialLink;
+    if (initialLink != null && initialLink.kind == HubTransportKind.lanDirect) {
+      return initialLink;
+    }
+
+    final mdns = _getLanMdnsDiscovery?.call();
+    final lanConnectorRegistered =
+        _registeredDirectConnectorKinds.contains(HubTransportKind.lanDirect) ||
+        _usesExternalRouteCoordinator;
+    final hubOffline = !_getTransport().isConnected;
+    final allowMdns =
+        mdns != null &&
+        lanConnectorRegistered &&
+        !_isLocalNode(trimmed) &&
+        (hubOffline || trigger == ProbeTrigger.manual);
+    if (!allowMdns) {
+      return initialLink;
+    }
+
+    final trusted = _peerTrustStore.byNodeId(trimmed);
+    if (trusted == null || !isValidCertFingerprintHex(trusted.certFingerprint)) {
+      return initialLink;
+    }
+
+    final match = await mdns.discoverPeer(
+      trustCache: _peerTrustStore.cache,
+      targetNodeId: trimmed,
+      expectedPublicKeyHex: trusted.peerPublicKey,
+    );
+    if (match == null || _isDisposed() || _pairingEpoch != startEpoch) {
+      return initialLink;
+    }
+    if (parseLanDirectEndpoint(match.endpoint) == null) {
+      return initialLink;
+    }
+
+    final latestCandidate = buildRouteCandidateFor(trimmed);
+    if (latestCandidate.peerPublicKey == null) {
+      // Peer was revoked while mDNS discovery was in flight.
+      return initialLink;
+    }
+    final existingHints = latestCandidate.directHints;
+    final mdnsCandidate = PeerRouteCandidate(
+      nodeId: latestCandidate.nodeId,
+      deviceId: latestCandidate.deviceId,
+      peerPublicKey: latestCandidate.peerPublicKey,
+      directHints: PeerDirectHints(
+        lanAddrs: <String>[
+          match.endpoint,
+          if (existingHints != null) ...existingHints.lanAddrs,
+        ],
+        irohEndpointId: existingHints?.irohEndpointId,
+        certFingerprint: existingHints?.certFingerprint,
+      ),
+      networkId: latestCandidate.networkId,
+    );
+    return coordinator.probeRoute(
+      mdnsCandidate,
+      trigger: trigger,
+      bypassNegativeCache: true,
     );
   }
 
@@ -790,13 +868,37 @@ final class PdaConnectionCoordinator {
   /// when direct transport plugins are registered (zero background polling).
   void handleNetworkChanged(String networkKey) {
     if (_isDisposed()) return;
+    final trimmedKey = networkKey.trim();
     final coordinator = _getPeerRouteCoordinator();
-    coordinator.markNetworkChanged(networkKey);
+    coordinator.markNetworkChanged(trimmedKey);
     _diagnosticsLog.info(
       'route',
-      'Network changed (${networkKey.trim().isEmpty ? 'unknown' : networkKey.trim()}); '
+      'Network changed (${trimmedKey.isEmpty ? 'unknown' : trimmedKey}); '
           'cleared AP-isolation negative cache',
     );
+
+    // 0 ms LAN failover: drop any peer-pinned LAN direct links tied to the
+    // previous network immediately so traffic falls back to the warm Relay WS
+    // link instead of stalling on half-open Wi-Fi sockets.
+    final staleLanNodeIds = <String>[
+      for (final nodeId in _activeDirectLinkNodeIds)
+        if (coordinator.activeLinkFor(nodeId)?.kind ==
+            HubTransportKind.lanDirect)
+          nodeId,
+    ];
+    for (final nodeId in staleLanNodeIds) {
+      _activeDirectLinkNodeIds.remove(nodeId);
+      unawaited(
+        coordinator.clearDirectLink(
+          nodeId,
+          trigger: ProbeTrigger.networkChanged,
+        ),
+      );
+    }
+
+    if (trimmedKey.toLowerCase() == kLanOfflineNetworkKey) {
+      return;
+    }
 
     if (_registeredDirectConnectorKinds.isEmpty &&
         !_usesExternalRouteCoordinator) {
@@ -808,7 +910,7 @@ final class PdaConnectionCoordinator {
         if (!_isLocalNode(record.nodeId)) record.nodeId,
     };
     for (final nodeId in candidateNodeIds) {
-      final candidate = buildRouteCandidateFor(nodeId, networkId: networkKey);
+      final candidate = buildRouteCandidateFor(nodeId, networkId: trimmedKey);
       unawaited(
         coordinator.probeRoute(
           candidate,

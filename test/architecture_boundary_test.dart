@@ -21,6 +21,7 @@ import 'package:flutter_test/flutter_test.dart';
 /// `polyglot_guard` (`polyglot-acp/.github` `reusable-guard.yml`) rather than
 /// mechanical per-file line ceilings.
 const Set<String> _stateServicesAllowlist = <String>{
+  'lib/state/lan_mdns_discovery.dart',
   'lib/state/local_acpd_service.dart',
   'lib/state/pda_attachments.dart',
   'lib/state/pda_keep_alive_coordinator.dart',

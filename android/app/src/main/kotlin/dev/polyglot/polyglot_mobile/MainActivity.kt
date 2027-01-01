@@ -21,12 +21,16 @@ import java.io.File
 class MainActivity : FlutterActivity() {
     private lateinit var attachmentPicker: AttachmentPickerHelper
     private lateinit var voiceAudioHelper: VoiceAudioHelper
+    private lateinit var lanNetworkHelper: LanNetworkHelper
     private val secretStoreHelper = SecretStoreHelper()
 
     private var attachmentsChannel: MethodChannel? = null
     private var voiceAudioChannel: MethodChannel? = null
     private var voicePcmEventChannel: EventChannel? = null
     private var voicePlaybackEventChannel: EventChannel? = null
+    private var lanNetworkChannel: MethodChannel? = null
+    private var lanNetworkEventChannel: EventChannel? = null
+    private var lanMdnsEventChannel: EventChannel? = null
     private var secretStoreChannel: MethodChannel? = null
     private var browserChannel: MethodChannel? = null
     private var keepAliveChannel: MethodChannel? = null
@@ -63,6 +67,7 @@ class MainActivity : FlutterActivity() {
         detachChannelsAndListeners()
         attachmentPicker = AttachmentPickerHelper(this)
         voiceAudioHelper = VoiceAudioHelper(this)
+        lanNetworkHelper = LanNetworkHelper(this)
 
         attachmentsChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
@@ -94,6 +99,29 @@ class MainActivity : FlutterActivity() {
             VoiceAudioHelper.PLAYBACK_EVENT_CHANNEL,
         ).also { channel ->
             channel.setStreamHandler(voiceAudioHelper.playbackStreamHandler)
+        }
+
+        lanNetworkChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            LanNetworkHelper.METHOD_CHANNEL,
+        ).also { channel ->
+            channel.setMethodCallHandler { call, result ->
+                lanNetworkHelper.handleMethodCall(call, result)
+            }
+        }
+
+        lanNetworkEventChannel = EventChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            LanNetworkHelper.NETWORK_EVENT_CHANNEL,
+        ).also { channel ->
+            channel.setStreamHandler(lanNetworkHelper.networkStreamHandler)
+        }
+
+        lanMdnsEventChannel = EventChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            LanNetworkHelper.MDNS_EVENT_CHANNEL,
+        ).also { channel ->
+            channel.setStreamHandler(lanNetworkHelper.mdnsStreamHandler)
         }
 
         secretStoreChannel = MethodChannel(
@@ -616,6 +644,15 @@ class MainActivity : FlutterActivity() {
         voicePlaybackEventChannel = null
         if (::voiceAudioHelper.isInitialized) {
             voiceAudioHelper.dispose()
+        }
+        lanNetworkChannel?.setMethodCallHandler(null)
+        lanNetworkChannel = null
+        lanNetworkEventChannel?.setStreamHandler(null)
+        lanNetworkEventChannel = null
+        lanMdnsEventChannel?.setStreamHandler(null)
+        lanMdnsEventChannel = null
+        if (::lanNetworkHelper.isInitialized) {
+            lanNetworkHelper.dispose()
         }
         secretStoreChannel?.setMethodCallHandler(null)
         secretStoreChannel = null

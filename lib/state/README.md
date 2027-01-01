@@ -4,7 +4,7 @@ Headless application state, session mirror, in-process `libacpd_ffi.so` engine a
 
 ## Boundaries (Must NOT Enter)
 - **No Flutter widget or UI-kit imports:** `package:flutter/material.dart`, `widgets.dart`, `cupertino.dart`, `package:material_ui/`, and `package:polyglot_ui_kit/` are forbidden (`test/architecture_boundary_test.dart`); `package:flutter/foundation.dart` is permitted for `ChangeNotifier` / `ValueListenable`.
-- **Allowlisted platform channels only:** `package:flutter/services.dart` is restricted to the seven allowlisted bridges in `test/architecture_boundary_test.dart` (`local_acpd_service.dart`, `pda_attachments.dart`, `pda_keep_alive_coordinator.dart`, `pda_secret_store.dart`, `pda_self_updater.dart`, `pda_voice_audio_bridge.dart`, `phone_use_service.dart`).
+- **Allowlisted platform channels only:** `package:flutter/services.dart` is restricted to the eight allowlisted bridges in `test/architecture_boundary_test.dart` (`lan_mdns_discovery.dart`, `local_acpd_service.dart`, `pda_attachments.dart`, `pda_keep_alive_coordinator.dart`, `pda_secret_store.dart`, `pda_self_updater.dart`, `pda_voice_audio_bridge.dart`, `phone_use_service.dart`).
 - **Non-blocking persistence & structural decomposition:** `local_session_store.dart` forbids synchronous `writeAsStringSync` (persist via `AsyncFileWriteQueue`, enforced by `test/architecture_boundary_test.dart`). Split files by cohesive responsibilities and dependency direction rather than mechanical line count; org-wide `polyglot_guard` blocks new cross-file import cycles and new handwritten Dart `part`/`part of` directives (fan-out, mutable fields, and complexity are non-blocking PR advisories).
 
 ## File Responsibility Index
@@ -90,6 +90,8 @@ Headless application state, session mirror, in-process `libacpd_ffi.so` engine a
 - `pda_secret_store.dart` — `AndroidKeyStore` AES-256-GCM platform-channel cipher and in-memory test cipher for encrypted secrets.
 - `pda_peer_identity_store.dart` — Keystore-backed persistent Ed25519 device identity (`PdaSecretCipher`), canonical PoP signing (`polyglot-pair-key-v1:` / `polyglot-peer-key-v1:`), and direct-transcript signing for `PLG-41`/`PLG-42`.
 - `pda_peer_trust_store.dart` — Atomic file-backed `PeerTrustCache` persistence, monotonic `revocationEpoch` pruning, `HubNodeInfo` direct-hint absorption, and `polyglot-server` peer-key / trusted-peers HTTP sync with 404/405 legacy graceful downgrade.
+- `lan_direct_hub_connector.dart` — `HubTransportConnector` (`HubTransportKind.lanDirect`) racing cached/hinted LAN unicast endpoints within the `800 ms` probe budget with `SecurityContext(withTrustedRoots: false)` authoritative TLS SHA-256 cert pinning, 500 ms mutual Ed25519 WSS handshake (`DirectAuthTranscript`), lightweight active keepalive (`5 s` / `2.5 s`), and same-port HTTPS binary transfer channel (`httpFileToken`).
+- `lan_mdns_discovery.dart` — Serialized on-demand bounded (`<= 1500 ms`) `_polyglot-node._tcp` mDNS/NSD discovery fallback (orchestrated outside the `800 ms` unicast budget by `PdaConnectionCoordinator`) with `try / finally` Android `MulticastLock` protection and `ConnectivityManager.NetworkCallback` platform channel bridge.
 - `pda_keep_alive_coordinator.dart` — Android foreground-service / wake-lock sleep-tier coordinator with post-turn cooldown.
 - `pda_self_updater.dart` — Installed APK version inspection and GitHub Releases manifest self-update checker/installer.
 - `pda_app_version_info.dart` — Leaf installed-APK version value object shared by `PdaSelfUpdater` and `PdaDiagnosticsLog`.
