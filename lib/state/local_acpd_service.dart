@@ -166,20 +166,40 @@ final class LocalAcpdService {
     _mountedMcpServerNamesProvider = provider;
   }
 
-  /// Resolves the active loopback MCP server specs for [sessionId] (used both
-  /// by local UI prompts and by `PdaRelayHostBridge` when forwarding remote
-  /// peer prompts into this phone's embedded engine).
-  Future<List<Map<String, Object?>>> resolveMcpServers(String? sessionId) =>
-      _resolveMcpServers(sessionId);
+  /// Resolves the active loopback MCP server specs for [sessionId] (and
+  /// optional side [branchId]), used both by local UI/MCP prompts and by
+  /// `PdaRelayHostBridge` when forwarding remote peer prompts into this phone's
+  /// embedded engine.
+  Future<List<Map<String, Object?>>> resolveMcpServers(
+    String? sessionId, {
+    String? branchId,
+    bool includePlan = true,
+    bool readOnlyBranch = true,
+  }) => _resolveMcpServers(
+    sessionId,
+    branchId: branchId,
+    includePlan: includePlan,
+    readOnlyBranch: readOnlyBranch,
+  );
 
   Future<List<Map<String, Object?>>> _resolveMcpServers(
-    String? sessionId,
-  ) async {
+    String? sessionId, {
+    String? branchId,
+    bool includePlan = true,
+    bool readOnlyBranch = true,
+  }) async {
     final provider = _mcpServersProvider;
     if (provider == null) return const <Map<String, Object?>>[];
     try {
-      final resolved = await provider(sessionId);
-      _cacheResolvedMcpServerNames(resolved);
+      final resolved = await provider(
+        sessionId,
+        branchId: branchId,
+        includePlan: includePlan,
+        readOnlyBranch: readOnlyBranch,
+      );
+      if ((branchId == null || branchId.trim().isEmpty) && includePlan) {
+        _cacheResolvedMcpServerNames(resolved);
+      }
       return resolved;
     } catch (err) {
       PdaDiagnosticsLog.instance.warn(

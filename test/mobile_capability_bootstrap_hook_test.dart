@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:acp/acp.dart';
@@ -11,16 +10,13 @@ import 'package:polyglot_mobile/state/hooks/mobile_capability_bootstrap_hook.dar
 import 'package:polyglot_mobile/state/hooks/mobile_session_hook_pipeline.dart';
 import 'package:polyglot_mobile/state/local_acpd_service.dart';
 import 'package:polyglot_mobile/state/local_session_store.dart';
-import 'package:polyglot_mobile/state/pda_mcp_server.dart';
 import 'package:polyglot_mobile/state/pda_session_mirror.dart';
-import 'package:polyglot_mobile/state/phone_use_service.dart';
 import 'package:polyglot_mobile/state/rich_inline_capabilities.dart';
 import 'package:polyglot_mobile/ui/widgets/rich_inline_markdown.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import 'support/async_test_helpers.dart';
 import 'support/fake_local_engine.dart';
-import 'support/fake_mcp_delegate.dart';
 import 'support/wire_fixtures.dart';
 
 HostHookInvokePayload _beforePromptInvoke({
@@ -42,28 +38,6 @@ HostHookInvokePayload _beforePromptInvoke({
   prompt: prompt,
   blocks: blocks,
 );
-
-final class _DirectHttpOverrides extends HttpOverrides {}
-
-Future<Map<String, Object?>> _postRpc(
-  Uri uri, {
-  required String token,
-  required Map<String, Object?> body,
-}) => HttpOverrides.runZoned(() async {
-  final client = HttpClient();
-  try {
-    final req = await client.postUrl(uri);
-    req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
-    req.headers.contentType = ContentType.json;
-    req.write(jsonEncode(body));
-    final resp = await req.close();
-    final raw = await utf8.decoder.bind(resp).join();
-    expect(resp.statusCode, 200, reason: raw);
-    return (jsonDecode(raw) as Map<Object?, Object?>).cast<String, Object?>();
-  } finally {
-    client.close(force: true);
-  }
-}, createHttpClient: _DirectHttpOverrides().createHttpClient);
 
 void main() {
   group('ADR 0008 MobileCapabilityBootstrapHook lifecycle backbone', () {
@@ -625,91 +599,6 @@ void main() {
         );
         expect(chained.action, HookAction.continueAction);
         expect((chained.blocks!.first as TextContent).text, 'A:hi|B');
-      },
-    );
-
-    test(
-      'PdaMcpServer initialize.instructions exposes mounted servers & RichInlineCapabilities bounds match',
-      () async {
-        final phoneUse = PhoneUseService()..setEnabled(true);
-        final server = PdaMcpServer(
-          delegate: FakeMcpDelegate(),
-          phoneUseService: phoneUse,
-        );
-        await server.ensureStarted();
-        try {
-          final resp = await _postRpc(
-            Uri.parse('http://127.0.0.1:${server.port}/mcp'),
-            token: server.authTokenForTesting!,
-            body: const <String, Object?>{
-              'jsonrpc': '2.0',
-              'id': 1,
-              'method': 'initialize',
-              'params': <String, Object?>{'protocolVersion': '2025-06-18'},
-            },
-          );
-          final instructions =
-              ((resp['result']! as Map<Object?, Object?>)['instructions']
-                  as String?) ??
-              '';
-          expect(instructions, contains('Polyglot Mobile'));
-          expect(
-            instructions,
-            contains('polyglot_app, polyglot_plan, polyglot_phone_use'),
-          );
-          expect(instructions, contains(RichInlineCapabilities.compactSummary));
-        } finally {
-          await server.close();
-        }
-
-        final low = parseSanitizedInlineStyle(
-          'color:#6366F1;opacity:0.01;font-size:0.1em;letter-spacing:-9px;background-color:#D97706',
-          allowBackgroundColor: true,
-        );
-        expect(low.color, const Color(0xFF6366F1));
-        expect(low.backgroundColor, const Color(0xFFD97706));
-        expect(low.opacity, RichInlineCapabilities.minOpacity);
-        expect(low.fontSizeScale, RichInlineCapabilities.minFontSizeScale);
-        expect(low.letterSpacingPx, RichInlineCapabilities.minLetterSpacingPx);
-        final high = parseSanitizedInlineStyle(
-          'opacity:5.0;font-size:9.0em;letter-spacing:99px',
-        );
-        expect(high.opacity, RichInlineCapabilities.maxOpacity);
-        expect(high.fontSizeScale, RichInlineCapabilities.maxFontSizeScale);
-        expect(high.letterSpacingPx, RichInlineCapabilities.maxLetterSpacingPx);
-        expect(
-          isShimmerSpanAttributes(<String, String>{
-            RichInlineCapabilities.shimmerEffectAttribute:
-                RichInlineCapabilities.shimmerEffectValue,
-          }),
-          isTrue,
-        );
-        expect(
-          RichInlineCapabilities.compactSummary,
-          contains(RichInlineCapabilities.shimmerColorsAttribute),
-        );
-        expect(
-          RichInlineCapabilities.compactSummary,
-          contains(RichInlineCapabilities.shimmerSpeedAttribute),
-        );
-        expect(
-          RichInlineCapabilities.compactSummary,
-          contains(
-            '${RichInlineCapabilities.minShimmerSpeed}-'
-            '${RichInlineCapabilities.maxShimmerSpeed}',
-          ),
-        );
-        final shimmerCfg = parseShimmerConfig(<String, String>{
-          RichInlineCapabilities.shimmerEffectAttribute:
-              RichInlineCapabilities.shimmerEffectValue,
-          RichInlineCapabilities.shimmerColorsAttribute: '#6366F1,#EC4899',
-          RichInlineCapabilities.shimmerSpeedAttribute: '9.0',
-        });
-        expect(shimmerCfg.customColors, const <Color>[
-          Color(0xFF6366F1),
-          Color(0xFFEC4899),
-        ]);
-        expect(shimmerCfg.speed, RichInlineCapabilities.maxShimmerSpeed);
       },
     );
 

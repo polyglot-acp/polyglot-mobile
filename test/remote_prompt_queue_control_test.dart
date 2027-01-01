@@ -6,7 +6,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_mobile/state/local_acpd_service.dart';
 import 'package:polyglot_mobile/state/pda_controller.dart';
-import 'package:polyglot_mobile/state/pda_mcp_server.dart';
 import 'package:polyglot_mobile/state/pda_relay_host_bridge.dart';
 import 'package:polyglot_mobile/state/pda_session_mirror.dart';
 import 'package:polyglot_mobile/state/pda_settings_store.dart';
@@ -17,7 +16,6 @@ import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 import 'support/async_test_helpers.dart';
 import 'support/fake_audio_bridge.dart';
 import 'support/fake_local_engine.dart';
-import 'support/fake_mcp_delegate.dart';
 import 'support/wire_fixtures.dart';
 
 final class _DirectHttpOverrides extends HttpOverrides {}
@@ -531,13 +529,12 @@ void main() {
         });
         await harness.service.init();
 
-        final mcp = PdaMcpServer(delegate: FakeMcpDelegate());
         final hubOut = <HubEnvelope>[];
         final hubOutSignal = TestSignal();
         addTearDown(hubOutSignal.dispose);
         final bridge = PdaRelayHostBridge(
           getLocalAcpd: () => harness.service,
-          getMcpServer: () => mcp,
+          getMcpRouter: () => throw UnimplementedError(),
           isConnected: () => true,
           isRegisteredAsNode: () => true,
           isShareEnabled: () => true,

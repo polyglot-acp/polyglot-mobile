@@ -10,16 +10,13 @@ import 'package:path/path.dart' as p;
 import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_mobile/state/local_acpd_service.dart';
 import 'package:polyglot_mobile/state/local_runtime_installer.dart';
-import 'package:polyglot_mobile/state/mcp_http_security.dart';
 import 'package:polyglot_mobile/state/pda_controller.dart';
-import 'package:polyglot_mobile/state/pda_mcp_server.dart';
 import 'package:polyglot_mobile/state/pda_secret_store.dart';
 import 'package:polyglot_mobile/state/pda_settings_store.dart';
 import 'package:polyglot_mobile/state/pu_screenshot_cache.dart';
 import 'package:polyglot_mobile/ui/sheets/local_providers_sheet.dart';
 
 import '../support/fake_local_engine.dart';
-import '../support/fake_mcp_delegate.dart';
 import 'domain_test_helpers.dart';
 
 void main() {
@@ -69,11 +66,8 @@ void main() {
 
       final engine = FakeLocalEngineHarness(supportDir: rootTmp);
       addTearDown(engine.dispose);
-      final mcpServer = PdaMcpServer(delegate: FakeMcpDelegate());
-      addTearDown(mcpServer.close);
       final bridge = createTestRelayBridge(
         localAcpd: engine.service,
-        mcpServer: mcpServer,
       );
       addTearDown(bridge.dispose);
       final engineWs = Directory(p.join(rootTmp.path, 'workspaces'))..createSync(recursive: true);
@@ -166,80 +160,6 @@ void main() {
       await engine3.service.init();
       expect(engine3.service.savedProviders.single.env['ANTHROPIC_API_KEY'], legacyKey);
       expect(providersFile.readAsStringSync(), isNot(contains(legacyKey)));
-    });
-  });
-
-  group('Loopback MCP HTTP hardening', () {
-    late PdaMcpServer server;
-    late HttpClient client;
-    HttpOverrides? savedOverrides;
-
-    setUp(() async {
-      savedOverrides = HttpOverrides.current;
-      HttpOverrides.global = null;
-      server = PdaMcpServer(delegate: FakeMcpDelegate(), maxBodyBytes: 256);
-      await server.ensureStarted();
-      client = HttpClient();
-    });
-
-    tearDown(() async {
-      client.close(force: true);
-      await server.close();
-      HttpOverrides.global = savedOverrides;
-    });
-
-    Future<({int statusCode, String body})> sendPost({
-      String? hostOverride,
-      String? originHeader,
-      required String body,
-      bool chunked = false,
-    }) async {
-      final req = await client.postUrl(Uri.parse('http://127.0.0.1:${server.port}/mcp'));
-      req.headers.set(HttpHeaders.authorizationHeader, 'Bearer ${server.authTokenForTesting}');
-      req.headers.contentType = ContentType.json;
-      if (hostOverride != null) req.headers.set(HttpHeaders.hostHeader, hostOverride);
-      if (originHeader != null) req.headers.set('origin', originHeader);
-      final bytes = utf8.encode(body);
-      if (chunked) {
-        req.headers.chunkedTransferEncoding = true;
-        req.contentLength = -1;
-      } else {
-        req.contentLength = bytes.length;
-      }
-      req.add(bytes);
-      final resp = await req.close();
-      return (statusCode: resp.statusCode, body: await utf8.decoder.bind(resp).join());
-    }
-
-    test('enforces loopback Host/Origin allowlist (403) and body size limit (413)', () async {
-      final initPayload = jsonEncode(const <String, Object?>{
-        'jsonrpc': '2.0',
-        'id': 1,
-        'method': 'initialize',
-        'params': <String, Object?>{},
-      });
-
-      expect((await sendPost(hostOverride: 'attacker.example', body: initPayload)).statusCode, HttpStatus.forbidden);
-      expect((await sendPost(originHeader: 'https://evil.example', body: initPayload)).statusCode, HttpStatus.forbidden);
-      expect(
-        (await sendPost(hostOverride: '127.0.0.1:${server.port}', originHeader: 'http://localhost:3000', body: initPayload)).statusCode,
-        HttpStatus.ok,
-      );
-      expect((await sendPost(hostOverride: 'localhost:${server.port}', body: initPayload)).statusCode, HttpStatus.ok);
-
-      expect(isAllowedLoopbackHostHeader('[::1]:8080'), isTrue);
-      expect(isAllowedLoopbackHostHeader('127.0.0.1.attacker.example'), isFalse);
-      expect(isAllowedLoopbackOriginHeader('http://[::1]:3000'), isTrue);
-      expect(isAllowedLoopbackOriginHeader('null'), isFalse);
-
-      final oversized = jsonEncode(<String, Object?>{
-        'jsonrpc': '2.0',
-        'id': 3,
-        'method': 'initialize',
-        'params': <String, Object?>{'pad': 'x' * 512},
-      });
-      expect((await sendPost(body: oversized, chunked: false)).statusCode, HttpStatus.requestEntityTooLarge);
-      expect((await sendPost(body: oversized, chunked: true)).statusCode, HttpStatus.requestEntityTooLarge);
     });
   });
 

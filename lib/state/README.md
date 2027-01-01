@@ -22,7 +22,7 @@ Headless application state, session mirror, in-process `libacpd_ffi.so` engine a
 - `pda_keep_alive_workload_tracker.dart` — Tracks active local turns, terminal busy state, container installs, and provider auth flows to synchronize `PdaKeepAliveCoordinator` workloads.
 - `pda_session_config_overlay.dart` — Per-controller-instance optimistic session config option overlay with monotonic generation LWW reconciliation (replaces static `Expando` tables).
 - `pda_workspace_catalog_service.dart` — Slash commands, local/remote skill scanning, workspace file listing, and mentionable session discovery.
-- `pda_controller_mcp_delegate.dart` — Standalone `PdaMcpDelegate` adapter bridging narrow composition-root callbacks to `PdaMcpServer` without importing `pda_controller.dart`.
+- `pda_controller_mcp_delegate.dart` — Thin Mobile `McpHostDelegate` and `PdaUiModeMcpExtension` (`polyglot_set_ui_mode`) bridging narrow `PdaController` callbacks and full on-device side-branch tools to `polyglot_core`'s `PolyglotMcpRouter` without importing `pda_controller.dart`.
 - `pda_controller_slices.dart` — Granular `Listenable` slices (`nodes`, `settings`, per-session) isolating streaming deltas from backgrounded screens.
 - `singularity_workspace_controller.dart` — Durable collection, card-kind, and fusion-group state for the isomorphic `Black Hole <-> KB` spatial workspace deck.
 
@@ -57,18 +57,11 @@ Headless application state, session mirror, in-process `libacpd_ffi.so` engine a
 - `local_session_inventory_projector.dart` — Projects local session records into `HubNodeInfo` inventories and running-session counts.
 - `async_file_write_queue.dart` — Per-path serialized, coalescing async atomic file write and delete queue.
 
-### Relay Host Bridge & Loopback MCP Server
-- `pda_relay_host_bridge.dart` — Dual-role Relay Hub host bridge registering the phone as a controllable `mobile` node and publishing inventory.
+### Relay Host Bridge & Loopback MCP Extensions
+- `pda_relay_host_bridge.dart` — Dual-role Relay Hub host bridge registering the phone as a controllable `mobile` node, publishing inventory, and dispatching inbound `node.mcp.call` directly to `PolyglotMcpRouter.invokeToolDirect` (zero HTTP round-trip).
 - `pda_relay_host_bridge_rpc.dart` — `part` of `pda_relay_host_bridge.dart`: inbound peer C2C session, prompt, branch, and file RPC handlers.
 - `pda_relay_host_catalog_bridge.dart` — Mobile-as-host ADR 0007 adapter around `HubWireSessionBridge` & `HubOutboundFrameScheduler` (256 KiB catalog/detail pagination, 250 ms running-entry throttle, and 64 MiB `entry_asset` streaming).
-- `pda_mcp_server.dart` — Loopback HTTP JSON-RPC MCP server mounting `polyglot_app`, knowledge/taxonomy, and `polyglot_phone_use` tools for local agents.
-- `pda_mcp_app_dispatch.dart` — `part` of `pda_mcp_server.dart`: `polyglot_app` JSON-RPC routing, node/project listing, and remote forwarding.
-- `pda_mcp_session_handlers.dart` — `part` of `pda_mcp_server.dart`: local session CRUD, transcript reading/search/diff, and prompt dispatch handlers.
-- `pda_mcp_reasoning_effort.dart` — `part` of `pda_mcp_server.dart`: session-scoped `polyglot_set_reasoning_effort` resolution and lower-bound enforcement.
-- `pda_mcp_phone_use.dart` — `part` of `pda_mcp_server.dart`: `/pu` JSON-RPC dispatch and tool schemas for on-device Phone Use.
-- `pda_mcp_tool_definitions.dart` — Declarative `tools/list` JSON schemas for `polyglot_app` MCP tools.
-- `pda_mcp_tool_result.dart` — Leaf HTTP status + JSON body result model shared by `PdaMcpServer` and `lib/knowledge/` MCP handlers.
-- `mcp_http_security.dart` — Loopback `Host`/`Origin` validation, bounded UTF-8 body reader (2 MiB cap), and constant-time comparison.
+- `pda_mcp_phone_use.dart` — Standalone `PdaPhoneUseMcpExtension` (`McpEndpointExtension` at `/pu`) mounting on-device Android Phone Use tools onto `polyglot_core`'s `PolyglotMcpHttpServer` and handling inbound `node.mcp.call` `pu_*` requests.
 
 ### Voice Capture, BYOK STT & Audio Storage
 - `pda_voice_audio_bridge.dart` — Android `AudioRecord` platform-channel bridge streaming PCM16 frames and managing record permissions.

@@ -10,7 +10,6 @@ import 'package:polyglot_mobile/state/local_acpd_service.dart';
 import 'package:polyglot_mobile/state/local_session_store.dart';
 import 'package:polyglot_mobile/state/pda_controller.dart';
 import 'package:polyglot_mobile/state/pda_controller_mcp_delegate.dart';
-import 'package:polyglot_mobile/state/pda_mcp_server.dart';
 import 'package:polyglot_mobile/state/pda_relay_host_bridge.dart';
 import 'package:polyglot_mobile/state/pda_relay_host_catalog_bridge.dart';
 import 'package:polyglot_mobile/state/pda_session_mirror.dart';
@@ -1107,7 +1106,6 @@ void main() {
           getLocalNodeIdentity: () =>
               LocalNodeIdentity(localEngineNodeId: kLocalPhoneNodeId),
           getLocalDeviceName: () => 'Test Phone',
-          getUiMode: () => 'room',
           getAllNodes: () => <HubNodeInfo>[svc.localNode!],
           sessionConfigOptionsFor: (_, _) => const <HubRemoteConfigOption>[],
           runtimeStateFor: (_, _) => const PdaSessionRuntimeState(),
@@ -1138,8 +1136,6 @@ void main() {
             notifyParentOnComplete = false,
           }) async => throw UnimplementedError(),
           deleteLocalSession: (_) async {},
-          setUiModeFromMcp: ({required mode, force = false}) async =>
-              const <String, Object?>{'ok': true},
           wakeupGate: CrossSessionWakeupGate(),
           deliverParkedChildCompleted: (_) {},
           sendMessage: ({
@@ -1152,11 +1148,10 @@ void main() {
             dispatchId,
           }) async {},
         );
-        final mcp = PdaMcpServer(delegate: delegate);
-        addTearDown(mcp.close);
+        final mcp = PolyglotMcpRouter(delegate: delegate);
 
         // 1. polyglot_list_sessions: returns all 6 sessions with 0 full disk reads!
-        final listRes = (await mcp.executeRemoteMcpTool(
+        final listRes = (await mcp.invokeToolDirect(
           toolName: 'polyglot_list_sessions',
           args: const <String, Object?>{'limit': 20},
         ))!;
@@ -1167,7 +1162,7 @@ void main() {
 
         // 2. polyglot_search_sessions: finds needle across cold sessions
         // WITHOUT pinning any of the 6 cold files into store.records!
-        final searchRes = (await mcp.executeRemoteMcpTool(
+        final searchRes = (await mcp.invokeToolDirect(
           toolName: 'polyglot_search_sessions',
           args: const <String, Object?>{'query': 'rare_b2_needle_token'},
         ))!;
@@ -1179,7 +1174,7 @@ void main() {
         expect(store.records, isEmpty);
 
         // 3. polyglot_read_session: loads ONLY the requested session on demand.
-        final readRes = (await mcp.executeRemoteMcpTool(
+        final readRes = (await mcp.invokeToolDirect(
           toolName: 'polyglot_read_session',
           args: const <String, Object?>{'id': 'sess-mcp-4'},
         ))!;
@@ -1232,7 +1227,12 @@ void main() {
             flushDebounce: Duration.zero,
             indexFlushDebounce: Duration.zero,
           ),
-          mcpServersProvider: (sessionId) async {
+          mcpServersProvider: (
+            sessionId, {
+            String? branchId,
+            bool includePlan = true,
+            bool readOnlyBranch = true,
+          }) async {
             if (sessionId == 'sess-race-pre') {
               await preRpcGate.future;
             }
@@ -1605,7 +1605,7 @@ void main() {
 
         final bridge = PdaRelayHostBridge(
           getLocalAcpd: () => svc,
-          getMcpServer: () => throw UnimplementedError(),
+          getMcpRouter: () => throw UnimplementedError(),
           isConnected: () => true,
           isRegisteredAsNode: () => true,
           isShareEnabled: () => true,
@@ -1888,18 +1888,19 @@ void main() {
           nodeId: kLocalPhoneNodeId,
           record: svc.sessionStore.loadRecord('sess-paged-diffs')!,
         );
-        final mcpWithMirror = PdaMcpServer(
+        final transportForMcp = HubClientTransport(autoReconnect: false);
+        addTearDown(transportForMcp.dispose);
+        final mcpWithMirror = PolyglotMcpRouter(
           delegate: PdaControllerMcpDelegate(
             localAcpd: svc,
             requireLocalAcpd: () => svc,
             getMirrors: () => mirrorsForMcp,
-            getTransport: () => throw UnimplementedError(),
+            getTransport: () => transportForMcp,
             isDisposed: () => false,
             getAppVersion: () => '0.1.0-test',
             getLocalNodeIdentity: () =>
                 LocalNodeIdentity(localEngineNodeId: kLocalPhoneNodeId),
             getLocalDeviceName: () => 'Test Phone',
-            getUiMode: () => 'room',
             getAllNodes: () => <HubNodeInfo>[svc.localNode!],
             sessionConfigOptionsFor: (_, _) => const <HubRemoteConfigOption>[],
             runtimeStateFor: (_, _) => const PdaSessionRuntimeState(),
@@ -1930,8 +1931,6 @@ void main() {
               notifyParentOnComplete = false,
             }) async => throw UnimplementedError(),
             deleteLocalSession: (_) async {},
-            setUiModeFromMcp: ({required mode, force = false}) async =>
-                const <String, Object?>{'ok': true},
             wakeupGate: CrossSessionWakeupGate(),
             deliverParkedChildCompleted: (_) {},
             sendMessage: ({
@@ -1945,9 +1944,7 @@ void main() {
             }) async {},
           ),
         );
-        addTearDown(mcpWithMirror.close);
-
-        final diffRes = (await mcpWithMirror.executeRemoteMcpTool(
+        final diffRes = (await mcpWithMirror.invokeToolDirect(
           toolName: 'polyglot_read_session_diffs',
           args: const <String, Object?>{
             'id': 'sess-paged-diffs',

@@ -1,117 +1,126 @@
-part of 'pda_mcp_server.dart';
+import 'dart:io';
 
-/// `polyglot_phone_use` (`/pu`) JSON-RPC dispatch and tool schemas for
-/// [PdaMcpServer].
-extension _PdaMcpPhoneUse on PdaMcpServer {
-  Future<Map<String, Object?>> _dispatchPhoneUseRpc({
-    required Object id,
-    required String? method,
-    required Map<String, Object?> params,
+import 'package:polyglot_core/polyglot_core.dart';
+
+import 'pda_diagnostics_log.dart';
+import 'phone_use_service.dart';
+
+/// Standalone `/pu` (`polyglot_phone_use`) [McpEndpointExtension] mounted on
+/// Mobile's [PolyglotMcpHttpServer].
+///
+/// Dispatches Android Phone Use automation tools both over local loopback
+/// Streamable HTTP (`/pu*`) and directly on behalf of inbound Relay Hub
+/// `node.mcp.call` requests (`executeRemoteTool`).
+final class PdaPhoneUseMcpExtension implements McpEndpointExtension {
+  const PdaPhoneUseMcpExtension({required this.phoneUseService});
+
+  final PhoneUseService phoneUseService;
+
+  @override
+  String get serverName => PhoneUseService.mcpServerName;
+
+  @override
+  String get pathSegment => 'pu';
+
+  @override
+  bool get isEnabled => phoneUseService.isEnabled;
+
+  @override
+  bool get stripInBranch => false;
+
+  @override
+  bool get allowInReadOnlyBranch => false;
+
+  @override
+  List<Map<String, Object?>> get toolDefinitions => phoneUseToolDefinitions;
+
+  @override
+  String? get instructions => null;
+
+  static int get toolCount => phoneUseToolDefinitions.length;
+
+  static bool isPhoneUseTool(String toolName) =>
+      toolName.trim().startsWith('pu_');
+
+  @override
+  Future<McpToolResult?> handleToolCall({
+    required String toolName,
+    required Map<String, Object?> args,
+    required McpCallContext context,
   }) async {
-    switch (method) {
-      case 'initialize':
-        final requestedVersion = params['protocolVersion'];
-        return <String, Object?>{
-          'jsonrpc': '2.0',
-          'id': id,
-          'result': <String, Object?>{
-            'protocolVersion': requestedVersion is String
-                ? requestedVersion
-                : '2025-06-18',
-            'capabilities': const <String, Object?>{
-              'tools': <String, Object?>{'listChanged': false},
-            },
-            'serverInfo': <String, Object?>{
-              'name': PdaMcpServer.phoneUseServerName,
-              'version': delegate.appVersion,
-            },
-          },
-        };
+    final clean = toolName.trim();
+    if (!_knownToolNames.contains(clean)) return null;
 
-      case 'ping':
-        return <String, Object?>{
-          'jsonrpc': '2.0',
-          'id': id,
-          'result': const <String, Object?>{},
-        };
-
-      case 'tools/list':
-        return <String, Object?>{
-          'jsonrpc': '2.0',
-          'id': id,
-          'result': const <String, Object?>{
-            'tools': _phoneUseToolDefinitions,
-          },
-        };
-
-      case 'tools/call':
-        final pu = phoneUseService;
-        if (pu == null) {
-          return <String, Object?>{
-            'jsonrpc': '2.0',
-            'id': id,
-            'result': const <String, Object?>{
-              'isError': true,
-              'content': <Map<String, Object?>>[
-                <String, Object?>{
-                  'type': 'text',
-                  'text': '{"ok":false,"error":"Phone Use service is unavailable."}',
-                },
-              ],
-            },
-          };
-        }
-        final name = (params['name'] as String?)?.trim() ?? '';
-        final args = params['arguments'] is Map<Object?, Object?>
-            ? (params['arguments']! as Map<Object?, Object?>)
-                  .cast<String, Object?>()
-            : const <String, Object?>{};
-        final sw = Stopwatch()..start();
-        final payload = await _executePhoneUseTool(pu, name, args);
-        sw.stop();
-        final isError = payload['ok'] == false;
-        if (isError) {
-          PdaDiagnosticsLog.instance.warn(
-            'pu',
-            'MCP $name returned error (${sw.elapsedMilliseconds}ms): ${payload['error'] ?? 'unknown'}',
-          );
-        }
-
-        final imageBase64 = payload[PhoneUseService.imageBase64Key] as String?;
-        final imageMimeType =
-            payload[PhoneUseService.imageMimeTypeKey] as String? ??
-            'image/jpeg';
-        final textPayload = Map<String, Object?>.of(payload)
-          ..remove(PhoneUseService.imageBase64Key)
-          ..remove(PhoneUseService.imageMimeTypeKey);
-
-        final content = <Map<String, Object?>>[
-          <String, Object?>{'type': 'text', 'text': jsonEncode(textPayload)},
-          if (imageBase64 != null && imageBase64.isNotEmpty)
-            <String, Object?>{
-              'type': 'image',
-              'data': imageBase64,
-              'mimeType': imageMimeType,
-            },
-        ];
-
-        return <String, Object?>{
-          'jsonrpc': '2.0',
-          'id': id,
-          'result': <String, Object?>{'isError': isError, 'content': content},
-        };
-
-      default:
-        return <String, Object?>{
-          'jsonrpc': '2.0',
-          'id': id,
-          'error': <String, Object?>{
-            'code': -32601,
-            'message': 'Method not found: $method',
-          },
-        };
+    final sw = Stopwatch()..start();
+    final payload = await _executePhoneUseTool(
+      phoneUseService,
+      clean,
+      args,
+    );
+    sw.stop();
+    final isError = payload['ok'] == false;
+    if (isError) {
+      PdaDiagnosticsLog.instance.warn(
+        'pu',
+        'MCP $clean returned error (${sw.elapsedMilliseconds}ms): '
+            '${payload['error'] ?? 'unknown'}',
+      );
     }
+
+    final imageBase64 = payload[PhoneUseService.imageBase64Key] as String?;
+    final imageMimeType =
+        payload[PhoneUseService.imageMimeTypeKey] as String? ?? 'image/jpeg';
+    final textPayload = Map<String, Object?>.of(payload)
+      ..remove(PhoneUseService.imageBase64Key)
+      ..remove(PhoneUseService.imageMimeTypeKey);
+
+    final extraBlocks = <Map<String, Object?>>[
+      if (imageBase64 != null && imageBase64.isNotEmpty)
+        <String, Object?>{
+          'type': 'image',
+          'data': imageBase64,
+          'mimeType': imageMimeType,
+        },
+    ];
+
+    return McpToolResult(
+      statusCode: isError ? HttpStatus.badRequest : HttpStatus.ok,
+      body: textPayload,
+      extraContentBlocks: extraBlocks,
+    );
   }
+
+  /// Executes a `pu_*` tool directly on behalf of an inbound Relay Hub
+  /// `node.mcp.call` request (zero HTTP round-trip, forcing inline base64
+  /// screenshot payloads for remote peers).
+  Future<McpToolResult?> executeRemoteTool({
+    required String toolName,
+    required Map<String, Object?> args,
+  }) async {
+    final clean = toolName.trim();
+    if (!isPhoneUseTool(clean)) return null;
+    if (!phoneUseService.isEnabled) {
+      return McpToolResult.error(
+        HttpStatus.forbidden,
+        'Phone Use is disabled in Polyglot PDA Settings.',
+      );
+    }
+    final result = await _executePhoneUseTool(
+      phoneUseService,
+      clean,
+      args,
+      forceInlineImage: true,
+    );
+    final ok = result['ok'] != false;
+    return McpToolResult(
+      statusCode: ok ? HttpStatus.ok : HttpStatus.badRequest,
+      body: result,
+    );
+  }
+
+  static final Set<String> _knownToolNames = <String>{
+    for (final def in phoneUseToolDefinitions) def['name']! as String,
+  };
 
   Future<Map<String, Object?>> _executePhoneUseTool(
     PhoneUseService pu,
@@ -304,7 +313,7 @@ extension _PdaMcpPhoneUse on PdaMcpServer {
     }
   }
 
-  static const List<Map<String, Object?>> _phoneUseToolDefinitions =
+  static const List<Map<String, Object?>> phoneUseToolDefinitions =
       <Map<String, Object?>>[
         <String, Object?>{
           'name': 'pu_batch',

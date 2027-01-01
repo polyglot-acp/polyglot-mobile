@@ -357,7 +357,12 @@ void main() {
           autoReconnect: false,
         );
         localAcpd.setMcpServersProvider(
-          (_) async => const <Map<String, Object?>>[],
+          (
+            _, {
+            String? branchId,
+            bool includePlan = true,
+            bool readOnlyBranch = true,
+          }) async => const <Map<String, Object?>>[],
         );
         await tester.runAsync(() => controller.init(autoConnect: false));
 

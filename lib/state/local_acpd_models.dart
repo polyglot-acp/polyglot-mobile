@@ -239,8 +239,14 @@ typedef LocalProcessStarter =
       Map<String, String>? environment,
     });
 
-/// Resolves built-in ACP `mcpServers` descriptors for a local session
-/// (invoked freshly on `session.create`, `session.hydrate`, and `prompt.send`).
+/// Resolves built-in ACP `mcpServers` descriptors for a local session or side
+/// branch (invoked freshly on `session.create`, `session.hydrate`,
+/// `prompt.send`, `session.branch.broadcast`, and `session.branch.send`).
 typedef LocalMcpServersProvider =
-    Future<List<Map<String, Object?>>> Function(String? sessionId);
+    Future<List<Map<String, Object?>>> Function(
+      String? sessionId, {
+      String? branchId,
+      bool includePlan,
+      bool readOnlyBranch,
+    });
 

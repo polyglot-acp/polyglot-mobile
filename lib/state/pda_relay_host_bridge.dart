@@ -8,7 +8,7 @@ import 'package:polyglot_core/polyglot_core.dart';
 import 'local_acpd_service.dart';
 import 'local_session_inventory_projector.dart';
 import 'pda_diagnostics_log.dart';
-import 'pda_mcp_server.dart';
+import 'pda_mcp_phone_use.dart';
 import 'pda_relay_host_catalog_bridge.dart';
 import 'pda_remote_media_cache.dart';
 
@@ -20,12 +20,13 @@ part 'pda_relay_host_bridge_rpc.dart';
 /// engine: registers this phone as a controllable `mobile` Node on the paired
 /// Relay Hub (`node.register` / `node.inventory`), forwards peer C2C session,
 /// approval, branch, file, skill, and MCP RPCs to [LocalAcpdService] and
-/// [PdaMcpServer], and relays `acpd-core` stream frames back to the Hub with
-/// the registered `nodeId`.
+/// [PolyglotMcpRouter], and relays `acpd-core` stream frames back to the Hub
+/// with the registered `nodeId`.
 final class PdaRelayHostBridge {
   PdaRelayHostBridge({
     required this.getLocalAcpd,
-    required this.getMcpServer,
+    required this.getMcpRouter,
+    this.getPhoneUseMcpExtension,
     required this.isConnected,
     required this.isRegisteredAsNode,
     required this.isShareEnabled,
@@ -73,7 +74,8 @@ final class PdaRelayHostBridge {
   };
 
   final LocalAcpdService? Function() getLocalAcpd;
-  final PdaMcpServer Function() getMcpServer;
+  final PolyglotMcpRouter Function() getMcpRouter;
+  final PdaPhoneUseMcpExtension? Function()? getPhoneUseMcpExtension;
   final bool Function() isConnected;
   final bool Function() isRegisteredAsNode;
   final bool Function() isShareEnabled;

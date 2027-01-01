@@ -124,7 +124,7 @@ void main() {
       final mcpServer = controller.mcpServerForTesting;
       await mcpServer.ensureStarted();
       final url = Uri.parse('http://127.0.0.1:${mcpServer.port}/mcp/s1');
-      final auth = 'Bearer ${mcpServer.authTokenForTesting}';
+      final auth = 'Bearer ${mcpServer.authToken}';
 
       final listResp = await _postJson(
         url,
@@ -285,7 +285,14 @@ void main() {
         late final PdaController controller;
         await tester.runAsync(() async {
           localAcpd = LocalAcpdService(testEnvelopeSender: (_) async {});
-          localAcpd.setMcpServersProvider((_) async => const []);
+          localAcpd.setMcpServersProvider(
+            (
+              _, {
+              String? branchId,
+              bool includePlan = true,
+              bool readOnlyBranch = true,
+            }) async => const <Map<String, Object?>>[],
+          );
           controller = PdaController(
             settingsStore: MemoryPdaSettingsStore(),
             localAcpdService: localAcpd,
@@ -380,7 +387,12 @@ void main() {
         expect(find.text('deploy_check_failed'), findsOneWidget);
 
         // Streaming text_append must NOT trigger filesystem stat checks.
-        await tester.runAsync(() => pumpEventQueue());
+        // Drain any in-flight single-flight room_pack refresh started during
+        // ChatScreen mount/interactions before sampling the baseline count.
+        await tester.runAsync(() async {
+          await controller.refreshRoomPack();
+          await pumpEventQueue();
+        });
         await tester.pump();
         final checksBeforeStream = loaderChecks;
         await tester.runAsync(() async {

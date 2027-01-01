@@ -50,8 +50,8 @@ final class PhoneUseService extends ChangeNotifier {
   static const int maxCachedScreenshots = PuScreenshotCache.defaultMaxFiles;
   static const String screenshotCacheSubdir = '.pu_screenshots';
 
-  /// Internal payload keys extracted by `PdaMcpServer` into native MCP `image`
-  /// content blocks (matching Desktop `PolyglotComputerUseMcpServer`).
+  /// Internal payload keys extracted by `PdaPhoneUseMcpExtension` into native
+  /// MCP `image` content blocks (matching Desktop `PolyglotComputerUseMcpServer`).
   static const String imageBase64Key = '_mcpImageBase64';
   static const String imageMimeTypeKey = '_mcpImageMimeType';
 

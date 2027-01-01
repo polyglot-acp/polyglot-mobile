@@ -680,11 +680,12 @@ void main() {
         );
         expect(created.id, equals('sess-created-lan'));
 
-        final mcpRes = await ctrl.mcpServerForTesting.delegate
-            .callRemoteMcpTool(
+        final mcpRes = await ctrl.mcpServerForTesting.router.delegate
+            .forwardRemoteTool(
               nodeId: 'node-mac-1',
               toolName: 'polyglot_list_sessions',
               args: const <String, Object?>{},
+              context: const McpCallContext(),
             );
         expect(mcpRes.statusCode, equals(200));
         expect(mcpRes.body['via'], equals('lan'));

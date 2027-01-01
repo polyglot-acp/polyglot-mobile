@@ -249,7 +249,7 @@ void main() {
       final outbound = <HubEnvelope>[];
       final bridge = createTestRelayBridge(
         localAcpd: harness.service,
-        mcpServer: controller.mcpServer,
+        mcpRouter: controller.mcpServer.router,
         isConnected: true,
         isRegisteredAsNode: true,
         isShareEnabled: true,

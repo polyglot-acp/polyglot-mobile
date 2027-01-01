@@ -10,6 +10,8 @@ import 'package:polyglot_iroh_transport/polyglot_iroh_transport.dart';
 import '../knowledge/hub_knowledge_sync_port.dart';
 import '../knowledge/mobile_context_radar_hook.dart';
 import '../knowledge/mobile_knowledge_service.dart';
+import '../knowledge/pda_mcp_kb_handler.dart';
+import '../knowledge/pda_mcp_taxonomy_handler.dart';
 import 'lan_direct_hub_connector.dart';
 import 'lan_mdns_discovery.dart';
 import 'local_acpd_service.dart';
@@ -27,7 +29,7 @@ import 'pda_external_mcp_controller.dart';
 import 'pda_iroh_route_bridge.dart';
 import 'pda_keep_alive_coordinator.dart';
 import 'pda_keep_alive_workload_tracker.dart';
-import 'pda_mcp_server.dart';
+import 'pda_mcp_phone_use.dart';
 import 'pda_peer_identity_store.dart';
 import 'pda_peer_trust_store.dart';
 import 'pda_project_service.dart';
@@ -50,6 +52,7 @@ import 'pda_voice_store.dart';
 import 'pda_voice_stt.dart';
 import 'pda_workspace_catalog_service.dart';
 import 'phone_use_service.dart';
+import 'rich_inline_capabilities.dart';
 import 'singularity_workspace_controller.dart';
 
 /// Top-level application state composition root for Polyglot PDA Stage 1
@@ -294,82 +297,113 @@ final class PdaController extends ChangeNotifier {
       _ownsKnowledgeService = true;
     }
     _knowledgeService.addListener(_notifySettingsChanged);
-    _mcpServer = PdaMcpServer(
-      delegate: PdaControllerMcpDelegate(
-        localAcpd: _localAcpd,
-        requireLocalAcpd: () => _connectionCoordinator.requireLocalAcpd(),
-        getMirrors: () => _mirrors,
-        getTransport: () => _transport,
-        getDirectRouter: () => _directRouter,
-        isDisposed: () => _disposed,
-        getAppVersion: () {
-          final v = _selfUpdater.localVersion.versionName.trim();
-          return v.isNotEmpty ? v : '0.1.0';
-        },
-        getLocalNodeIdentity: () => localNodeIdentity,
-        getLocalDeviceName: () => _settingsController.settings.deviceName,
-        getUiMode: () => uiMode,
-        getAllNodes: () => nodes,
-        sessionConfigOptionsFor: sessionConfigOptionsFor,
-        runtimeStateFor: runtimeStateFor,
-        resolveRunStatus: resolveRunStatus,
-        sessionListenableFor: sessionListenableFor,
-        subscribeSession: (nodeId, sessionId, {required trigger}) =>
-            subscribeSession(nodeId, sessionId, trigger: trigger),
-        setSessionConfig: setSessionConfig,
-        addLocalProject: addLocalProject,
-        createRemoteSession: ({
-          required nodeId,
-          agentId,
-          projectId,
-          workspacePath,
-          title,
-          initialPrompt,
-          reasoningEffort,
-          bypassPermissions = false,
-          parentSessionId,
-          parentNodeId,
-          notifyParentOnComplete = false,
-        }) => createRemoteSession(
-          nodeId: nodeId,
-          agentId: agentId,
-          projectId: projectId,
-          workspacePath: workspacePath,
-          title: title,
-          initialPrompt: initialPrompt,
-          reasoningEffort: reasoningEffort,
-          bypassPermissions: bypassPermissions,
-          parentSessionId: parentSessionId,
-          parentNodeId: parentNodeId,
-          notifyParentOnComplete: notifyParentOnComplete,
-        ),
-        deleteLocalSession: (sessionId) =>
-            _sessionLifecycle.deleteLocalSessionForMcp(sessionId),
-        setUiModeFromMcp: setUiModeFromMcp,
-        wakeupGate: _wakeupGate,
-        deliverParkedChildCompleted: (payload) =>
-            _relayHostBridge.deliverParkedChildCompleted(payload),
-        sendMessage: ({
-          required nodeId,
-          required sessionId,
-          required rawInput,
-          sourceNodeId,
-          sourceSessionId,
-          notifyParentOnComplete,
-          dispatchId,
-        }) => sendMessage(
-          nodeId: nodeId,
-          sessionId: sessionId,
-          rawInput: rawInput,
-          sourceNodeId: sourceNodeId,
-          sourceSessionId: sourceSessionId,
-          notifyParentOnComplete: notifyParentOnComplete,
-          dispatchId: dispatchId,
-        ),
+    _mcpDelegate = PdaControllerMcpDelegate(
+      localAcpd: _localAcpd,
+      requireLocalAcpd: () => _connectionCoordinator.requireLocalAcpd(),
+      getMirrors: () => _mirrors,
+      getTransport: () => _transport,
+      getDirectRouter: () => _directRouter,
+      isDisposed: () => _disposed,
+      getAppVersion: () {
+        final v = _selfUpdater.localVersion.versionName.trim();
+        return v.isNotEmpty ? v : '0.1.0';
+      },
+      getLocalNodeIdentity: () => localNodeIdentity,
+      getLocalDeviceName: () => _settingsController.settings.deviceName,
+      getAllNodes: () => nodes,
+      sessionConfigOptionsFor: sessionConfigOptionsFor,
+      runtimeStateFor: runtimeStateFor,
+      resolveRunStatus: resolveRunStatus,
+      sessionListenableFor: sessionListenableFor,
+      subscribeSession: (nodeId, sessionId, {required trigger}) =>
+          subscribeSession(nodeId, sessionId, trigger: trigger),
+      setSessionConfig: setSessionConfig,
+      addLocalProject: addLocalProject,
+      createRemoteSession: ({
+        required nodeId,
+        agentId,
+        projectId,
+        workspacePath,
+        title,
+        initialPrompt,
+        reasoningEffort,
+        bypassPermissions = false,
+        parentSessionId,
+        parentNodeId,
+        notifyParentOnComplete = false,
+      }) => createRemoteSession(
+        nodeId: nodeId,
+        agentId: agentId,
+        projectId: projectId,
+        workspacePath: workspacePath,
+        title: title,
+        initialPrompt: initialPrompt,
+        reasoningEffort: reasoningEffort,
+        bypassPermissions: bypassPermissions,
+        parentSessionId: parentSessionId,
+        parentNodeId: parentNodeId,
+        notifyParentOnComplete: notifyParentOnComplete,
       ),
-      phoneUseService: _phoneUse,
-      knowledgeService: _knowledgeService,
-      externalMcpController: _externalMcp,
+      deleteLocalSession: (sessionId) =>
+          _sessionLifecycle.deleteLocalSessionForMcp(sessionId),
+      wakeupGate: _wakeupGate,
+      deliverParkedChildCompleted: (payload) =>
+          _relayHostBridge.deliverParkedChildCompleted(payload),
+      sendMessage: ({
+        required nodeId,
+        required sessionId,
+        required rawInput,
+        sourceNodeId,
+        sourceSessionId,
+        notifyParentOnComplete,
+        dispatchId,
+      }) => sendMessage(
+        nodeId: nodeId,
+        sessionId: sessionId,
+        rawInput: rawInput,
+        sourceNodeId: sourceNodeId,
+        sourceSessionId: sourceSessionId,
+        notifyParentOnComplete: notifyParentOnComplete,
+        dispatchId: dispatchId,
+      ),
+      syncKeepAliveWorkload: _syncKeepAliveWorkload,
+    );
+    _phoneUseMcpExtension = PdaPhoneUseMcpExtension(phoneUseService: _phoneUse);
+    _mcpRouter = PolyglotMcpRouter(
+      delegate: _mcpDelegate,
+      extensions: <McpHostExtension>[
+        PdaUiModeMcpExtension(setUiModeFromMcp: setUiModeFromMcp),
+        PdaMcpTaxonomyHandler(knowledgeService: _knowledgeService),
+        PdaMcpKbHandler(knowledgeService: _knowledgeService),
+      ],
+      getExternalMcpBridge: () => McpExternalKeyringBinding(
+        getDispatcher: () => _externalMcp.dispatcher,
+        onApprovalRequired: _externalMcp.hasInteractiveApprovalHandler
+            ? ({required challenge, callerSessionId}) =>
+                  _externalMcp.requestApproval(
+                    challenge: challenge,
+                    callerSessionId: callerSessionId,
+                  )
+            : null,
+        onConfigureApprovalRequired:
+            _externalMcp.hasInteractiveConfigureApprovalHandler
+            ? ({required challenge, callerSessionId}) =>
+                  _externalMcp.requestConfigureApproval(
+                    challenge: challenge,
+                    callerSessionId: callerSessionId,
+                  )
+            : null,
+      ),
+      buildExtraInstructions: () {
+        final servers = _mcpServer.mountedServerNames.join(', ');
+        return 'Polyglot Mobile client. Mounted Polyglot MCP servers: $servers. '
+            '${RichInlineCapabilities.compactSummary}';
+      },
+    );
+    _mcpServer = PolyglotMcpHttpServer(
+      router: _mcpRouter,
+      endpointExtensions: <McpEndpointExtension>[_phoneUseMcpExtension],
+      onLog: (msg) => _diagnosticsLog.info('local', msg),
     );
     if (_localAcpd != null) {
       _localAcpd.hookPipeline.addRunner(
@@ -383,10 +417,37 @@ final class PdaController extends ChangeNotifier {
           },
         ),
       );
-      _localAcpd.setMcpServersProvider((sessionId) async {
+      _localAcpd.setMcpServersProvider((
+        sessionId, {
+        String? branchId,
+        bool includePlan = true,
+        bool readOnlyBranch = true,
+      }) async {
         if (_disposed) return const <Map<String, Object?>>[];
         await _mcpServer.ensureStarted();
-        return _mcpServer.mcpServersForSession(sessionId);
+        final servers = _mcpServer.mcpServersForSession(
+          sessionId: sessionId,
+          branchId: branchId,
+          includePlan: includePlan,
+          readOnlyBranch: readOnlyBranch,
+        );
+        // When spawning read-only side branches before a branchId is minted
+        // (`branchId == null && !includePlan`), also strip endpoints disallowed
+        // in read-only branches (e.g. `polyglot_phone_use`).
+        if ((branchId == null || branchId.trim().isEmpty) &&
+            !includePlan &&
+            readOnlyBranch) {
+          final disallowed = _mcpServer.endpointExtensions
+              .where((e) => e.stripInBranch || !e.allowInReadOnlyBranch)
+              .map((e) => e.serverName)
+              .toSet();
+          if (disallowed.isNotEmpty) {
+            return servers
+                .where((s) => !disallowed.contains(s['name']))
+                .toList(growable: false);
+          }
+        }
+        return servers;
       });
       _localAcpd.setMountedMcpServerNamesProvider(
         () => _mcpServer.mountedServerNames,
@@ -893,7 +954,7 @@ final class PdaController extends ChangeNotifier {
       refreshNodes: refreshNodes,
       setSessionConfig: setSessionConfig,
       callRemoteMcpTool: ({required nodeId, required toolName, required args}) =>
-          _mcpServer.delegate.callRemoteMcpTool(
+          _mcpDelegate.callRemoteMcpTool(
             nodeId: nodeId,
             toolName: toolName,
             args: args,
@@ -912,7 +973,7 @@ final class PdaController extends ChangeNotifier {
       getNodesOverride: () => _connectionCoordinator.nodesOverride,
       setNodesOverride: (next) => _connectionCoordinator.nodesOverride = next,
       callRemoteMcpTool: ({required nodeId, required toolName, required args}) =>
-          _mcpServer.delegate.callRemoteMcpTool(
+          _mcpDelegate.callRemoteMcpTool(
             nodeId: nodeId,
             toolName: toolName,
             args: args,
@@ -922,7 +983,8 @@ final class PdaController extends ChangeNotifier {
     );
     _relayHostBridge = PdaRelayHostBridge(
       getLocalAcpd: () => _localAcpd,
-      getMcpServer: () => _mcpServer,
+      getMcpRouter: () => _mcpRouter,
+      getPhoneUseMcpExtension: () => _phoneUseMcpExtension,
       isConnected: () => _transport.isConnected,
       isRegisteredAsNode: () => _transport.isRegisteredAsNode,
       isShareEnabled: () =>
@@ -933,7 +995,7 @@ final class PdaController extends ChangeNotifier {
         final v = _selfUpdater.localVersion.versionName.trim();
         return v.isNotEmpty ? v : '0.1.0';
       },
-      isPhoneUseExposed: () => _mcpServer.isPhoneUseExposed,
+      isPhoneUseExposed: () => _phoneUseMcpExtension.isEnabled,
       sendEnvelope: _transport.sendIfOpen,
       sendCorrelatedRpc: _transport.sendCorrelatedRpc,
       markRegisteredAsNode: _transport.markRegisteredAsNode,
@@ -986,7 +1048,10 @@ final class PdaController extends ChangeNotifier {
   late final HubKnowledgeSyncPort _knowledgeSyncPort;
   late final MobileKnowledgeService _knowledgeService;
   late final bool _ownsKnowledgeService;
-  late final PdaMcpServer _mcpServer;
+  late final PdaControllerMcpDelegate _mcpDelegate;
+  late final PdaPhoneUseMcpExtension _phoneUseMcpExtension;
+  late final PolyglotMcpRouter _mcpRouter;
+  late final PolyglotMcpHttpServer _mcpServer;
   late final LocalRuntimeInstaller _localRuntimeInstaller;
   late final bool _ownsLocalRuntimeInstaller;
   late final PdaSelfUpdater _selfUpdater;
@@ -1015,7 +1080,10 @@ final class PdaController extends ChangeNotifier {
   @visibleForTesting
   int get keepAliveSyncCountForTesting => _keepAliveTracker.syncCount;
   @visibleForTesting
-  PdaMcpServer get mcpServerForTesting => _mcpServer;
+  PolyglotMcpHttpServer get mcpServerForTesting => _mcpServer;
+  @visibleForTesting
+  PdaPhoneUseMcpExtension get phoneUseMcpExtensionForTesting =>
+      _phoneUseMcpExtension;
   @visibleForTesting
   HubKnowledgeSyncPort get knowledgeSyncPortForTesting => _knowledgeSyncPort;
   @visibleForTesting
@@ -1077,7 +1145,7 @@ final class PdaController extends ChangeNotifier {
   ValueListenable<PdaVoicePlaybackState> get voicePlaybackListenable =>
       _voiceCoordinator.voicePlaybackListenable;
   PdaKeepAliveCoordinator get keepAlive => _keepAlive;
-  PdaMcpServer get mcpServer => _mcpServer;
+  PolyglotMcpHttpServer get mcpServer => _mcpServer;
   MobileKnowledgeService get knowledgeService => _knowledgeService;
   PdaSleepTier get sleepTier => _settingsController.sleepTier;
   bool get initialized => _initialized;
@@ -1957,8 +2025,15 @@ final class PdaController extends ChangeNotifier {
   PhoneUseService get phoneUse => _phoneUse;
   PdaExternalMcpController get externalMcp => _externalMcp;
   bool get phoneUseEnabled => _settingsController.settings.phoneUseEnabled;
-  bool get mcpPhoneUseEnabled => _mcpServer.isPhoneUseExposed;
-  int get mcpPhoneUseToolCount => _mcpServer.phoneUseToolCount;
+  bool get mcpPhoneUseEnabled => _phoneUseMcpExtension.isEnabled;
+  int get mcpPhoneUseToolCount => PdaPhoneUseMcpExtension.toolCount;
+  int get mcpAppToolCount => _mcpRouter.protocolSpec
+      .buildAppToolsList(
+        extensions: _mcpRouter.extensions,
+        includeExternalMcpTools:
+            _mcpRouter.getExternalMcpBridge?.call() != null,
+      )
+      .length;
   List<LocalProviderConfig> get localSavedProviders =>
       _localAcpd?.savedProviders ?? const <LocalProviderConfig>[];
   Stream<({String providerId, String line})> get localAuthStderrLines =>

@@ -12,9 +12,9 @@ Widget-free knowledge layer owning tenant-scoped local persistence, Stage 2 card
 - `mobile_knowledge_store.dart` (+ part `mobile_knowledge_store_index.dart`) — Tenant-partitioned (`hubServerUrl`, `userId`) atomic local persistence, optimistic outbox, and incremental Stage 2 card/edge secondary indexes.
 - `hub_knowledge_sync_port.dart` — Stateless Hub C2C WebSocket implementation of `KnowledgeSyncPort` correlating `knowledge.*.req` / `knowledge.*.res` envelopes.
 - `mobile_context_radar_hook.dart` — `ADR 0008` `before_prompt` hook injecting a policy-scoped, byte-bounded (`<= 1,536` UTF-8 bytes) Active Context Radar once per `(sessionId, rev)` or context reset.
-- `pda_mcp_kb_handler.dart`, `pda_mcp_kb_tool_definitions.dart` — Local MCP handler and protocol-aligned schema constants for the five `polyglot_kb_*` extension tools.
-- `pda_mcp_taxonomy_handler.dart` — Local MCP handler and tool definitions for `polyglot_taxonomy_*` folder and session-filing tools.
+- `pda_mcp_kb_handler.dart`, `pda_mcp_kb_tool_definitions.dart` — `McpHostExtension` handler and protocol-aligned schema constants for the five `polyglot_kb_*` extension tools.
+- `pda_mcp_taxonomy_handler.dart` — `McpHostExtension` handler and tool definitions for `polyglot_taxonomy_*` folder and session-filing tools.
 
 ## Upstream / Downstream Map
-- **Upstream callers:** `lib/state/` (`PdaController`, `PdaMcpServer`), `lib/ui/` (`chat_screen.dart`, `nodes_sessions_screen.dart`), `lib/ui/home/`, `lib/ui/knowledge/`, `lib/ui/workspace/`.
-- **Downstream callees:** `package:polyglot_core`, `lib/state/` (leaf `pda_mcp_tool_result.dart`, async write queue, and secret/store helpers), `lib/state/hooks/`.
+- **Upstream callers:** `lib/state/` (`PdaController` / `PolyglotMcpRouter`), `lib/ui/` (`chat_screen.dart`, `nodes_sessions_screen.dart`), `lib/ui/home/`, `lib/ui/knowledge/`, `lib/ui/workspace/`.
+- **Downstream callees:** `package:polyglot_core`, `lib/state/` (async write queue and secret/store helpers), `lib/state/hooks/`.

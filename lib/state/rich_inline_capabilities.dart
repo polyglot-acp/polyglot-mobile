@@ -4,7 +4,7 @@
 /// Consumed by both:
 /// - `lib/ui/widgets/rich_inline_markdown.dart` / `rich_inline_style_shimmer.dart`
 ///   to enforce exact sanitizer bounds and attribute names, and
-/// - `lib/state/hooks/mobile_capability_bootstrap_hook.dart` / `PdaMcpServer`
+/// - `lib/state/hooks/mobile_capability_bootstrap_hook.dart` / `PolyglotMcpRouter`
 ///   to advertise accurate client rendering capabilities without drift.
 ///
 /// Kept pure-Dart (zero Flutter widget imports) to honor ADR 0012 layer
