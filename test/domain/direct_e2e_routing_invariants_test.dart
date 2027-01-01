@@ -2235,12 +2235,29 @@ void main() {
         );
         addTearDown(hub.close);
 
+        var serverRevoked = false;
         final syncClient = PdaPeerTrustSyncClient(
           httpSender: (req) async {
             if (req.method == 'PUT') {
               return const PdaPeerTrustHttpResponse(
                 statusCode: HttpStatus.ok,
                 body: '{"ok":true}',
+              );
+            }
+            if (!serverRevoked) {
+              return PdaPeerTrustHttpResponse(
+                statusCode: HttpStatus.ok,
+                body: jsonEncode(<String, Object?>{
+                  'ok': true,
+                  'revocationEpoch': 1,
+                  'peers': <Map<String, Object?>>[
+                    <String, Object?>{
+                      'deviceId': 'dev-a',
+                      'peerPublicKey': peerA.publicKeyHex,
+                      'certFingerprint': 'c' * 64,
+                    },
+                  ],
+                }),
               );
             }
             return PdaPeerTrustHttpResponse(
@@ -2351,6 +2368,7 @@ void main() {
         );
         await chunkStarted.future;
 
+        serverRevoked = true;
         await ctrl.syncPeerIdentityAndTrust(force: true);
         await uploadExpectation;
         expect(observedCancelFired, isTrue);
