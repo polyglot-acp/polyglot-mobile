@@ -387,7 +387,12 @@ void main() {
         expect(find.text('deploy_check_failed'), findsOneWidget);
 
         // Streaming text_append must NOT trigger filesystem stat checks.
-        await tester.runAsync(() => pumpEventQueue());
+        // Drain any in-flight single-flight room_pack refresh started during
+        // ChatScreen mount/interactions before sampling the baseline count.
+        await tester.runAsync(() async {
+          await controller.refreshRoomPack();
+          await pumpEventQueue();
+        });
         await tester.pump();
         final checksBeforeStream = loaderChecks;
         await tester.runAsync(() async {
