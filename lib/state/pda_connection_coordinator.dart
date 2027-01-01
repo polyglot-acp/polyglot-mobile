@@ -11,6 +11,7 @@ import 'lan_mdns_discovery.dart';
 import 'local_acpd_service.dart';
 import 'local_linux_container.dart';
 import 'pda_diagnostics_log.dart';
+import 'pda_direct_transport_router.dart';
 import 'pda_keep_alive_coordinator.dart';
 import 'pda_peer_identity_store.dart';
 import 'pda_peer_trust_store.dart';
@@ -46,6 +47,7 @@ final class PdaConnectionCoordinator {
     required this._getLocalNodeIdentity,
     required this._isLocalNode,
     required this._getTransport,
+    required this._getDirectRouter,
     required this._resetRelayHostConnectionState,
     required this._sendRemoteSubscribe,
     required this._handleSubscribeUpToDate,
@@ -83,6 +85,7 @@ final class PdaConnectionCoordinator {
   final LocalNodeIdentity Function() _getLocalNodeIdentity;
   final bool Function(String nodeId) _isLocalNode;
   final HubClientTransport Function() _getTransport;
+  final PdaDirectTransportRouter Function() _getDirectRouter;
   final void Function({bool clearRoleError}) _resetRelayHostConnectionState;
   final void Function(
     String nodeId,
@@ -164,9 +167,10 @@ final class PdaConnectionCoordinator {
     final local = _localAcpd?.localNode;
     final identity = _getLocalNodeIdentity();
     final transport = _getTransport();
-    final remote = local != null && identity.isPaired
+    final relayRemote = local != null && identity.isPaired
         ? transport.remoteNodes(localNodeId: identity.pairedDeviceId)
         : transport.allNodes;
+    final remote = _getDirectRouter().mergeRemoteNodes(relayRemote);
     if (local == null) return remote;
     return <HubNodeInfo>[local, ...remote];
   }
@@ -186,7 +190,17 @@ final class PdaConnectionCoordinator {
     }
     final local = _localAcpd?.localNode;
     if (local != null && _isLocalNode(nodeId)) return local;
-    return _getTransport().nodeById(nodeId);
+    final relayNode = _getTransport().nodeById(nodeId);
+    final router = _getDirectRouter();
+    if (router.activeDirectLinkFor(nodeId) != null) {
+      final merged = router.mergeRemoteNodes(
+        relayNode != null ? <HubNodeInfo>[relayNode] : const <HubNodeInfo>[],
+      );
+      for (final node in merged) {
+        if (node.nodeId == nodeId) return node;
+      }
+    }
+    return relayNode;
   }
 
   /// Replaces the visible node inventory in deterministic widget tests and
@@ -457,6 +471,10 @@ final class PdaConnectionCoordinator {
   }
 
   Future<void> disconnect() async {
+    _getDirectRouter().detachAllDirectLinks(
+      reason: 'disconnected',
+      clearInventories: true,
+    );
     await _clearAllDirectLinks();
     detachManagedRelayFallbackLink(reason: 'disconnected');
     await _getTransport().disconnect(clearError: true);
@@ -481,9 +499,14 @@ final class PdaConnectionCoordinator {
     final transport = _getTransport();
     final peerNodeIds = _collectRemotePeerNodeIds(transport);
     final routeCoordinator = _getPeerRouteCoordinator();
+    _getDirectRouter().detachAllDirectLinks(
+      reason: 'unpaired',
+      clearInventories: true,
+    );
     for (final nodeId in peerNodeIds) {
       await routeCoordinator.clearDirectLink(nodeId);
     }
+    await routeCoordinator.clearAllLinks(closeFallbackLink: false);
     _activeDirectLinkNodeIds.clear();
     detachManagedRelayFallbackLink(reason: 'unpaired');
     await transport.disconnect(clearError: true, clearConfig: true);
@@ -658,6 +681,7 @@ final class PdaConnectionCoordinator {
     } else {
       _activeDirectLinkNodeIds.remove(event.nodeId);
     }
+    _getDirectRouter().handleRouteSwitched(event);
   }
 
   Set<String> _collectRemotePeerNodeIds(HubClientTransport transport) =>
@@ -934,7 +958,11 @@ final class PdaConnectionCoordinator {
     if (_isDisposed() || !candidateLink.isOpen) return false;
     final targets = _mirrors.resubscribeTargetsForNode(nodeId);
     if (targets.isEmpty) {
-      return !_isDisposed() && candidateLink.isOpen;
+      final ok = !_isDisposed() && candidateLink.isOpen;
+      if (ok && candidateLink.kind.isDirect) {
+        _getDirectRouter().attachDirectLink(nodeId, candidateLink);
+      }
+      return ok;
     }
     for (final target in targets) {
       if (_isDisposed() || !candidateLink.isOpen) return false;
@@ -946,7 +974,13 @@ final class PdaConnectionCoordinator {
       );
       if (!verified) return false;
     }
-    return !_isDisposed() && candidateLink.isOpen;
+    final ok = !_isDisposed() && candidateLink.isOpen;
+    if (ok && candidateLink.kind.isDirect) {
+      // Attach synchronously before returning so post-handover frames never
+      // fall into the microtask gap prior to `routeSwitches` delivery.
+      _getDirectRouter().attachDirectLink(nodeId, candidateLink);
+    }
+    return ok;
   }
 
   Future<bool> _verifySingleSessionHandover({
@@ -986,8 +1020,27 @@ final class PdaConnectionCoordinator {
 
     try {
       incomingSub = candidateLink.frameChannel.incoming.listen(
-        (frame) {
+        (rawFrame) {
           if (_isDisposed() || completer.isCompleted) return;
+          final frame = candidateLink.kind.isDirect
+              ? PdaDirectTransportRouter.validateAndBindDirectEnvelope(
+                  rawFrame,
+                  boundNodeId: nodeId,
+                )
+              : rawFrame;
+          if (frame == null) {
+            _diagnosticsLog.warn(
+              'security',
+              'Aborted direct handover for $nodeId: spoofed inbound frame '
+                  '(type=${rawFrame.type}, claimedNodeId=${rawFrame.nodeId ?? '-'})',
+            );
+            settle(false);
+            return;
+          }
+          if (frame.type == HubMessageType.nodeInventory) {
+            _getDirectRouter().ingestDirectNodeInventory(nodeId, frame);
+            return;
+          }
           if (frame.type == HubMessageType.error &&
               frame.correlationId == requestId) {
             settle(false);
@@ -1183,7 +1236,13 @@ final class PdaConnectionCoordinator {
         if (isStale()) return;
         if (reconcile.invalidatedNodeIds.isNotEmpty) {
           final routeCoordinator = _getPeerRouteCoordinator();
+          final directRouter = _getDirectRouter();
           for (final invalidatedNodeId in reconcile.invalidatedNodeIds) {
+            directRouter.detachDirectLinkForNode(
+              invalidatedNodeId,
+              reason: 'Peer revoked or key rotated.',
+              clearInventory: true,
+            );
             await routeCoordinator.clearDirectLink(
               invalidatedNodeId,
               trigger: ProbeTrigger.failover,

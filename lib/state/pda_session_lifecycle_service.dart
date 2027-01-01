@@ -6,6 +6,7 @@ import 'package:polyglot_core/polyglot_core.dart';
 import 'local_acpd_service.dart';
 import 'local_session_record.dart';
 import 'pda_diagnostics_log.dart';
+import 'pda_direct_transport_router.dart';
 import 'pda_mcp_tool_result.dart';
 import 'pda_remote_detail_manager.dart';
 import 'pda_session_mirror.dart';
@@ -22,7 +23,7 @@ final class PdaSessionLifecycleService {
     required this._isLocalNode,
     required this._getLocalAcpd,
     required this._requireLocalAcpd,
-    required this._getTransport,
+    required this._getDirectRouter,
     required this._getDeviceName,
     required this._nodeById,
     required this._getNodesOverride,
@@ -45,7 +46,7 @@ final class PdaSessionLifecycleService {
   final bool Function(String nodeId) _isLocalNode;
   final LocalAcpdService? Function() _getLocalAcpd;
   final LocalAcpdService Function() _requireLocalAcpd;
-  final HubClientTransport Function() _getTransport;
+  final PdaDirectTransportRouter Function() _getDirectRouter;
   final String Function() _getDeviceName;
   final HubNodeInfo? Function(String nodeId) _nodeById;
   final List<HubNodeInfo>? Function() _getNodesOverride;
@@ -180,14 +181,14 @@ final class PdaSessionLifecycleService {
       maxEntries: maxEntries,
       excludeKey: excludeKey,
     );
-    final transport = _getTransport();
+    final router = _getDirectRouter();
     final localAcpd = _getLocalAcpd();
     for (final item in evicted) {
       _remoteDetailManager.clearSession(item.key);
       if (_isLocalNode(item.nodeId)) {
         localAcpd?.evictColdIdleSession(item.sessionId);
-      } else if (transport.isConnected) {
-        transport.unsubscribeRemoteSession(item.nodeId, item.sessionId);
+      } else if (router.isNodeReachable(item.nodeId)) {
+        router.unsubscribeRemoteSession(item.nodeId, item.sessionId);
       }
     }
     return evicted.length;
@@ -209,7 +210,7 @@ final class PdaSessionLifecycleService {
       );
       return;
     }
-    if (!_getTransport().isConnected) {
+    if (!_getDirectRouter().isNodeReachable(nodeId)) {
       await _connect(preserveMirrors: true);
     }
     subscribeSession(
@@ -281,8 +282,8 @@ final class PdaSessionLifecycleService {
       return created;
     }
 
-    final transport = _getTransport();
-    final result = await transport.createRemoteSessionWithResult(
+    final router = _getDirectRouter();
+    final result = await router.createRemoteSessionWithResult(
       nodeId: nodeId,
       agentId: agentId,
       projectId: projectId,
@@ -325,7 +326,7 @@ final class PdaSessionLifecycleService {
           );
         }
       }
-      transport.sendRemotePrompt(
+      router.sendRemotePrompt(
         nodeId: nodeId,
         sessionId: created.id,
         prompt: cleanInitialPrompt,
@@ -445,7 +446,7 @@ final class PdaSessionLifecycleService {
       );
       return;
     }
-    await _getTransport().switchRemoteSessionProvider(
+    await _getDirectRouter().switchRemoteSessionProvider(
       nodeId: nodeId,
       sessionId: sessionId,
       targetAgentId: targetAgentId,
@@ -469,7 +470,7 @@ final class PdaSessionLifecycleService {
     if (_isLocalNode(nodeId)) {
       return _getLocalAcpd() != null || hasOverride;
     }
-    return _getTransport().isConnected || hasOverride;
+    return _getDirectRouter().isNodeReachable(nodeId) || hasOverride;
   }
 
   /// Renames a local or remote session and updates cached node/mirror state.
@@ -489,7 +490,7 @@ final class PdaSessionLifecycleService {
           title: cleanTitle,
         );
       }
-    } else if (_getTransport().isConnected) {
+    } else if (_getDirectRouter().isNodeReachable(nodeId)) {
       final res = await _callRemoteMcpTool(
         nodeId: nodeId,
         toolName: 'polyglot_update_session',
@@ -567,7 +568,7 @@ final class PdaSessionLifecycleService {
           pinned: pinned,
         );
       }
-    } else if (_getTransport().isConnected) {
+    } else if (_getDirectRouter().isNodeReachable(nodeId)) {
       final res = await _callRemoteMcpTool(
         nodeId: nodeId,
         toolName: 'polyglot_update_session',
@@ -640,7 +641,7 @@ final class PdaSessionLifecycleService {
       if (localAcpd != null) {
         await localAcpd.deleteSession(sessionId);
       }
-    } else if (_getTransport().isConnected) {
+    } else if (_getDirectRouter().isNodeReachable(nodeId)) {
       final res = await _callRemoteMcpTool(
         nodeId: nodeId,
         toolName: 'polyglot_delete_session',

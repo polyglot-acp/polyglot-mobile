@@ -12,7 +12,7 @@ final class PdaWorkspaceCatalogService {
   PdaWorkspaceCatalogService({
     required this._mirrors,
     required this._isLocalNode,
-    required this._isTransportConnected,
+    required this._isNodeReachable,
     required this._getLocalRuntimeDir,
     required this._getNodes,
     required this._agentsForNode,
@@ -24,7 +24,7 @@ final class PdaWorkspaceCatalogService {
 
   final PdaSessionMirrorStore _mirrors;
   final bool Function(String nodeId) _isLocalNode;
-  final bool Function() _isTransportConnected;
+  final bool Function(String nodeId) _isNodeReachable;
   final String Function() _getLocalRuntimeDir;
   final List<HubNodeInfo> Function() _getNodes;
   final List<HubRemoteAgent> Function(String nodeId) _agentsForNode;
@@ -174,7 +174,7 @@ final class PdaWorkspaceCatalogService {
         _notifySessionChanged(nodeId, sessionId);
         return;
       }
-      if (!_isTransportConnected()) return;
+      if (!_isNodeReachable(nodeId)) return;
       final fetched = await _listRemoteSkillsRaw(
         nodeId: nodeId,
         workspacePath: (workspacePath != null && workspacePath.isNotEmpty)

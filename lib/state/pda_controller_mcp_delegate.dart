@@ -7,6 +7,7 @@ import 'package:polyglot_core/polyglot_core.dart';
 import 'local_acpd_service.dart';
 import 'local_session_index.dart';
 import 'local_session_record.dart';
+import 'pda_direct_transport_router.dart';
 import 'pda_mcp_server.dart';
 import 'pda_mcp_tool_result.dart';
 import 'pda_session_mirror.dart';
@@ -19,6 +20,7 @@ final class PdaControllerMcpDelegate implements PdaMcpDelegate {
     required this._requireLocalAcpd,
     required this._getMirrors,
     required this._getTransport,
+    this._getDirectRouter,
     required this._isDisposed,
     required this._getAppVersion,
     required this._getLocalNodeIdentity,
@@ -48,6 +50,7 @@ final class PdaControllerMcpDelegate implements PdaMcpDelegate {
   final LocalAcpdService Function() _requireLocalAcpd;
   final PdaSessionMirrorStore Function() _getMirrors;
   final HubClientTransport Function() _getTransport;
+  final PdaDirectTransportRouter Function()? _getDirectRouter;
   final bool Function() _isDisposed;
   final String Function() _getAppVersion;
   final LocalNodeIdentity Function() _getLocalNodeIdentity;
@@ -112,7 +115,9 @@ final class PdaControllerMcpDelegate implements PdaMcpDelegate {
   String get appVersion => _getAppVersion();
 
   @override
-  bool get isHubConnected => _getTransport().isConnected;
+  bool get isHubConnected =>
+      _getTransport().isConnected ||
+      (_getDirectRouter?.call().hasAnyDirectLink ?? false);
 
   @override
   LocalNodeIdentity get localNodeIdentity => _getLocalNodeIdentity();
@@ -421,8 +426,11 @@ final class PdaControllerMcpDelegate implements PdaMcpDelegate {
     String? callerSessionId,
     List<String> delegationChain = const <String>[],
   }) async {
-    final transport = _getTransport();
-    if (!transport.isConnected) {
+    final router = _getDirectRouter?.call();
+    final reachable = router != null
+        ? router.isNodeReachable(nodeId)
+        : _getTransport().isConnected;
+    if (!reachable) {
       return PdaMcpToolResult.error(
         HttpStatus.serviceUnavailable,
         'Not connected to Relay Hub.',
@@ -486,12 +494,19 @@ final class PdaControllerMcpDelegate implements PdaMcpDelegate {
     );
     var settledRemoteDispatch = false;
     try {
-      final ack = await transport.sendCorrelatedRpc(
-        env,
-        timeout: timeout,
-        timeoutMessage:
-            'Timed out invoking remote MCP tool "$toolName" on $nodeId.',
-      );
+      final ack = router != null
+          ? await router.sendCorrelatedRpc(
+              env,
+              timeout: timeout,
+              timeoutMessage:
+                  'Timed out invoking remote MCP tool "$toolName" on $nodeId.',
+            )
+          : await _getTransport().sendCorrelatedRpc(
+              env,
+              timeout: timeout,
+              timeoutMessage:
+                  'Timed out invoking remote MCP tool "$toolName" on $nodeId.',
+            );
       final statusCode = ack['statusCode'] is num
           ? (ack['statusCode']! as num).toInt()
           : (ack['ok'] == false
@@ -692,14 +707,23 @@ final class PdaControllerMcpDelegate implements PdaMcpDelegate {
     required String sessionId,
     int limit = 80,
   }) async {
-    final transport = _getTransport();
-    if (!transport.isConnected) return null;
+    final router = _getDirectRouter?.call();
+    final reachable = router != null
+        ? router.isNodeReachable(nodeId)
+        : _getTransport().isConnected;
+    if (!reachable) return null;
     try {
-      return await transport.fetchRemoteSessionEntriesPage(
-        nodeId: nodeId,
-        sessionId: sessionId,
-        maxEntries: limit,
-      );
+      return router != null
+          ? await router.fetchRemoteSessionEntriesPage(
+              nodeId: nodeId,
+              sessionId: sessionId,
+              maxEntries: limit,
+            )
+          : await _getTransport().fetchRemoteSessionEntriesPage(
+              nodeId: nodeId,
+              sessionId: sessionId,
+              maxEntries: limit,
+            );
     } catch (_) {
       return null;
     }

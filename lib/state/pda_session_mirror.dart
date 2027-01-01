@@ -888,6 +888,7 @@ final class PdaSessionMirrorStore {
   void beginReconnectResyncAll({
     String? excludeNodeId,
     LocalNodeIdentity? excludeIdentity,
+    bool Function(String nodeId)? excludeNodePredicate,
   }) {
     final now = _clock();
     final identity =
@@ -896,8 +897,11 @@ final class PdaSessionMirrorStore {
             ? LocalNodeIdentity(localEngineNodeId: excludeNodeId)
             : null);
     for (final entry in _trackers.entries) {
-      if (identity != null &&
-          identity.matchesExplicit(_nodeIdFromMirrorKey(entry.key))) {
+      final nodeId = _nodeIdFromMirrorKey(entry.key);
+      if (identity != null && identity.matchesExplicit(nodeId)) {
+        continue;
+      }
+      if (excludeNodePredicate != null && excludeNodePredicate(nodeId)) {
         continue;
       }
       entry.value.beginReconnectResync();

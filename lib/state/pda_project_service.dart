@@ -21,7 +21,7 @@ final class PdaProjectService {
     required this._isLocalNode,
     required this._getLocalAcpd,
     required this._requireLocalAcpd,
-    required this._isTransportConnected,
+    required this._isNodeReachable,
     required this._nodeById,
     required this._getNodesOverride,
     required this._setNodesOverride,
@@ -33,7 +33,7 @@ final class PdaProjectService {
   final bool Function(String nodeId) _isLocalNode;
   final LocalAcpdService? Function() _getLocalAcpd;
   final LocalAcpdService Function() _requireLocalAcpd;
-  final bool Function() _isTransportConnected;
+  final bool Function(String nodeId) _isNodeReachable;
   final HubNodeInfo? Function(String nodeId) _nodeById;
   final List<HubNodeInfo>? Function() _getNodesOverride;
   final void Function(List<HubNodeInfo>? next) _setNodesOverride;
@@ -62,7 +62,7 @@ final class PdaProjectService {
     if (_isLocalNode(nodeId)) {
       return _getLocalAcpd() != null || hasOverride;
     }
-    return _isTransportConnected() || hasOverride;
+    return _isNodeReachable(nodeId) || hasOverride;
   }
 
   /// Returns whether renaming or removing existing projects is supported on
@@ -72,7 +72,7 @@ final class PdaProjectService {
     if (_isLocalNode(nodeId)) return false;
     final node = _nodeById(nodeId);
     if (node != null && !node.online) return false;
-    return _isTransportConnected() || _getNodesOverride() != null;
+    return _isNodeReachable(nodeId) || _getNodesOverride() != null;
   }
 
   /// Registers a directory as a Project on [nodeId] (local phone or remote
@@ -117,7 +117,7 @@ final class PdaProjectService {
       } else if (override == null) {
         throw StateError('On-device runtime is unavailable.');
       }
-    } else if (_isTransportConnected()) {
+    } else if (_isNodeReachable(cleanNodeId)) {
       final res = await _callRemoteMcpTool(
         nodeId: cleanNodeId,
         toolName: 'polyglot_add_project',
@@ -184,7 +184,7 @@ final class PdaProjectService {
       );
     }
     final override = _getNodesOverride();
-    if (_isTransportConnected()) {
+    if (_isNodeReachable(cleanNodeId)) {
       final res = await _callRemoteMcpTool(
         nodeId: cleanNodeId,
         toolName: 'polyglot_update_project',
@@ -246,7 +246,7 @@ final class PdaProjectService {
       );
     }
     final override = _getNodesOverride();
-    if (_isTransportConnected()) {
+    if (_isNodeReachable(cleanNodeId)) {
       final res = await _callRemoteMcpTool(
         nodeId: cleanNodeId,
         toolName: 'polyglot_remove_project',
