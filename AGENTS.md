@@ -21,6 +21,6 @@ Working conventions for coding agents operating in this repository.
 
 ## Verification Before Commit
 
-- Keep `flutter analyze --fatal-infos`, `flutter test`, and `flutter build apk --debug` green.
+- Locally run only the tests for the code being edited (plus `flutter analyze --fatal-infos` when touching Dart code); CI runs the full `flutter test` suite and Android debug APK build on every PR.
 - Use LF line endings across Dart, YAML, XML, and Markdown files.
 - Follow Conventional Commits and never bypass configured Git hooks.
