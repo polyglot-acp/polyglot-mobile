@@ -537,6 +537,10 @@ final class PdaController extends ChangeNotifier {
       getPeerRouteCoordinator: () => _peerRouteCoordinator,
       usesExternalRouteCoordinator: peerRouteCoordinator != null,
       getLanMdnsDiscovery: () => _lanMdnsDiscovery,
+      onIrohHasBoundEndpoint: () => _irohRouteBridge?.hasBoundEndpoint ?? false,
+      onIrohPrewarmEndpoint: ({String? relayUrl}) =>
+          _irohRouteBridge?.prewarmEndpoint(relayUrl: relayUrl) ??
+          Future<void>.value(),
       onIrohNotifyNetworkChanged: () =>
           _irohRouteBridge?.notifyNetworkChanged() ?? Future<void>.value(),
       onIrohCloseEndpoint: ({String reason = 'closed'}) =>

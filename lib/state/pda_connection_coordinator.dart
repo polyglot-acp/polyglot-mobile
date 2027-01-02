@@ -40,6 +40,8 @@ final class PdaConnectionCoordinator {
     required this._getPeerRouteCoordinator,
     required this._usesExternalRouteCoordinator,
     this._getLanMdnsDiscovery,
+    this._onIrohHasBoundEndpoint,
+    this._onIrohPrewarmEndpoint,
     this._onIrohNotifyNetworkChanged,
     this._onIrohCloseEndpoint,
     required this._isDisposed,
@@ -79,6 +81,8 @@ final class PdaConnectionCoordinator {
   final PeerRouteCoordinator Function() _getPeerRouteCoordinator;
   final bool _usesExternalRouteCoordinator;
   final LanMdnsDiscoveryService? Function()? _getLanMdnsDiscovery;
+  final bool Function()? _onIrohHasBoundEndpoint;
+  final Future<void> Function({String? relayUrl})? _onIrohPrewarmEndpoint;
   final Future<void> Function()? _onIrohNotifyNetworkChanged;
   final Future<void> Function({String reason})? _onIrohCloseEndpoint;
   final Duration handoverVerifyTimeout;
@@ -126,6 +130,7 @@ final class PdaConnectionCoordinator {
   final Set<void Function()> _activeHandoverCancelers = <void Function()>{};
   final Map<String, Future<HubBoundLink?>> _inFlightPeerProbes =
       <String, Future<HubBoundLink?>>{};
+  Future<void>? _idleIrohRebindInFlight;
   Future<void>? _peerSyncInFlight;
   int _peerSyncInFlightEpoch = -1;
   int _pairingEpoch = 0;
@@ -866,6 +871,13 @@ final class PdaConnectionCoordinator {
     required bool bypassNegativeCache,
   }) async {
     final startEpoch = _pairingEpoch;
+    if (trigger == ProbeTrigger.manual) {
+      await _rebindIdleIrohEndpointIfNeeded(
+        reason: 'manual_reconnect_rebind',
+        prewarmAfterClose: true,
+      );
+      if (_isDisposed() || _pairingEpoch != startEpoch) return null;
+    }
     final coordinator = _getPeerRouteCoordinator();
     final candidate = buildRouteCandidateFor(trimmed);
     final initialLink = await coordinator.probeRoute(
@@ -946,7 +958,11 @@ final class PdaConnectionCoordinator {
     final trimmedKey = networkKey.trim();
     final coordinator = _getPeerRouteCoordinator();
     coordinator.markNetworkChanged(trimmedKey);
-    unawaited(_onIrohNotifyNetworkChanged?.call());
+    final isOffline = trimmedKey.toLowerCase() == kLanOfflineNetworkKey;
+    final hasActiveIroh = _hasActiveIrohDirectLink();
+    if (hasActiveIroh) {
+      unawaited(_onIrohNotifyNetworkChanged?.call());
+    }
     _diagnosticsLog.info(
       'route',
       'Network changed (${trimmedKey.isEmpty ? 'unknown' : trimmedKey}); '
@@ -972,7 +988,15 @@ final class PdaConnectionCoordinator {
       );
     }
 
-    if (trimmedKey.toLowerCase() == kLanOfflineNetworkKey) {
+    if (isOffline) {
+      if (!hasActiveIroh) {
+        unawaited(
+          _rebindIdleIrohEndpointIfNeeded(
+            reason: 'network_offline',
+            prewarmAfterClose: false,
+          ),
+        );
+      }
       return;
     }
 
@@ -985,15 +1009,103 @@ final class PdaConnectionCoordinator {
       for (final record in _peerTrustStore.records)
         if (!_isLocalNode(record.nodeId)) record.nodeId,
     };
-    for (final nodeId in candidateNodeIds) {
-      final candidate = buildRouteCandidateFor(nodeId, networkId: trimmedKey);
-      unawaited(
-        coordinator.probeRoute(
-          candidate,
-          trigger: ProbeTrigger.networkChanged,
-        ),
-      );
+    if (candidateNodeIds.isEmpty) {
+      if (!hasActiveIroh) {
+        unawaited(
+          _rebindIdleIrohEndpointIfNeeded(
+            reason: 'network_changed',
+            prewarmAfterClose: false,
+          ),
+        );
+      }
+      return;
     }
+
+    unawaited(() async {
+      if (!hasActiveIroh) {
+        await _rebindIdleIrohEndpointIfNeeded(
+          reason: 'network_changed',
+          prewarmAfterClose: true,
+        );
+        if (_isDisposed() ||
+            coordinator.currentNetworkId?.toLowerCase() ==
+                kLanOfflineNetworkKey) {
+          return;
+        }
+      }
+      for (final nodeId in candidateNodeIds) {
+        final candidate = buildRouteCandidateFor(nodeId, networkId: trimmedKey);
+        unawaited(
+          coordinator.probeRoute(
+            candidate,
+            trigger: ProbeTrigger.networkChanged,
+          ),
+        );
+      }
+    }());
+  }
+
+  bool _hasActiveIrohDirectLink() {
+    final coordinator = _getPeerRouteCoordinator();
+    for (final nodeId in _collectRemotePeerNodeIds(_getTransport())) {
+      if (coordinator.activeLinkFor(nodeId)?.kind == HubTransportKind.irohP2p) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool _hasTrustedRemotePeers() {
+    for (final record in _peerTrustStore.records) {
+      if (!_isLocalNode(record.nodeId)) return true;
+    }
+    return false;
+  }
+
+  /// Cleanly closes and optionally rebinds an idle bound `iroh` endpoint
+  /// (when no active `iroh` direct link is open) so `iroh_flutter 1.7`'s no-op
+  /// `notifyNetworkChanged()` never leaves sockets pinned to a stale OS
+  /// interface or VPN route (`PLG-43`). Single-flighted across concurrent
+  /// multi-node manual probes so sibling dials never cancel one another.
+  Future<void> _rebindIdleIrohEndpointIfNeeded({
+    required String reason,
+    required bool prewarmAfterClose,
+  }) {
+    final existing = _idleIrohRebindInFlight;
+    if (existing != null) return existing;
+    if (_isDisposed() || _hasActiveIrohDirectLink()) {
+      return Future<void>.value();
+    }
+    if (!(_onIrohHasBoundEndpoint?.call() ?? false)) {
+      return Future<void>.value();
+    }
+    final future = () async {
+      await _onIrohCloseEndpoint?.call(reason: reason);
+      if (prewarmAfterClose &&
+          !_isDisposed() &&
+          _hasTrustedRemotePeers() &&
+          _getPeerRouteCoordinator().currentNetworkId?.toLowerCase() !=
+              kLanOfflineNetworkKey) {
+        await _onIrohPrewarmEndpoint?.call();
+      }
+    }();
+    _idleIrohRebindInFlight = future;
+    return future.whenComplete(() {
+      if (identical(_idleIrohRebindInFlight, future)) {
+        _idleIrohRebindInFlight = null;
+      }
+    });
+  }
+
+  void _prewarmIrohIfReady({String? relayUrl}) {
+    if (_isDisposed()) return;
+    if (!_getTransport().isConnected) return;
+    if (!_hasTrustedRemotePeers()) return;
+    if (_getPeerRouteCoordinator().currentNetworkId?.toLowerCase() ==
+        kLanOfflineNetworkKey) {
+      return;
+    }
+    unawaited(_onIrohPrewarmEndpoint?.call(relayUrl: relayUrl));
   }
 
   /// Tears down active `irohP2p` peer links (aborting any in-flight binary
@@ -1019,6 +1131,7 @@ final class PdaConnectionCoordinator {
     }
     await _onIrohCloseEndpoint?.call(reason: 'relay_url_changed');
     if (normalizedUrl.trim().isNotEmpty) {
+      _prewarmIrohIfReady(relayUrl: normalizedUrl);
       _scheduleDirectProbesForOnlineTrustedPeers(
         trigger: ProbeTrigger.manual,
       );
@@ -1459,6 +1572,7 @@ final class PdaConnectionCoordinator {
           'Synced ${fetchResult.peers.length} trusted peer(s) '
               '(revocationEpoch=${fetchResult.revocationEpoch})',
         );
+        _prewarmIrohIfReady();
         _scheduleDirectProbesForOnlineTrustedPeers(
           trigger: ProbeTrigger.startup,
         );
@@ -1486,6 +1600,7 @@ final class PdaConnectionCoordinator {
     );
     if (_isDisposed() || _pairingEpoch != epoch) return;
     if (!result.needsAuthoritativeRefresh) {
+      _prewarmIrohIfReady(relayUrl: node.directHints?.irohRelayUrl);
       if (result.updated ||
           _getPeerRouteCoordinator().activeLinkFor(node.nodeId)?.kind.isDirect !=
               true) {

@@ -49,9 +49,11 @@ String _encodeLowerHex(Uint8List bytes) {
 ///    tear down each other's live connections), using Mobile's hardware-backed
 ///    Ed25519 identity from [PdaPeerIdentityStore] and wiping temporary seed
 ///    byte buffers in `try/finally`. Never touches FFI on Web or when disabled.
-/// 4. **3.0 s Direct UDP upgrade budget:** Delegates QUIC dialing and Direct
+/// 4. **8.0 s Direct UDP upgrade budget:** Delegates QUIC dialing and Direct
 ///    path monitoring to [IrohHubTransportConnector], closing relay-only
-///    connections on timeout to avoid double-relaying.
+///    connections on timeout to avoid double-relaying. Cold `Iroh.init()` and
+///    `Endpoint.bind()` setup runs outside the Direct upgrade budget so initial
+///    native bootstrap never truncates UDP hole-punching.
 /// 5. **OS network & lifecycle hygiene:** Propagates Android `NetworkCallback`
 ///    and app-resume transitions via [notifyNetworkChanged] and cleanly closes
 ///    / rebinds the endpoint on `unpair()`, `irohRelayUrl` changes, or
@@ -93,7 +95,7 @@ final class PdaIrohRouteBridge implements HubTransportConnector {
   /// QUIC ALPN identifier (defaults to [kPolyglotIrohAlpn]).
   final String alpn;
 
-  /// Direct UDP hole-punching upgrade budget (defaults to `3.0 s`).
+  /// Direct UDP hole-punching upgrade budget (defaults to `8.0 s`).
   final Duration directUpgradeBudget;
 
   /// Grace period before a degraded active iroh link closes and fails over.
@@ -179,7 +181,9 @@ final class PdaIrohRouteBridge implements HubTransportConnector {
       );
     }
 
-    final startTime = _clock();
+    // Cold FFI init + native Endpoint.bind() do not consume the Direct UDP
+    // hole-punching budget; the full effectiveBudget applies to dial +
+    // Direct path upgrade + control bi-stream setup.
     final startGen = _endpointGeneration;
     final bound = await _ensureBoundEndpoint(
       relayUrl: resolved.relayUrl,
@@ -203,23 +207,12 @@ final class PdaIrohRouteBridge implements HubTransportConnector {
       );
     }
 
-    final elapsed = _clock().difference(startTime);
-    final remainingBudget = elapsed >= effectiveBudget
-        ? Duration.zero
-        : effectiveBudget - elapsed;
-    if (remainingBudget <= Duration.zero) {
-      throw IrohDirectUpgradeTimeoutException(
-        remoteEndpointId: resolved.trustedPublicKey,
-        budget: effectiveBudget,
-      );
-    }
-
     final connector = IrohHubTransportConnector(
       endpoint: endpoint,
       trustCache: _peerTrustStore.cache,
       customRelayUrl: resolved.relayUrl,
       alpn: alpn,
-      directUpgradeBudget: remainingBudget,
+      directUpgradeBudget: effectiveBudget,
       maxAcceptableRttMs: maxAcceptableRttMs,
       degradedGracePeriod: degradedGracePeriod,
       clock: _clock,
@@ -228,7 +221,7 @@ final class PdaIrohRouteBridge implements HubTransportConnector {
     final link = await connector.connect(
       resolved.candidate,
       trigger: trigger,
-      timeout: remainingBudget,
+      timeout: effectiveBudget,
     );
 
     if (_disposed ||
@@ -242,6 +235,46 @@ final class PdaIrohRouteBridge implements HubTransportConnector {
     }
 
     return link;
+  }
+
+  /// Pre-warms and binds the local `iroh` endpoint asynchronously against the
+  /// active self-hosted `https://` `iroh-relay` URL once Hub + trust store +
+  /// relay configuration are ready, so initial `net_report` / QAD discovery
+  /// completes before the user triggers a probe (`PLG-43`).
+  ///
+  /// Fail-closed no-op when disabled, on Web, when no trusted peers exist, or
+  /// when no valid `https://` relay URL is configured.
+  Future<void> prewarmEndpoint({String? relayUrl}) async {
+    if (!isEnabled) return;
+    final targetRelay = _resolvePrewarmRelayUrl(preferredRelayUrl: relayUrl);
+    if (targetRelay == null) return;
+    try {
+      await _ensureBoundEndpoint(
+        relayUrl: targetRelay,
+        expectedGeneration: _endpointGeneration,
+      );
+    } catch (err) {
+      _diagnosticsLog.debug(
+        'route',
+        'Skipped iroh P2P pre-warm bind ($targetRelay): $err',
+      );
+    }
+  }
+
+  String? _resolvePrewarmRelayUrl({String? preferredRelayUrl}) {
+    final fromConfigured = _resolveValidRelayUrl(
+      candidateRelayUrl: preferredRelayUrl,
+    );
+    if (fromConfigured != null) return fromConfigured;
+    for (final record in _peerTrustStore.records) {
+      final candidate = PdaSettings.tryNormalizeIrohRelayUrl(
+        record.irohRelayUrl,
+      );
+      if (candidate != null && candidate.isNotEmpty) {
+        return candidate;
+      }
+    }
+    return null;
   }
 
   /// Notifies all active bound `iroh 1.7` endpoints of an OS network
