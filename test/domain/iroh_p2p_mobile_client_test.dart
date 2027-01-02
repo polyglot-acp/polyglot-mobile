@@ -2102,7 +2102,7 @@ void main() {
     );
 
     test(
-      '3s Direct UDP upgrade timeout closes iroh connection and stays on Relay WS (FakeAsync)',
+      '8s Direct UDP upgrade timeout closes iroh connection, excludes cold bind from budget, and stays on Relay WS (FakeAsync)',
       () {
         fakeAsync((async) {
           final now = DateTime.utc(2026, 12, 25, 10);
@@ -2119,6 +2119,15 @@ void main() {
 
           _FakeIrohConnection? createdClientConn;
           final fakeBackend = _FakeIrohBackend(
+            onBind: (config, defaultBind) {
+              // Simulate 250 ms cold native bind; must NOT reduce the 8000 ms
+              // Direct UDP upgrade budget passed to IrohHubTransportConnector.
+              final c = Completer<IrohEndpointHandle>();
+              Timer(const Duration(milliseconds: 250), () {
+                unawaited(defaultBind().then(c.complete, onError: c.completeError));
+              });
+              return c.future;
+            },
             onDial: (endpoint, call) async {
               final pair = _FakeIrohConnection.createPair(
                 clientEndpointId: endpoint.localEndpointId,
@@ -2157,9 +2166,11 @@ void main() {
             directUpgradeBudget: kDefaultIrohDirectUpgradeBudget,
             clock: fakeClock,
           );
+          final logs = <String>[];
           final coordinator = PeerRouteCoordinator(
             connectors: <HubTransportConnector>[bridge],
             irohDirectBudget: kDefaultIrohDirectUpgradeBudget,
+            onLog: logs.add,
             clock: fakeClock,
           );
 
@@ -2185,11 +2196,14 @@ void main() {
                 .then((link) => resolvedLink = link),
           );
 
+          // Cold native bind finishes at t=250 ms; dial begins at t=250 ms.
+          async.elapse(const Duration(milliseconds: 250));
           async.flushMicrotasks();
           expect(createdClientConn, isNotNull);
           expect(createdClientConn!.isClosed, isFalse);
 
-          async.elapse(const Duration(milliseconds: 2999));
+          // Full 8000 ms budget starts AFTER cold bind (expires at t=8250 ms).
+          async.elapse(const Duration(milliseconds: 7999));
           expect(createdClientConn!.isClosed, isFalse);
           expect(resolvedLink, isNull);
 
@@ -2206,12 +2220,122 @@ void main() {
             coordinator.activeKindFor('desktop-1'),
             equals(HubTransportKind.relayWs),
           );
+          expect(
+            logs.any((l) => l.contains('stage=direct_upgrade')),
+            isTrue,
+          );
 
           unawaited(bridge.dispose());
           unawaited(coordinator.dispose());
           unawaited(relayFallback.close());
           async.flushMicrotasks();
         });
+      },
+    );
+
+    test(
+      'idle bound iroh endpoint cleanly rebinds on manual reconnect and network change when no iroh direct link is active',
+      () async {
+        final identityStore = MemoryPdaPeerIdentityStore(
+          initialSeed: _seed(0x65),
+        );
+        final tempDir = await Directory.systemTemp.createTemp('plg43_rebind_');
+        addTearDown(() => tempDir.delete(recursive: true));
+        final trustStore = PdaPeerTrustStore(
+          directoryProvider: () async => tempDir,
+        );
+        await trustStore.reconcileTrustedPeers(
+          peers: const <HubTrustedPeer>[
+            HubTrustedPeer(
+              deviceId: 'desktop-1',
+              peerPublicKey: _kDesktopPeerKey,
+            ),
+          ],
+          revocationEpoch: 1,
+        );
+        await trustStore.absorbNodeInfo(
+          HubNodeInfo(
+            nodeId: 'desktop-1',
+            deviceId: 'desktop-1',
+            name: 'Desktop',
+            kind: 'desktop',
+            online: true,
+            peerPublicKey: _kDesktopPeerKey,
+            directHints: PeerDirectHints(
+              irohEndpointId: _kDesktopPeerKey,
+              irohRelayUrl: _kRelayExampleUrl,
+            ),
+          ),
+        );
+
+        var dialAttempt = 0;
+        final fakeBackend = _FakeIrohBackend(
+          onDial: (endpoint, call) async {
+            dialAttempt++;
+            if (dialAttempt == 1) {
+              throw const IrohTransportException(
+                'simulated first dial failure on stale socket',
+                code: 'dial_failed',
+              );
+            }
+            final pair = _FakeIrohConnection.createPair(
+              clientEndpointId: endpoint.localEndpointId,
+              serverEndpointId: call.remoteEndpointId,
+              initialClientPaths: <IrohPathSnapshot>[
+                IrohPathSnapshot(
+                  isDirect: true,
+                  rttMs: 18,
+                  remoteAddr: '198.51.100.30:41641',
+                  observedAt: DateTime.utc(2026, 12, 25, 10),
+                ),
+              ],
+            );
+            return pair.client;
+          },
+        );
+        final lanBridge = _FakeLanNetworkBridge();
+        final ctrl = _createTestController(
+          initialSettings: const PdaSettings(irohRelayUrl: _kRelayExampleUrl),
+          identityStore: identityStore,
+          trustStore: trustStore,
+          irohBackend: fakeBackend,
+          lanBridge: lanBridge,
+        );
+        addTearDown(ctrl.dispose);
+
+        await ctrl.init(autoConnect: false);
+        // Pre-warm binds ep0 before any probe runs.
+        await ctrl.irohRouteBridge!.prewarmEndpoint();
+        expect(fakeBackend.boundEndpoints, hasLength(1));
+        final ep0 = fakeBackend.boundEndpoints[0];
+        expect(ep0.closed, isFalse);
+
+        // Manual reconnect with idle bound endpoint closes ep0 and binds ep1 cleanly.
+        final firstProbe = await ctrl.probePeerRoute(
+          'desktop-1',
+          trigger: ProbeTrigger.manual,
+        );
+        expect(firstProbe, isNull);
+        expect(ep0.closed, isTrue);
+        expect(fakeBackend.boundEndpoints, hasLength(2));
+        final ep1 = fakeBackend.boundEndpoints[1];
+        expect(ep1.closed, isFalse);
+
+        // Network change while still idle closes ep1, binds ep2, and succeeds!
+        final upgraded = ctrl.peerRouteSwitches.firstWhere(
+          (e) =>
+              e.nodeId == 'desktop-1' &&
+              e.activeKind == HubTransportKind.irohP2p,
+        );
+        lanBridge.emitNetworkChange('cellular:5g');
+        await ep1.onClosed;
+        await upgraded;
+        expect(
+          ctrl.activeTransportKindFor('desktop-1'),
+          equals(HubTransportKind.irohP2p),
+        );
+        expect(fakeBackend.boundEndpoints, hasLength(3));
+        expect(fakeBackend.boundEndpoints[2].closed, isFalse);
       },
     );
 

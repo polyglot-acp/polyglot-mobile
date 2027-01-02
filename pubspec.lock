@@ -5,8 +5,8 @@ packages:
     dependency: "direct main"
     description:
       path: "packages/acp"
-      ref: f8194c0874517793a33977ba1e69b61515a28c99
-      resolved-ref: f8194c0874517793a33977ba1e69b61515a28c99
+      ref: "8d4c8f08a0cdbcab37b29f49849cb1bf9f42a716"
+      resolved-ref: "8d4c8f08a0cdbcab37b29f49849cb1bf9f42a716"
       url: "https://github.com/polyglot-acp/polyglot-client.git"
     source: git
     version: "0.3.0"
@@ -509,8 +509,8 @@ packages:
     dependency: "direct main"
     description:
       path: "packages/polyglot_core"
-      ref: f8194c0874517793a33977ba1e69b61515a28c99
-      resolved-ref: f8194c0874517793a33977ba1e69b61515a28c99
+      ref: "8d4c8f08a0cdbcab37b29f49849cb1bf9f42a716"
+      resolved-ref: "8d4c8f08a0cdbcab37b29f49849cb1bf9f42a716"
       url: "https://github.com/polyglot-acp/polyglot-client.git"
     source: git
     version: "0.1.0"
@@ -518,8 +518,8 @@ packages:
     dependency: "direct main"
     description:
       path: "packages/polyglot_iroh_flutter"
-      ref: f8194c0874517793a33977ba1e69b61515a28c99
-      resolved-ref: f8194c0874517793a33977ba1e69b61515a28c99
+      ref: "8d4c8f08a0cdbcab37b29f49849cb1bf9f42a716"
+      resolved-ref: "8d4c8f08a0cdbcab37b29f49849cb1bf9f42a716"
       url: "https://github.com/polyglot-acp/polyglot-client.git"
     source: git
     version: "0.1.0"
@@ -527,8 +527,8 @@ packages:
     dependency: "direct main"
     description:
       path: "packages/polyglot_iroh_transport"
-      ref: f8194c0874517793a33977ba1e69b61515a28c99
-      resolved-ref: f8194c0874517793a33977ba1e69b61515a28c99
+      ref: "8d4c8f08a0cdbcab37b29f49849cb1bf9f42a716"
+      resolved-ref: "8d4c8f08a0cdbcab37b29f49849cb1bf9f42a716"
       url: "https://github.com/polyglot-acp/polyglot-client.git"
     source: git
     version: "0.1.0"
@@ -536,8 +536,8 @@ packages:
     dependency: "direct main"
     description:
       path: "packages/polyglot_ui_kit"
-      ref: f8194c0874517793a33977ba1e69b61515a28c99
-      resolved-ref: f8194c0874517793a33977ba1e69b61515a28c99
+      ref: "8d4c8f08a0cdbcab37b29f49849cb1bf9f42a716"
+      resolved-ref: "8d4c8f08a0cdbcab37b29f49849cb1bf9f42a716"
       url: "https://github.com/polyglot-acp/polyglot-client.git"
     source: git
     version: "0.1.0"

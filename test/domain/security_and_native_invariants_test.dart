@@ -7,7 +7,8 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
-import 'package:polyglot_core/polyglot_core.dart';
+import 'package:polyglot_core/polyglot_core.dart'
+    hide isAllowedLoopbackHostHeader, isAllowedLoopbackOriginHeader;
 import 'package:polyglot_mobile/state/local_acpd_service.dart';
 import 'package:polyglot_mobile/state/local_runtime_installer.dart';
 import 'package:polyglot_mobile/state/mcp_http_security.dart';

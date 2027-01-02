@@ -5,7 +5,13 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
-import 'package:polyglot_core/polyglot_core.dart';
+import 'package:polyglot_core/polyglot_core.dart'
+    hide
+        constantTimeEquals,
+        kDefaultMaxMcpBodyBytes,
+        readBoundedMcpBodyOrReject,
+        validateMcpHttpHeaders,
+        writeMcpJsonResponse;
 
 import '../knowledge/mobile_knowledge_service.dart';
 import '../knowledge/pda_mcp_kb_handler.dart';
